@@ -1,0 +1,838 @@
+# ExSIEM User Management & Tenant Isolation Guide
+
+## Overview
+
+ExSIEM implements a comprehensive user management system with strict tenant isolation for multi-tenant MSSP environments. This guide covers user management APIs, role-based access control, and tenant isolation mechanisms.
+
+## Table of Contents
+
+- [User Management APIs](#user-management-apis)
+- [Role-Based Access Control](#role-based-access-control)
+- [Tenant Isolation Architecture](#tenant-isolation-architecture)
+- [Admin Operations](#admin-operations)
+- [Security Considerations](#security-considerations)
+- [Implementation Examples](#implementation-examples)
+- [Best Practices](#best-practices)
+
+## User Management APIs
+
+### User Data Model
+
+```typescript
+interface User {
+  id: string;              // UUID
+  email: string;           // Unique email address
+  firstName: string;       // User's first name
+  lastName: string;        // User's last name
+  role: 'admin' | 'analyst'; // User role
+  tenantId: string;        // Tenant isolation
+  createdAt: Date;         // Creation timestamp
+  updatedAt: Date;         // Last update timestamp
+  lastLogin?: Date;        // Last login timestamp
+  mfaEnabled: boolean;     // MFA status
+  isActive: boolean;       // Account status
+}
+
+interface CreateUserRequest {
+  email: string;
+  firstName: string;
+  lastName: string;
+  roleId: string;
+}
+
+interface UpdateUserRequest {
+  firstName?: string;
+  lastName?: string;
+  roleId?: string;
+  isActive?: boolean;
+}
+```
+
+### Get All Users
+
+Retrieve all users within the authenticated user's tenant.
+
+```http
+GET /api/users
+Authorization: Session (admin role required)
+```
+
+**Implementation Details:**
+- **Authorization**: Admin role required
+- **Tenant Isolation**: Automatically filtered by tenant
+- **Rate Limiting**: 100 requests per 15 minutes per IP/user
+
+**Response:**
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "email": "analyst@company.com",
+    "firstName": "Jane",
+    "lastName": "Smith",
+    "role": "analyst",
+    "tenantId": "123e4567-e89b-12d3-a456-426614174000",
+    "createdAt": "2025-01-15T10:30:00Z",
+    "lastLogin": "2025-01-15T09:15:00Z",
+    "mfaEnabled": true,
+    "isActive": true
+  }
+]
+```
+
+**Error Responses:**
+```json
+// Unauthorized (401)
+{
+  "message": "Unauthorized"
+}
+
+// Forbidden - Not admin (403)
+{
+  "message": "Admin access required"
+}
+
+// Server Error (500)
+{
+  "message": "Failed to fetch users"
+}
+```
+
+### Create User
+
+Create a new user within the authenticated admin's tenant.
+
+```http
+POST /api/users
+Authorization: Session (admin role required)
+Content-Type: application/json
+```
+
+**Request Body:**
+```json
+{
+  "email": "newuser@company.com",
+  "firstName": "John",
+  "lastName": "Doe",
+  "roleId": "role-uuid-here"
+}
+```
+
+**Validation Rules:**
+- `email`: Valid email format, unique within tenant
+- `firstName`: 1-100 characters, letters/spaces/apostrophes/hyphens only
+- `lastName`: 1-100 characters, letters/spaces/apostrophes/hyphens only
+- `roleId`: Valid UUID referencing existing role
+
+**Response (201 Created):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440001",
+  "email": "newuser@company.com",
+  "firstName": "John",
+  "lastName": "Doe",
+  "role": "analyst",
+  "tenantId": "123e4567-e89b-12d3-a456-426614174000",
+  "createdAt": "2025-01-15T10:30:00Z",
+  "mfaEnabled": false,
+  "isActive": true
+}
+```
+
+**Implementation Example:**
+```typescript
+const createUser = async (userData: CreateUserRequest): Promise<User> => {
+  // Validate input
+  const validatedData = insertUserSchema.parse({
+    ...userData,
+    tenantId: getCurrentTenantId(), // Auto-assigned
+    isActive: true,
+    mfaEnabled: false
+  });
+  
+  // Check email uniqueness within tenant
+  const existingUser = await storage.getUserByEmail(
+    validatedData.email, 
+    validatedData.tenantId
+  );
+  
+  if (existingUser) {
+    throw new ValidationError('Email already exists in this organization');
+  }
+  
+  // Create user
+  const user = await storage.createUser(validatedData);
+  
+  // Audit log
+  await auditLog(SecurityEvents.USER_CREATED, {
+    userId: user.id,
+    email: user.email,
+    role: user.role
+  });
+  
+  return user;
+};
+```
+
+### Update User
+
+Update an existing user within the tenant.
+
+```http
+PATCH /api/users/{userId}
+Authorization: Session (admin role required)
+Content-Type: application/json
+```
+
+**Request Body (partial updates allowed):**
+```json
+{
+  "firstName": "UpdatedFirst",
+  "lastName": "UpdatedLast",
+  "roleId": "new-role-uuid",
+  "isActive": false
+}
+```
+
+**Security Restrictions:**
+- Admins cannot demote themselves from admin role
+- Admins cannot deactivate themselves
+- All updates are tenant-isolated
+
+**Response (200 OK):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440001",
+  "email": "user@company.com",
+  "firstName": "UpdatedFirst",
+  "lastName": "UpdatedLast",
+  "role": "analyst",
+  "tenantId": "123e4567-e89b-12d3-a456-426614174000",
+  "updatedAt": "2025-01-15T10:35:00Z"
+}
+```
+
+**Implementation with Security Checks:**
+```typescript
+const updateUser = async (
+  userId: string, 
+  updateData: UpdateUserRequest,
+  currentUserId: string
+): Promise<User> => {
+  // Prevent self-demotion
+  if (userId === currentUserId && updateData.roleId) {
+    const currentUser = await storage.getUser(currentUserId);
+    const newRole = await storage.getRole(updateData.roleId);
+    
+    if (currentUser?.role === 'admin' && newRole?.name !== 'admin') {
+      throw new SecurityError('Cannot change your own admin role');
+    }
+  }
+  
+  // Prevent self-deactivation
+  if (userId === currentUserId && updateData.isActive === false) {
+    throw new SecurityError('Cannot deactivate your own account');
+  }
+  
+  const updatedUser = await storage.updateUser(userId, updateData);
+  
+  await auditLog(SecurityEvents.USER_UPDATED, {
+    userId,
+    changes: Object.keys(updateData),
+    updatedBy: currentUserId
+  });
+  
+  return updatedUser;
+};
+```
+
+### Delete User
+
+Delete a user with advanced security controls for lockdown scenarios.
+
+```http
+DELETE /api/users/{userId}
+Authorization: Session (admin role required)
+X-Confirm-Lockdown-Deletion: true  // Required for self-deletion in lockdown mode
+```
+
+**Security Features:**
+- **Standard Operation**: Admins cannot delete themselves
+- **Lockdown Mode**: Admin self-deletion allowed with confirmation
+- **Audit Trail**: All deletions logged with context
+
+**Response (204 No Content):**
+```
+(Empty body)
+```
+
+**Lockdown Mode Response (400 Bad Request):**
+```json
+{
+  "message": "Self-deletion in lockdown mode requires confirmation header",
+  "requiresConfirmation": true,
+  "warning": "This action will delete your admin account and complete the system lockdown"
+}
+```
+
+**Advanced Implementation:**
+```typescript
+const deleteUser = async (
+  userId: string, 
+  currentUserId: string,
+  confirmLockdown: boolean = false
+): Promise<void> => {
+  // Check system lockdown status
+  const systemSec = await storage.getSystemSecurity(tenantId);
+  const isLockdownMode = systemSec?.isLocked && systemSec?.allowSelfDeletion;
+  
+  // Standard self-deletion prevention
+  if (userId === currentUserId && !isLockdownMode) {
+    throw new SecurityError('Cannot delete your own account');
+  }
+  
+  // Lockdown mode self-deletion with confirmation
+  if (userId === currentUserId && isLockdownMode) {
+    if (!confirmLockdown) {
+      throw new LockdownConfirmationRequired(
+        'Self-deletion in lockdown mode requires confirmation'
+      );
+    }
+    
+    // Log final lockdown action
+    await auditLog(SecurityEvents.SYSTEM_LOCKDOWN, {
+      action: 'admin_self_deletion',
+      userId,
+      lockdownFinal: true
+    });
+  }
+  
+  await storage.deleteUser(userId);
+  
+  await auditLog(SecurityEvents.USER_DELETED, {
+    userId,
+    deletedBy: currentUserId,
+    lockdownContext: isLockdownMode
+  });
+};
+```
+
+## Role-Based Access Control
+
+### Role System
+
+ExSIEM implements a hierarchical role-based access control system:
+
+#### Role Hierarchy
+1. **Admin**: Full system access, user management, configuration
+2. **Analyst**: Security analysis, investigation, limited configuration
+
+#### Role Definitions
+```typescript
+interface Role {
+  id: string;
+  name: 'admin' | 'analyst';
+  displayName: string;
+  permissions: Permission[];
+  tenantId: string;
+}
+
+interface Permission {
+  id: string;
+  resource: string;     // 'users', 'agents', 'dashboards', etc.
+  action: string;       // 'create', 'read', 'update', 'delete'
+  scope: string;        // 'own', 'tenant', 'all'
+}
+```
+
+#### Permission Matrix
+
+| Resource | Admin | Analyst |
+|----------|-------|---------|
+| Users | CRUD | Read (self) |
+| Agents | CRUD | Read |
+| AI Models | CRUD | Read |
+| Dashboards | CRUD | CRUD (own) |
+| System Security | CRUD | None |
+| Threat Intelligence | CRUD | CRUD |
+| Logs | CRUD | CRUD |
+| Reports | CRUD | CRUD |
+
+### Role Validation Middleware
+
+```typescript
+const requireRole = (requiredRole: string | string[]) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = await storage.getUser(req.user.claims.sub);
+      
+      if (!user) {
+        return res.status(401).json({ message: 'User not found' });
+      }
+      
+      const allowedRoles = Array.isArray(requiredRole) ? requiredRole : [requiredRole];
+      
+      if (!allowedRoles.includes(user.role)) {
+        return res.status(403).json({ 
+          message: 'Insufficient permissions',
+          required: allowedRoles,
+          current: user.role
+        });
+      }
+      
+      (req as any).userRole = user.role;
+      next();
+    } catch (error) {
+      res.status(500).json({ message: 'Authorization error' });
+    }
+  };
+};
+
+// Usage examples
+app.get('/api/users', requireRole('admin'), getUsersHandler);
+app.get('/api/dashboards', requireRole(['admin', 'analyst']), getDashboardsHandler);
+```
+
+## Tenant Isolation Architecture
+
+### Multi-Tenant Data Separation
+
+ExSIEM ensures complete data isolation between tenants:
+
+#### Tenant Model
+```typescript
+interface Tenant {
+  id: string;              // Unique tenant identifier
+  name: string;            // Organization name
+  contactEmail: string;    // Primary contact
+  domain?: string;         // Optional domain restriction
+  settings: TenantSettings; // Tenant-specific configuration
+  isActive: boolean;       // Tenant status
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface TenantSettings {
+  alertThreshold: 'low' | 'medium' | 'high' | 'critical';
+  retentionDays: number;
+  maxUsers: number;
+  features: string[];      // Enabled feature flags
+  aiModels: string[];      // Allowed AI models
+}
+```
+
+### Tenant Isolation Middleware
+
+```typescript
+const enforceTenantIsolation = async (
+  req: Request, 
+  res: Response, 
+  next: NextFunction
+) => {
+  try {
+    // Verify authentication
+    if (!req.user?.claims?.sub) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    // Get user and tenant context
+    const userId = req.user.claims.sub;
+    const user = await storage.getUser(userId);
+    
+    if (!user || !user.tenantId) {
+      return res.status(403).json({ message: 'Invalid user or tenant' });
+    }
+
+    // Verify tenant is active
+    const tenant = await storage.getTenantById(user.tenantId);
+    if (!tenant || !tenant.isActive) {
+      return res.status(403).json({ message: 'Tenant is inactive' });
+    }
+
+    // Attach tenant context to request
+    (req as any).tenantId = user.tenantId;
+    (req as any).tenant = tenant;
+    (req as any).userRole = user.role;
+    
+    next();
+  } catch (error) {
+    console.error('Tenant isolation error:', error);
+    res.status(500).json({ message: 'Authorization error' });
+  }
+};
+```
+
+### Data Access Patterns
+
+#### Tenant-Aware Query Examples
+```typescript
+// Users - Always scoped to tenant
+const getTenantUsers = async (tenantId: string): Promise<User[]> => {
+  return db.select()
+    .from(users)
+    .where(eq(users.tenantId, tenantId))
+    .orderBy(users.createdAt);
+};
+
+// Logs - Strict tenant isolation
+const getTenantLogs = async (
+  tenantId: string, 
+  limit: number = 100
+): Promise<Log[]> => {
+  return db.select()
+    .from(logs)
+    .where(eq(logs.tenantId, tenantId))
+    .orderBy(desc(logs.timestamp))
+    .limit(limit);
+};
+
+// Dashboards - User and tenant isolation
+const getUserDashboards = async (
+  userId: string, 
+  tenantId: string
+): Promise<Dashboard[]> => {
+  return db.select()
+    .from(dashboards)
+    .where(
+      and(
+        eq(dashboards.tenantId, tenantId),
+        or(
+          eq(dashboards.userId, userId),
+          eq(dashboards.isPublic, true)
+        )
+      )
+    );
+};
+```
+
+#### Bulk Operations with Tenant Safety
+```typescript
+const bulkUpdateWithTenantCheck = async (
+  ids: string[],
+  updateData: Partial<Record>,
+  tenantId: string
+): Promise<void> => {
+  // Verify all records belong to tenant
+  const records = await db.select({ id: table.id })
+    .from(table)
+    .where(
+      and(
+        inArray(table.id, ids),
+        eq(table.tenantId, tenantId)
+      )
+    );
+  
+  if (records.length !== ids.length) {
+    throw new SecurityError('Some records do not belong to tenant');
+  }
+  
+  // Perform bulk update
+  await db.update(table)
+    .set(updateData)
+    .where(
+      and(
+        inArray(table.id, ids),
+        eq(table.tenantId, tenantId)
+      )
+    );
+};
+```
+
+## Admin Operations
+
+### User Management Dashboard
+
+#### Get User Statistics
+```http
+GET /api/users/stats
+Authorization: Session (admin role required)
+```
+
+**Response:**
+```json
+{
+  "totalUsers": 15,
+  "activeUsers": 12,
+  "adminUsers": 2,
+  "analystUsers": 10,
+  "mfaEnabledUsers": 8,
+  "lastLoginSummary": {
+    "today": 5,
+    "thisWeek": 10,
+    "thisMonth": 12
+  }
+}
+```
+
+#### Bulk User Operations
+```http
+POST /api/users/bulk-action
+Authorization: Session (admin role required)
+Content-Type: application/json
+```
+
+**Request Body:**
+```json
+{
+  "action": "deactivate",
+  "userIds": ["user-id-1", "user-id-2"],
+  "reason": "Security audit cleanup"
+}
+```
+
+**Supported Actions:**
+- `activate` / `deactivate`
+- `enable_mfa` / `disable_mfa`
+- `reset_password`
+- `delete` (with confirmation)
+
+### Tenant Management
+
+#### Get Tenant Configuration
+```http
+GET /api/tenants/{tenantId}
+Authorization: Session (admin role required)
+```
+
+**Response:**
+```json
+{
+  "id": "123e4567-e89b-12d3-a456-426614174000",
+  "name": "Acme Corporation",
+  "contactEmail": "security@acme.com",
+  "settings": {
+    "alertThreshold": "high",
+    "retentionDays": 90,
+    "maxUsers": 50,
+    "features": ["ai_analysis", "threat_intel", "custom_dashboards"],
+    "aiModels": ["gpt-4", "claude-3"]
+  },
+  "isActive": true,
+  "userCount": 15,
+  "storageUsed": "2.3GB",
+  "createdAt": "2025-01-01T00:00:00Z"
+}
+```
+
+#### Update Tenant Settings
+```http
+PATCH /api/tenants/{tenantId}
+Authorization: Session (admin role required)
+Content-Type: application/json
+```
+
+**Request Body:**
+```json
+{
+  "settings": {
+    "alertThreshold": "critical",
+    "retentionDays": 180,
+    "maxUsers": 100
+  }
+}
+```
+
+## Security Considerations
+
+### Data Protection
+1. **Encryption**: All sensitive data encrypted at rest
+2. **Transport Security**: TLS 1.3 for all communications
+3. **Access Logging**: All user operations logged
+4. **Data Minimization**: Only necessary data stored
+
+### Privacy Controls
+1. **Data Isolation**: Complete separation between tenants
+2. **Access Controls**: Role-based permissions enforced
+3. **Audit Trails**: Comprehensive logging of all actions
+4. **Data Retention**: Configurable retention policies
+
+### Compliance Features
+1. **GDPR**: Data export, deletion, and consent management
+2. **SOC 2**: Security controls and monitoring
+3. **ISO 27001**: Information security management
+4. **PCI DSS**: Payment data protection (if applicable)
+
+## Implementation Examples
+
+### Frontend User Management Component
+
+```typescript
+import React from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Button } from '@/components/ui/button';
+import { Table } from '@/components/ui/table';
+import { Badge } from '@/components/ui/badge';
+
+export const UserManagementTable: React.FC = () => {
+  const queryClient = useQueryClient();
+  
+  const { data: users, isLoading } = useQuery({
+    queryKey: ['users'],
+    queryFn: async () => {
+      const response = await fetch('/api/users', {
+        credentials: 'include'
+      });
+      if (!response.ok) throw new Error('Failed to fetch users');
+      return response.json();
+    }
+  });
+  
+  const deleteUserMutation = useMutation({
+    mutationFn: async (userId: string) => {
+      const response = await fetch(`/api/users/${userId}`, {
+        method: 'DELETE',
+        credentials: 'include'
+      });
+      if (!response.ok) throw new Error('Failed to delete user');
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+    }
+  });
+  
+  const handleDeleteUser = async (userId: string, userName: string) => {
+    if (confirm(`Are you sure you want to delete ${userName}?`)) {
+      await deleteUserMutation.mutateAsync(userId);
+    }
+  };
+  
+  if (isLoading) return <div>Loading users...</div>;
+  
+  return (
+    <Table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Role</th>
+          <th>Status</th>
+          <th>Last Login</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {users?.map((user: User) => (
+          <tr key={user.id} data-testid={`user-row-${user.id}`}>
+            <td>{user.firstName} {user.lastName}</td>
+            <td>{user.email}</td>
+            <td>
+              <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>
+                {user.role}
+              </Badge>
+            </td>
+            <td>
+              <Badge variant={user.isActive ? 'success' : 'destructive'}>
+                {user.isActive ? 'Active' : 'Inactive'}
+              </Badge>
+            </td>
+            <td>{user.lastLogin ? new Date(user.lastLogin).toLocaleDateString() : 'Never'}</td>
+            <td>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => handleDeleteUser(user.id, `${user.firstName} ${user.lastName}`)}
+                data-testid={`delete-user-${user.id}`}
+              >
+                Delete
+              </Button>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+};
+```
+
+### Backend Tenant Isolation Example
+
+```typescript
+// Storage interface with tenant isolation
+export class TenantIsolatedStorage implements IStorage {
+  private db: Database;
+  
+  constructor(database: Database) {
+    this.db = database;
+  }
+  
+  async getUsers(tenantId: string): Promise<User[]> {
+    return this.db.select()
+      .from(users)
+      .where(eq(users.tenantId, tenantId))
+      .orderBy(users.createdAt);
+  }
+  
+  async createUser(userData: CreateUserData): Promise<User> {
+    // Always include tenant isolation
+    const userWithTenant = {
+      ...userData,
+      id: crypto.randomUUID(),
+      tenantId: userData.tenantId, // Must be provided
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+    
+    const [newUser] = await this.db.insert(users)
+      .values(userWithTenant)
+      .returning();
+    
+    return newUser;
+  }
+  
+  async updateUser(
+    userId: string, 
+    updateData: Partial<User>, 
+    tenantId: string
+  ): Promise<User> {
+    // Verify tenant ownership before update
+    const [updatedUser] = await this.db.update(users)
+      .set({
+        ...updateData,
+        updatedAt: new Date()
+      })
+      .where(
+        and(
+          eq(users.id, userId),
+          eq(users.tenantId, tenantId)
+        )
+      )
+      .returning();
+    
+    if (!updatedUser) {
+      throw new NotFoundError('User not found or access denied');
+    }
+    
+    return updatedUser;
+  }
+}
+```
+
+## Best Practices
+
+### 1. User Management
+- **Principle of Least Privilege**: Assign minimum necessary permissions
+- **Regular Access Reviews**: Audit user permissions quarterly
+- **Strong Password Policies**: Enforce complex passwords and MFA
+- **Session Management**: Implement timeout and concurrent session limits
+
+### 2. Tenant Isolation
+- **Always Validate**: Never trust client-provided tenant IDs
+- **Database Level**: Enforce isolation at the database query level
+- **Cross-Tenant Checks**: Verify all data belongs to the requesting tenant
+- **Audit Everything**: Log all cross-tenant access attempts
+
+### 3. Role Management
+- **Clear Hierarchy**: Maintain simple, understandable role structure
+- **Granular Permissions**: Use fine-grained permissions where needed
+- **Role Transitions**: Audit all role changes and elevation attempts
+- **Temporary Access**: Implement time-limited elevated permissions
+
+### 4. Security Monitoring
+- **Failed Attempts**: Monitor and alert on authentication failures
+- **Privilege Escalation**: Track and investigate role changes
+- **Unusual Access**: Detect and alert on anomalous access patterns
+- **Data Export**: Monitor large data exports and downloads
+
+---
+
+This user management and tenant isolation guide provides the foundation for secure multi-tenant MSSP operations in ExSIEM. Always implement defense in depth and follow the principle of least privilege for maximum security.

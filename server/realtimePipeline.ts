@@ -1,0 +1,523 @@
+/**
+ * ExSIEM Real-Time Pipeline Engine
+ *
+ * This is the brain that connects log ingestion to threat detection.
+ * Without this, logs are written to the database and nothing happens.
+ *
+ * Pipeline:
+ *   syslog/HTTP → batchLogWriter → [flush callback] → this module
+ *     ├─ AI Analysis Sampler → filters which logs get AI analysis
+ *     │   └─ callAIForAnalysis → creates AiInsight → auto-offense if severe
+ *     ├─ Correlation Engine → evaluates rules against each log
+ *     │   └─ rule match → creates Alert → auto-offense if threshold met
+ *     └─ WebSocket broadcast → real-time UI updates
+ *
+ * Design for 100K+ EPS:
+ *   - AI sampling is probabilistic (only 0.5-100% of logs, depending on severity)
+ *   - Correlation rules use compiled regex (pre-compiled on rule creation)
+ *   - Everything runs in setImmediate() to never block the flush path
+ *   - AI calls are rate-capped per tenant (default 20/sec)
+ *   - Correlation evaluation is O(rules × batch_size) but rules are few (<100)
+ */
+
+import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
+import { aiAnalysisSampler } from "./aiAnalysisSampler";
+import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from "./aiService";
+import { COMPREHENSIVE_THREAT_PROMPT, matchMitrePatterns, extractIOCs } from "./mitreAttackLibrary";
+import { storage } from "./storage";
+import { wsManager } from "./websocket";
+import { checkPlaybookTriggers } from "./soarEngine";
+import { db } from "./db";
+import { correlationRules, alerts, offenses } from "@shared/schema";
+import { eq, and, desc, sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const plog = createChildLogger("pipeline");
+
+// ── Correlation Rule Engine ──────────────────────────────────────────────────
+
+interface CompiledRule {
+  id: string;
+  name: string;
+  tenantId: string;
+  severity: string;
+  conditions: {
+    field: string;
+    operator: string;
+    value: string;
+    regex?: RegExp;
+  }[];
+  timeWindowMs: number;
+  threshold: number;
+  enabled: boolean;
+}
+
+// Cache of compiled rules — refreshed every 30 seconds
+let compiledRules: CompiledRule[] = [];
+let rulesLastRefreshed = 0;
+const RULES_REFRESH_INTERVAL = 30_000;
+
+async function refreshCorrelationRules(): Promise<void> {
+  try {
+    const rules = await db.select().from(correlationRules)
+      .where(eq(correlationRules.isEnabled, true));
+
+    compiledRules = rules.map(rule => {
+      const conditions = (rule.conditions as any[]) || [];
+      const ruleLogic = (rule.ruleLogic as any) || {};
+      return {
+        id: rule.id,
+        name: rule.name,
+        tenantId: rule.tenantId || "",
+        severity: rule.outputSeverity || "medium",
+        conditions: conditions.map(c => ({
+          field: c.field || "message",
+          operator: c.operator || "contains",
+          value: c.value || "",
+          regex: c.operator === "regex" ? safeRegex(c.value) : undefined,
+        })),
+        timeWindowMs: (rule.timeWindowMinutes || 5) * 60 * 1000,
+        threshold: ruleLogic.threshold || 1,
+        enabled: true,
+      };
+    });
+    rulesLastRefreshed = Date.now();
+  } catch (err) {
+    plog.error(" Failed to refresh correlation rules:", err);
+  }
+}
+
+function safeRegex(pattern: string): RegExp | undefined {
+  try { return new RegExp(pattern, "i"); } catch { return undefined; }
+}
+
+// Sliding window counters for threshold-based rules
+// Key: ruleId:tenantId → { count, windowStart }
+const ruleCounters = new Map<string, { count: number; windowStart: number }>();
+
+function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0]): boolean {
+  const fieldValue = String((log as any)[cond.field] ?? log.message ?? "");
+  switch (cond.operator) {
+    case "contains":    return fieldValue.toLowerCase().includes(cond.value.toLowerCase());
+    case "equals":      return fieldValue === cond.value;
+    case "not_contains": return !fieldValue.toLowerCase().includes(cond.value.toLowerCase());
+    case "regex":       return cond.regex?.test(fieldValue) ?? false;
+    case "gt":          return Number(fieldValue) > Number(cond.value);
+    case "lt":          return Number(fieldValue) < Number(cond.value);
+    default:            return fieldValue.toLowerCase().includes(cond.value.toLowerCase());
+  }
+}
+
+function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
+  if (rule.tenantId && log.tenantId && rule.tenantId !== log.tenantId) return false;
+  return rule.conditions.every(cond => evaluateCondition(log, cond));
+}
+
+// ── Alert counter (sequential per tenant) ────────────────────────────────────
+const tenantAlertCounters = new Map<string, number>();
+
+function nextAlertNumber(tenantId: string): number {
+  const current = tenantAlertCounters.get(tenantId) || 0;
+  const next = current + 1;
+  tenantAlertCounters.set(tenantId, next);
+  return next;
+}
+
+// ── Pipeline stats ───────────────────────────────────────────────────────────
+
+const pipelineStats = {
+  logsProcessed: 0,
+  aiSampled: 0,
+  aiAnalyzed: 0,
+  aiErrors: 0,
+  correlationMatches: 0,
+  alertsCreated: 0,
+  offensesCreated: 0,
+};
+
+export function getPipelineStats() {
+  return { ...pipelineStats };
+}
+
+// ── Main pipeline handler ────────────────────────────────────────────────────
+
+async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority): Promise<void> {
+  pipelineStats.logsProcessed += batch.length;
+
+  // Refresh rules if stale
+  if (Date.now() - rulesLastRefreshed > RULES_REFRESH_INTERVAL) {
+    refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
+  }
+
+  // ── 1. Correlation rule evaluation (fast, synchronous per log) ──────────
+  if (compiledRules.length > 0) {
+    for (const log of batch) {
+      for (const rule of compiledRules) {
+        if (!evaluateRule(log, rule)) continue;
+
+        pipelineStats.correlationMatches++;
+        const counterKey = `${rule.id}:${log.tenantId || "default"}`;
+        const now = Date.now();
+        let counter = ruleCounters.get(counterKey);
+
+        if (!counter || now - counter.windowStart > rule.timeWindowMs) {
+          counter = { count: 0, windowStart: now };
+          ruleCounters.set(counterKey, counter);
+        }
+        counter.count++;
+
+        // Only fire alert when threshold is met
+        if (counter.count >= rule.threshold) {
+          counter.count = 0; // Reset for next window
+          
+          // Update rule stats (fire-and-forget, uses SQL increment)
+          db.execute(
+            sql`UPDATE correlation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered = NOW() WHERE id = ${rule.id}`
+          ).catch(err => plog.debug("Rule stat update failed", { ruleId: rule.id }));
+
+          createAlertFromRule(rule, log).catch(err =>
+            plog.error(" Alert creation failed:", err.message)
+          );
+        }
+      }
+    }
+  }
+
+  // ── 2. AI analysis sampling (async, rate-limited) ──────────────────────
+  const sampled = aiAnalysisSampler.filterBatch(batch);
+  pipelineStats.aiSampled += sampled.length;
+
+  if (sampled.length > 0) {
+    // Process AI analysis in small parallel batches to avoid overwhelming models
+    const AI_CONCURRENCY = 5;
+    for (let i = 0; i < sampled.length; i += AI_CONCURRENCY) {
+      const chunk = sampled.slice(i, i + AI_CONCURRENCY);
+      await Promise.allSettled(chunk.map(log => analyzeLogWithAI(log)));
+    }
+  }
+}
+
+// ── Alert creation from correlation rule match ───────────────────────────────
+
+async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry): Promise<void> {
+  const tenantId = triggerLog.tenantId || rule.tenantId;
+  if (!tenantId) return;
+
+  try {
+    const [alert] = await db.insert(alerts).values({
+      tenantId,
+      alertNumber: nextAlertNumber(tenantId),
+      title: `Correlation: ${rule.name}`,
+      description: `Rule "${rule.name}" triggered by log from ${triggerLog.source || "unknown"} (${triggerLog.sourceIp || "N/A"}): ${(triggerLog.message || "").substring(0, 500)}`,
+      severity: rule.severity as any || "medium",
+      category: "other" as any,
+      status: "new",
+      correlationRuleId: rule.id,
+      sourceLogIds: triggerLog.id ? [triggerLog.id as string] : [],
+      threatScore: rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0,
+    } as any).returning();
+
+    pipelineStats.alertsCreated++;
+
+    // Broadcast to WebSocket
+    try {
+      wsManager.broadcastToTenant(tenantId, "alert_created", alert);
+    } catch (err: any) {
+      plog.warn("WebSocket alert broadcast failed", { error: err.message });
+    }
+
+    // Check SOAR playbook triggers for this alert
+    checkPlaybookTriggers("alert", alert, tenantId).catch(err => plog.warn("SOAR trigger failed", { error: (err as any)?.message }));
+
+    // Dispatch notifications for this alert
+    dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn("Notification dispatch failed", { error: (err as any)?.message }));
+
+    // Auto-create offense for critical/high alerts
+    if (rule.severity === "critical" || rule.severity === "high") {
+      await createOffenseFromAlert(alert, tenantId, triggerLog);
+    }
+  } catch (err: any) {
+    plog.error(" createAlertFromRule error:", err.message);
+  }
+}
+
+async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry): Promise<void> {
+  try {
+    const [offense] = await db.insert(offenses).values({
+      tenantId,
+      title: `Auto: ${alert.title}`,
+      description: `${alert.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
+      severity: alert.severity,
+      status: "open",
+      source: "correlation_engine",
+      category: alert.category || "other",
+      lastUpdated: new Date(),
+    } as any).returning();
+
+    pipelineStats.offensesCreated++;
+
+    try {
+      wsManager.broadcastToTenant(tenantId, "offense_created", offense);
+    } catch (err: any) {
+      plog.warn("WebSocket offense broadcast failed", { error: err.message });
+    }
+  } catch (err: any) {
+    plog.error(" createOffenseFromAlert error:", err.message);
+  }
+}
+
+// ── AI analysis for a single log ─────────────────────────────────────────────
+
+async function analyzeLogWithAI(log: BatchLogEntry): Promise<void> {
+  try {
+    // Get active AI models
+    const models = await storage.getAiModels();
+    const activeModel = models.find(m => m.isEnabled);
+
+    if (!activeModel) {
+      // Fall back to MITRE pattern matching + basic rule-based analysis
+      const mitreMatches = matchMitrePatterns(log.message || "");
+      const ruleResult = performRuleBasedAnalysis(log.message || "");
+      
+      // Convert MITRE matches to threat insights
+      const mitreThreats = mitreMatches.map(m => ({
+        title: `${m.tactic.name}: ${m.technique.name}`,
+        description: `MITRE ATT&CK ${m.technique.id} detected via pattern matching in log from ${log.source || "unknown"}`,
+        category: "threat_detection",
+        severity: m.technique.severity,
+        confidence: "80.0",
+        threatScore: m.technique.severity === "critical" ? "9.0" : m.technique.severity === "high" ? "7.5" : "5.0",
+        iocCount: 0,
+        mispTags: [m.tactic.id, m.technique.id],
+        mitreTacticId: m.tactic.id,
+        mitreTechniqueId: m.technique.id,
+      }));
+      
+      const allThreats = [...mitreThreats, ...ruleResult.threats];
+      if (allThreats.length > 0) {
+        await saveAIInsights(allThreats, "mitre-rules", log);
+      }
+      return;
+    }
+
+    const prompt = buildSecurityPrompt(log);
+    const config: AIModelConfig = {
+      modelType: activeModel.modelType || "openai",
+      name: activeModel.name,
+      endpoint: activeModel.endpoint || undefined,
+      apiKey: activeModel.apiKey || undefined,
+    };
+
+    const result = await callAIForAnalysis(config, prompt);
+    pipelineStats.aiAnalyzed++;
+
+    if (result.success && result.threats.length > 0) {
+      await saveAIInsights(result.threats, activeModel.name, log);
+    }
+  } catch (err: any) {
+    pipelineStats.aiErrors++;
+    // Non-fatal — log and continue
+  }
+}
+
+function buildSecurityPrompt(log: BatchLogEntry): string {
+  // Pre-extract indicators from the message for context
+  const msg = (log.message || "").substring(0, 2000);
+  const hasAuthFail = /fail|denied|invalid|incorrect|reject|unauthorized/i.test(msg);
+  const hasExec = /powershell|cmd\.exe|bash|sh\s+-c|exec|eval|system\(|spawn/i.test(msg);
+  const hasLateralKw = /ssh|rdp|smb|psexec|wmi|winrm|remote/i.test(msg);
+  const hasPersistence = /schtasks|crontab|systemctl|registry.*run|autostart|service.*install/i.test(msg);
+  const hasExfil = /upload|exfil|transfer|ftp|scp|curl.*-d|wget.*post/i.test(msg);
+  const hasCve = /CVE-\d{4}-\d+/i.test(msg);
+  const hasHash = /\b[0-9a-f]{32,64}\b/i.test(msg);
+
+  const indicators: string[] = [];
+  if (hasAuthFail) indicators.push("authentication failure");
+  if (hasExec) indicators.push("command execution");
+  if (hasLateralKw) indicators.push("lateral movement protocols");
+  if (hasPersistence) indicators.push("persistence mechanism");
+  if (hasExfil) indicators.push("data exfiltration");
+  if (hasCve) indicators.push("CVE reference");
+  if (hasHash) indicators.push("file hashes");
+
+  return `${COMPREHENSIVE_THREAT_PROMPT}
+
+IMPORTANT: Only flag genuine threats with confidence >= 70%. Do NOT flag normal operational logs.
+
+Log Entry:
+  Timestamp: ${log.timestamp}
+  Source: ${log.source || "unknown"}
+  Level: ${log.level || "info"}
+  Category: ${log.category || "general"}
+  Source IP: ${log.sourceIp || "N/A"}
+  Destination IP: ${(log as any).destinationIp || "N/A"}
+  User: ${(log as any).user || "N/A"}
+  Action: ${(log as any).action || "N/A"}
+  Message: ${msg}
+${indicators.length > 0 ? `\nPre-detected indicators: ${indicators.join(", ")}` : ""}
+${log.level === "error" ? "\nNote: ERROR-level log — evaluate with higher scrutiny." : ""}`;
+}
+
+async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEntry): Promise<void> {
+  const tenantId = log.tenantId;
+  if (!tenantId) return;
+
+  // Also extract IOCs from the original log message for enrichment
+  const logIocs = extractIOCs(log.message || "");
+
+  for (const threat of threats) {
+    try {
+      const insight = await storage.createAiInsight({
+        title: threat.title || "AI Threat Detection",
+        description: threat.description || "",
+        category: threat.category || "threat_detection",
+        severity: threat.severity || "medium",
+        confidence: threat.confidence || "75.0",
+        threatScore: threat.threatScore || "5.0",
+        iocCount: threat.iocCount || Object.values(logIocs).reduce((sum, arr) => sum + arr.length, 0),
+        mispTags: [
+          ...(threat.mispTags || []),
+          ...(threat.mitreTacticId ? [threat.mitreTacticId] : []),
+          ...(threat.mitreTechniqueId ? [threat.mitreTechniqueId] : []),
+        ],
+        aiModel: modelName,
+        tenantId,
+        emailSent: false,
+      } as any);
+
+      // Auto-create offense for high-severity threats
+      const score = parseFloat(threat.threatScore || "0");
+      if (threat.severity === "critical" || score >= 8.0) {
+        const tenant = await storage.getTenantById(tenantId);
+        const threshold = tenant?.autoOffenseThreshold || 8.0;
+        if (threat.severity === "critical" || score >= threshold) {
+          await storage.createOffense({
+            tenantId,
+            title: `AI: ${threat.title}`,
+            description: `${threat.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
+            severity: threat.severity,
+            status: "open",
+            source: `ai/${modelName}`,
+            category: threat.category || "other",
+            lastUpdated: new Date(),
+          } as any);
+          pipelineStats.offensesCreated++;
+        }
+      }
+
+      // Broadcast insight
+      try {
+        wsManager.broadcastToTenant(tenantId, "ai_insight", insight);
+      } catch (err: any) {
+        plog.warn("WebSocket insight broadcast failed", { error: err.message });
+      }
+    } catch (err: any) {
+      plog.error(" saveAIInsight error:", err.message);
+    }
+  }
+}
+
+// ── Initialization ───────────────────────────────────────────────────────────
+
+export function startRealtimePipeline(): void {
+  // Load initial rules
+  refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
+
+  // Hook into the batch writer's post-flush callback
+  batchLogWriter.onFlush((batch, priority) => {
+    processFlushBatch(batch, priority).catch(err => {
+      plog.error(" processFlushBatch error:", err.message);
+    });
+  });
+
+  // Periodically refresh rules
+  const ruleRefreshTimer = setInterval(() => {
+    refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
+  }, RULES_REFRESH_INTERVAL);
+  ruleRefreshTimer.unref();
+
+  // Periodically clean up stale rule counters (every 60s)
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, counter] of ruleCounters) {
+      if (now - counter.windowStart > 600_000) { // 10 min stale
+        ruleCounters.delete(key);
+      }
+    }
+  }, 60_000);
+  cleanupTimer.unref();
+
+  plog.info(" Real-time pipeline started — correlation engine + AI sampler active");
+}
+
+// ── Alert Notification Dispatch ──────────────────────────────────────────────
+
+async function dispatchAlertNotifications(alert: any, tenantId: string): Promise<void> {
+  try {
+    const { sendNotificationToAllIntegrations } = await import("./integrationService");
+
+    const payload = {
+      title: `ExSIEM Alert: ${alert.title}`,
+      description: alert.description || "",
+      severity: alert.severity || "medium",
+      category: alert.category || "other",
+      timestamp: new Date().toISOString(),
+      alertId: alert.id,
+      source: "correlation_engine",
+    };
+
+    // Send to all enabled integration connectors for this tenant
+    await sendNotificationToAllIntegrations(tenantId, payload as any);
+
+    // Also send via notification channels (Slack/Discord/Teams/etc.)
+    const channels = await storage.getNotificationChannels(tenantId);
+    for (const channel of channels) {
+      if (!(channel as any).isEnabled && !(channel as any).enabled) continue;
+
+      const config = ((channel as any).config || {}) as any;
+      const channelType = ((channel as any).type || (channel as any).channelType || "").toLowerCase();
+
+      try {
+        switch (channelType) {
+          case "slack": {
+            const { sendSlackNotification } = await import("./integrationService");
+            await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
+            break;
+          }
+          case "discord": {
+            const { sendDiscordNotification } = await import("./integrationService");
+            await sendDiscordNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
+            break;
+          }
+          case "teams":
+          case "microsoft_teams": {
+            const { sendTeamsNotification } = await import("./integrationService");
+            await sendTeamsNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
+            break;
+          }
+          case "telegram": {
+            const { sendTelegramNotification } = await import("./integrationService");
+            await sendTelegramNotification(config.botToken, config.chatId, payload as any);
+            break;
+          }
+          case "webhook": {
+            const url = config.webhookUrl || config.url || (channel as any).webhookUrl;
+            if (url) {
+              await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+                signal: AbortSignal.timeout(10000),
+              });
+            }
+            break;
+          }
+        }
+      } catch (chErr: any) {
+        // Non-fatal — don't crash pipeline if a notification fails
+      }
+    }
+  } catch (err: any) {
+    plog.error(" Notification dispatch error:", err.message);
+  }
+}

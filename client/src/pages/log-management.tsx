@@ -1,0 +1,778 @@
+import { useState, useEffect } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest } from "@/lib/queryClient";
+import { 
+  Search, 
+  Download, 
+  Filter, 
+  RefreshCw, 
+  Clock, 
+  AlertTriangle, 
+  Database, 
+  Shield, 
+  Activity, 
+  Bug, 
+  FileText,
+  Calendar,
+  User,
+  Globe,
+  Play,
+  Square,
+  Settings,
+  BarChart3,
+  Eye,
+  ChevronRight,
+  ChevronDown,
+  ExternalLink
+} from "lucide-react";
+import SIEMNavigation from "@/components/SIEMNavigation";
+
+// Enhanced log entry interface for comprehensive log management
+interface LogEntry {
+  id: string;
+  timestamp: string;
+  level: 'error' | 'warn' | 'info' | 'http' | 'debug';
+  message: string;
+  service?: string;
+  component?: string;
+  operation?: string;
+  duration?: number;
+  userId?: string;
+  tenantId?: string;
+  ip?: string;
+  userAgent?: string;
+  method?: string;
+  path?: string;
+  statusCode?: number;
+  requestId?: string;
+  correlationId?: string;
+  category?: string;
+  severity?: string;
+  metadata?: any;
+  stack?: string;
+  errorType?: string;
+  source?: string;
+}
+
+interface LogQuery {
+  logType: 'all' | 'application' | 'audit' | 'security' | 'performance' | 'error';
+  level?: string;
+  timeRange: string;
+  search?: string;
+  component?: string;
+  userId?: string;
+  tenantId?: string;
+  startDate?: string;
+  endDate?: string;
+  limit: number;
+  offset: number;
+}
+
+interface LogAnalytics {
+  totalLogs: number;
+  logsByLevel: Record<string, number>;
+  logsByComponent: Record<string, number>;
+  logsByHour: Array<{ hour: string; count: number }>;
+  topErrors: Array<{ message: string; count: number }>;
+  slowestOperations: Array<{ operation: string; avgDuration: number }>;
+  topUsers: Array<{ userId: string; count: number }>;
+  errorRate: number;
+  averageResponseTime: number;
+}
+
+const LOG_LEVELS = [
+  { value: 'all', label: 'All Levels', color: 'bg-gray-100' },
+  { value: 'error', label: 'Error', color: 'bg-red-100 text-red-800' },
+  { value: 'warn', label: 'Warning', color: 'bg-yellow-100 text-yellow-800' },
+  { value: 'info', label: 'Info', color: 'bg-blue-100 text-blue-800' },
+  { value: 'http', label: 'HTTP', color: 'bg-purple-100 text-purple-800' },
+  { value: 'debug', label: 'Debug', color: 'bg-gray-100 text-gray-800' }
+];
+
+const TIME_RANGES = [
+  { value: '1h', label: 'Last Hour' },
+  { value: '6h', label: 'Last 6 Hours' },
+  { value: '24h', label: 'Last 24 Hours' },
+  { value: '7d', label: 'Last 7 Days' },
+  { value: '30d', label: 'Last 30 Days' },
+  { value: 'custom', label: 'Custom Range' }
+];
+
+const LOG_TYPES = [
+  { value: 'all', label: 'All Logs', icon: FileText },
+  { value: 'application', label: 'Application', icon: Activity },
+  { value: 'audit', label: 'Audit', icon: Shield },
+  { value: 'security', label: 'Security', icon: AlertTriangle },
+  { value: 'performance', label: 'Performance', icon: BarChart3 },
+  { value: 'error', label: 'Errors', icon: Bug }
+];
+
+export default function LogManagementPage() {
+  const [query, setQuery] = useState<LogQuery>({
+    logType: 'all',
+    level: 'all',
+    timeRange: '24h',
+    search: '',
+    limit: 50,
+    offset: 0
+  });
+  const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null);
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [isStreamingActive, setIsStreamingActive] = useState(false);
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+  const [customDateRange, setCustomDateRange] = useState({
+    start: '',
+    end: ''
+  });
+  const { toast } = useToast();
+
+  // Fetch logs based on current query
+  const { data: logs = [], isLoading, refetch } = useQuery<LogEntry[]>({
+    queryKey: ['/api/logs/management', query],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      Object.entries(query).forEach(([key, value]) => {
+        if (value && value !== 'all') {
+          params.append(key, value.toString());
+        }
+      });
+      
+      const response = await apiRequest(`/api/logs/management?${params}`, 'GET');
+      return response.json();
+    },
+    refetchInterval: isStreamingActive ? 5000 : false
+  });
+
+  // Fetch log analytics
+  const { data: analytics } = useQuery<LogAnalytics>({
+    queryKey: ['/api/logs/analytics', query.logType, query.timeRange],
+    queryFn: async () => {
+      const params = new URLSearchParams({
+        logType: query.logType,
+        timeRange: query.timeRange
+      });
+      
+      const response = await apiRequest(`/api/logs/analytics?${params}`, 'GET');
+      return response.json();
+    }
+  });
+
+  // Export logs mutation
+  const exportMutation = useMutation({
+    mutationFn: async (format: 'csv' | 'json') => {
+      const params = new URLSearchParams();
+      Object.entries(query).forEach(([key, value]) => {
+        if (value && value !== 'all') {
+          params.append(key, value.toString());
+        }
+      });
+      params.append('format', format);
+      
+      const response = await apiRequest(`/api/logs/export?${params}`, 'GET');
+      const blob = await response.blob();
+      
+      // Create download
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `logs-${Date.now()}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+      
+      return true;
+    },
+    onSuccess: () => {
+      toast({
+        title: "Export Successful",
+        description: "Log export has been downloaded",
+      });
+    },
+    onError: (error) => {
+      toast({
+        title: "Export Failed",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  });
+
+  const handleSearch = () => {
+    if (query.timeRange === 'custom' && (!customDateRange.start || !customDateRange.end)) {
+      toast({
+        title: "Custom Date Range Required",
+        description: "Please select start and end dates for custom range",
+        variant: "destructive",
+      });
+      return;
+    }
+    
+    setQuery(prev => ({
+      ...prev,
+      startDate: query.timeRange === 'custom' ? customDateRange.start : undefined,
+      endDate: query.timeRange === 'custom' ? customDateRange.end : undefined,
+      offset: 0
+    }));
+  };
+
+  const toggleRowExpansion = (logId: string) => {
+    setExpandedRows(prev => {
+      const newSet = new Set(prev);
+      if (newSet.has(logId)) {
+        newSet.delete(logId);
+      } else {
+        newSet.add(logId);
+      }
+      return newSet;
+    });
+  };
+
+  const getLogLevelColor = (level: string) => {
+    const levelConfig = LOG_LEVELS.find(l => l.value === level);
+    return levelConfig?.color || 'bg-gray-100';
+  };
+
+  const formatTimestamp = (timestamp: string) => {
+    return new Date(timestamp).toLocaleString();
+  };
+
+  const formatDuration = (duration?: number) => {
+    if (!duration) return '-';
+    if (duration < 1000) return `${duration.toFixed(1)}ms`;
+    return `${(duration / 1000).toFixed(2)}s`;
+  };
+
+  const truncateMessage = (message: string, maxLength: number = 100) => {
+    return message.length > maxLength ? message.substring(0, maxLength) + '...' : message;
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation 
+        title="Log Management" 
+        icon={FileText}
+        showBack={true}
+        showRefresh={true}
+      >
+        <div className="flex items-center space-x-2">
+          <Button
+            variant={isStreamingActive ? "destructive" : "outline"}
+            size="sm"
+            onClick={() => setIsStreamingActive(!isStreamingActive)}
+            data-testid="button-toggle-streaming"
+          >
+            {isStreamingActive ? <Square className="h-4 w-4 mr-1" /> : <Play className="h-4 w-4 mr-1" />}
+            {isStreamingActive ? 'Stop' : 'Stream'} Logs
+          </Button>
+        </div>
+      </SIEMNavigation>
+
+      <div className="container mx-auto px-4 py-6">
+        <Tabs value={query.logType} onValueChange={(value) => setQuery(prev => ({ ...prev, logType: value as any }))}>
+          <TabsList className="mb-6">
+            {LOG_TYPES.map((type) => {
+              const Icon = type.icon;
+              return (
+                <TabsTrigger key={type.value} value={type.value} className="flex items-center space-x-2">
+                  <Icon className="h-4 w-4" />
+                  <span>{type.label}</span>
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+
+          {/* Analytics Overview */}
+          {analytics && (
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium">Total Logs</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">{analytics.totalLogs.toLocaleString()}</div>
+                </CardContent>
+              </Card>
+              
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium">Error Rate</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold text-red-600">
+                    {(analytics.errorRate * 100).toFixed(2)}%
+                  </div>
+                </CardContent>
+              </Card>
+              
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium">Avg Response Time</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">
+                    {formatDuration(analytics.averageResponseTime)}
+                  </div>
+                </CardContent>
+              </Card>
+              
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium">Active Components</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">
+                    {Object.keys(analytics.logsByComponent).length}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          {/* Filters */}
+          <Card className="mb-6">
+            <CardHeader>
+              <CardTitle className="flex items-center space-x-2">
+                <Filter className="h-5 w-5" />
+                <span>Filters</span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-6 gap-4 mb-4">
+                <div>
+                  <label className="block text-sm font-medium mb-1">Log Level</label>
+                  <Select value={query.level} onValueChange={(value) => setQuery(prev => ({ ...prev, level: value }))}>
+                    <SelectTrigger data-testid="select-log-level">
+                      <SelectValue placeholder="Select level" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LOG_LEVELS.map((level) => (
+                        <SelectItem key={level.value} value={level.value}>
+                          <div className="flex items-center space-x-2">
+                            <div className={`w-2 h-2 rounded-full ${level.color}`}></div>
+                            <span>{level.label}</span>
+                          </div>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium mb-1">Time Range</label>
+                  <Select value={query.timeRange} onValueChange={(value) => setQuery(prev => ({ ...prev, timeRange: value }))}>
+                    <SelectTrigger data-testid="select-time-range">
+                      <SelectValue placeholder="Select range" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TIME_RANGES.map((range) => (
+                        <SelectItem key={range.value} value={range.value}>
+                          {range.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium mb-1">Component</label>
+                  <Input
+                    placeholder="Filter by component"
+                    value={query.component || ''}
+                    onChange={(e) => setQuery(prev => ({ ...prev, component: e.target.value }))}
+                    data-testid="input-component-filter"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium mb-1">User ID</label>
+                  <Input
+                    placeholder="Filter by user"
+                    value={query.userId || ''}
+                    onChange={(e) => setQuery(prev => ({ ...prev, userId: e.target.value }))}
+                    data-testid="input-user-filter"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium mb-1">Search Text</label>
+                  <Input
+                    placeholder="Search in messages"
+                    value={query.search || ''}
+                    onChange={(e) => setQuery(prev => ({ ...prev, search: e.target.value }))}
+                    data-testid="input-search-filter"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium mb-1">Limit</label>
+                  <Select value={query.limit.toString()} onValueChange={(value) => setQuery(prev => ({ ...prev, limit: parseInt(value) }))}>
+                    <SelectTrigger data-testid="select-limit">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="25">25</SelectItem>
+                      <SelectItem value="50">50</SelectItem>
+                      <SelectItem value="100">100</SelectItem>
+                      <SelectItem value="200">200</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {query.timeRange === 'custom' && (
+                <div className="grid grid-cols-2 gap-4 mb-4">
+                  <div>
+                    <label className="block text-sm font-medium mb-1">Start Date</label>
+                    <Input
+                      type="datetime-local"
+                      value={customDateRange.start}
+                      onChange={(e) => setCustomDateRange(prev => ({ ...prev, start: e.target.value }))}
+                      data-testid="input-start-date"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">End Date</label>
+                    <Input
+                      type="datetime-local"
+                      value={customDateRange.end}
+                      onChange={(e) => setCustomDateRange(prev => ({ ...prev, end: e.target.value }))}
+                      data-testid="input-end-date"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center space-x-2">
+                <Button onClick={handleSearch} data-testid="button-search-logs">
+                  <Search className="h-4 w-4 mr-2" />
+                  Search Logs
+                </Button>
+                <Button variant="outline" onClick={() => refetch()} data-testid="button-refresh-logs">
+                  <RefreshCw className="h-4 w-4 mr-2" />
+                  Refresh
+                </Button>
+                <Button 
+                  variant="outline" 
+                  onClick={() => exportMutation.mutate('csv')}
+                  disabled={exportMutation.isPending}
+                  data-testid="button-export-csv"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Export CSV
+                </Button>
+                <Button 
+                  variant="outline" 
+                  onClick={() => exportMutation.mutate('json')}
+                  disabled={exportMutation.isPending}
+                  data-testid="button-export-json"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Export JSON
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Log Results */}
+          <TabsContent value={query.logType}>
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center justify-between">
+                  <span>Log Entries</span>
+                  <div className="flex items-center space-x-2 text-sm text-gray-500">
+                    {isStreamingActive && (
+                      <Badge variant="default" className="animate-pulse">
+                        <Activity className="h-3 w-3 mr-1" />
+                        Live
+                      </Badge>
+                    )}
+                    <span>{logs.length} entries</span>
+                  </div>
+                </CardTitle>
+                <CardDescription>
+                  Viewing {query.logType === 'all' ? 'all types of' : query.logType} logs from the last {query.timeRange}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {isLoading ? (
+                  <div className="text-center py-8">Loading logs...</div>
+                ) : logs.length === 0 ? (
+                  <div className="text-center py-8 text-gray-500">
+                    No logs found matching your criteria
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {logs.map((log) => (
+                      <div key={log.id} className="border rounded-lg">
+                        <div 
+                          className="flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer"
+                          onClick={() => toggleRowExpansion(log.id)}
+                          data-testid={`log-entry-${log.id}`}
+                        >
+                          <div className="flex items-center space-x-4 flex-1 min-w-0">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="p-0 h-6 w-6"
+                            >
+                              {expandedRows.has(log.id) ? (
+                                <ChevronDown className="h-4 w-4" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4" />
+                              )}
+                            </Button>
+                            
+                            <Badge className={getLogLevelColor(log.level)}>
+                              {log.level.toUpperCase()}
+                            </Badge>
+                            
+                            <span className="text-sm text-gray-500 font-mono whitespace-nowrap">
+                              {formatTimestamp(log.timestamp)}
+                            </span>
+                            
+                            {log.component && (
+                              <Badge variant="outline" className="text-xs">
+                                {log.component}
+                              </Badge>
+                            )}
+                            
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm font-medium truncate">
+                                {truncateMessage(log.message)}
+                              </p>
+                              {log.operation && (
+                                <p className="text-xs text-gray-500">
+                                  {log.operation} {log.duration && `(${formatDuration(log.duration)})`}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          
+                          <div className="flex items-center space-x-2">
+                            {log.correlationId && (
+                              <Badge variant="secondary" className="text-xs">
+                                ID: {log.correlationId.slice(-8)}
+                              </Badge>
+                            )}
+                            
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedLog(log);
+                                setIsDetailOpen(true);
+                              }}
+                              data-testid={`button-view-details-${log.id}`}
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                          </div>
+                        </div>
+                        
+                        {expandedRows.has(log.id) && (
+                          <div className="border-t bg-gray-50 dark:bg-gray-800 p-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                              <div>
+                                <h4 className="font-semibold mb-2">Log Details</h4>
+                                <dl className="space-y-1">
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">Service:</dt>
+                                    <dd className="font-mono">{log.service || '-'}</dd>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">Request ID:</dt>
+                                    <dd className="font-mono">{log.requestId || '-'}</dd>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">User ID:</dt>
+                                    <dd className="font-mono">{log.userId || '-'}</dd>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">Tenant ID:</dt>
+                                    <dd className="font-mono">{log.tenantId || '-'}</dd>
+                                  </div>
+                                </dl>
+                              </div>
+                              
+                              <div>
+                                <h4 className="font-semibold mb-2">Request Details</h4>
+                                <dl className="space-y-1">
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">Method:</dt>
+                                    <dd className="font-mono">{log.method || '-'}</dd>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">Path:</dt>
+                                    <dd className="font-mono">{log.path || '-'}</dd>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">Status:</dt>
+                                    <dd className="font-mono">{log.statusCode || '-'}</dd>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <dt className="text-gray-500">IP Address:</dt>
+                                    <dd className="font-mono">{log.ip || '-'}</dd>
+                                  </div>
+                                </dl>
+                              </div>
+                            </div>
+                            
+                            {log.metadata && (
+                              <div className="mt-4">
+                                <h4 className="font-semibold mb-2">Metadata</h4>
+                                <pre className="text-xs bg-white dark:bg-gray-900 p-2 rounded border overflow-x-auto">
+                                  {JSON.stringify(log.metadata, null, 2)}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+
+        {/* Pagination */}
+        {logs.length === query.limit && (
+          <div className="flex justify-center mt-6">
+            <div className="flex items-center space-x-2">
+              <Button
+                variant="outline"
+                disabled={query.offset === 0}
+                onClick={() => setQuery(prev => ({ ...prev, offset: Math.max(0, prev.offset - prev.limit) }))}
+                data-testid="button-prev-page"
+              >
+                Previous
+              </Button>
+              <span className="text-sm text-gray-500">
+                Showing {query.offset + 1} - {query.offset + logs.length}
+              </span>
+              <Button
+                variant="outline"
+                onClick={() => setQuery(prev => ({ ...prev, offset: prev.offset + prev.limit }))}
+                data-testid="button-next-page"
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Detailed Log View Dialog */}
+        <Dialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
+          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Log Entry Details</DialogTitle>
+            </DialogHeader>
+            {selectedLog && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-sm font-semibold">Timestamp</label>
+                    <p className="font-mono">{formatTimestamp(selectedLog.timestamp)}</p>
+                  </div>
+                  <div>
+                    <label className="text-sm font-semibold">Level</label>
+                    <Badge className={getLogLevelColor(selectedLog.level)}>
+                      {selectedLog.level.toUpperCase()}
+                    </Badge>
+                  </div>
+                </div>
+                
+                <div>
+                  <label className="text-sm font-semibold">Message</label>
+                  <p className="bg-gray-50 dark:bg-gray-800 p-3 rounded text-sm font-mono">
+                    {selectedLog.message}
+                  </p>
+                </div>
+                
+                {selectedLog.stack && (
+                  <div>
+                    <label className="text-sm font-semibold">Stack Trace</label>
+                    <pre className="bg-red-50 dark:bg-red-900/20 p-3 rounded text-xs font-mono overflow-x-auto">
+                      {selectedLog.stack}
+                    </pre>
+                  </div>
+                )}
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div>
+                    <h3 className="font-semibold mb-3">System Information</h3>
+                    <dl className="space-y-2 text-sm">
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">Service:</dt>
+                        <dd className="font-mono">{selectedLog.service || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">Component:</dt>
+                        <dd className="font-mono">{selectedLog.component || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">Operation:</dt>
+                        <dd className="font-mono">{selectedLog.operation || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">Duration:</dt>
+                        <dd className="font-mono">{formatDuration(selectedLog.duration)}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                  
+                  <div>
+                    <h3 className="font-semibold mb-3">Request Information</h3>
+                    <dl className="space-y-2 text-sm">
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">Request ID:</dt>
+                        <dd className="font-mono">{selectedLog.requestId || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">Correlation ID:</dt>
+                        <dd className="font-mono">{selectedLog.correlationId || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">User ID:</dt>
+                        <dd className="font-mono">{selectedLog.userId || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">Tenant ID:</dt>
+                        <dd className="font-mono">{selectedLog.tenantId || '-'}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-gray-500">IP Address:</dt>
+                        <dd className="font-mono">{selectedLog.ip || '-'}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                </div>
+                
+                {selectedLog.metadata && (
+                  <div>
+                    <label className="text-sm font-semibold">Metadata</label>
+                    <pre className="bg-gray-50 dark:bg-gray-800 p-3 rounded text-xs font-mono overflow-x-auto mt-2">
+                      {JSON.stringify(selectedLog.metadata, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,364 @@
+/**
+ * ExSIEM Custom Parser Engine v0.4.0
+ *
+ * QRadar DSM Editor equivalent — lets analysts create, test, and deploy
+ * regex-based log parsers without code changes or restarts.
+ *
+ * How it works:
+ *   1. Custom parsers are stored in the `custom_parsers` table
+ *   2. On startup + every 60 seconds, active parsers are loaded into memory
+ *   3. For every log line, custom parsers are tried BEFORE built-in parsers
+ *   4. If a custom parser's `overridesBuiltIn` matches a built-in parser name,
+ *      the built-in is skipped and the custom one runs instead
+ *
+ * Field Extraction Rules format:
+ *   [
+ *     { "field": "sourceIp",  "regex": "src=([\\d.]+)",     "group": 1 },
+ *     { "field": "message",   "regex": "msg=\"([^\"]+)\"",  "group": 1 },
+ *     { "field": "level",     "regex": "severity=(\\w+)",   "group": 1, "map": { "critical": "error", "high": "warn", "medium": "info", "low": "debug" } },
+ *     { "field": "port",      "regex": "dpt=(\\d+)",        "group": 1, "type": "number" },
+ *     { "field": "timestamp", "regex": "(\\d{4}-\\d{2}-\\d{2}T[\\d:]+)",  "group": 1 },
+ *     { "field": "user",      "value": "static-value" }
+ *   ]
+ *
+ * Supported field names:
+ *   timestamp, source, level, category, message, sourceIp, destinationIp,
+ *   port, protocol, action, user, hostname, application
+ *
+ * Special features:
+ *   - "map" object: maps extracted values to normalized values (e.g., severity names → levels)
+ *   - "type": "number" — converts extracted string to integer
+ *   - "value" (no regex) — sets a static value
+ *   - "default" — fallback if regex doesn't match
+ */
+
+import { db } from "./db";
+import { customParsers } from "@shared/schema";
+import { eq, and, desc, sql, asc } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("custom-parser");
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+export interface FieldExtractionRule {
+  field: string;           // "sourceIp", "message", "level", etc.
+  regex?: string;          // Regex pattern to extract the value
+  group?: number;          // Capture group number (default 1)
+  value?: string;          // Static value (no regex needed)
+  default?: string;        // Fallback if regex doesn't match
+  map?: Record<string, string>; // Value mapping (e.g., {"critical":"error"})
+  type?: "string" | "number";   // Type conversion
+}
+
+export interface CompiledParser {
+  id: string;
+  name: string;
+  priority: number;
+  detectRegex: RegExp;
+  detectContains?: string;
+  fieldRules: (FieldExtractionRule & { compiledRegex?: RegExp })[];
+  defaultSource?: string;
+  defaultCategory?: string;
+  defaultLevel?: "error" | "warn" | "info" | "debug";
+  timestampField?: string;
+  timestampFormat?: string;
+  overridesBuiltIn?: string;
+  tenantId?: string;
+}
+
+export interface NormalizedLog {
+  timestamp: Date;
+  source: string;
+  level: "error" | "warn" | "info" | "debug";
+  category: string;
+  message: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  user?: string;
+  hostname?: string;
+  application?: string;
+  rawLine: string;
+  parserUsed?: string;
+}
+
+// ── In-Memory Parser Cache ───────────────────────────────────────────────────
+
+let compiledParsers: CompiledParser[] = [];
+let overriddenBuiltIns = new Set<string>();
+let lastRefresh = 0;
+const REFRESH_INTERVAL = 60_000; // Reload from DB every 60 seconds
+
+function compileParser(row: any): CompiledParser | null {
+  try {
+    const fieldRules = (typeof row.fieldRules === "string" ? JSON.parse(row.fieldRules) : row.fieldRules) as FieldExtractionRule[];
+
+    return {
+      id: row.id,
+      name: row.name,
+      priority: row.priority || 100,
+      detectRegex: new RegExp(row.detectRegex),
+      detectContains: row.detectContains || undefined,
+      fieldRules: fieldRules.map(rule => ({
+        ...rule,
+        compiledRegex: rule.regex ? new RegExp(rule.regex) : undefined,
+      })),
+      defaultSource: row.defaultSource,
+      defaultCategory: row.defaultCategory,
+      defaultLevel: row.defaultLevel,
+      timestampField: row.timestampField,
+      timestampFormat: row.timestampFormat,
+      overridesBuiltIn: row.overridesBuiltIn,
+      tenantId: row.tenantId,
+    };
+  } catch (err: any) {
+    log.error(`Failed to compile parser "${row.name}": ${err.message}`);
+    // Update error in DB
+    db.update(customParsers).set({
+      errorCount: sql`COALESCE(error_count, 0) + 1`,
+      lastError: `Compilation: ${err.message}`,
+    }).where(eq(customParsers.id, row.id)).catch(() => {});
+    return null;
+  }
+}
+
+export async function refreshCustomParsers(): Promise<number> {
+  try {
+    const rows = await db.select().from(customParsers)
+      .where(eq(customParsers.isEnabled, true))
+      .orderBy(asc(customParsers.priority));
+
+    const compiled: CompiledParser[] = [];
+    const overrides = new Set<string>();
+
+    for (const row of rows) {
+      const parser = compileParser(row);
+      if (parser) {
+        compiled.push(parser);
+        if (parser.overridesBuiltIn) {
+          overrides.add(parser.overridesBuiltIn);
+        }
+      }
+    }
+
+    compiledParsers = compiled;
+    overriddenBuiltIns = overrides;
+    lastRefresh = Date.now();
+
+    if (compiled.length > 0) {
+      log.info(`Loaded ${compiled.length} custom parsers (${overrides.size} built-in overrides)`);
+    }
+
+    return compiled.length;
+  } catch (err: any) {
+    log.error(`Custom parser refresh failed: ${err.message}`);
+    return 0;
+  }
+}
+
+// ── Runtime Parser Execution ─────────────────────────────────────────────────
+
+function executeParser(parser: CompiledParser, line: string): NormalizedLog | null {
+  try {
+    // Detection check
+    if (parser.detectContains && !line.includes(parser.detectContains)) return null;
+    if (!parser.detectRegex.test(line)) return null;
+
+    // Extract fields
+    const extracted: Record<string, any> = {};
+
+    for (const rule of parser.fieldRules) {
+      let value: string | undefined;
+
+      if (rule.value !== undefined) {
+        // Static value
+        value = rule.value;
+      } else if (rule.compiledRegex) {
+        // Regex extraction
+        const match = line.match(rule.compiledRegex);
+        if (match) {
+          value = match[rule.group || 1] || match[0];
+        }
+      }
+
+      // Apply mapping
+      if (value && rule.map) {
+        value = rule.map[value] || rule.map[value.toLowerCase()] || value;
+      }
+
+      // Apply default
+      if (!value && rule.default) {
+        value = rule.default;
+      }
+
+      // Type conversion
+      if (value) {
+        if (rule.type === "number") {
+          extracted[rule.field] = parseInt(value) || 0;
+        } else {
+          extracted[rule.field] = value;
+        }
+      }
+    }
+
+    // Build timestamp
+    let timestamp = new Date();
+    if (parser.timestampField && extracted[parser.timestampField]) {
+      const ts = new Date(extracted[parser.timestampField]);
+      if (!isNaN(ts.getTime())) timestamp = ts;
+    } else if (extracted.timestamp) {
+      const ts = new Date(extracted.timestamp);
+      if (!isNaN(ts.getTime())) timestamp = ts;
+    }
+
+    // Validate level
+    const level = (["error", "warn", "info", "debug"].includes(extracted.level) 
+      ? extracted.level 
+      : parser.defaultLevel || "info") as "error" | "warn" | "info" | "debug";
+
+    return {
+      timestamp,
+      source: extracted.source || parser.defaultSource || "custom",
+      level,
+      category: extracted.category || parser.defaultCategory || "custom",
+      message: extracted.message || line.substring(0, 500),
+      sourceIp: extracted.sourceIp,
+      destinationIp: extracted.destinationIp,
+      port: extracted.port,
+      protocol: extracted.protocol,
+      action: extracted.action,
+      user: extracted.user,
+      hostname: extracted.hostname,
+      application: extracted.application,
+      rawLine: line,
+      parserUsed: `custom:${parser.name}`,
+    };
+  } catch (err: any) {
+    // Record error without crashing
+    db.update(customParsers).set({
+      errorCount: sql`COALESCE(error_count, 0) + 1`,
+      lastError: `Runtime: ${err.message}`,
+    }).where(eq(customParsers.id, parser.id)).catch(() => {});
+    return null;
+  }
+}
+
+// ── Public API: Try Custom Parsers on a Log Line ─────────────────────────────
+
+export function tryCustomParsers(line: string, tenantId?: string): NormalizedLog | null {
+  // Auto-refresh if stale
+  if (Date.now() - lastRefresh > REFRESH_INTERVAL) {
+    refreshCustomParsers().catch(() => {});
+  }
+
+  for (const parser of compiledParsers) {
+    // Tenant isolation: global parsers (no tenantId) match everyone,
+    // tenant-specific parsers only match their tenant
+    if (parser.tenantId && tenantId && parser.tenantId !== tenantId) continue;
+
+    const result = executeParser(parser, line);
+    if (result) {
+      // Update match stats (fire-and-forget)
+      db.update(customParsers).set({
+        matchCount: sql`COALESCE(match_count, 0) + 1`,
+        lastMatchAt: new Date(),
+      }).where(eq(customParsers.id, parser.id)).catch(() => {});
+
+      return result;
+    }
+  }
+
+  return null;
+}
+
+// ── Check if a built-in parser is overridden ─────────────────────────────────
+
+export function isBuiltInOverridden(parserName: string): boolean {
+  return overriddenBuiltIns.has(parserName);
+}
+
+// ── Live Test (for the API — test a parser against sample lines) ─────────────
+
+export function testParser(
+  config: {
+    detectRegex: string;
+    detectContains?: string;
+    fieldRules: FieldExtractionRule[];
+    defaultSource?: string;
+    defaultCategory?: string;
+    defaultLevel?: string;
+    timestampField?: string;
+  },
+  sampleLines: string[],
+): { results: (NormalizedLog | null)[]; errors: string[] } {
+  const errors: string[] = [];
+
+  // Validate and compile
+  let detectRegex: RegExp;
+  try {
+    detectRegex = new RegExp(config.detectRegex);
+  } catch (e: any) {
+    return { results: [], errors: [`Invalid detect regex: ${e.message}`] };
+  }
+
+  const compiledRules = config.fieldRules.map(rule => {
+    let compiledRegex: RegExp | undefined;
+    if (rule.regex) {
+      try {
+        compiledRegex = new RegExp(rule.regex);
+      } catch (e: any) {
+        errors.push(`Invalid regex for field "${rule.field}": ${e.message}`);
+      }
+    }
+    return { ...rule, compiledRegex };
+  });
+
+  if (errors.length > 0) return { results: [], errors };
+
+  const parser: CompiledParser = {
+    id: "test",
+    name: "test",
+    priority: 0,
+    detectRegex,
+    detectContains: config.detectContains,
+    fieldRules: compiledRules,
+    defaultSource: config.defaultSource,
+    defaultCategory: config.defaultCategory,
+    defaultLevel: config.defaultLevel as any,
+    timestampField: config.timestampField,
+  };
+
+  const results = sampleLines.map(line => executeParser(parser, line.trim()));
+  return { results, errors };
+}
+
+// ── Get Current Custom Parser Stats ──────────────────────────────────────────
+
+export function getCustomParserStats(): {
+  loaded: number;
+  overrides: string[];
+  lastRefresh: number;
+} {
+  return {
+    loaded: compiledParsers.length,
+    overrides: Array.from(overriddenBuiltIns),
+    lastRefresh,
+  };
+}
+
+// ── Periodic Refresh ─────────────────────────────────────────────────────────
+
+let refreshTimer: NodeJS.Timeout | null = null;
+
+export function startCustomParserRefresh(): void {
+  refreshCustomParsers().catch(() => {});
+  refreshTimer = setInterval(() => refreshCustomParsers().catch(() => {}), REFRESH_INTERVAL);
+  refreshTimer.unref();
+}
+
+export function stopCustomParserRefresh(): void {
+  if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+}

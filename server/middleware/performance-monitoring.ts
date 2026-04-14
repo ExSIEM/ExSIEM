@@ -1,0 +1,734 @@
+import { performanceLog } from '../logger';
+import { createChildLogger } from "../logger";
+const perfLog = createChildLogger("perf");
+import { Request, Response, NextFunction } from 'express';
+import * as os from 'os';
+
+/**
+ * Enhanced Performance Monitoring System
+ * Provides comprehensive application performance tracking, system metrics,
+ * and automated performance analytics for the ExSIEM platform
+ */
+
+export interface PerformanceMetric {
+  operation: string;
+  duration: number;
+  timestamp: string;
+  component: string;
+  tenantId?: string;
+  userId?: string;
+  metadata?: any;
+}
+
+export interface SystemMetrics {
+  cpu: {
+    usage: number;
+    cores: number;
+    loadAverage: number[];
+  };
+  memory: {
+    used: number;
+    available: number;
+    total: number;
+    usagePercentage: number;
+  };
+  process: {
+    heapUsed: number;
+    heapTotal: number;
+    external: number;
+    rss: number;
+    uptime: number;
+  };
+  network: {
+    activeConnections: number;
+  };
+  timestamp: string;
+}
+
+export interface APIPerformanceMetrics {
+  endpoint: string;
+  method: string;
+  averageResponseTime: number;
+  minResponseTime: number;
+  maxResponseTime: number;
+  requestCount: number;
+  errorCount: number;
+  errorRate: number;
+  p50: number;
+  p90: number;
+  p95: number;
+  p99: number;
+  throughputPerMinute: number;
+  lastAccessed: string;
+}
+
+export enum PerformanceAlertType {
+  SLOW_RESPONSE = 'slow_response',
+  HIGH_ERROR_RATE = 'high_error_rate',
+  MEMORY_USAGE_HIGH = 'memory_usage_high',
+  CPU_USAGE_HIGH = 'cpu_usage_high',
+  DATABASE_SLOW = 'database_slow',
+  AI_SERVICE_SLOW = 'ai_service_slow',
+  THROUGHPUT_DROP = 'throughput_drop',
+  PERFORMANCE_REGRESSION = 'performance_regression'
+}
+
+export interface PerformanceAlert {
+  type: PerformanceAlertType;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  message: string;
+  metrics: any;
+  threshold: number;
+  currentValue: number;
+  timestamp: string;
+  tenantId?: string;
+  component: string;
+}
+
+/**
+ * Performance Monitoring and Analytics System
+ */
+export class PerformanceMonitor {
+  private static apiMetrics = new Map<string, number[]>(); // Store response times
+  private static systemMetricsHistory: SystemMetrics[] = [];
+  private static performanceAlerts: PerformanceAlert[] = [];
+  private static alertCallbacks: ((alert: PerformanceAlert) => void)[] = [];
+  
+  // Performance thresholds (configurable)
+  private static thresholds = {
+    slowResponseTime: 2000, // 2 seconds
+    verySlowResponseTime: 5000, // 5 seconds
+    highMemoryUsage: 0.85, // 85%
+    highCpuUsage: 0.80, // 80%
+    highErrorRate: 0.05, // 5%
+    databaseSlowQuery: 1000, // 1 second
+    aiServiceSlow: 3000, // 3 seconds
+    throughputDropPercentage: 0.30 // 30% drop
+  };
+
+  /**
+   * Enhanced API performance monitoring middleware
+   */
+  static apiPerformanceMiddleware() {
+    return (req: Request, res: Response, next: NextFunction) => {
+      const startTime = process.hrtime.bigint();
+      const startMemory = process.memoryUsage();
+      
+      // Generate unique request tracking ID
+      const requestId = req.id || 'unknown';
+      
+      res.on('finish', () => {
+        const endTime = process.hrtime.bigint();
+        const endMemory = process.memoryUsage();
+        const duration = Number(endTime - startTime) / 1000000; // Convert to milliseconds
+        
+        const endpoint = `${req.method} ${this.normalizeRoute(req.route?.path || req.path)}`;
+        const user = (req as any).user;
+        const tenantId = (req as any).tenantId;
+        
+        // Store performance metrics
+        this.recordAPIMetrics(endpoint, duration, res.statusCode);
+        
+        // Enhanced performance logging
+        const performanceData = {
+          requestId,
+          endpoint,
+          method: req.method,
+          path: req.path,
+          duration,
+          statusCode: res.statusCode,
+          memoryDelta: {
+            heapUsed: endMemory.heapUsed - startMemory.heapUsed,
+            heapTotal: endMemory.heapTotal - startMemory.heapTotal,
+            external: endMemory.external - startMemory.external
+          },
+          requestSize: req.get('content-length') || 0,
+          responseSize: res.get('content-length') || 0,
+          userAgent: req.get('User-Agent'),
+          tenantId,
+          userId: user?.id,
+          query: this.sanitizeQuery(req.query),
+          timestamp: new Date().toISOString()
+        };
+
+        // Log performance metric
+        performanceLog(`api_${req.method}_${this.normalizeRoute(req.path)}`, duration, performanceData, user);
+        
+        // Check for performance issues
+        this.checkPerformanceAlerts(performanceData, tenantId);
+        
+        // Log slow requests with additional detail
+        if (duration > this.thresholds.slowResponseTime) {
+          performanceLog('slow_api_request', duration, {
+            ...performanceData,
+            alertLevel: duration > this.thresholds.verySlowResponseTime ? 'critical' : 'warning'
+          }, user);
+        }
+        
+        // Track database-heavy operations
+        if (this.isDatabaseOperation(req.path)) {
+          performanceLog('database_operation_api', duration, {
+            ...performanceData,
+            operationType: 'database'
+          }, user);
+        }
+        
+        // Track AI operations
+        if (this.isAIOperation(req.path)) {
+          performanceLog('ai_operation_api', duration, {
+            ...performanceData,
+            operationType: 'ai'
+          }, user);
+        }
+      });
+      
+      next();
+    };
+  }
+
+  /**
+   * Database operation performance tracking
+   */
+  static trackDatabaseOperation<T>(
+    operation: string,
+    table: string,
+    queryFn: () => Promise<T>,
+    context?: { tenantId?: string; userId?: string; metadata?: any }
+  ): Promise<T> {
+    const startTime = process.hrtime.bigint();
+    
+    return queryFn().then(result => {
+      const endTime = process.hrtime.bigint();
+      const duration = Number(endTime - startTime) / 1000000;
+      
+      const performanceData = {
+        operation,
+        table,
+        duration,
+        timestamp: new Date().toISOString(),
+        ...context
+      };
+      
+      performanceLog(`db_${operation}_${table}`, duration, performanceData);
+      
+      // Alert on slow database operations
+      if (duration > this.thresholds.databaseSlowQuery) {
+        this.triggerAlert({
+          type: PerformanceAlertType.DATABASE_SLOW,
+          severity: duration > this.thresholds.databaseSlowQuery * 3 ? 'critical' : 'high',
+          message: `Slow database query detected: ${operation} on ${table}`,
+          metrics: performanceData,
+          threshold: this.thresholds.databaseSlowQuery,
+          currentValue: duration,
+          timestamp: new Date().toISOString(),
+          tenantId: context?.tenantId,
+          component: 'database'
+        });
+      }
+      
+      return result;
+    }).catch(error => {
+      const endTime = process.hrtime.bigint();
+      const duration = Number(endTime - startTime) / 1000000;
+      
+      performanceLog(`db_error_${operation}_${table}`, duration, {
+        operation,
+        table,
+        error: error.message,
+        duration,
+        timestamp: new Date().toISOString(),
+        ...context
+      });
+      
+      throw error;
+    });
+  }
+
+  /**
+   * AI service operation performance tracking
+   */
+  static trackAIOperation<T>(
+    operation: string,
+    model: string,
+    aiServiceFn: () => Promise<T>,
+    context?: { tenantId?: string; userId?: string; metadata?: any }
+  ): Promise<T> {
+    const startTime = process.hrtime.bigint();
+    
+    return aiServiceFn().then(result => {
+      const endTime = process.hrtime.bigint();
+      const duration = Number(endTime - startTime) / 1000000;
+      
+      const performanceData = {
+        operation,
+        model,
+        duration,
+        timestamp: new Date().toISOString(),
+        ...context
+      };
+      
+      performanceLog(`ai_${operation}_${model}`, duration, performanceData);
+      
+      // Alert on slow AI operations
+      if (duration > this.thresholds.aiServiceSlow) {
+        this.triggerAlert({
+          type: PerformanceAlertType.AI_SERVICE_SLOW,
+          severity: duration > this.thresholds.aiServiceSlow * 2 ? 'critical' : 'high',
+          message: `Slow AI service response: ${operation} using ${model}`,
+          metrics: performanceData,
+          threshold: this.thresholds.aiServiceSlow,
+          currentValue: duration,
+          timestamp: new Date().toISOString(),
+          tenantId: context?.tenantId,
+          component: 'ai_service'
+        });
+      }
+      
+      return result;
+    }).catch(error => {
+      const endTime = process.hrtime.bigint();
+      const duration = Number(endTime - startTime) / 1000000;
+      
+      performanceLog(`ai_error_${operation}_${model}`, duration, {
+        operation,
+        model,
+        error: error.message,
+        duration,
+        timestamp: new Date().toISOString(),
+        ...context
+      });
+      
+      throw error;
+    });
+  }
+
+  /**
+   * System metrics collection and monitoring
+   */
+  static collectSystemMetrics(): SystemMetrics {
+    const memoryUsage = process.memoryUsage();
+    const totalMemory = os.totalmem();
+    const freeMemory = os.freemem();
+    const usedMemory = totalMemory - freeMemory;
+    
+    const metrics: SystemMetrics = {
+      cpu: {
+        usage: this.getCPUUsage(),
+        cores: os.cpus().length,
+        loadAverage: os.loadavg()
+      },
+      memory: {
+        used: Math.round(usedMemory / 1024 / 1024), // MB
+        available: Math.round(freeMemory / 1024 / 1024), // MB
+        total: Math.round(totalMemory / 1024 / 1024), // MB
+        usagePercentage: usedMemory / totalMemory
+      },
+      process: {
+        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB
+        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
+        external: Math.round(memoryUsage.external / 1024 / 1024), // MB
+        rss: Math.round(memoryUsage.rss / 1024 / 1024), // MB
+        uptime: Math.floor(process.uptime())
+      },
+      network: {
+        activeConnections: 0 // This would require additional monitoring
+      },
+      timestamp: new Date().toISOString()
+    };
+    
+    // Store metrics history (keep last 100 entries)
+    this.systemMetricsHistory.push(metrics);
+    if (this.systemMetricsHistory.length > 100) {
+      this.systemMetricsHistory.shift();
+    }
+    
+    // Log system metrics
+    performanceLog('system_metrics', Date.now(), metrics);
+    
+    // Check for system performance alerts
+    this.checkSystemAlerts(metrics);
+    
+    return metrics;
+  }
+
+  /**
+   * Get comprehensive API performance analytics
+   */
+  static getAPIPerformanceAnalytics(): Map<string, APIPerformanceMetrics> {
+    const analytics = new Map<string, APIPerformanceMetrics>();
+    
+    this.apiMetrics.forEach((responseTimes, endpoint) => {
+      if (responseTimes.length === 0) return;
+      
+      const sorted = [...responseTimes].sort((a, b) => a - b);
+      const sum = responseTimes.reduce((a, b) => a + b, 0);
+      const errorCount = 0; // This would be tracked separately
+      
+      analytics.set(endpoint, {
+        endpoint,
+        method: endpoint.split(' ')[0],
+        averageResponseTime: sum / responseTimes.length,
+        minResponseTime: Math.min(...responseTimes),
+        maxResponseTime: Math.max(...responseTimes),
+        requestCount: responseTimes.length,
+        errorCount,
+        errorRate: errorCount / responseTimes.length,
+        p50: this.getPercentile(sorted, 0.5),
+        p90: this.getPercentile(sorted, 0.9),
+        p95: this.getPercentile(sorted, 0.95),
+        p99: this.getPercentile(sorted, 0.99),
+        throughputPerMinute: responseTimes.length, // This would be calculated over time windows
+        lastAccessed: new Date().toISOString()
+      });
+    });
+    
+    return analytics;
+  }
+
+  /**
+   * Performance regression detection
+   */
+  static detectPerformanceRegressions(tenantId?: string): PerformanceAlert[] {
+    const regressions: PerformanceAlert[] = [];
+    
+    // Compare current performance with historical baselines
+    const currentMetrics = this.getAPIPerformanceAnalytics();
+    
+    currentMetrics.forEach((metrics, endpoint) => {
+      // Simple regression detection - in production this would use more sophisticated algorithms
+      if (metrics.averageResponseTime > this.thresholds.slowResponseTime * 1.5) {
+        regressions.push({
+          type: PerformanceAlertType.PERFORMANCE_REGRESSION,
+          severity: 'high',
+          message: `Performance regression detected for ${endpoint}`,
+          metrics: metrics,
+          threshold: this.thresholds.slowResponseTime,
+          currentValue: metrics.averageResponseTime,
+          timestamp: new Date().toISOString(),
+          tenantId,
+          component: 'api_regression_detector'
+        });
+      }
+    });
+    
+    return regressions;
+  }
+
+  /**
+   * Real-time performance dashboard data
+   */
+  static getDashboardMetrics(tenantId?: string) {
+    const currentSystemMetrics = this.collectSystemMetrics();
+    const apiAnalytics = this.getAPIPerformanceAnalytics();
+    const recentAlerts = this.getRecentAlerts(24 * 60 * 60 * 1000); // Last 24 hours
+    
+    return {
+      system: currentSystemMetrics,
+      api: {
+        totalEndpoints: apiAnalytics.size,
+        averageResponseTime: this.calculateOverallAverageResponseTime(apiAnalytics),
+        requestsPerMinute: this.calculateRequestsPerMinute(apiAnalytics),
+        errorRate: this.calculateOverallErrorRate(apiAnalytics),
+        slowestEndpoints: this.getSlowestEndpoints(apiAnalytics, 5)
+      },
+      alerts: {
+        total: recentAlerts.length,
+        critical: recentAlerts.filter(a => a.severity === 'critical').length,
+        high: recentAlerts.filter(a => a.severity === 'high').length,
+        recent: recentAlerts.slice(0, 10)
+      },
+      trends: {
+        systemMetrics: this.systemMetricsHistory.slice(-24), // Last 24 data points
+        responseTimeHistory: this.getResponseTimeHistory()
+      },
+      timestamp: new Date().toISOString()
+    };
+  }
+
+  /**
+   * Performance alert management
+   */
+  static onAlert(callback: (alert: PerformanceAlert) => void): void {
+    this.alertCallbacks.push(callback);
+  }
+
+  static triggerAlert(alert: PerformanceAlert): void {
+    this.performanceAlerts.push(alert);
+    
+    // Keep only last 1000 alerts
+    if (this.performanceAlerts.length > 1000) {
+      this.performanceAlerts.shift();
+    }
+    
+    // Log the alert
+    performanceLog('performance_alert', Date.now(), alert);
+    
+    // Trigger callbacks
+    this.alertCallbacks.forEach(callback => {
+      try {
+        callback(alert);
+      } catch (error) {
+        perfLog.error('Error in performance alert callback:', { error: (error as any)?.message });
+      }
+    });
+  }
+
+  /**
+   * Custom business logic performance tracking
+   */
+  static trackCustomOperation<T>(
+    operationName: string,
+    operationFn: () => Promise<T>,
+    context?: {
+      tenantId?: string;
+      userId?: string;
+      metadata?: any;
+      component?: string;
+      alertThreshold?: number;
+    }
+  ): Promise<T> {
+    const startTime = process.hrtime.bigint();
+    
+    return operationFn().then(result => {
+      const endTime = process.hrtime.bigint();
+      const duration = Number(endTime - startTime) / 1000000;
+      
+      const performanceData = {
+        operation: operationName,
+        duration,
+        timestamp: new Date().toISOString(),
+        component: context?.component || 'custom',
+        ...context
+      };
+      
+      performanceLog(`custom_${operationName}`, duration, performanceData);
+      
+      // Check custom alert threshold
+      if (context?.alertThreshold && duration > context.alertThreshold) {
+        this.triggerAlert({
+          type: PerformanceAlertType.SLOW_RESPONSE,
+          severity: duration > context.alertThreshold * 2 ? 'high' : 'medium',
+          message: `Custom operation ${operationName} exceeded performance threshold`,
+          metrics: performanceData,
+          threshold: context.alertThreshold,
+          currentValue: duration,
+          timestamp: new Date().toISOString(),
+          tenantId: context?.tenantId,
+          component: context?.component || 'custom'
+        });
+      }
+      
+      return result;
+    }).catch(error => {
+      const endTime = process.hrtime.bigint();
+      const duration = Number(endTime - startTime) / 1000000;
+      
+      performanceLog(`custom_error_${operationName}`, duration, {
+        operation: operationName,
+        error: error.message,
+        duration,
+        timestamp: new Date().toISOString(),
+        component: context?.component || 'custom',
+        ...context
+      });
+      
+      throw error;
+    });
+  }
+
+  /**
+   * Private helper methods
+   */
+  private static recordAPIMetrics(endpoint: string, duration: number, statusCode: number): void {
+    if (!this.apiMetrics.has(endpoint)) {
+      this.apiMetrics.set(endpoint, []);
+    }
+    
+    const metrics = this.apiMetrics.get(endpoint)!;
+    metrics.push(duration);
+    
+    // Keep only last 1000 measurements per endpoint
+    if (metrics.length > 1000) {
+      metrics.shift();
+    }
+  }
+
+  private static normalizeRoute(path: string): string {
+    // Replace dynamic segments with placeholders
+    return path
+      .replace(/\/\d+/g, '/:id')
+      .replace(/\/[a-f0-9-]{36}/g, '/:uuid')
+      .replace(/\/[a-f0-9-]{32}/g, '/:hash');
+  }
+
+  private static sanitizeQuery(query: any): any {
+    const sanitized = { ...query };
+    const sensitiveParams = ['password', 'token', 'api_key', 'secret'];
+    
+    Object.keys(sanitized).forEach(key => {
+      if (sensitiveParams.some(param => key.toLowerCase().includes(param))) {
+        sanitized[key] = '[REDACTED]';
+      }
+    });
+    
+    return sanitized;
+  }
+
+  private static isDatabaseOperation(path: string): boolean {
+    return path.includes('/api/') && (
+      path.includes('/offenses') ||
+      path.includes('/iocs') ||
+      path.includes('/users') ||
+      path.includes('/tenants') ||
+      path.includes('/logs') ||
+      path.includes('/files')
+    );
+  }
+
+  private static isAIOperation(path: string): boolean {
+    return path.includes('/ai') || 
+           path.includes('/search') || 
+           path.includes('/analysis') ||
+           path.includes('/models');
+  }
+
+  private static getCPUUsage(): number {
+    // Simple CPU usage calculation - in production this would be more sophisticated
+    const loadAvg = os.loadavg()[0];
+    const numCPUs = os.cpus().length;
+    return Math.min(loadAvg / numCPUs, 1.0);
+  }
+
+  private static checkPerformanceAlerts(performanceData: any, tenantId?: string): void {
+    // Check for slow response
+    if (performanceData.duration > this.thresholds.verySlowResponseTime) {
+      this.triggerAlert({
+        type: PerformanceAlertType.SLOW_RESPONSE,
+        severity: 'critical',
+        message: `Very slow API response: ${performanceData.endpoint}`,
+        metrics: performanceData,
+        threshold: this.thresholds.verySlowResponseTime,
+        currentValue: performanceData.duration,
+        timestamp: new Date().toISOString(),
+        tenantId,
+        component: 'api_monitor'
+      });
+    }
+  }
+
+  private static checkSystemAlerts(metrics: SystemMetrics): void {
+    // Memory usage alert
+    if (metrics.memory.usagePercentage > this.thresholds.highMemoryUsage) {
+      this.triggerAlert({
+        type: PerformanceAlertType.MEMORY_USAGE_HIGH,
+        severity: metrics.memory.usagePercentage > 0.95 ? 'critical' : 'high',
+        message: `High memory usage detected: ${(metrics.memory.usagePercentage * 100).toFixed(1)}%`,
+        metrics,
+        threshold: this.thresholds.highMemoryUsage,
+        currentValue: metrics.memory.usagePercentage,
+        timestamp: new Date().toISOString(),
+        component: 'system_monitor'
+      });
+    }
+
+    // CPU usage alert
+    if (metrics.cpu.usage > this.thresholds.highCpuUsage) {
+      this.triggerAlert({
+        type: PerformanceAlertType.CPU_USAGE_HIGH,
+        severity: metrics.cpu.usage > 0.95 ? 'critical' : 'high',
+        message: `High CPU usage detected: ${(metrics.cpu.usage * 100).toFixed(1)}%`,
+        metrics,
+        threshold: this.thresholds.highCpuUsage,
+        currentValue: metrics.cpu.usage,
+        timestamp: new Date().toISOString(),
+        component: 'system_monitor'
+      });
+    }
+  }
+
+  private static getPercentile(sortedArray: number[], percentile: number): number {
+    const index = Math.floor(sortedArray.length * percentile);
+    return sortedArray[index] || 0;
+  }
+
+  private static getRecentAlerts(timeWindowMs: number): PerformanceAlert[] {
+    const cutoff = Date.now() - timeWindowMs;
+    return this.performanceAlerts.filter(alert => 
+      new Date(alert.timestamp).getTime() > cutoff
+    );
+  }
+
+  private static calculateOverallAverageResponseTime(analytics: Map<string, APIPerformanceMetrics>): number {
+    let totalTime = 0;
+    let totalRequests = 0;
+    
+    analytics.forEach(metrics => {
+      totalTime += metrics.averageResponseTime * metrics.requestCount;
+      totalRequests += metrics.requestCount;
+    });
+    
+    return totalRequests > 0 ? totalTime / totalRequests : 0;
+  }
+
+  private static calculateRequestsPerMinute(analytics: Map<string, APIPerformanceMetrics>): number {
+    let totalRequests = 0;
+    analytics.forEach(metrics => {
+      totalRequests += metrics.throughputPerMinute;
+    });
+    return totalRequests;
+  }
+
+  private static calculateOverallErrorRate(analytics: Map<string, APIPerformanceMetrics>): number {
+    let totalErrors = 0;
+    let totalRequests = 0;
+    
+    analytics.forEach(metrics => {
+      totalErrors += metrics.errorCount;
+      totalRequests += metrics.requestCount;
+    });
+    
+    return totalRequests > 0 ? totalErrors / totalRequests : 0;
+  }
+
+  private static getSlowestEndpoints(analytics: Map<string, APIPerformanceMetrics>, limit: number): APIPerformanceMetrics[] {
+    return Array.from(analytics.values())
+      .sort((a, b) => b.averageResponseTime - a.averageResponseTime)
+      .slice(0, limit);
+  }
+
+  private static getResponseTimeHistory(): { endpoint: string; history: number[] }[] {
+    const history: { endpoint: string; history: number[] }[] = [];
+    
+    this.apiMetrics.forEach((responseTimes, endpoint) => {
+      history.push({
+        endpoint,
+        history: responseTimes.slice(-24) // Last 24 measurements
+      });
+    });
+    
+    return history;
+  }
+}
+
+// Performance monitoring initialization
+export function initializePerformanceMonitoring() {
+  // Start system metrics collection
+  setInterval(() => {
+    PerformanceMonitor.collectSystemMetrics();
+  }, 60000); // Every minute
+
+  // Start performance regression detection
+  setInterval(() => {
+    PerformanceMonitor.detectPerformanceRegressions();
+  }, 300000); // Every 5 minutes
+
+  // Set up alert handling
+  PerformanceMonitor.onAlert((alert) => {
+    perfLog.warn(`Performance Alert [${alert.severity}]: ${alert.message}`);
+    
+    // In production, this could send alerts to external monitoring systems
+    // like PagerDuty, Slack, or email notifications
+  });
+}
+
+export default PerformanceMonitor;

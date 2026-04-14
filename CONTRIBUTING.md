@@ -1,0 +1,289 @@
+# Contributing to ExSIEM
+
+Thank you for your interest in contributing to ExSIEM! This guide will help you get started with contributing to our open source MSSP threat intelligence platform.
+
+## Table of Contents
+
+- [Code of Conduct](#code-of-conduct)
+- [Getting Started](#getting-started)
+- [Development Setup](#development-setup)
+- [How to Contribute](#how-to-contribute)
+- [Coding Standards](#coding-standards)
+- [Testing Guidelines](#testing-guidelines)
+- [Submitting Changes](#submitting-changes)
+- [Community](#community)
+
+## Code of Conduct
+
+By participating in this project, you agree to abide by our Code of Conduct. Please be respectful and constructive in all interactions.
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js 18+ 
+- PostgreSQL 12+
+- Git
+- Ubuntu 20.04+ (recommended for production)
+
+### Development Setup
+
+1. Fork the repository on GitHub
+2. Clone your fork locally:
+   ```bash
+   git clone https://github.com/your-username/exsiem.git
+   cd exsiem
+   ```
+
+3. Install dependencies:
+   ```bash
+   npm install
+   ```
+
+4. Set up your development environment:
+   ```bash
+   cp .env.example .env
+   # Edit .env with your development configuration
+   ```
+
+5. Initialize the database:
+   ```bash
+   npm run db:push
+   ```
+
+6. Start the development server:
+   ```bash
+   npm run dev
+   ```
+
+## How to Contribute
+
+### Reporting Bugs
+
+Before creating bug reports, please check the existing issues to avoid duplicates. When creating a bug report, include:
+
+- Clear description of the issue
+- Steps to reproduce
+- Expected vs actual behavior
+- Environment details (OS, Node version, etc.)
+- Screenshots if applicable
+
+### Suggesting Features
+
+Feature suggestions are welcome! Please:
+
+- Check existing feature requests first
+- Provide clear use case and business value
+- Consider MSSP-specific requirements
+- Explain how it fits with the current architecture
+
+### Contributing Code
+
+We welcome contributions in these areas:
+
+#### Priority Areas for MSSPs
+- **Threat Intelligence Feeds**: New data source integrations
+- **Log Parsers**: Support for additional security tools
+- **AI Models**: Integration with new threat detection models
+- **Multi-Tenancy**: Enhanced isolation and management features
+- **Reporting**: Custom report generators for clients
+- **APIs**: RESTful endpoints for third-party integrations
+- **Dashboards**: Customer-facing threat visualizations
+- **Automation**: Threat response and remediation workflows
+
+#### Technical Improvements
+- Performance optimizations
+- Security enhancements
+- Documentation improvements
+- Bug fixes
+- Test coverage improvements
+
+## Coding Standards
+
+### TypeScript Guidelines
+- Use strict TypeScript configuration
+- Define proper interfaces for all data structures
+- Prefer explicit typing over `any`
+- Use meaningful variable and function names
+
+### Frontend (React)
+- Use functional components with hooks
+- Follow the existing component structure
+- Use shadcn/ui components when possible
+- Implement proper error handling
+- Add data-testid attributes for testing
+
+### Backend (Node.js/Express)
+- Follow RESTful API conventions
+- Implement proper error handling middleware
+- Use Zod for request validation
+- Maintain security middleware chain
+- Add comprehensive logging
+
+### Database (PostgreSQL/Drizzle)
+- Use Drizzle ORM for all database operations
+- Follow the existing schema patterns
+- Add proper indexes for performance
+- Maintain referential integrity
+- Document schema changes
+
+### Security Requirements
+- Never commit secrets or credentials
+- Validate all inputs
+- Implement proper authentication checks
+- Follow OWASP security guidelines
+- Test for common vulnerabilities
+
+## File Structure
+
+```
+├── client/                 # React frontend application
+│   ├── src/
+│   │   ├── components/     # Reusable UI components
+│   │   ├── pages/          # Page-level components
+│   │   ├── hooks/          # Custom React hooks
+│   │   ├── lib/            # Frontend utilities
+│   │   └── types/          # TypeScript type definitions
+├── server/                 # Express backend application
+│   ├── routes.ts           # API route definitions
+│   ├── security.ts         # Security middleware
+│   ├── storage.ts          # Data access layer
+│   ├── db.ts              # Database connection
+│   └── auth.ts             # Authentication logic
+├── shared/                 # Shared code between frontend/backend
+│   └── schema.ts           # Database schema and types
+├── deploy/                 # Deployment configurations
+├── docs/                   # Additional documentation
+└── scripts/                # Build and deployment scripts
+```
+
+## Testing Guidelines
+
+### Unit Tests
+- Write tests for utility functions
+- Test API endpoints with different scenarios
+- Mock external dependencies
+- Aim for good coverage of critical paths
+
+### Integration Tests
+- Test complete user workflows
+- Verify database operations
+- Test authentication flows
+- Validate API responses
+
+### Security Tests
+- Test authentication and authorization
+- Validate input sanitization
+- Test rate limiting
+- Verify tenant isolation
+
+### MSSP-Specific Tests
+- Multi-tenant data isolation
+- Client dashboard functionality
+- Threat intelligence accuracy
+- Reporting system reliability
+
+## Submitting Changes
+
+### Pull Request Process
+
+1. Create a feature branch from `main`:
+   ```bash
+   git checkout -b feature/your-feature-name
+   ```
+
+2. Make your changes following the coding standards
+
+3. Add or update tests as needed
+
+4. Update documentation if required
+
+5. Commit your changes with clear messages:
+   ```bash
+   git commit -m "feat: add threat intelligence feed for AlienVault OTX"
+   ```
+
+6. Push to your fork:
+   ```bash
+   git push origin feature/your-feature-name
+   ```
+
+7. Open a pull request with:
+   - Clear title and description
+   - Reference any related issues
+   - Screenshots for UI changes
+   - Test results if applicable
+
+### Commit Message Format
+Use conventional commits format:
+- `feat:` new feature
+- `fix:` bug fix
+- `docs:` documentation changes
+- `style:` formatting changes
+- `refactor:` code restructuring
+- `test:` adding tests
+- `chore:` maintenance tasks
+
+## MSSP Business Considerations
+
+### Enterprise Features
+Consider these aspects when contributing:
+- **Scalability**: Will it handle multiple clients?
+- **Compliance**: Does it support security frameworks?
+- **Integration**: Can it connect with existing tools?
+- **Customization**: Is it configurable per client?
+- **Monitoring**: Can MSPs track system health?
+
+### Commercial Opportunities
+- Core platform remains open source
+- Premium features for enterprise deployments
+- Professional services and support
+- Custom integrations and consulting
+- Hosted/SaaS offerings
+
+## Community
+
+### Getting Help
+- GitHub Issues for bug reports and feature requests
+- Documentation for setup and usage guides
+- Community discussions for general questions
+
+### Stay Updated
+- Star the repository for updates
+- Watch for release announcements
+- Follow project roadmap discussions
+
+### Recognition
+Contributors will be:
+- Listed in project credits
+- Mentioned in release notes
+- Invited to community events
+- Eligible for swag and recognition
+
+## Development Roadmap
+
+### Short Term (3 months)
+- Enhanced multi-tenancy features
+- Additional log format support
+- Improved threat intelligence APIs
+- Performance optimizations
+
+### Medium Term (6 months)
+- Advanced analytics dashboard
+- Custom report builders
+- Integration marketplace
+- Mobile-responsive UI
+
+### Long Term (12 months)
+- Machine learning pipeline
+- Advanced threat hunting tools
+- Compliance reporting suite
+- Partner ecosystem platform
+
+## License
+
+By contributing to ExSIEM, you agree that your contributions will be licensed under the MIT License.
+
+---
+
+Thank you for helping make ExSIEM the best open source threat intelligence platform for MSSPs!

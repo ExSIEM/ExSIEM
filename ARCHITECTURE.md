@@ -1,0 +1,142 @@
+# ExSIEM Architecture
+
+## Overview
+
+ExSIEM is a full-stack open-source SIEM built with TypeScript, React, PostgreSQL, and multi-model AI. It processes security logs in real-time, detects threats using behavioral analytics and correlation rules, and provides LLM-powered investigation.
+
+**Stack:** Node.js/Express → PostgreSQL (Drizzle ORM) → React/Vite → WebSocket
+
+## System Diagram
+
+```
+                         ┌─────────────────────────────┐
+                         │     Log Sources              │
+                         │  Syslog · HTTP · File Upload │
+                         └─────────────┬───────────────┘
+                                       │
+                         ┌─────────────▼───────────────┐
+                         │   78 Log Parsers             │
+                         │   + Custom Parser Engine     │
+                         └─────────────┬───────────────┘
+                                       │
+                         ┌─────────────▼───────────────┐
+                         │   Batch Log Writer           │
+                         │   Buffered INSERT → flush    │
+                         └─────────────┬───────────────┘
+                                       │
+              ┌────────────────────────┼────────────────────────┐
+              │                        │                        │
+    ┌─────────▼─────────┐   ┌─────────▼─────────┐   ┌─────────▼─────────┐
+    │ Correlation Engine │   │   AI Sampler       │   │   BLADE Engine    │
+    │ 22 rules           │   │   Rate-limited     │   │   16 detectors    │
+    │ Compiled regex     │   │   LLM + rule-based │   │   8 MITRE tactics │
+    └────────┬──────────┘   └────────┬──────────┘   └────────┬──────────┘
+             │                       │                        │
+             ▼                       ▼                        ▼
+    ┌──────────────────────────────────────────────────────────────────┐
+    │                        Alert Pipeline                           │
+    │  Alert → SOAR trigger → Notification → WebSocket → Frontend    │
+    │  Critical → Auto-offense → Alert Stitching → SmartScore        │
+    └──────────────────────────────────────────────────────────────────┘
+             │                       │                        │
+    ┌────────▼──────────┐   ┌────────▼──────────┐   ┌────────▼──────────┐
+    │ Causality Engine  │   │ Threat Intel Hub  │   │ Saved Searches    │
+    │ Attack chains     │   │ STIX/TAXII/MISP   │   │ Scheduled ExQL    │
+    │ Root cause ID     │   │ IOC correlation   │   │ Cron + alerting   │
+    └───────────────────┘   └───────────────────┘   └───────────────────┘
+```
+
+## 15 Background Engines
+
+| Engine | File | Cycle | Purpose |
+|--------|------|-------|---------|
+| **Real-time Pipeline** | `realtimePipeline.ts` | On flush | Correlates logs against rules, triggers AI analysis |
+| **BLADE** | `uebaEngine.ts` | 5 min | Behavioral analytics: 16 detectors, z-score baselines |
+| **Alert Stitching** | `alertStitchingEngine.ts` | 60 sec | Groups alerts into offenses, SmartScore 0-100 |
+| **Causality Engine** | `causalityEngine.ts` | 10 min | Attack chain discovery, root cause identification |
+| **Threat Intel Hub** | `threatIntelHub.ts` | 30 min | IOC feed polling + log correlation |
+| **Saved Search Scheduler** | `savedSearches.ts` | 1 min | Runs scheduled ExQL queries |
+| **SOAR Engine** | `soarEngine.ts` | On trigger | Playbook execution (10 action types) |
+| **Dark Web Monitor** | `darkWebMonitor.ts` | 15 min | Credential breach checking |
+| **Retention Enforcement** | `retentionEngine.ts` | 1 hour | Policy-based log deletion |
+| **Storage Tiering** | `storageTieringEngine.ts` | 1 hour | Hot → warm → cold → frozen |
+| **Artifact Lifecycle** | `artifactLifecycle.ts` | 5 min | Cross-case correlation, relevance decay |
+| **DB Optimization** | `dbOptimize.ts` | Startup | Auto-index creation |
+| **Out-of-Box Rules** | `outOfBoxRules.ts` | Startup | Seeds 22 correlation rules |
+| **Ollama Discovery** | `ollamaDiscovery.ts` | Startup | Auto-finds local AI models |
+| **Custom Parser Refresh** | `customParserEngine.ts` | 60 sec | Hot-reloads user-defined parsers |
+
+## Data Flow: Log to Alert
+
+1. Syslog/HTTP → `parseLogLine()` → 78 parsers auto-detect format
+2. `batchLogWriter.enqueue()` buffers → `INSERT INTO security_logs`
+3. Flush callback → `realtimePipeline` evaluates correlation rules
+4. Rule match → alert → SOAR trigger → notification → WebSocket push
+5. AI sampler → LLM analysis → insights → auto-offense if critical
+
+## ExQL Query Language
+
+Security-optimized query language. Compiles to SQL at runtime.
+
+```
+source=firewall level=error last 24h | top 10 sourceIp
+ip:10.0.0.1 | timeline
+blade:anomalies severity=critical | count by mitreTactic
+```
+
+6 data sources · 10 pipe commands · 8 shortcuts · Time range parsing
+See `server/exqlEngine.ts`.
+
+## AI Integration
+
+### Agentic Investigation (20 actions)
+
+1. **PLAN** — LLM reads query → outputs JSON action array
+2. **EXECUTE** — Each action queries real DB/BLADE/MITRE/IOCs
+3. **SYNTHESIZE** — LLM writes investigation report from results
+
+Works without LLM (regex fallback + structured templates).
+
+### Model Routing
+
+`aiModelProvider.ts` routes to: Anthropic Claude, OpenAI GPT, Google Gemini, Ollama/vLLM, or any OpenAI-compatible endpoint.
+
+`aiResourceManager.ts` auto-scales tiers by EPS + latency:
+- `rule_based` (0 AI/sec) → `cpu` (20/sec) → `gpu_preferred` (100/sec) → `gpu_forced` (500/sec)
+
+## BLADE — Behavioral Analytics
+
+16 detectors across 8 MITRE tactics. Builds baselines per entity over 14-day sliding windows. Flags activity ≥2.5 standard deviations from mean.
+
+| Tactic | Detectors |
+|--------|-----------|
+| Discovery | port_scan, network_sweep, connection_spike |
+| Lateral Movement | abnormal_remote_access, unusual_credential_use |
+| C2 | beaconing, abnormal_dns, dns_volume_spike |
+| Exfiltration | unusual_outbound_volume |
+| Credential Access | brute_force, password_spray, credential_dumping |
+| Defense Evasion | log_clearing, security_tool_disabled, unusual_login_hours |
+| Execution | suspicious_execution |
+| Persistence | persistence_mechanism |
+| Privilege Escalation | privilege_escalation |
+
+## Database (98 tables)
+
+Key tables: `security_logs`, `alerts`, `offenses`, `ueba_user_profiles`, `ueba_anomalies`, `attack_paths`, `correlation_rules`, `ioc_entries`, `soar_playbooks`, `ai_models`, `ai_insights`, `tenants`, `users`.
+
+## Frontend (49 pages)
+
+React + shadcn/ui + Tailwind + TanStack Query. WebSocket pushes real-time alerts/offenses/anomalies to all connected clients.
+
+## Logging
+
+All output → `/var/log/ExSIEM.log` (all) + `/var/log/ExSIEM.error` (errors). Audit + security logs kept 365 days. Falls back to `./logs/` if `/var/log` not writable.
+
+## Deployment
+
+```bash
+npm install && npm run build && npm start        # Source
+docker build -f deploy/Dockerfile .               # Docker
+sudo ./exsiem-installer                           # Ubuntu/Debian
+./scripts/build-dist.sh                           # Offline tarballs
+```

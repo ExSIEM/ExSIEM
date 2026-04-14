@@ -1,0 +1,375 @@
+import type { MispConfiguration } from "@shared/schema";
+import { createChildLogger } from "./logger";
+const mispLog = createChildLogger("misp");
+
+interface MispAttribute {
+  id: string;
+  event_id: string;
+  object_id: string;
+  category: string;
+  type: string;
+  value: string;
+  comment: string;
+  to_ids: boolean;
+  uuid: string;
+  timestamp: string;
+  distribution: string;
+  sharing_group_id: string;
+  deleted: boolean;
+  disable_correlation: boolean;
+  first_seen: string | null;
+  last_seen: string | null;
+  Event?: MispEvent;
+}
+
+interface MispEvent {
+  id: string;
+  org_id: string;
+  date: string;
+  info: string;
+  uuid: string;
+  published: boolean;
+  analysis: string;
+  attribute_count: string;
+  orgc_id: string;
+  timestamp: string;
+  distribution: string;
+  sharing_group_id: string;
+  threat_level_id: string;
+  Org?: { name: string };
+  Orgc?: { name: string };
+  Tag?: Array<{ name: string }>;
+}
+
+interface MispSearchParams {
+  limit?: number;
+  page?: number;
+  type?: string[];
+  tags?: string[];
+  from?: string;
+  to?: string;
+  last?: string;
+  eventid?: string;
+  threat_level_id?: string[];
+  to_ids?: boolean;
+  published?: boolean;
+  enforce_warninglist?: boolean;
+}
+
+interface MispResponse<T> {
+  response: T;
+}
+
+export class MispService {
+  private config: MispConfiguration;
+
+  constructor(config: MispConfiguration) {
+    this.config = config;
+  }
+
+  /**
+   * Test connection to MISP instance
+   */
+  async testConnection() {
+    try {
+      const response = await fetch(`${this.config.url}/servers/getPyMISPVersion.json`, {
+        method: 'GET',
+        headers: {
+          'Authorization': this.config.apiKey,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        }
+      });
+
+      if (!response.ok) {
+        throw new Error(`MISP server responded with status: ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      return {
+        success: true,
+        message: "Successfully connected to MISP",
+        mispVersion: data.version || 'Unknown',
+        connectionTime: Date.now()
+      };
+    } catch (error: any) {
+      return {
+        success: false,
+        message: `Failed to connect to MISP: ${error.message}`,
+        error: error.message
+      };
+    }
+  }
+
+  /**
+   * Search for attributes in MISP
+   */
+  async searchAttributes(params: MispSearchParams): Promise<MispAttribute[]> {
+    try {
+      const response = await fetch(`${this.config.url}/attributes/restSearch`, {
+        method: 'POST',
+        headers: {
+          'Authorization': this.config.apiKey,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          returnFormat: 'json',
+          limit: params.limit || 100,
+          page: params.page || 1,
+          type: params.type || ['ip-src', 'ip-dst', 'domain', 'hostname', 'url', 'md5', 'sha1', 'sha256', 'email-src', 'email-dst'],
+          tags: params.tags,
+          from: params.from,
+          to: params.to,
+          last: params.last,
+          eventid: params.eventid,
+          threat_level_id: params.threat_level_id,
+          to_ids: params.to_ids !== undefined ? params.to_ids : true,
+          published: params.published !== undefined ? params.published : true,
+          enforce_warninglist: params.enforce_warninglist !== undefined ? params.enforce_warninglist : true,
+          includeEventTags: true
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`MISP server responded with status: ${response.status}`);
+      }
+
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
+      return data.response?.Attribute || [];
+    } catch (error: any) {
+      mispLog.error('Error searching MISP attributes:', { error: (error as any)?.message });
+      throw error;
+    }
+  }
+
+  /**
+   * Get events from MISP
+   */
+  async searchEvents(params: MispSearchParams): Promise<MispEvent[]> {
+    try {
+      const response = await fetch(`${this.config.url}/events/restSearch`, {
+        method: 'POST',
+        headers: {
+          'Authorization': this.config.apiKey,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          returnFormat: 'json',
+          limit: params.limit || 50,
+          page: params.page || 1,
+          tags: params.tags,
+          from: params.from,
+          to: params.to,
+          last: params.last,
+          threat_level_id: params.threat_level_id,
+          published: params.published !== undefined ? params.published : true,
+          metadata: true
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`MISP server responded with status: ${response.status}`);
+      }
+
+      const data: MispResponse<MispEvent[]> = await response.json();
+      return data.response || [];
+    } catch (error: any) {
+      mispLog.error('Error searching MISP events:', { error: (error as any)?.message });
+      throw error;
+    }
+  }
+
+  /**
+   * Get a specific event with all attributes
+   */
+  async getEvent(eventId: string): Promise<MispEvent | null> {
+    try {
+      const response = await fetch(`${this.config.url}/events/view/${eventId}`, {
+        method: 'GET',
+        headers: {
+          'Authorization': this.config.apiKey,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        }
+      });
+
+      if (!response.ok) {
+        throw new Error(`MISP server responded with status: ${response.status}`);
+      }
+
+      const data: { Event: MispEvent } = await response.json();
+      return data.Event || null;
+    } catch (error: any) {
+      mispLog.error('Error getting MISP event:', { error: (error as any)?.message });
+      throw error;
+    }
+  }
+
+  /**
+   * Get attributes for a specific event
+   */
+  async getEventAttributes(eventId: string): Promise<MispAttribute[]> {
+    try {
+      const response = await fetch(`${this.config.url}/attributes/restSearch`, {
+        method: 'POST',
+        headers: {
+          'Authorization': this.config.apiKey,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          returnFormat: 'json',
+          eventid: eventId,
+          includeEventTags: true
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`MISP server responded with status: ${response.status}`);
+      }
+
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
+      return data.response?.Attribute || [];
+    } catch (error: any) {
+      mispLog.error('Error getting event attributes:', { error: (error as any)?.message });
+      throw error;
+    }
+  }
+
+  /**
+   * Convert MISP attribute to IOC format
+   * Returns null if attribute type is not supported
+   */
+  static mispAttributeToIoc(attribute: MispAttribute, tenantId: string, userId: string) {
+    // Map MISP types to our IOC types
+    const typeMapping: Record<string, 'IP' | 'Domain' | 'URL' | 'Hash' | 'Email' | 'File' | 'Registry'> = {
+      'ip-src': 'IP',
+      'ip-dst': 'IP',
+      'domain': 'Domain',
+      'hostname': 'Domain',
+      'url': 'URL',
+      'md5': 'Hash',
+      'sha1': 'Hash',
+      'sha256': 'Hash',
+      'sha512': 'Hash',
+      'ssdeep': 'Hash',
+      'imphash': 'Hash',
+      'authentihash': 'Hash',
+      'email-src': 'Email',
+      'email-dst': 'Email',
+      'email-subject': 'Email',
+      'filename': 'File',
+      'filename|md5': 'File',
+      'filename|sha1': 'File',
+      'filename|sha256': 'File',
+      'mutex': 'File',
+      'regkey': 'Registry',
+      'regkey|value': 'Registry'
+    };
+
+    // Map MISP threat level to our threat level
+    const threatLevelMapping: Record<string, 'low' | 'medium' | 'high' | 'critical'> = {
+      '1': 'high',     // High in MISP
+      '2': 'medium',   // Medium in MISP
+      '3': 'low',      // Low in MISP
+      '4': 'low'       // Undefined in MISP
+    };
+
+    const iocType = typeMapping[attribute.type];
+    
+    // Skip unsupported attribute types
+    if (!iocType) {
+      return null;
+    }
+    const eventInfo = attribute.Event?.info || 'MISP Event';
+    const eventTags = attribute.Event?.Tag?.map(t => t.name) || [];
+    const threatLevel = attribute.Event?.threat_level_id 
+      ? threatLevelMapping[attribute.Event.threat_level_id] || 'medium'
+      : 'medium';
+
+    return {
+      type: iocType,
+      value: attribute.value,
+      confidence: attribute.to_ids ? 90 : 70, // Higher confidence for to_ids attributes
+      source: 'MISP',
+      description: attribute.comment || `${eventInfo} (${attribute.type})`,
+      threatLevel: threatLevel,
+      mispEventId: attribute.event_id,
+      mispUuid: attribute.uuid,
+      tags: [...eventTags, `misp-${attribute.type}`, 'misp-import'],
+      tenantId,
+      createdBy: userId,
+      firstSeen: attribute.first_seen,
+      lastSeen: attribute.last_seen
+    };
+  }
+
+  /**
+   * Get enrichment data for an IOC from MISP
+   */
+  async enrichIoc(iocValue: string, iocType: string): Promise<any> {
+    try {
+      const typeMapping: Record<string, string[]> = {
+        'IP': ['ip-src', 'ip-dst'],
+        'Domain': ['domain', 'hostname'],
+        'URL': ['url'],
+        'Hash': ['md5', 'sha1', 'sha256', 'sha512', 'ssdeep', 'imphash', 'authentihash'],
+        'Email': ['email-src', 'email-dst'],
+        'File': ['filename', 'mutex'],
+        'Registry': ['regkey']
+      };
+
+      const mispTypes = typeMapping[iocType] || [];
+
+      // Search MISP for this specific IOC value
+      const response = await fetch(`${this.config.url}/attributes/restSearch`, {
+        method: 'POST',
+        headers: {
+          'Authorization': this.config.apiKey,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          returnFormat: 'json',
+          value: [iocValue], // MISP REST API expects value as an array
+          type: mispTypes,
+          limit: 50,
+          includeEventTags: true,
+          to_ids: true,
+          published: true
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`MISP server responded with status: ${response.status}`);
+      }
+
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
+      const matchingAttributes = data.response?.Attribute || [];
+
+      return {
+        found: matchingAttributes.length > 0,
+        matches: matchingAttributes.length,
+        events: matchingAttributes.map(attr => ({
+          eventId: attr.event_id,
+          eventInfo: attr.Event?.info,
+          category: attr.category,
+          comment: attr.comment,
+          tags: attr.Event?.Tag?.map(t => t.name) || [],
+          firstSeen: attr.first_seen,
+          lastSeen: attr.last_seen,
+          toIds: attr.to_ids,
+          threatLevelId: attr.Event?.threat_level_id
+        }))
+      };
+    } catch (error: any) {
+      mispLog.error('Error enriching IOC from MISP:', { error: (error as any)?.message });
+      return { found: false, error: error.message };
+    }
+  }
+}
+
+export default MispService;

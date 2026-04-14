@@ -1,0 +1,247 @@
+import winston from 'winston';
+import DailyRotateFile from 'winston-daily-rotate-file';
+import path from 'path';
+import fs from 'fs';
+
+// ── Log Paths ────────────────────────────────────────────────────────────────
+// Primary:   /var/log/ExSIEM.log   (all logs)
+//            /var/log/ExSIEM.error  (error-level only)
+// Fallback:  ./logs/ExSIEM.log + ./logs/ExSIEM.error (if /var/log not writable)
+
+const VAR_LOG_DIR = '/var/log';
+const LOCAL_LOG_DIR = path.join(process.cwd(), 'logs');
+
+function resolveLogDir(): string {
+  try {
+    const testFile = path.join(VAR_LOG_DIR, '.exsiem-write-test');
+    fs.writeFileSync(testFile, '');
+    fs.unlinkSync(testFile);
+    return VAR_LOG_DIR;
+  } catch {
+    try { fs.mkdirSync(LOCAL_LOG_DIR, { recursive: true }); } catch {}
+    return LOCAL_LOG_DIR;
+  }
+}
+
+const LOG_DIR = resolveLogDir();
+const LOG_FILE = path.join(LOG_DIR, 'ExSIEM.log');
+const ERROR_FILE = path.join(LOG_DIR, 'ExSIEM.error');
+
+// ── Log Levels & Colors ──────────────────────────────────────────────────────
+
+const logLevels = { error: 0, warn: 1, info: 2, http: 3, debug: 4 };
+const logColors = { error: 'red', warn: 'yellow', info: 'green', http: 'magenta', debug: 'white' };
+winston.addColors(logColors);
+
+// ── Formats ──────────────────────────────────────────────────────────────────
+
+const fileFormat = winston.format.combine(
+  winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss.SSS' }),
+  winston.format.errors({ stack: true }),
+  winston.format.printf(({ timestamp, level, message, ...meta }) => {
+    return JSON.stringify({ timestamp, level, message, ...meta });
+  })
+);
+
+const consoleFormat = winston.format.combine(
+  winston.format.colorize({ all: true }),
+  winston.format.timestamp({ format: 'HH:mm:ss' }),
+  winston.format.printf(({ timestamp, level, message, service, userId, tenantId, ip, ...meta }) => {
+    let msg = `${timestamp} [${level}]`;
+    if (service) msg += ` [${service}]`;
+    if (userId) msg += ` [user:${userId}]`;
+    if (tenantId) msg += ` [tenant:${tenantId}]`;
+    if (ip) msg += ` [${ip}]`;
+    msg += ` ${message}`;
+    const keys = Object.keys(meta);
+    if (keys.length > 0) msg += ` ${JSON.stringify(meta)}`;
+    return msg;
+  })
+);
+
+// ── Transports ───────────────────────────────────────────────────────────────
+
+// /var/log/ExSIEM.log — ALL levels, daily rotation, 30-day retention
+const mainFileTransport = new DailyRotateFile({
+  filename: path.join(LOG_DIR, 'ExSIEM-%DATE%.log'),
+  datePattern: 'YYYY-MM-DD',
+  symlinkName: 'ExSIEM.log',
+  createSymlink: true,
+  zippedArchive: true,
+  maxSize: '100m',
+  maxFiles: '30d',
+  format: fileFormat,
+});
+
+// /var/log/ExSIEM.error — ERROR level only, daily rotation, 90-day retention
+const errorFileTransport = new DailyRotateFile({
+  filename: path.join(LOG_DIR, 'ExSIEM-error-%DATE%.log'),
+  datePattern: 'YYYY-MM-DD',
+  symlinkName: 'ExSIEM.error',
+  createSymlink: true,
+  zippedArchive: true,
+  maxSize: '50m',
+  maxFiles: '90d',
+  level: 'error',
+  format: fileFormat,
+});
+
+// Audit logs — 1-year retention (compliance)
+const auditTransport = new DailyRotateFile({
+  filename: path.join(LOG_DIR, 'ExSIEM-audit-%DATE%.log'),
+  datePattern: 'YYYY-MM-DD',
+  symlinkName: 'ExSIEM-audit.log',
+  createSymlink: true,
+  zippedArchive: true,
+  maxSize: '50m',
+  maxFiles: '365d',
+  format: fileFormat,
+});
+
+// Security logs — 1-year retention
+const securityTransport = new DailyRotateFile({
+  filename: path.join(LOG_DIR, 'ExSIEM-security-%DATE%.log'),
+  datePattern: 'YYYY-MM-DD',
+  symlinkName: 'ExSIEM-security.log',
+  createSymlink: true,
+  zippedArchive: true,
+  maxSize: '50m',
+  maxFiles: '365d',
+  format: fileFormat,
+});
+
+// Performance logs — 30-day retention
+const performanceTransport = new DailyRotateFile({
+  filename: path.join(LOG_DIR, 'ExSIEM-performance-%DATE%.log'),
+  datePattern: 'YYYY-MM-DD',
+  symlinkName: 'ExSIEM-performance.log',
+  createSymlink: true,
+  zippedArchive: true,
+  maxSize: '20m',
+  maxFiles: '30d',
+  format: fileFormat,
+});
+
+// ── Main Logger ──────────────────────────────────────────────────────────────
+
+const logger = winston.createLogger({
+  level: process.env.LOG_LEVEL || 'info',
+  levels: logLevels,
+  format: fileFormat,
+  transports: [
+    mainFileTransport,    // /var/log/ExSIEM.log  — everything
+    errorFileTransport,   // /var/log/ExSIEM.error — errors only
+  ],
+  exitOnError: false
+});
+
+// Console in dev
+if (process.env.NODE_ENV !== 'production') {
+  logger.add(new winston.transports.Console({ format: consoleFormat }));
+}
+
+logger.info('ExSIEM logger initialized', { service: 'logger', logDir: LOG_DIR, mainLog: LOG_FILE, errorLog: ERROR_FILE });
+
+// ── Specialized Loggers ──────────────────────────────────────────────────────
+
+const auditLogger = winston.createLogger({
+  level: 'info', levels: logLevels, format: fileFormat,
+  transports: [auditTransport, mainFileTransport, errorFileTransport],
+  exitOnError: false
+});
+
+const securityLogger = winston.createLogger({
+  level: 'info', levels: logLevels, format: fileFormat,
+  transports: [securityTransport, mainFileTransport, errorFileTransport],
+  exitOnError: false
+});
+
+const performanceLogger = winston.createLogger({
+  level: 'info', levels: logLevels, format: fileFormat,
+  transports: [performanceTransport],
+  exitOnError: false
+});
+
+// ── Child Logger Factory ─────────────────────────────────────────────────────
+
+export function createChildLogger(service: string, additionalContext?: Record<string, any>) {
+  return logger.child({ service, ...additionalContext });
+}
+
+// ── Structured Logging Functions ─────────────────────────────────────────────
+
+export function auditLog(event: string, details: any, user?: any, request?: any) {
+  const entry = {
+    event, details, timestamp: new Date().toISOString(),
+    user: user ? { id: user.id, email: user.email, role: user.role, tenantId: user.tenantId } : null,
+    ip: request?.ip || request?.connection?.remoteAddress,
+    userAgent: request?.get?.('User-Agent'),
+    requestId: request?.id,
+    tenantId: user?.tenantId || details?.tenantId
+  };
+  auditLogger.info('Audit Event', entry);
+  if (isSecurityEvent(event)) securityLogger.info('Security Event', entry);
+}
+
+export function securityLog(event: string, details: any, severity: 'low' | 'medium' | 'high' | 'critical' = 'medium', user?: any, request?: any) {
+  const entry = {
+    event, details, severity, timestamp: new Date().toISOString(),
+    user: user ? { id: user.id, email: user.email, role: user.role, tenantId: user.tenantId } : null,
+    ip: request?.ip || request?.connection?.remoteAddress,
+    userAgent: request?.get?.('User-Agent'),
+    requestId: request?.id,
+    tenantId: user?.tenantId || details?.tenantId
+  };
+  securityLogger.info('Security Event', entry);
+  auditLogger.info('Security Audit', entry);
+}
+
+export function performanceLog(operation: string, duration: number, details?: any, user?: any) {
+  performanceLogger.info('Performance Metric', {
+    operation, duration, details, timestamp: new Date().toISOString(),
+    user: user ? { id: user.id, tenantId: user.tenantId } : null
+  });
+}
+
+export function dbLog(operation: string, table: string, details?: any, user?: any, duration?: number) {
+  logger.info('Database Operation', {
+    operation, table, details, duration, timestamp: new Date().toISOString(),
+    user: user ? { id: user.id, tenantId: user.tenantId } : null
+  });
+  if (duration !== undefined) performanceLog(`db_${operation}_${table}`, duration, details, user);
+}
+
+export function apiLog(method: string, path: string, statusCode: number, duration: number, user?: any, request?: any, responseSize?: number) {
+  logger.http('API Request', {
+    method, path, statusCode, duration, responseSize, timestamp: new Date().toISOString(),
+    user: user ? { id: user.id, tenantId: user.tenantId } : null,
+    ip: request?.ip, userAgent: request?.get?.('User-Agent'), requestId: request?.id
+  });
+  performanceLog(`api_${method}_${path.replace(/[/:]/g, '_')}`, duration, { statusCode, responseSize }, user);
+}
+
+export function aiLog(operation: string, model: string, details?: any, user?: any, duration?: number, cost?: number) {
+  logger.info('AI Operation', {
+    operation, model, details, duration, cost, timestamp: new Date().toISOString(),
+    user: user ? { id: user.id, tenantId: user.tenantId } : null
+  });
+  if (duration !== undefined) performanceLog(`ai_${operation}_${model}`, duration, { cost, ...details }, user);
+}
+
+export function errorLog(error: Error, context?: any, user?: any, request?: any) {
+  logger.error('Application Error', {
+    message: error.message, stack: error.stack, name: error.name, context,
+    timestamp: new Date().toISOString(),
+    user: user ? { id: user.id, tenantId: user.tenantId } : null,
+    ip: request?.ip, userAgent: request?.get?.('User-Agent'), requestId: request?.id
+  });
+}
+
+function isSecurityEvent(event: string): boolean {
+  return ['login_success', 'login_failure', 'logout', 'unauthorized_access',
+    'tenant_isolation_violation', 'rate_limit_exceeded', 'suspicious_activity',
+    'file_upload', 'ai_search_query', 'config_changed'].includes(event);
+}
+
+export { logger, auditLogger, securityLogger, performanceLogger };
+export default logger;

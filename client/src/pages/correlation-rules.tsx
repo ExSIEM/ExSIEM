@@ -1,0 +1,909 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import { 
+  Plus,
+  Search,
+  GitBranch,
+  Target,
+  Trash2,
+  Edit,
+  RefreshCw,
+  Loader2,
+  Shield,
+  AlertTriangle,
+  CheckCircle,
+  XCircle,
+  Zap,
+  Sparkles,
+  Brain,
+  Code,
+  Eye,
+  HelpCircle,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Check
+} from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import SIEMNavigation from "@/components/SIEMNavigation";
+
+interface CorrelationRule {
+  id: string;
+  name: string;
+  description: string;
+  ruleLogic: any;
+  severity: string;
+  category: string;
+  mitreAttackIds: string[];
+  isEnabled: boolean;
+  matchCount: number;
+  lastTriggered?: string;
+  tenantId: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+const severityColors: Record<string, string> = {
+  critical: "bg-red-500 text-white",
+  high: "bg-orange-500 text-white",
+  medium: "bg-yellow-500 text-black",
+  low: "bg-blue-500 text-white",
+  informational: "bg-gray-500 text-white"
+};
+
+// Sample logic expressions for users to learn from
+const LOGIC_EXAMPLES = [
+  {
+    name: "Brute Force Detection",
+    expression: `event.type == "login_failed" AND 
+count(event.source_ip, 5m) >= 5`,
+    description: "Triggers when 5+ failed logins from the same IP within 5 minutes"
+  },
+  {
+    name: "Port Scan Detection",
+    expression: `event.type == "connection_attempt" AND 
+distinct_count(event.dest_port, 1m) >= 10 AND
+event.source_ip == source_ip`,
+    description: "Detects when a single IP tries to connect to 10+ different ports within 1 minute"
+  },
+  {
+    name: "Privilege Escalation",
+    expression: `(event.action == "sudo" OR event.action == "su") AND
+event.result == "success" AND
+event.user NOT IN ["root", "admin"]`,
+    description: "Detects successful privilege escalation by non-admin users"
+  },
+  {
+    name: "Data Exfiltration",
+    expression: `event.type == "network_transfer" AND
+event.bytes_out > 10000000 AND
+event.dest_ip NOT IN internal_networks AND
+event.time BETWEEN "22:00" AND "06:00"`,
+    description: "Large outbound transfers to external IPs during off-hours"
+  },
+  {
+    name: "Lateral Movement",
+    expression: `event.type == "remote_login" AND
+sequence(
+  event.source_ip AS origin,
+  event.dest_ip AS target,
+  target == next.source_ip,
+  3, 10m
+)`,
+    description: "Detects chain of remote logins across 3+ hosts within 10 minutes"
+  }
+];
+
+const AVAILABLE_FIELDS = [
+  { field: "event.type", description: "Type of event (login, logout, connection, transfer, etc.)" },
+  { field: "event.action", description: "Action performed (create, delete, modify, execute)" },
+  { field: "event.result", description: "Result of action (success, failure, denied)" },
+  { field: "event.source_ip", description: "Source IP address" },
+  { field: "event.dest_ip", description: "Destination IP address" },
+  { field: "event.source_port", description: "Source port number" },
+  { field: "event.dest_port", description: "Destination port number" },
+  { field: "event.user", description: "Username associated with event" },
+  { field: "event.hostname", description: "Hostname where event occurred" },
+  { field: "event.process", description: "Process name" },
+  { field: "event.bytes_in", description: "Bytes received" },
+  { field: "event.bytes_out", description: "Bytes sent" },
+  { field: "event.time", description: "Time of event (HH:MM format)" },
+  { field: "event.severity", description: "Event severity level" },
+];
+
+const OPERATORS_HELP = [
+  { op: "==", description: "Equals" },
+  { op: "!=", description: "Not equals" },
+  { op: ">", description: "Greater than" },
+  { op: ">=", description: "Greater than or equal" },
+  { op: "<", description: "Less than" },
+  { op: "<=", description: "Less than or equal" },
+  { op: "IN", description: "Value is in list" },
+  { op: "NOT IN", description: "Value is not in list" },
+  { op: "CONTAINS", description: "String contains value" },
+  { op: "MATCHES", description: "Regex pattern match" },
+  { op: "AND", description: "Logical AND" },
+  { op: "OR", description: "Logical OR" },
+  { op: "NOT", description: "Logical NOT" },
+];
+
+const FUNCTIONS_HELP = [
+  { fn: "count(field, window)", description: "Count occurrences of field within time window" },
+  { fn: "distinct_count(field, window)", description: "Count distinct values of field within time window" },
+  { fn: "sum(field, window)", description: "Sum values of field within time window" },
+  { fn: "avg(field, window)", description: "Average of field values within time window" },
+  { fn: "max(field, window)", description: "Maximum value of field within time window" },
+  { fn: "min(field, window)", description: "Minimum value of field within time window" },
+  { fn: "first(field, window)", description: "First value of field within time window" },
+  { fn: "last(field, window)", description: "Last value of field within time window" },
+  { fn: "sequence(...)", description: "Detect ordered sequence of events" },
+];
+
+export default function CorrelationRules() {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isAIGenerateOpen, setIsAIGenerateOpen] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiGeneratedRule, setAiGeneratedRule] = useState<any>(null);
+  const [aiExplanation, setAiExplanation] = useState("");
+  const [selectedRule, setSelectedRule] = useState<CorrelationRule | null>(null);
+  const [logicMode, setLogicMode] = useState<'visual' | 'custom'>('visual');
+  const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
+  const [copiedExample, setCopiedExample] = useState<string | null>(null);
+  const [formData, setFormData] = useState({
+    name: "",
+    description: "",
+    severity: "medium",
+    category: "threat_detection",
+    mitreAttackIds: "",
+    ruleLogic: {
+      conditions: [{ field: "", operator: "equals", value: "" }],
+      timeWindow: 300,
+      threshold: 1,
+      customExpression: ""
+    },
+    isEnabled: true
+  });
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: rules = [], isLoading } = useQuery<CorrelationRule[]>({
+    queryKey: ['/api/siem/correlation-rules'],
+  });
+
+  const { data: mitreTechniques = [] } = useQuery<any[]>({
+    queryKey: ['/api/siem/mitre-techniques'],
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async (data: any) => {
+      return apiJson('/api/siem/correlation-rules', 'POST', {
+        ...data,
+        mitreAttackIds: data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean)
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      toast({ title: "Rule created", description: "Correlation rule has been created." });
+      setIsCreateOpen(false);
+      resetForm();
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to create rule.", variant: "destructive" });
+    }
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      return apiJson(`/api/siem/correlation-rules/${id}`, 'PUT', {
+        ...data,
+        mitreAttackIds: typeof data.mitreAttackIds === 'string' 
+          ? data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean)
+          : data.mitreAttackIds
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      toast({ title: "Rule updated", description: "Correlation rule has been updated." });
+      setSelectedRule(null);
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to update rule.", variant: "destructive" });
+    }
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (id: string) => {
+      return apiJson(`/api/siem/correlation-rules/${id}`, 'DELETE');
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      toast({ title: "Rule deleted", description: "Correlation rule has been deleted." });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to delete rule.", variant: "destructive" });
+    }
+  });
+
+  const toggleMutation = useMutation({
+    mutationFn: async ({ id, isEnabled }: { id: string; isEnabled: boolean }) => {
+      return apiJson(`/api/siem/correlation-rules/${id}`, 'PUT', { isEnabled });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+    }
+  });
+
+  const aiGenerateMutation = useMutation({
+    mutationFn: async (description: string) => {
+      return apiJson('/api/siem/correlation-rules/ai-generate', 'POST', { description });
+    },
+    onSuccess: (data: any) => {
+      if (data.success && data.rule) {
+        setAiGeneratedRule(data.rule);
+        setAiExplanation(data.explanation);
+        toast({ title: "Rule generated", description: "AI has created a correlation rule for you." });
+      } else {
+        const errorMsg = data.error?.includes('API Key') 
+          ? "AI service not configured. Please set up the Anthropic API key."
+          : data.explanation || "Could not generate rule.";
+        toast({ title: "Generation failed", description: errorMsg, variant: "destructive" });
+      }
+    },
+    onError: (error: any) => {
+      const errorMsg = error?.message?.includes('API Key') || error?.message?.includes('401')
+        ? "AI service not configured. Please contact your administrator to set up the Anthropic API key."
+        : error?.message || "Failed to generate rule with AI.";
+      toast({ title: "Error", description: errorMsg, variant: "destructive" });
+    }
+  });
+
+  const applyAIGeneratedRule = () => {
+    if (aiGeneratedRule) {
+      setFormData({
+        name: aiGeneratedRule.name || "",
+        description: aiGeneratedRule.description || "",
+        severity: aiGeneratedRule.severity || "medium",
+        category: aiGeneratedRule.category || "threat_detection",
+        mitreAttackIds: (aiGeneratedRule.mitreAttackIds || []).join(', '),
+        ruleLogic: {
+          conditions: aiGeneratedRule.conditions || [{ field: "", operator: "equals", value: "" }],
+          timeWindow: aiGeneratedRule.timeWindow || 300,
+          threshold: aiGeneratedRule.threshold || 1,
+          customExpression: aiGeneratedRule.customExpression || ""
+        },
+        isEnabled: true
+      });
+      // If AI generated a custom expression, switch to custom mode
+      if (aiGeneratedRule.customExpression) {
+        setLogicMode('custom');
+      } else {
+        setLogicMode('visual');
+      }
+      setIsAIGenerateOpen(false);
+      setIsCreateOpen(true);
+      setAiGeneratedRule(null);
+      setAiPrompt("");
+      toast({ title: "Rule applied", description: "Review and save the AI-generated rule." });
+    }
+  };
+
+  const resetForm = () => {
+    setFormData({
+      name: "",
+      description: "",
+      severity: "medium",
+      category: "threat_detection",
+      mitreAttackIds: "",
+      ruleLogic: {
+        conditions: [{ field: "", operator: "equals", value: "" }],
+        timeWindow: 300,
+        threshold: 1,
+        customExpression: ""
+      },
+      isEnabled: true
+    });
+    setLogicMode('visual');
+    setShowSyntaxHelp(false);
+  };
+
+  const copyToClipboard = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedExample(id);
+    setTimeout(() => setCopiedExample(null), 2000);
+  };
+
+  const filteredRules = rules.filter((rule: CorrelationRule) => {
+    return rule.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+           rule.description?.toLowerCase().includes(searchQuery.toLowerCase());
+  });
+
+  const safeRules = Array.isArray(rules) ? rules : [];
+  const activeRules = safeRules.filter((r: CorrelationRule) => r?.isEnabled).length;
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation title="Correlation Rules" />
+      
+      <div className="container mx-auto py-6 px-4">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+                Correlation Rules
+              </h1>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                Create and manage detection rules with MITRE ATT&CK mapping
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] })}>
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Refresh
+              </Button>
+              <Button 
+                variant="outline" 
+                onClick={() => setIsAIGenerateOpen(true)} 
+                data-testid="btn-ai-generate-rule"
+                className="bg-gradient-to-r from-purple-500 to-blue-500 text-white border-0 hover:from-purple-600 hover:to-blue-600"
+              >
+                <Sparkles className="h-4 w-4 mr-2" />
+                AI Generate
+              </Button>
+              <Button onClick={() => setIsCreateOpen(true)} data-testid="btn-create-rule">
+                <Plus className="h-4 w-4 mr-2" />
+                Create Rule
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-4 mb-6">
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Total Rules</p>
+                    <p className="text-3xl font-bold text-blue-600">{rules.length}</p>
+                  </div>
+                  <GitBranch className="h-8 w-8 text-blue-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Active Rules</p>
+                    <p className="text-3xl font-bold text-green-600">{activeRules}</p>
+                  </div>
+                  <CheckCircle className="h-8 w-8 text-green-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">MITRE Techniques</p>
+                    <p className="text-3xl font-bold text-purple-600">{mitreTechniques.length}</p>
+                  </div>
+                  <Target className="h-8 w-8 text-purple-500" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card className="mb-6">
+            <CardContent className="pt-6">
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <Input
+                  placeholder="Search rules..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-10"
+                  data-testid="input-search"
+                />
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card data-testid="card-rules-list">
+            <CardHeader>
+              <CardTitle>Detection Rules ({filteredRules.length})</CardTitle>
+              <CardDescription>Correlation rules for threat detection and alerting</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {isLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                </div>
+              ) : filteredRules.length === 0 ? (
+                <div className="text-center py-12 text-gray-500">
+                  <GitBranch className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <p>No correlation rules found</p>
+                  <Button className="mt-4" onClick={() => setIsCreateOpen(true)}>
+                    <Plus className="h-4 w-4 mr-2" />
+                    Create First Rule
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredRules.map((rule: CorrelationRule) => (
+                    <div
+                      key={rule.id}
+                      className="border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                      data-testid={`rule-row-${rule.id}`}
+                    >
+                      <div className="flex items-start justify-between">
+                        <div className="flex-1">
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className="font-medium text-gray-900 dark:text-white">{rule.name}</span>
+                            <Badge className={severityColors[rule.severity]}>{rule.severity}</Badge>
+                            <Badge variant="outline">{rule.category.replace('_', ' ')}</Badge>
+                            {!rule.isEnabled && (
+                              <Badge variant="secondary">Disabled</Badge>
+                            )}
+                          </div>
+                          <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{rule.description}</p>
+                          <div className="flex items-center gap-4 text-xs text-gray-500">
+                            {rule.mitreAttackIds && rule.mitreAttackIds.length > 0 && (
+                              <span className="flex items-center gap-1">
+                                <Target className="h-3 w-3" />
+                                MITRE: {rule.mitreAttackIds.join(', ')}
+                              </span>
+                            )}
+                            <span>Matches: {rule.matchCount || 0}</span>
+                            {rule.lastTriggered && (
+                              <span>Last triggered: {new Date(rule.lastTriggered).toLocaleString()}</span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={rule.isEnabled}
+                            onCheckedChange={(checked) => toggleMutation.mutate({ id: rule.id, isEnabled: checked })}
+                            data-testid={`switch-enable-${rule.id}`}
+                          />
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setSelectedRule(rule);
+                              const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 300, threshold: 1, customExpression: "" };
+                              setFormData({
+                                name: rule.name,
+                                description: rule.description || "",
+                                severity: rule.severity,
+                                category: rule.category,
+                                mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
+                                ruleLogic: {
+                                  ...ruleLogicData,
+                                  customExpression: ruleLogicData.customExpression || ""
+                                },
+                                isEnabled: rule.isEnabled
+                              });
+                              // Set logic mode based on whether rule has custom expression
+                              if (ruleLogicData.customExpression) {
+                                setLogicMode('custom');
+                              } else {
+                                setLogicMode('visual');
+                              }
+                            }}
+                            data-testid={`btn-edit-${rule.id}`}
+                          >
+                            <Edit className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-red-500 hover:text-red-700"
+                            onClick={() => {
+                              if (confirm('Are you sure you want to delete this rule?')) {
+                                deleteMutation.mutate(rule.id);
+                              }
+                            }}
+                            data-testid={`btn-delete-${rule.id}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+      <Dialog open={isCreateOpen || !!selectedRule} onOpenChange={(open) => {
+        if (!open) {
+          setIsCreateOpen(false);
+          setSelectedRule(null);
+          resetForm();
+        }
+      }}>
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{selectedRule ? 'Edit Rule' : 'Create Correlation Rule'}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div>
+              <Label htmlFor="name">Rule Name</Label>
+              <Input
+                id="name"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                placeholder="e.g., Brute Force Detection"
+                data-testid="input-rule-name"
+              />
+            </div>
+            <div>
+              <Label htmlFor="description">Description</Label>
+              <Textarea
+                id="description"
+                value={formData.description}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                placeholder="Describe what this rule detects..."
+                data-testid="input-rule-description"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label htmlFor="severity">Severity</Label>
+                <Select value={formData.severity} onValueChange={(v) => setFormData({ ...formData, severity: v })}>
+                  <SelectTrigger data-testid="select-severity">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="critical">Critical</SelectItem>
+                    <SelectItem value="high">High</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="low">Low</SelectItem>
+                    <SelectItem value="informational">Informational</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label htmlFor="category">Category</Label>
+                <Select value={formData.category} onValueChange={(v) => setFormData({ ...formData, category: v })}>
+                  <SelectTrigger data-testid="select-category">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="threat_detection">Threat Detection</SelectItem>
+                    <SelectItem value="anomaly_detection">Anomaly Detection</SelectItem>
+                    <SelectItem value="compliance">Compliance</SelectItem>
+                    <SelectItem value="behavioral">Behavioral</SelectItem>
+                    <SelectItem value="network">Network</SelectItem>
+                    <SelectItem value="endpoint">Endpoint</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <Label htmlFor="mitre">MITRE ATT&CK IDs (comma-separated)</Label>
+              <Input
+                id="mitre"
+                value={formData.mitreAttackIds}
+                onChange={(e) => setFormData({ ...formData, mitreAttackIds: e.target.value })}
+                placeholder="e.g., T1078, T1110, T1486"
+                data-testid="input-mitre-ids"
+              />
+            </div>
+            {/* Rule Logic Section */}
+            <div className="border rounded-lg p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <Label className="text-base font-semibold">Detection Logic</Label>
+                <Tabs value={logicMode} onValueChange={(v) => setLogicMode(v as 'visual' | 'custom')}>
+                  <TabsList className="grid grid-cols-2 w-[240px]">
+                    <TabsTrigger value="visual" className="flex items-center gap-1" data-testid="tab-visual-mode">
+                      <Eye className="h-3 w-3" />
+                      Visual
+                    </TabsTrigger>
+                    <TabsTrigger value="custom" className="flex items-center gap-1" data-testid="tab-custom-mode">
+                      <Code className="h-3 w-3" />
+                      Custom Logic
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+
+              {logicMode === 'visual' ? (
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <Label htmlFor="timeWindow">Time Window (seconds)</Label>
+                    <Input
+                      id="timeWindow"
+                      type="number"
+                      value={formData.ruleLogic.timeWindow}
+                      onChange={(e) => setFormData({ 
+                        ...formData, 
+                        ruleLogic: { ...formData.ruleLogic, timeWindow: parseInt(e.target.value) || 300 }
+                      })}
+                      data-testid="input-time-window"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="threshold">Threshold</Label>
+                    <Input
+                      id="threshold"
+                      type="number"
+                      value={formData.ruleLogic.threshold}
+                      onChange={(e) => setFormData({ 
+                        ...formData, 
+                        ruleLogic: { ...formData.ruleLogic, threshold: parseInt(e.target.value) || 1 }
+                      })}
+                      data-testid="input-threshold"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm text-gray-500">Write custom detection logic using the expression language</p>
+                    <Button 
+                      variant="ghost" 
+                      size="sm" 
+                      onClick={() => setShowSyntaxHelp(!showSyntaxHelp)}
+                      className="text-blue-600"
+                    >
+                      <HelpCircle className="h-4 w-4 mr-1" />
+                      {showSyntaxHelp ? 'Hide' : 'Show'} Syntax Help
+                    </Button>
+                  </div>
+                  
+                  <Textarea
+                    value={formData.ruleLogic.customExpression}
+                    onChange={(e) => setFormData({ 
+                      ...formData, 
+                      ruleLogic: { ...formData.ruleLogic, customExpression: e.target.value }
+                    })}
+                    placeholder={`Example:\nevent.type == "login_failed" AND\ncount(event.source_ip, 5m) >= 5`}
+                    rows={6}
+                    className="font-mono text-sm bg-gray-900 text-green-400 dark:bg-gray-950"
+                    data-testid="textarea-custom-expression"
+                  />
+                  
+                  <Collapsible open={showSyntaxHelp} onOpenChange={setShowSyntaxHelp}>
+                    <CollapsibleContent className="space-y-4">
+                      <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-4 space-y-4">
+                        {/* Available Fields */}
+                        <div>
+                          <h4 className="font-medium text-sm mb-2 flex items-center gap-1">
+                            <Code className="h-4 w-4" />
+                            Available Fields
+                          </h4>
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            {AVAILABLE_FIELDS.map((f) => (
+                              <div key={f.field} className="flex items-start gap-1">
+                                <code className="text-blue-600 dark:text-blue-400 font-semibold shrink-0">{f.field}</code>
+                                <span className="text-gray-500">- {f.description}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Operators */}
+                        <div>
+                          <h4 className="font-medium text-sm mb-2">Operators</h4>
+                          <div className="flex flex-wrap gap-2 text-xs">
+                            {OPERATORS_HELP.map((o) => (
+                              <span key={o.op} className="bg-white dark:bg-gray-900 px-2 py-1 rounded border">
+                                <code className="text-purple-600 dark:text-purple-400 font-semibold">{o.op}</code>
+                                <span className="text-gray-500 ml-1">{o.description}</span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Functions */}
+                        <div>
+                          <h4 className="font-medium text-sm mb-2">Aggregation Functions</h4>
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            {FUNCTIONS_HELP.map((f) => (
+                              <div key={f.fn} className="flex items-start gap-1">
+                                <code className="text-green-600 dark:text-green-400 font-semibold shrink-0">{f.fn}</code>
+                                <span className="text-gray-500">- {f.description}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Examples */}
+                        <div>
+                          <h4 className="font-medium text-sm mb-2">Example Rules</h4>
+                          <div className="space-y-2">
+                            {LOGIC_EXAMPLES.map((ex, idx) => (
+                              <div key={idx} className="bg-white dark:bg-gray-900 rounded border p-3">
+                                <div className="flex items-center justify-between mb-1">
+                                  <span className="font-medium text-sm">{ex.name}</span>
+                                  <Button 
+                                    variant="ghost" 
+                                    size="sm"
+                                    onClick={() => copyToClipboard(ex.expression, ex.name)}
+                                    className="h-7"
+                                  >
+                                    {copiedExample === ex.name ? (
+                                      <><Check className="h-3 w-3 mr-1 text-green-500" />Copied</>
+                                    ) : (
+                                      <><Copy className="h-3 w-3 mr-1" />Copy</>
+                                    )}
+                                  </Button>
+                                </div>
+                                <p className="text-xs text-gray-500 mb-2">{ex.description}</p>
+                                <pre className="text-xs bg-gray-100 dark:bg-gray-950 p-2 rounded overflow-x-auto font-mono text-gray-800 dark:text-green-400">
+                                  {ex.expression}
+                                </pre>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </CollapsibleContent>
+                  </Collapsible>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Switch
+                checked={formData.isEnabled}
+                onCheckedChange={(checked) => setFormData({ ...formData, isEnabled: checked })}
+                data-testid="switch-enabled"
+              />
+              <Label>Enable Rule</Label>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => {
+              setIsCreateOpen(false);
+              setSelectedRule(null);
+              resetForm();
+            }}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                if (selectedRule) {
+                  updateMutation.mutate({ id: selectedRule.id, data: formData });
+                } else {
+                  createMutation.mutate(formData);
+                }
+              }}
+              disabled={createMutation.isPending || updateMutation.isPending || !formData.name}
+              data-testid="btn-save-rule"
+            >
+              {(createMutation.isPending || updateMutation.isPending) && (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              )}
+              {selectedRule ? 'Update Rule' : 'Create Rule'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* AI Generate Dialog */}
+      <Dialog open={isAIGenerateOpen} onOpenChange={setIsAIGenerateOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Brain className="h-5 w-5 text-purple-500" />
+              AI Rule Generator
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div>
+              <Label htmlFor="ai-prompt">Describe the threat you want to detect</Label>
+              <Textarea
+                id="ai-prompt"
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="Example: Detect when a user fails to login more than 5 times within 10 minutes from the same IP address, which could indicate a brute force attack..."
+                rows={4}
+                className="mt-2"
+                data-testid="textarea-ai-prompt"
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                Use plain language to describe the security scenario. The AI will create a correlation rule with appropriate conditions, thresholds, and MITRE ATT&CK mappings.
+              </p>
+            </div>
+
+            {aiGenerateMutation.isPending && (
+              <div className="flex items-center justify-center py-8 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                <Loader2 className="h-6 w-6 animate-spin text-purple-500 mr-2" />
+                <span className="text-gray-600 dark:text-gray-300">AI is generating your rule...</span>
+              </div>
+            )}
+
+            {aiGeneratedRule && (
+              <div className="bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-900/20 dark:to-blue-900/20 p-4 rounded-lg border border-purple-200 dark:border-purple-800">
+                <h4 className="font-medium text-purple-900 dark:text-purple-100 mb-2 flex items-center gap-2">
+                  <Sparkles className="h-4 w-4" />
+                  Generated Rule
+                </h4>
+                <div className="space-y-2 text-sm">
+                  <div><strong>Name:</strong> {aiGeneratedRule.name}</div>
+                  <div><strong>Description:</strong> {aiGeneratedRule.description}</div>
+                  <div className="flex gap-4">
+                    <span><strong>Severity:</strong> <Badge className={severityColors[aiGeneratedRule.severity] || 'bg-gray-500'}>{aiGeneratedRule.severity}</Badge></span>
+                    <span><strong>Type:</strong> {aiGeneratedRule.ruleType}</span>
+                  </div>
+                  <div><strong>Time Window:</strong> {aiGeneratedRule.timeWindow}s | <strong>Threshold:</strong> {aiGeneratedRule.threshold}</div>
+                  {aiGeneratedRule.mitreAttackIds?.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <strong>MITRE ATT&CK:</strong>
+                      {aiGeneratedRule.mitreAttackIds.map((id: string) => (
+                        <Badge key={id} variant="outline" className="bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300">{id}</Badge>
+                      ))}
+                    </div>
+                  )}
+                  {aiGeneratedRule.conditions?.length > 0 && (
+                    <div>
+                      <strong>Conditions:</strong>
+                      <ul className="list-disc list-inside mt-1 text-gray-600 dark:text-gray-400">
+                        {aiGeneratedRule.conditions.map((c: any, i: number) => (
+                          <li key={i}>{c.field} {c.operator} "{c.value}"</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+                {aiExplanation && (
+                  <p className="text-xs text-gray-600 dark:text-gray-400 mt-3 italic">{aiExplanation}</p>
+                )}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => {
+              setIsAIGenerateOpen(false);
+              setAiPrompt("");
+              setAiGeneratedRule(null);
+              setAiExplanation("");
+            }}>
+              Cancel
+            </Button>
+            {!aiGeneratedRule ? (
+              <Button
+                onClick={() => aiGenerateMutation.mutate(aiPrompt)}
+                disabled={aiGenerateMutation.isPending || aiPrompt.length < 10}
+                className="bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600"
+                data-testid="btn-generate-ai-rule"
+              >
+                {aiGenerateMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4 mr-2" />
+                )}
+                Generate Rule
+              </Button>
+            ) : (
+              <Button
+                onClick={applyAIGeneratedRule}
+                className="bg-gradient-to-r from-green-500 to-emerald-500 hover:from-green-600 hover:to-emerald-600"
+                data-testid="btn-apply-ai-rule"
+              >
+                <CheckCircle className="h-4 w-4 mr-2" />
+                Use This Rule
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -1,0 +1,457 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import { 
+  Eye, 
+  Plus,
+  AlertTriangle,
+  Globe,
+  Key,
+  Mail,
+  Shield,
+  Search,
+  CheckCircle,
+  XCircle,
+  Clock,
+  Loader2,
+  Trash2,
+  RefreshCw,
+  ExternalLink
+} from "lucide-react";
+
+interface MonitoredDomain {
+  id: string;
+  domain: string;
+  isVerified: boolean;
+  verificationCode: string;
+  verifiedAt: string;
+  isActive: boolean;
+  lastCheckAt: string;
+  nextCheckAt: string;
+  checkFrequencyHours: number;
+  totalBreachesFound: number;
+  totalCredentialsExposed: number;
+  alertOnNewBreach: boolean;
+  createdAt: string;
+}
+
+interface CredentialBreach {
+  id: string;
+  domainId: string;
+  email: string;
+  breachSource: string;
+  breachDate: string;
+  discoveredAt: string;
+  dataTypesExposed: string[];
+  passwordIncluded: boolean;
+  passwordStrength: string;
+  severity: string;
+  status: string;
+  notifiedAt: string;
+  resolvedAt: string;
+  resolutionNotes: string;
+}
+
+interface DarkWebMention {
+  id: string;
+  mentionType: string;
+  sourceType: string;
+  sourceName: string;
+  content: string;
+  matchedKeywords: string[];
+  threatLevel: string;
+  discoveredAt: string;
+  status: string;
+  assignedTo: string;
+  resolvedAt: string;
+}
+
+export default function DarkWebMonitoringPage() {
+  const [isAddDomainOpen, setIsAddDomainOpen] = useState(false);
+  const [newDomain, setNewDomain] = useState("");
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: domainsData = [], isLoading: domainsLoading } = useQuery<MonitoredDomain[]>({
+    queryKey: ["/api/credential-monitoring/domains"],
+  });
+  const domains = Array.isArray(domainsData) ? domainsData : [];
+
+  const { data: breachesData = [] } = useQuery<CredentialBreach[]>({
+    queryKey: ["/api/credential-breaches"],
+  });
+  const breaches = Array.isArray(breachesData) ? breachesData : [];
+
+  const { data: mentionsData = [] } = useQuery<DarkWebMention[]>({
+    queryKey: ["/api/dark-web-mentions"],
+  });
+  const mentions = Array.isArray(mentionsData) ? mentionsData : [];
+
+  const addDomainMutation = useMutation({
+    mutationFn: async (domain: string) => apiJson("/api/credential-monitoring/domains", "POST", { domain }),
+    onSuccess: () => {
+      toast({ title: "Domain Added", description: "Domain has been added for monitoring" });
+      queryClient.invalidateQueries({ queryKey: ["/api/credential-monitoring/domains"] });
+      setIsAddDomainOpen(false);
+      setNewDomain("");
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const deleteDomainMutation = useMutation({
+    mutationFn: async (id: string) => apiJson(`/api/credential-monitoring/domains/${id}`, "DELETE"),
+    onSuccess: () => {
+      toast({ title: "Domain Removed" });
+      queryClient.invalidateQueries({ queryKey: ["/api/credential-monitoring/domains"] });
+    },
+  });
+
+  const updateBreachMutation = useMutation({
+    mutationFn: async ({ id, status }: { id: string; status: string }) => 
+      apiJson(`/api/credential-breaches/${id}`, "PATCH", { status }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/credential-breaches"] });
+    },
+  });
+
+  const getSeverityColor = (severity: string) => {
+    switch (severity) {
+      case "critical": return "bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300";
+      case "high": return "bg-orange-100 text-orange-800 dark:bg-orange-900/20 dark:text-orange-300";
+      case "medium": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300";
+      case "low": return "bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300";
+      default: return "bg-gray-100 text-gray-800";
+    }
+  };
+
+  const getStatusColor = (status: string) => {
+    switch (status) {
+      case "new": return "bg-blue-100 text-blue-800";
+      case "investigating": return "bg-yellow-100 text-yellow-800";
+      case "resolved": return "bg-green-100 text-green-800";
+      case "ignored": return "bg-gray-100 text-gray-800";
+      default: return "bg-gray-100 text-gray-800";
+    }
+  };
+
+  const totalExposedCredentials = domains.reduce((sum, d) => sum + (d.totalCredentialsExposed || 0), 0);
+  const totalBreaches = domains.reduce((sum, d) => sum + (d.totalBreachesFound || 0), 0);
+  const newBreaches = breaches.filter(b => b.status === "new").length;
+  const criticalMentions = mentions.filter(m => m.threatLevel === "critical" || m.threatLevel === "high").length;
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation 
+        title="Dark Web Monitoring" 
+        icon={Eye}
+        backTo="/"
+      />
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h2 className="text-2xl font-bold">Dark Web & Credential Monitoring</h2>
+            <p className="text-muted-foreground">Monitor for leaked credentials and dark web mentions of your organization</p>
+          </div>
+          <Dialog open={isAddDomainOpen} onOpenChange={setIsAddDomainOpen}>
+            <DialogTrigger asChild>
+              <Button>
+                <Plus className="h-4 w-4 mr-2" />
+                Add Domain
+              </Button>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Add Domain for Monitoring</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4 mt-4">
+                <div className="space-y-2">
+                  <Label>Domain Name</Label>
+                  <Input
+                    placeholder="e.g., company.com"
+                    value={newDomain}
+                    onChange={(e) => setNewDomain(e.target.value)}
+                  />
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  We'll monitor this domain for credential leaks in known data breaches and mentions on dark web forums.
+                </p>
+                <Button
+                  onClick={() => addDomainMutation.mutate(newDomain)}
+                  disabled={!newDomain || addDomainMutation.isPending}
+                  className="w-full"
+                >
+                  {addDomainMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plus className="h-4 w-4 mr-2" />}
+                  Add Domain
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center gap-2">
+                <Globe className="h-5 w-5 text-blue-600" />
+                <div>
+                  <p className="text-2xl font-bold">{domains.length}</p>
+                  <p className="text-sm text-muted-foreground">Monitored Domains</p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center gap-2">
+                <Key className="h-5 w-5 text-red-600" />
+                <div>
+                  <p className="text-2xl font-bold">{totalExposedCredentials}</p>
+                  <p className="text-sm text-muted-foreground">Exposed Credentials</p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-orange-600" />
+                <div>
+                  <p className="text-2xl font-bold">{newBreaches}</p>
+                  <p className="text-sm text-muted-foreground">New Breaches</p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex items-center gap-2">
+                <Eye className="h-5 w-5 text-purple-600" />
+                <div>
+                  <p className="text-2xl font-bold">{criticalMentions}</p>
+                  <p className="text-sm text-muted-foreground">Critical Mentions</p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <Tabs defaultValue="domains" className="space-y-4">
+          <TabsList>
+            <TabsTrigger value="domains">Monitored Domains</TabsTrigger>
+            <TabsTrigger value="breaches">Credential Breaches</TabsTrigger>
+            <TabsTrigger value="mentions">Dark Web Mentions</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="domains" className="space-y-4">
+            {domainsLoading ? (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-8 w-8 animate-spin" />
+              </div>
+            ) : domains.length === 0 ? (
+              <Card>
+                <CardContent className="p-12 text-center">
+                  <Globe className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+                  <h3 className="text-lg font-medium mb-2">No Domains Monitored</h3>
+                  <p className="text-muted-foreground mb-4">Add your company domains to monitor for credential leaks</p>
+                  <Button onClick={() => setIsAddDomainOpen(true)}>
+                    <Plus className="h-4 w-4 mr-2" />
+                    Add Domain
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="grid gap-4">
+                {domains.map((domain) => (
+                  <Card key={domain.id}>
+                    <CardContent className="p-6">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-4">
+                          <div className={`p-3 rounded-lg ${domain.isVerified ? "bg-green-100" : "bg-yellow-100"}`}>
+                            {domain.isVerified ? (
+                              <CheckCircle className="h-6 w-6 text-green-600" />
+                            ) : (
+                              <Clock className="h-6 w-6 text-yellow-600" />
+                            )}
+                          </div>
+                          <div>
+                            <h3 className="text-lg font-semibold">{domain.domain}</h3>
+                            <p className="text-sm text-muted-foreground">
+                              {domain.isVerified ? "Verified" : "Pending verification"} • 
+                              Checks every {domain.checkFrequencyHours}h
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-6">
+                          <div className="text-center">
+                            <p className="text-2xl font-bold text-red-600">{domain.totalCredentialsExposed}</p>
+                            <p className="text-xs text-muted-foreground">Exposed</p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-2xl font-bold">{domain.totalBreachesFound}</p>
+                            <p className="text-xs text-muted-foreground">Breaches</p>
+                          </div>
+                          <div className="flex gap-2">
+                            <Button variant="outline" size="sm">
+                              <RefreshCw className="h-4 w-4" />
+                            </Button>
+                            <Button 
+                              variant="ghost" 
+                              size="sm"
+                              onClick={() => deleteDomainMutation.mutate(domain.id)}
+                            >
+                              <Trash2 className="h-4 w-4 text-red-600" />
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                      {domain.lastCheckAt && (
+                        <p className="text-xs text-muted-foreground mt-4">
+                          Last checked: {new Date(domain.lastCheckAt).toLocaleString()}
+                        </p>
+                      )}
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </TabsContent>
+
+          <TabsContent value="breaches" className="space-y-4">
+            {breaches.length === 0 ? (
+              <Card>
+                <CardContent className="p-12 text-center">
+                  <Shield className="h-12 w-12 mx-auto text-green-600 mb-4" />
+                  <h3 className="text-lg font-medium mb-2">No Breaches Found</h3>
+                  <p className="text-muted-foreground">No credential breaches detected for your monitored domains</p>
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="space-y-4">
+                {breaches.map((breach) => (
+                  <Card key={breach.id}>
+                    <CardContent className="p-6">
+                      <div className="flex items-start justify-between">
+                        <div className="flex items-start gap-4">
+                          <div className="p-2 bg-red-100 dark:bg-red-900/20 rounded-lg">
+                            <Mail className="h-5 w-5 text-red-600" />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 mb-1">
+                              <h3 className="font-semibold">{breach.email}</h3>
+                              <Badge className={getSeverityColor(breach.severity)}>{breach.severity}</Badge>
+                              <Badge className={getStatusColor(breach.status)}>{breach.status}</Badge>
+                            </div>
+                            <p className="text-sm text-muted-foreground mb-2">
+                              Found in: <strong>{breach.breachSource}</strong>
+                              {breach.breachDate && ` • Breach date: ${new Date(breach.breachDate).toLocaleDateString()}`}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {breach.dataTypesExposed?.map((type, idx) => (
+                                <Badge key={idx} variant="outline" className="text-xs">
+                                  {type}
+                                </Badge>
+                              ))}
+                              {breach.passwordIncluded && (
+                                <Badge variant="destructive" className="text-xs">
+                                  Password Exposed
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          {breach.status === "new" && (
+                            <>
+                              <Button 
+                                variant="outline" 
+                                size="sm"
+                                onClick={() => updateBreachMutation.mutate({ id: breach.id, status: "investigating" })}
+                              >
+                                Investigate
+                              </Button>
+                              <Button 
+                                variant="ghost" 
+                                size="sm"
+                                onClick={() => updateBreachMutation.mutate({ id: breach.id, status: "resolved" })}
+                              >
+                                Resolve
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-3">
+                        Discovered: {new Date(breach.discoveredAt).toLocaleString()}
+                      </p>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </TabsContent>
+
+          <TabsContent value="mentions" className="space-y-4">
+            {mentions.length === 0 ? (
+              <Card>
+                <CardContent className="p-12 text-center">
+                  <Eye className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+                  <h3 className="text-lg font-medium mb-2">No Dark Web Mentions</h3>
+                  <p className="text-muted-foreground">No mentions of your organization found on monitored dark web sources</p>
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="space-y-4">
+                {mentions.map((mention) => (
+                  <Card key={mention.id}>
+                    <CardContent className="p-6">
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <div className="flex items-center gap-2 mb-2">
+                            <Badge variant="outline">{mention.mentionType}</Badge>
+                            <Badge variant="secondary">{mention.sourceType}</Badge>
+                            <Badge className={getSeverityColor(mention.threatLevel)}>{mention.threatLevel}</Badge>
+                            <Badge className={getStatusColor(mention.status)}>{mention.status}</Badge>
+                          </div>
+                          <p className="text-sm mb-2">{mention.content}</p>
+                          <div className="flex items-center gap-4 text-xs text-muted-foreground">
+                            <span>Source: {mention.sourceName || "Unknown"}</span>
+                            <span>Discovered: {new Date(mention.discoveredAt).toLocaleString()}</span>
+                          </div>
+                          {mention.matchedKeywords?.length > 0 && (
+                            <div className="flex gap-1 mt-2">
+                              {mention.matchedKeywords.map((keyword, idx) => (
+                                <Badge key={idx} variant="outline" className="text-xs">
+                                  {keyword}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <Button variant="outline" size="sm">
+                          <ExternalLink className="h-4 w-4 mr-1" />
+                          Details
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
+  );
+}

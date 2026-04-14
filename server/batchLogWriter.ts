@@ -1,0 +1,277 @@
+/**
+ * High-Throughput Batch Log Writer
+ *
+ * Architecture for 500K+ EPS:
+ *  - Logs from syslog/HTTP/file are enqueued into an in-process ring buffer
+ *    split into 4 priority lanes (critical / high / medium / low)
+ *  - A periodic flush timer (10–100 ms depending on lane) drains the buffer
+ *    using a SINGLE bulk INSERT per flush, rather than one INSERT per log
+ *  - At 500K EPS with a 50 ms flush: 25,000 rows per INSERT statement
+ *    vs. 25,000 individual round-trips — roughly 500x fewer DB calls
+ *  - Back-pressure: if any queue exceeds its soft cap the caller receives
+ *    a "dropped" signal so upstream can sample or shed load
+ *  - EPS is tracked with a 1-second sliding window
+ *
+ * GPU / CPU AI analysis is handled by AIAnalysisSampler (ai-sampler.ts),
+ * which decides which logs to forward to the AI pipeline based on severity,
+ * threat score, and a per-tenant rate cap.
+ */
+
+import { randomUUID } from "crypto";
+import { createChildLogger } from "./logger";
+const writerLog = createChildLogger("batch-writer");
+import { storage } from "./storage";
+import type { InsertSecurityLog } from "@shared/schema";
+
+export type LogPriority = "critical" | "high" | "medium" | "low";
+
+export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
+  priority?: LogPriority;
+}
+
+interface PriorityLane {
+  buffer: BatchLogEntry[];
+  maxSize: number;
+  flushIntervalMs: number;
+  timer: NodeJS.Timeout | null;
+}
+
+interface BatchWriterStats {
+  totalEnqueued: number;
+  totalWritten: number;
+  totalDropped: number;
+  totalBatches: number;
+  avgBatchSize: number;
+  eventsPerSecond: number;
+  peakEps: number;
+  lastFlushMs: number;
+  queueDepths: Record<LogPriority, number>;
+}
+
+class BatchLogWriter {
+  private static instance: BatchLogWriter;
+
+  private lanes: Record<LogPriority, PriorityLane> = {
+    critical: { buffer: [], maxSize: 50_000,  flushIntervalMs: 10,  timer: null },
+    high:     { buffer: [], maxSize: 100_000, flushIntervalMs: 25,  timer: null },
+    medium:   { buffer: [], maxSize: 250_000, flushIntervalMs: 50,  timer: null },
+    low:      { buffer: [], maxSize: 500_000, flushIntervalMs: 100, timer: null },
+  };
+
+  private stats: BatchWriterStats = {
+    totalEnqueued: 0,
+    totalWritten: 0,
+    totalDropped: 0,
+    totalBatches: 0,
+    avgBatchSize: 0,
+    eventsPerSecond: 0,
+    peakEps: 0,
+    lastFlushMs: 0,
+    queueDepths: { critical: 0, high: 0, medium: 0, low: 0 },
+  };
+
+  // Sliding-window EPS counter (last 60 buckets × 1 s each)
+  private epsBuckets: number[] = new Array(60).fill(0);
+  private currentBucket = 0;
+  private epsTimer: NodeJS.Timeout;
+
+  private running = false;
+
+  private constructor() {
+    this.startEpsCounter();
+  }
+
+  static getInstance(): BatchLogWriter {
+    if (!BatchLogWriter.instance) {
+      BatchLogWriter.instance = new BatchLogWriter();
+    }
+    return BatchLogWriter.instance;
+  }
+
+  /** Start periodic flush timers for all priority lanes */
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    for (const [priority, lane] of Object.entries(this.lanes) as [LogPriority, PriorityLane][]) {
+      lane.timer = setInterval(() => this.flush(priority), lane.flushIntervalMs);
+      if (lane.timer.unref) lane.timer.unref();
+    }
+    writerLog.info("[BatchWriter] Started — flush intervals: critical=10ms high=25ms medium=50ms low=100ms");
+  }
+
+  stop(): void {
+    this.running = false;
+    for (const lane of Object.values(this.lanes)) {
+      if (lane.timer) { clearInterval(lane.timer); lane.timer = null; }
+    }
+    if (this.epsTimer) clearInterval(this.epsTimer);
+  }
+
+  /**
+   * Enqueue a log entry.
+   * Returns true if accepted, false if the lane is at capacity (dropped).
+   */
+  enqueue(entry: BatchLogEntry): boolean {
+    const priority = this.classifyPriority(entry);
+    const lane = this.lanes[priority];
+
+    if (lane.buffer.length >= lane.maxSize) {
+      this.stats.totalDropped++;
+      return false;
+    }
+
+    // Ensure required fields have defaults
+    if (!entry.id) (entry as any).id = randomUUID();
+    if (!entry.timestamp) entry.timestamp = new Date();
+
+    lane.buffer.push(entry);
+    this.stats.totalEnqueued++;
+    this.stats.queueDepths[priority] = lane.buffer.length;
+    this.epsBuckets[this.currentBucket]++;
+
+    // Eager flush when buffer hits half capacity to avoid tail-latency spikes
+    if (lane.buffer.length >= lane.maxSize * 0.5) {
+      setImmediate(() => this.flush(priority));
+    }
+
+    return true;
+  }
+
+  /** Enqueue multiple entries at once (more efficient for batch HTTP ingest) */
+  enqueueMany(entries: BatchLogEntry[]): { accepted: number; dropped: number } {
+    let accepted = 0;
+    let dropped = 0;
+    for (const entry of entries) {
+      if (this.enqueue(entry)) accepted++;
+      else dropped++;
+    }
+    return { accepted, dropped };
+  }
+
+  private async flush(priority: LogPriority): Promise<void> {
+    const lane = this.lanes[priority];
+    if (lane.buffer.length === 0) return;
+
+    // Atomic buffer swap — no splice, no array copy, zero GC pressure
+    const batch = lane.buffer;
+    lane.buffer = [];
+    this.stats.queueDepths[priority] = 0;
+
+    if (batch.length === 0) return;
+
+    const t0 = Date.now();
+    try {
+      await (storage as any).createSecurityLogBatch(batch);
+      const elapsed = Date.now() - t0;
+
+      this.stats.totalWritten += batch.length;
+      this.stats.totalBatches++;
+      this.stats.lastFlushMs = elapsed;
+
+      // Running average batch size
+      this.stats.avgBatchSize =
+        (this.stats.avgBatchSize * (this.stats.totalBatches - 1) + batch.length) /
+        this.stats.totalBatches;
+
+      if (batch.length > 100) {
+        writerLog.info(`[BatchWriter] Flushed ${batch.length} ${priority} logs in ${elapsed}ms`);
+      }
+
+      // Source health tracking: update lastEventAt + eventsReceived for the sources
+      // that contributed logs in this batch. Non-blocking, best-effort.
+      try {
+        const { db } = await import("./db");
+        const { logIngestionSources } = await import("@shared/schema");
+        const { eq, and, sql } = await import("drizzle-orm");
+
+        // Group by (tenantId, source name)
+        const sourceCounts = new Map<string, { tenantId: string; source: string; count: number }>();
+        for (const log of batch) {
+          const src = (log as any).source;
+          const tid = (log as any).tenantId;
+          if (!src || !tid) continue;
+          const key = `${tid}::${src}`;
+          const existing = sourceCounts.get(key);
+          if (existing) existing.count++;
+          else sourceCounts.set(key, { tenantId: tid, source: src, count: 1 });
+        }
+
+        for (const { tenantId, source, count } of sourceCounts.values()) {
+          await db.update(logIngestionSources)
+            .set({
+              lastEventAt: new Date(),
+              eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
+              status: "active",
+              errorMessage: null,
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(logIngestionSources.tenantId, tenantId),
+              eq(logIngestionSources.name, source),
+            ));
+        }
+      } catch (healthErr: any) {
+        // Don't fail the flush if health tracking errors
+      }
+
+      // Post-write: feed high-value logs to AI analysis pipeline (async, non-blocking)
+      if (this.onFlushCallback) {
+        setImmediate(() => this.onFlushCallback!(batch, priority));
+      }
+    } catch (err: any) {
+      writerLog.error(`[BatchWriter] Flush error (${priority}):`, { error: (err.message as any)?.message });
+      // Re-queue failed batch (best-effort, capped to prevent memory explosion)
+      const requeued = Math.min(batch.length, lane.maxSize - lane.buffer.length);
+      if (requeued > 0) {
+        lane.buffer.push(...batch.slice(0, requeued));
+      }
+      if (batch.length - requeued > 0) {
+        this.stats.totalDropped += (batch.length - requeued);
+      }
+    }
+  }
+
+  /** Register a callback for post-flush AI analysis. Called with the written batch. */
+  onFlush(callback: (batch: BatchLogEntry[], priority: LogPriority) => void): void {
+    this.onFlushCallback = callback;
+  }
+  
+  private onFlushCallback: ((batch: BatchLogEntry[], priority: LogPriority) => void) | null = null;
+
+  /** Flush all lanes immediately (e.g. on graceful shutdown) */
+  async flushAll(): Promise<void> {
+    await Promise.all(
+      (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p))
+    );
+  }
+
+  getStats(): BatchWriterStats {
+    return { ...this.stats };
+  }
+
+  // ── Private helpers ────────────────────────────────────────────────────
+
+  private classifyPriority(entry: BatchLogEntry): LogPriority {
+    if (entry.priority) return entry.priority;
+    switch (entry.level) {
+      case "error":  return "critical";
+      case "warn":   return "high";
+      case "info":   return "medium";
+      default:       return "low";
+    }
+  }
+
+  private startEpsCounter(): void {
+    this.epsTimer = setInterval(() => {
+      this.currentBucket = (this.currentBucket + 1) % 60;
+      this.epsBuckets[this.currentBucket] = 0;
+
+      const eps = this.epsBuckets.reduce((a, b) => a + b, 0) / 60;
+      this.stats.eventsPerSecond = Math.round(eps);
+      if (eps > this.stats.peakEps) this.stats.peakEps = Math.round(eps);
+    }, 1000);
+    if (this.epsTimer.unref) this.epsTimer.unref();
+  }
+}
+
+export const batchLogWriter = BatchLogWriter.getInstance();

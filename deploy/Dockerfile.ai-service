@@ -1,0 +1,41 @@
+# ExSIEM - AI Service Dockerfile
+# Separate container for AI model inference to isolate GPU resources
+
+FROM python:3.11-slim AS base
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    curl \
+    gcc \
+    g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create app user
+RUN useradd -m -u 1001 exsiem
+
+WORKDIR /app
+
+# Install Python dependencies
+COPY deploy/ai-service/requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy AI service code
+COPY deploy/ai-service/ ./
+COPY shared/ ./shared/
+
+# Create necessary directories
+RUN mkdir -p /app/models /app/logs && \
+    chown -R exsiem:exsiem /app
+
+# Switch to non-root user
+USER exsiem
+
+# Health check
+HEALTHCHECK --interval=60s --timeout=30s --start-period=120s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Expose port
+EXPOSE 8000
+
+# Start the AI service
+CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

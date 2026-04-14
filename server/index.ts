@@ -1,0 +1,189 @@
+import express, { type Request, Response, NextFunction } from "express";
+import { createChildLogger } from "./logger";
+const startLog = createChildLogger("start");
+import { startCluster, workerId, reportWorkerStats } from "./cluster";
+import { registerRoutes } from "./routes";
+import { setupVite, serveStatic, log } from "./vite";
+import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
+import { PerformanceMonitor, initializePerformanceMonitoring } from "./middleware/performance-monitoring";
+import logger, { errorLog } from "./logger";
+import { wsManager } from "./websocket";
+import { getSessionStore } from "./auth";
+import { startSyslogServer } from "./syslogServer";
+import { batchLogWriter } from "./batchLogWriter";
+import { aiResourceManager } from "./aiResourceManager";
+import { startRealtimePipeline } from "./realtimePipeline";
+import { seedOutOfBoxRules } from "./outOfBoxRules";
+import { startUebaEngine } from "./uebaEngine";
+import { startDarkWebMonitor } from "./darkWebMonitor";
+import { optimizeDatabase } from "./dbOptimize";
+import { startRetentionEnforcement } from "./retentionEngine";
+import { startAlertStitching } from "./alertStitchingEngine";
+import { startStorageTiering } from "./storageTieringEngine";
+import { startArtifactLifecycle } from "./artifactLifecycle";
+import { autoDiscoverAndRegisterOllama } from "./ollamaDiscovery";
+import { startCustomParserRefresh, tryCustomParsers, isBuiltInOverridden } from "./customParserEngine";
+import { setCustomParserHook } from "./logParsers";
+import { startCausalityEngine } from "./causalityEngine";
+import { startThreatIntelHub } from "./threatIntelHub";
+import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
+import { startSavedSearchScheduler } from "./savedSearches";
+
+/**
+ * Main server startup — called once per worker process (or once in single-process mode).
+ * The cluster manager (startCluster) decides how many times this runs.
+ */
+async function startServer(): Promise<void> {
+  // Security: validate environment before starting
+  const { enforceStartupSecurity } = await import("./securityHardening");
+  enforceStartupSecurity();
+
+  const app = express();
+  app.use(express.json({ limit: "10mb" }));        // 10mb max JSON body (was 50mb)
+  app.use(express.urlencoded({ extended: false, limit: "10mb" }));
+  app.use(express.text({ type: ["text/plain", "text/syslog", "application/syslog"], limit: "10mb" }));
+
+  app.use(requestContext);
+  app.use(auditMiddleware);
+  app.use(performanceMiddleware);
+  app.use(PerformanceMonitor.apiPerformanceMiddleware());
+
+  const server = await registerRoutes(app);
+
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    const status = err.status || err.statusCode || 500;
+    const message = err.message || "Internal Server Error";
+    errorLog(err, { path: req.path, method: req.method, statusCode: status }, req.user, req);
+    res.status(status).json({ message });
+  });
+
+  if (app.get("env") === "development") {
+    await setupVite(app, server);
+  } else {
+    serveStatic(app);
+  }
+
+  const port = parseInt(process.env.PORT || "5000", 10);
+  const sessionStore = getSessionStore();
+  wsManager.initialize(server, sessionStore, process.env.SESSION_SECRET);
+
+  server.listen({ port, host: "0.0.0.0", reusePort: true }, () => {
+    const wid = workerId();
+    const label = wid ? `Worker ${wid}` : "Server";
+    log(`${label} serving on port ${port}`);
+
+    initializePerformanceMonitoring();
+
+    // Start batch log writer — must start before syslog server
+    batchLogWriter.start();
+
+    // Start real-time analysis pipeline (AI sampling + correlation engine)
+    startRealtimePipeline();
+
+    // Seed out-of-box correlation rules for all tenants (first run only)
+    seedOutOfBoxRules().then(({ seeded, skipped }) => {
+      if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
+      if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
+    }).catch((err: any) => startLog.error("[Seed] Rule seeding error:", { error: err?.message }));
+
+    // Apply database performance optimizations (indexes, vacuum tuning)
+    optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
+
+    // Auto-discover Ollama models (zero-config AI)
+    autoDiscoverAndRegisterOllama().catch(() => {});
+
+    // Start custom parser engine (loads user-defined parsers, hooks into log pipeline)
+    setCustomParserHook(tryCustomParsers, isBuiltInOverridden);
+    startCustomParserRefresh();
+
+    // Start causality engine (attack chain discovery, 10-min cycle)
+    startCausalityEngine();
+
+    // Start threat intelligence hub (IOC feed polling + log correlation, 30-min cycle)
+    startThreatIntelHub();
+
+    // Start source health monitor (detects silent/dead log sources, 5-min cycle)
+    startSourceHealthMonitor();
+
+    // Start saved search scheduler (runs scheduled ExQL queries every minute)
+    startSavedSearchScheduler();
+
+    // Start adaptive AI resource manager
+    aiResourceManager.start();
+
+    // Start UEBA behavior analysis engine (5-minute cycle)
+    startUebaEngine();
+
+    // Start dark web / credential monitoring (15-minute scan cycle)
+    startDarkWebMonitor();
+
+    // Start retention enforcement (hourly — deletes expired data per policy)
+    startRetentionEnforcement();
+
+    // Start alert stitching engine (60-second cycle — groups alerts into offenses, runs SmartScore)
+    startAlertStitching();
+
+    // Start storage tiering engine (hourly — hot 24h → warm 7d → cold 6mo → frozen unlimited)
+    startStorageTiering();
+
+    // Start artifact lifecycle engine (correlation 5min, relevance decay + retention hourly, max 1yr)
+    startArtifactLifecycle();
+
+    // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)
+    startSyslogServer();
+
+    // Report this worker's batch-writer stats to the cluster primary every 5 seconds
+    setInterval(() => {
+      const s = batchLogWriter.getStats();
+      reportWorkerStats({
+        eps:           s.eventsPerSecond,
+        peakEps:       s.peakEps,
+        totalEnqueued: s.totalEnqueued,
+        totalWritten:  s.totalWritten,
+        totalDropped:  s.totalDropped,
+      });
+    }, 5_000);
+
+    // Graceful shutdown — stop all engines and flush buffers before exit
+    const gracefulShutdown = async (signal: string) => {
+      log(`${signal} received — stopping all engines...`);
+
+      // Stop background engines first (they write to DB)
+      const { stopAlertStitching } = await import("./alertStitchingEngine");
+      const { stopArtifactLifecycle } = await import("./artifactLifecycle");
+      const { stopStorageTiering } = await import("./storageTieringEngine");
+      const { stopRetentionEnforcement } = await import("./retentionEngine");
+      const { stopUebaEngine } = await import("./uebaEngine");
+      const { stopDarkWebMonitor } = await import("./darkWebMonitor");
+      const { stopCustomParserRefresh } = await import("./customParserEngine");
+      const { stopCausalityEngine } = await import("./causalityEngine");
+      const { stopThreatIntelHub } = await import("./threatIntelHub");
+      const { stopSavedSearchScheduler } = await import("./savedSearches");
+
+      stopAlertStitching();
+      stopArtifactLifecycle();
+      stopStorageTiering();
+      stopRetentionEnforcement();
+      stopUebaEngine();
+      stopDarkWebMonitor();
+      stopCustomParserRefresh();
+      stopCausalityEngine();
+      stopThreatIntelHub();
+      stopSourceHealthMonitor();
+      stopSavedSearchScheduler();
+      aiResourceManager.stop();
+
+      // Flush and stop log writer last (it needs DB connection)
+      await batchLogWriter.flushAll();
+      batchLogWriter.stop();
+
+      log("All engines stopped — exiting");
+      process.exit(0);
+    };
+    process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
+    process.once("SIGINT",  () => gracefulShutdown("SIGINT"));
+  });
+}
+
+// Launch using cluster manager (handles forking, worker monitoring, and restart)
+startCluster(startServer);

@@ -1,0 +1,326 @@
+import { createChildLogger } from "./logger";
+import { wsManager } from "./websocket";
+const alog = createChildLogger("artifact-lifecycle");
+/**
+ * ExSIEM Artifact Correlation & Lifecycle Engine v0.1.0
+ *
+ * Three jobs that run on a schedule:
+ *
+ * 1. RELEVANCE DECAY (every hour)
+ *    Fresh artifacts start at relevance=100. After 24h they begin decaying.
+ *    - Days 0-1:   100 (full relevance — active threat)
+ *    - Days 1-7:   90-70 (still hot, analyst should investigate)
+ *    - Days 7-30:  70-40 (cooling, lower priority)
+ *    - Days 30-90: 40-15 (cold, historical context only)
+ *    - Days 90-365: 15-1 (frozen, retained for compliance)
+ *    - Day 365+:   auto-deleted (max retention)
+ *
+ * 2. CROSS-CASE CORRELATION (every 5 minutes)
+ *    When a new artifact is created, check if the same value (IP, domain,
+ *    hash, email) appears in OTHER offenses. If so:
+ *    - Link the offenses as "related" via relatedOffenses[]
+ *    - Bump both artifacts' relevance (recurrence = more dangerous)
+ *    - Update linkedOffenseCount on all matching artifacts
+ *    - Add an activity note to each offense about the connection
+ *
+ * 3. ARTIFACT RETENTION (every hour, in retention engine)
+ *    - Set expiresAt = createdAt + retentionDays on artifacts that lack it
+ *    - Delete artifacts past expiresAt
+ */
+
+import { db } from "./db";
+import {
+  offenseArtifacts, offenses, offenseActivities,
+} from "@shared/schema";
+import { eq, and, desc, sql, lt, isNull, ne } from "drizzle-orm";
+
+// ── Relevance Decay Curve ────────────────────────────────────────────────────
+
+function calculateRelevance(createdAt: Date, lastSeen: Date, isMalicious: boolean, linkedCount: number): number {
+  const ageMs = Date.now() - createdAt.getTime();
+  const ageDays = ageMs / (24 * 60 * 60 * 1000);
+  const freshnessMs = Date.now() - lastSeen.getTime();
+  const freshnessDays = freshnessMs / (24 * 60 * 60 * 1000);
+
+  // Use the more recent of "last seen" vs "age" for decay
+  const effectiveDays = Math.min(ageDays, freshnessDays);
+
+  let score: number;
+
+  if (effectiveDays <= 1) {
+    score = 100;                                           // Day 0-1: full relevance
+  } else if (effectiveDays <= 7) {
+    score = 100 - ((effectiveDays - 1) / 6) * 30;         // Days 1-7: 100 → 70
+  } else if (effectiveDays <= 30) {
+    score = 70 - ((effectiveDays - 7) / 23) * 30;         // Days 7-30: 70 → 40
+  } else if (effectiveDays <= 90) {
+    score = 40 - ((effectiveDays - 30) / 60) * 25;        // Days 30-90: 40 → 15
+  } else if (effectiveDays <= 365) {
+    score = 15 - ((effectiveDays - 90) / 275) * 14;       // Days 90-365: 15 → 1
+  } else {
+    score = 0;                                             // Past 365 days: expired
+  }
+
+  // Malicious artifacts decay slower (stay relevant longer)
+  if (isMalicious) score = Math.min(100, score * 1.3);
+
+  // Cross-case artifacts get a boost (seen in multiple offenses = more relevant)
+  if (linkedCount > 1) score = Math.min(100, score + Math.log2(linkedCount) * 5);
+
+  return Math.max(0, Math.round(score * 10) / 10);
+}
+
+// ── Job 1: Relevance Decay ───────────────────────────────────────────────────
+
+async function updateRelevanceScores(): Promise<number> {
+  let updated = 0;
+
+  try {
+    // Get artifacts that haven't been updated in the last hour
+    const staleArtifacts = await db.select().from(offenseArtifacts)
+      .where(
+        sql`${offenseArtifacts.lastRelevanceUpdate} < NOW() - INTERVAL '1 hour'
+            OR ${offenseArtifacts.lastRelevanceUpdate} IS NULL`
+      )
+      .limit(2000);
+
+    for (const artifact of staleArtifacts) {
+      const newScore = calculateRelevance(
+        artifact.createdAt || new Date(),
+        artifact.lastSeen || artifact.createdAt || new Date(),
+        artifact.isMalicious || false,
+        (artifact as any).linkedOffenseCount || 1,
+      );
+
+      await db.update(offenseArtifacts).set({
+        relevanceScore: newScore,
+        lastRelevanceUpdate: new Date(),
+      } as any).where(eq(offenseArtifacts.id, artifact.id));
+
+      updated++;
+    }
+  } catch (err: any) {
+    alog.error(" Relevance update error:", err.message);
+  }
+
+  return updated;
+}
+
+// ── Job 2: Cross-Case Correlation ────────────────────────────────────────────
+
+async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; offensesLinked: number }> {
+  let correlated = 0;
+  let offensesLinked = 0;
+
+  try {
+    // Find artifact values that appear in multiple offenses
+    const sharedArtifacts = await db.execute(sql`
+      SELECT value, artifact_type, tenant_id, 
+             count(DISTINCT offense_id) as offense_count,
+             array_agg(DISTINCT offense_id) as offense_ids
+      FROM offense_artifacts
+      WHERE offense_id IS NOT NULL
+      GROUP BY value, artifact_type, tenant_id
+      HAVING count(DISTINCT offense_id) > 1
+      LIMIT 200
+    `);
+
+    const rows = (sharedArtifacts as any).rows || sharedArtifacts || [];
+
+    for (const row of rows) {
+      const offenseIds: string[] = row.offense_ids || [];
+      if (offenseIds.length < 2) continue;
+
+      // Update linkedOffenseCount on all artifacts with this value
+      await db.execute(sql`
+        UPDATE offense_artifacts 
+        SET linked_offense_count = ${offenseIds.length},
+            last_seen = GREATEST(last_seen, NOW())
+        WHERE value = ${row.value} 
+          AND artifact_type = ${row.artifact_type}
+          AND tenant_id = ${row.tenant_id}
+      `);
+
+      correlated++;
+
+      // Link offenses as related
+      for (const offenseId of offenseIds) {
+        const otherIds = offenseIds.filter(id => id !== offenseId);
+
+        // Get current related offenses
+        const [offense] = await db.select().from(offenses).where(eq(offenses.id, offenseId));
+        if (!offense) continue;
+
+        const currentRelated = new Set(offense.relatedOffenses || []);
+        let newLinks = false;
+
+        for (const otherId of otherIds) {
+          if (!currentRelated.has(otherId)) {
+            currentRelated.add(otherId);
+            newLinks = true;
+          }
+        }
+
+        if (newLinks) {
+          await db.update(offenses).set({
+            relatedOffenses: Array.from(currentRelated),
+            lastUpdated: new Date(),
+          }).where(eq(offenses.id, offenseId));
+
+          // Add activity note about the cross-case connection
+          await db.insert(offenseActivities).values({
+            offenseId,
+            activityType: "comment_added",
+            description: `Cross-case correlation: artifact ${row.artifact_type} "${row.value}" also found in ${otherIds.length} other offense(s). Offenses linked automatically.`,
+            metadata: {
+              artifactType: row.artifact_type,
+              artifactValue: row.value,
+              linkedOffenses: otherIds,
+              correlationSource: "artifact_lifecycle_engine",
+            },
+          } as any);
+
+          offensesLinked++;
+
+          // Broadcast cross-case link to real-time dashboard
+          wsManager.notifyOffenseUpdated(offense.tenantId || row.tenant_id || "", {
+            id: offenseId,
+            relatedOffenses: Array.from(currentRelated),
+            event: "cross_case_correlation",
+            artifactValue: row.value,
+            artifactType: row.artifact_type,
+          });
+        }
+      }
+    }
+  } catch (err: any) {
+    alog.error(" Cross-case correlation error:", err.message);
+  }
+
+  return { correlated, offensesLinked };
+}
+
+// ── Job 3: Artifact Retention & Cleanup ──────────────────────────────────────
+
+async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet: number }> {
+  let expired = 0;
+  let expiresSet = 0;
+
+  try {
+    // Set expiresAt on artifacts that don't have it
+    const setResult = await db.execute(sql`
+      UPDATE offense_artifacts 
+      SET expires_at = created_at + (COALESCE(retention_days, 365) || ' days')::interval
+      WHERE expires_at IS NULL
+    `);
+    expiresSet = (setResult as any).rowCount || 0;
+
+    // Delete expired artifacts
+    const deleteResult = await db.execute(sql`
+      DELETE FROM offense_artifacts 
+      WHERE expires_at IS NOT NULL AND expires_at < NOW()
+    `);
+    expired = (deleteResult as any).rowCount || 0;
+
+    // Also delete artifacts with relevance score = 0 and age > 365 days
+    const zeroRelevanceResult = await db.execute(sql`
+      DELETE FROM offense_artifacts 
+      WHERE relevance_score <= 0 
+        AND created_at < NOW() - INTERVAL '365 days'
+    `);
+    expired += (zeroRelevanceResult as any).rowCount || 0;
+
+    // Update artifact counts on offenses after deletions
+    if (expired > 0) {
+      await db.execute(sql`
+        UPDATE offenses o SET artifact_count = (
+          SELECT count(*) FROM offense_artifacts a WHERE a.offense_id = o.id
+        )
+        WHERE o.artifact_count > 0
+      `);
+    }
+  } catch (err: any) {
+    alog.error(" Retention error:", err.message);
+  }
+
+  return { expired, expiresSet };
+}
+
+// ── Combined Cycle ───────────────────────────────────────────────────────────
+
+async function runArtifactLifecycle(): Promise<void> {
+  try {
+    const relevanceUpdated = await updateRelevanceScores();
+    const { correlated, offensesLinked } = await correlateArtifactsAcrossCases();
+    const { expired, expiresSet } = await enforceArtifactRetention();
+
+    if (relevanceUpdated + correlated + expired > 0) {
+      alog.info(
+        `[ArtifactLifecycle] relevance: ${relevanceUpdated}, cross-case: ${correlated} artifacts/${offensesLinked} offenses linked, retention: ${expired} expired, ${expiresSet} expiry dates set`
+      );
+    }
+  } catch (err: any) {
+    alog.error(" Cycle error:", err.message);
+  }
+}
+
+// ── Periodic Runners ─────────────────────────────────────────────────────────
+
+let correlationTimer: NodeJS.Timeout | null;
+let lifecycleTimer: NodeJS.Timeout | null;
+
+export function startArtifactLifecycle(): void {
+  // Cross-case correlation: every 5 minutes
+  const CORRELATION_INTERVAL = 5 * 60 * 1000;
+  setTimeout(() => correlateArtifactsAcrossCases().catch(() => {}), 45_000);
+  correlationTimer = setInterval(() => correlateArtifactsAcrossCases().catch(() => {}), CORRELATION_INTERVAL);
+  correlationTimer.unref();
+
+  // Relevance decay + retention: every hour
+  const LIFECYCLE_INTERVAL = 60 * 60 * 1000;
+  setTimeout(runArtifactLifecycle, 3 * 60 * 1000);
+  lifecycleTimer = setInterval(runArtifactLifecycle, LIFECYCLE_INTERVAL);
+  lifecycleTimer.unref();
+
+  alog.info(" Engine started — correlation (5min), decay + retention (hourly), max retention 1 year");
+}
+
+export function stopArtifactLifecycle(): void {
+  if (correlationTimer) { clearInterval(correlationTimer); correlationTimer = null; }
+  if (lifecycleTimer) { clearInterval(lifecycleTimer); lifecycleTimer = null; }
+}
+
+// ── API Helpers ──────────────────────────────────────────────────────────────
+
+export async function getRelatedOffensesForArtifact(value: string, tenantId: string): Promise<any[]> {
+  const artifacts = await db.select({
+    offenseId: offenseArtifacts.offenseId,
+    artifactType: offenseArtifacts.artifactType,
+    confidence: offenseArtifacts.confidence,
+    relevanceScore: offenseArtifacts.relevanceScore,
+    firstSeen: offenseArtifacts.firstSeen,
+    lastSeen: offenseArtifacts.lastSeen,
+  }).from(offenseArtifacts)
+    .where(and(
+      eq(offenseArtifacts.value, value),
+      eq(offenseArtifacts.tenantId, tenantId),
+    ))
+    .orderBy(desc(offenseArtifacts.lastSeen));
+
+  // Enrich with offense details
+  const results = [];
+  for (const a of artifacts) {
+    if (!a.offenseId) continue;
+    const [offense] = await db.select().from(offenses).where(eq(offenses.id, a.offenseId));
+    if (offense) {
+      results.push({
+        offense: { id: offense.id, title: offense.title, severity: offense.severity, status: offense.status, riskScore: offense.riskScore },
+        artifact: a,
+      });
+    }
+  }
+
+  return results;
+}
+
+export { calculateRelevance, correlateArtifactsAcrossCases, updateRelevanceScores, enforceArtifactRetention };

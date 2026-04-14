@@ -1,0 +1,42 @@
+Mar 20 08:15:22 web-server-01 sshd[12345]: Failed password for admin from 203.0.113.42 port 22 ssh2
+Mar 20 08:15:24 web-server-01 sshd[12346]: Failed password for admin from 203.0.113.42 port 22 ssh2
+Mar 20 08:15:25 web-server-01 sshd[12347]: Failed password for admin from 203.0.113.42 port 22 ssh2
+Mar 20 08:15:27 web-server-01 sshd[12348]: Failed password for admin from 203.0.113.42 port 22 ssh2
+Mar 20 08:15:28 web-server-01 sshd[12349]: Failed password for admin from 203.0.113.42 port 22 ssh2
+Mar 20 08:15:30 web-server-01 sshd[12350]: Failed password for root from 203.0.113.42 port 22 ssh2
+Mar 20 08:15:32 web-server-01 sshd[12351]: Failed password for root from 203.0.113.42 port 22 ssh2
+Mar 20 08:15:40 web-server-01 sshd[12352]: Accepted publickey for deploy from 10.0.1.50 port 45678 ssh2
+Mar 20 08:16:01 web-server-01 sudo: deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/bin/bash
+Mar 20 08:16:05 web-server-01 sudo: deploy : command not allowed ; TTY=pts/0 ; PWD=/root ; USER=root ; COMMAND=/usr/bin/passwd root
+Mar 20 08:16:10 web-server-01 su[12400]: FAILED su for root by deploy
+Mar 20 08:16:15 web-server-01 su[12401]: FAILED su for root by deploy
+Mar 20 08:16:20 web-server-01 su[12402]: FAILED su for root by deploy
+Mar 20 08:17:00 web-server-01 useradd[12500]: new user: name=backdoor, UID=1001, GID=1001, home=/home/backdoor, shell=/bin/bash
+Mar 20 08:17:05 web-server-01 usermod[12501]: add 'backdoor' to group 'sudo'
+Mar 20 08:18:00 db-server-01 sshd[22000]: Accepted password for backdoor from 10.0.1.50 port 33456 ssh2
+Mar 20 08:18:30 db-server-01 sudo: backdoor : TTY=pts/1 ; PWD=/home/backdoor ; USER=root ; COMMAND=/bin/cat /etc/shadow
+Mar 20 08:19:00 db-server-01 kernel: [UFW BLOCK] IN=eth0 OUT= MAC=00:16:3e:xx:xx:xx SRC=198.51.100.99 DST=10.0.2.10 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=54321 DF PROTO=TCP SPT=54321 DPT=3306 WINDOW=29200 RES=0x00 SYN URGP=0
+203.0.113.42 - - [20/Mar/2026:08:20:00 +0000] "GET /admin/login HTTP/1.1" 200 4532 "-" "Mozilla/5.0"
+203.0.113.42 - - [20/Mar/2026:08:20:01 +0000] "POST /admin/login HTTP/1.1" 401 156 "-" "Mozilla/5.0"
+203.0.113.42 - - [20/Mar/2026:08:20:05 +0000] "GET /admin/../../../etc/passwd HTTP/1.1" 403 0 "-" "Mozilla/5.0"
+203.0.113.42 - - [20/Mar/2026:08:20:10 +0000] "GET /search?q=1'+OR+1=1--+- HTTP/1.1" 200 8923 "-" "sqlmap/1.7"
+203.0.113.42 - - [20/Mar/2026:08:20:15 +0000] "GET /search?q='+UNION+SELECT+username,password+FROM+users-- HTTP/1.1" 200 12456 "-" "sqlmap/1.7"
+203.0.113.42 - - [20/Mar/2026:08:20:20 +0000] "POST /upload HTTP/1.1" 200 45 "-" "curl/7.81"
+198.51.100.99 - - [20/Mar/2026:08:21:00 +0000] "GET /wp-admin/admin-ajax.php?action=revslider_show_image&img=../../../wp-config.php HTTP/1.1" 200 3456 "-" "Mozilla/5.0"
+198.51.100.99 - - [20/Mar/2026:08:21:05 +0000] "POST /cgi-bin/test.cgi HTTP/1.1" 500 0 "-" "() { :; }; /bin/bash -c 'cat /etc/passwd'"
+{"timestamp":"2026-03-20T08:22:00Z","level":"error","source":"firewall","message":"DROP TCP 198.51.100.99:54321 -> 10.0.2.10:445 SMB","action":"blocked","protocol":"TCP","source_ip":"198.51.100.99","dest_ip":"10.0.2.10","dest_port":445}
+{"timestamp":"2026-03-20T08:22:01Z","level":"error","source":"firewall","message":"DROP TCP 198.51.100.99:54322 -> 10.0.2.10:3389 RDP","action":"blocked","protocol":"TCP","source_ip":"198.51.100.99","dest_ip":"10.0.2.10","dest_port":3389}
+{"timestamp":"2026-03-20T08:22:02Z","level":"error","source":"firewall","message":"DROP TCP 198.51.100.99:54323 -> 10.0.2.11:22 SSH","action":"blocked","protocol":"TCP","source_ip":"198.51.100.99","dest_ip":"10.0.2.11","dest_port":22}
+{"timestamp":"2026-03-20T08:22:03Z","level":"error","source":"firewall","message":"DROP TCP 198.51.100.99:54324 -> 10.0.2.12:5432 PostgreSQL","action":"blocked","protocol":"TCP","source_ip":"198.51.100.99","dest_ip":"10.0.2.12","dest_port":5432}
+{"timestamp":"2026-03-20T08:23:00Z","level":"warn","source":"ids","message":"Possible DNS tunneling detected: unusually long DNS query to c2.evil.com TXT record (487 bytes)","source_ip":"10.0.1.50","dest_ip":"8.8.8.8","category":"exfiltration"}
+{"timestamp":"2026-03-20T08:23:30Z","level":"error","source":"edr","message":"Mimikatz detected: sekurlsa::logonpasswords executed by user deploy on host web-server-01","source_ip":"10.0.1.50","category":"credential_access","user":"deploy","hostname":"web-server-01"}
+{"timestamp":"2026-03-20T08:24:00Z","level":"error","source":"edr","message":"Encoded PowerShell execution: powershell -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA on host web-server-01","source_ip":"10.0.1.50","category":"execution","user":"deploy"}
+{"timestamp":"2026-03-20T08:24:30Z","level":"error","source":"dlp","message":"Large data transfer detected: 324MB uploaded to external host 198.51.100.200 via HTTPS in last 30 minutes from 10.0.1.50","source_ip":"10.0.1.50","dest_ip":"198.51.100.200","category":"data_exfil","bytes_transferred":339738624}
+{"timestamp":"2026-03-20T08:25:00Z","level":"critical","source":"av","message":"Ransomware indicator: vssadmin delete shadows /all detected on host db-server-01 by user backdoor","source_ip":"10.0.2.10","category":"impact","user":"backdoor","hostname":"db-server-01"}
+{"timestamp":"2026-03-20T08:25:05Z","level":"critical","source":"av","message":"Mass file encryption detected: 1,247 files renamed with .locked extension on db-server-01","source_ip":"10.0.2.10","category":"impact","hostname":"db-server-01"}
+EventID:4625 TimeCreated:2026-03-20T08:15:22Z Computer:DC01 Message:An account failed to log on. Subject: Security ID: NULL SID Account Name: - Logon Type: 3 Account For Which Logon Failed: Account Name: administrator Failure Reason: Unknown user name or bad password. Source Network Address: 203.0.113.42
+EventID:4625 TimeCreated:2026-03-20T08:15:24Z Computer:DC01 Message:An account failed to log on. Logon Type: 3 Account Name: administrator Source Network Address: 203.0.113.42
+EventID:4720 TimeCreated:2026-03-20T08:17:00Z Computer:DC01 Message:A user account was created. New Account: Account Name: backdoor Created by: deploy
+EventID:4732 TimeCreated:2026-03-20T08:17:05Z Computer:DC01 Message:A member was added to a security-enabled local group. Group Name: Administrators Member: backdoor Added by: deploy
+EventID:4688 TimeCreated:2026-03-20T08:18:30Z Computer:DC01 Message:A new process has been created. New Process Name: C:\Windows\System32\cmd.exe Process Command Line: cmd.exe /c whoami & net user & net localgroup administrators Creator Process Name: powershell.exe
+EventID:1102 TimeCreated:2026-03-20T08:26:00Z Computer:DC01 Message:The audit log was cleared. Subject: Account Name: backdoor

@@ -1,0 +1,567 @@
+/**
+ * ExSIEM Causality Engine v1.0
+ *
+ * Builds attack chains by correlating alerts, BLADE anomalies, and logs
+ * that share entities (IPs, users, hostnames). Identifies the root cause
+ * event, maps the full attack zone, and reconstructs the timeline.
+ *
+ * HOW IT WORKS:
+ *   1. CHAIN DISCOVERY — Groups related events by shared entities
+ *      (source IP → destination IP → user → hostname) into causality chains.
+ *      Events within a configurable time window that share entities are linked.
+ *
+ *   2. ROOT CAUSE — Finds the earliest event in each chain. This is the
+ *      "chain origin" — the event that started the attack sequence.
+ *      Uses MITRE kill chain ordering: earlier tactics = more likely root cause.
+ *
+ *   3. ATTACK ZONE — Maps all affected entities (IPs, users, hosts, services)
+ *      within a chain. Shows the blast radius of the attack.
+ *
+ *   4. TIMELINE — Reconstructs the chronological sequence of events,
+ *      mapping each to MITRE ATT&CK tactics for kill chain visualization.
+ *
+ *   5. PERSISTENCE — Writes discovered chains to attack_paths/nodes/edges
+ *      tables for the Causality View UI and AI analyst to consume.
+ *
+ * RUNS:
+ *   - On-demand via API (analyst triggers)
+ *   - Every 10 minutes as a background cycle
+ *   - Triggered by new high-severity offenses
+ *
+ * DATA SOURCES:
+ *   - Alerts (from correlation engine)
+ *   - BLADE anomalies (behavioral detections)
+ *   - Security logs (supporting evidence)
+ *   - Offenses (stitched alert groups)
+ */
+
+import { db } from "./db";
+import {
+  alerts, uebaAnomalies, securityLogs, offenses,
+  attackPaths, attackPathNodes, attackPathEdges,
+  tenants,
+} from "@shared/schema";
+import { eq, and, desc, sql, gte, or, inArray } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+import { wsManager } from "./websocket";
+
+const log = createChildLogger("causality");
+
+// ── Configuration ────────────────────────────────────────────────────────────
+
+const CONFIG = {
+  CYCLE_INTERVAL_MS: 10 * 60 * 1000,     // Run every 10 minutes
+  CHAIN_WINDOW_HOURS: 24,                  // Events within 24h can be in same chain
+  MIN_EVENTS_FOR_CHAIN: 3,                 // Need 3+ correlated events to form a chain
+  MAX_CHAINS_PER_CYCLE: 20,                // Cap chains discovered per cycle
+  EVIDENCE_LOG_LIMIT: 50,                  // Max supporting logs per chain
+};
+
+// MITRE tactic kill chain ordering (earlier = more likely root cause)
+const TACTIC_ORDER: Record<string, number> = {
+  "Reconnaissance": 1, "Resource Development": 2, "Initial Access": 3,
+  "Execution": 4, "Persistence": 5, "Privilege Escalation": 6,
+  "Defense Evasion": 7, "Credential Access": 8, "Discovery": 9,
+  "Lateral Movement": 10, "Collection": 11, "Command and Control": 12,
+  "Exfiltration": 13, "Impact": 14,
+};
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+interface ChainEvent {
+  id: string;
+  type: "alert" | "anomaly" | "log";
+  timestamp: Date;
+  title: string;
+  description: string;
+  severity: string;
+  sourceIp?: string | null;
+  destinationIp?: string | null;
+  user?: string | null;
+  hostname?: string | null;
+  mitreTactic?: string;
+  mitreTechnique?: string;
+  killChainOrder: number;
+  evidenceLogIds: string[];
+}
+
+interface CausalityChain {
+  id: string;
+  events: ChainEvent[];
+  rootCause: ChainEvent;                // Earliest event / lowest kill chain
+  affectedEntities: {
+    ips: Set<string>;
+    users: Set<string>;
+    hosts: Set<string>;
+  };
+  attackZone: string[];                  // All entity identifiers in this chain
+  killChainPhases: string[];             // MITRE tactics observed
+  killChainProgression: number;          // How many phases of the kill chain covered
+  severity: string;                      // Highest severity in chain
+  startTime: Date;
+  endTime: Date;
+  confidence: number;                    // 0-1 how confident we are this is a real chain
+}
+
+// ── Entity Extraction ────────────────────────────────────────────────────────
+
+function extractEntities(event: ChainEvent): Set<string> {
+  const entities = new Set<string>();
+  if (event.sourceIp) entities.add(`ip:${event.sourceIp}`);
+  if (event.destinationIp) entities.add(`ip:${event.destinationIp}`);
+  if (event.user) entities.add(`user:${event.user}`);
+  if (event.hostname) entities.add(`host:${event.hostname}`);
+  return entities;
+}
+
+function entitiesOverlap(a: Set<string>, b: Set<string>): boolean {
+  for (const entity of a) {
+    if (b.has(entity)) return true;
+  }
+  return false;
+}
+
+// ── Chain Discovery (Union-Find / Connected Components) ──────────────────────
+
+function buildChains(events: ChainEvent[]): CausalityChain[] {
+  if (events.length === 0) return [];
+
+  // Sort by timestamp
+  events.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+
+  // Union-Find for grouping related events
+  const parent = new Map<number, number>();
+  const rank = new Map<number, number>();
+
+  function find(x: number): number {
+    if (!parent.has(x)) { parent.set(x, x); rank.set(x, 0); }
+    if (parent.get(x) !== x) parent.set(x, find(parent.get(x)!));
+    return parent.get(x)!;
+  }
+
+  function union(x: number, y: number) {
+    const px = find(x), py = find(y);
+    if (px === py) return;
+    const rx = rank.get(px)!, ry = rank.get(py)!;
+    if (rx < ry) parent.set(px, py);
+    else if (rx > ry) parent.set(py, px);
+    else { parent.set(py, px); rank.set(px, rx + 1); }
+  }
+
+  // Extract entities for each event
+  const eventEntities = events.map(e => extractEntities(e));
+
+  // Link events that share entities within the time window
+  const windowMs = CONFIG.CHAIN_WINDOW_HOURS * 3600000;
+  for (let i = 0; i < events.length; i++) {
+    for (let j = i + 1; j < events.length; j++) {
+      const timeDiff = events[j].timestamp.getTime() - events[i].timestamp.getTime();
+      if (timeDiff > windowMs) break; // Events sorted by time, so all subsequent are too far
+
+      if (entitiesOverlap(eventEntities[i], eventEntities[j])) {
+        union(i, j);
+      }
+    }
+  }
+
+  // Group events by their chain root
+  const chainGroups = new Map<number, ChainEvent[]>();
+  for (let i = 0; i < events.length; i++) {
+    const root = find(i);
+    if (!chainGroups.has(root)) chainGroups.set(root, []);
+    chainGroups.get(root)!.push(events[i]);
+  }
+
+  // Build CausalityChain objects
+  const chains: CausalityChain[] = [];
+
+  for (const [, chainEvents] of chainGroups) {
+    if (chainEvents.length < CONFIG.MIN_EVENTS_FOR_CHAIN) continue;
+
+    // Sort by timestamp then by kill chain order
+    chainEvents.sort((a, b) =>
+      a.timestamp.getTime() - b.timestamp.getTime() ||
+      a.killChainOrder - b.killChainOrder
+    );
+
+    // Root cause = earliest event with lowest kill chain position
+    const rootCause = [...chainEvents].sort((a, b) =>
+      a.killChainOrder - b.killChainOrder ||
+      a.timestamp.getTime() - b.timestamp.getTime()
+    )[0];
+
+    // Collect affected entities
+    const ips = new Set<string>();
+    const users = new Set<string>();
+    const hosts = new Set<string>();
+
+    for (const e of chainEvents) {
+      if (e.sourceIp) ips.add(e.sourceIp);
+      if (e.destinationIp) ips.add(e.destinationIp);
+      if (e.user) users.add(e.user);
+      if (e.hostname) hosts.add(e.hostname);
+    }
+
+    // Kill chain coverage
+    const tactics = [...new Set(chainEvents.map(e => e.mitreTactic).filter(Boolean))] as string[];
+    const killChainProgression = tactics.length;
+
+    // Severity = highest in chain
+    const severityOrder = ["critical", "high", "medium", "low"];
+    const severity = severityOrder.find(s => chainEvents.some(e => e.severity === s)) || "medium";
+
+    // Confidence based on: event count, entity overlap, kill chain coverage
+    const eventScore = Math.min(chainEvents.length / 10, 1) * 0.3;
+    const entityScore = Math.min((ips.size + users.size + hosts.size) / 5, 1) * 0.3;
+    const kcScore = Math.min(killChainProgression / 4, 1) * 0.4;
+    const confidence = Math.round((eventScore + entityScore + kcScore) * 100) / 100;
+
+    chains.push({
+      id: `chain-${Date.now()}-${chains.length}`,
+      events: chainEvents,
+      rootCause,
+      affectedEntities: { ips, users, hosts },
+      attackZone: [...ips].map(ip => `ip:${ip}`).concat([...users].map(u => `user:${u}`), [...hosts].map(h => `host:${h}`)),
+      killChainPhases: tactics,
+      killChainProgression,
+      severity,
+      startTime: chainEvents[0].timestamp,
+      endTime: chainEvents[chainEvents.length - 1].timestamp,
+      confidence,
+    });
+  }
+
+  // Sort chains by severity then confidence
+  const severityOrder = ["critical", "high", "medium", "low"];
+  chains.sort((a, b) =>
+    severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity) ||
+    b.confidence - a.confidence
+  );
+
+  return chains.slice(0, CONFIG.MAX_CHAINS_PER_CYCLE);
+}
+
+// ── Data Collection: gather events from alerts + anomalies ───────────────────
+
+async function collectEvents(tenantId: string): Promise<ChainEvent[]> {
+  const windowStart = new Date(Date.now() - CONFIG.CHAIN_WINDOW_HOURS * 3600000);
+  const events: ChainEvent[] = [];
+
+  // 1. Alerts from correlation engine
+  const recentAlerts = await db.select().from(alerts)
+    .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, windowStart)))
+    .orderBy(desc(alerts.createdAt))
+    .limit(500);
+
+  for (const alert of recentAlerts) {
+    const ips = (alert.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
+    const techniques = alert.mitreTechniqueIds || [];
+    const tactic = alert.category || "";
+
+    events.push({
+      id: `alert:${alert.id}`,
+      type: "alert",
+      timestamp: new Date(alert.createdAt || Date.now()),
+      title: alert.title || "Alert",
+      description: (alert.description || "").substring(0, 500),
+      severity: alert.severity || "medium",
+      sourceIp: ips[0] || null,
+      destinationIp: ips[1] || null,
+      user: null,
+      hostname: null,
+      mitreTactic: tactic,
+      mitreTechnique: techniques[0] || undefined,
+      killChainOrder: TACTIC_ORDER[tactic] || 99,
+      evidenceLogIds: alert.sourceLogIds || [],
+    });
+  }
+
+  // 2. BLADE anomalies
+  const recentAnomalies = await db.select().from(uebaAnomalies)
+    .where(and(eq(uebaAnomalies.tenantId, tenantId), gte(uebaAnomalies.detectedAt, windowStart)))
+    .orderBy(desc(uebaAnomalies.detectedAt))
+    .limit(500);
+
+  for (const anomaly of recentAnomalies) {
+    const evidence = anomaly.evidenceData as any || {};
+    events.push({
+      id: `anomaly:${anomaly.id}`,
+      type: "anomaly",
+      timestamp: new Date(anomaly.detectedAt || Date.now()),
+      title: `BLADE: ${anomaly.anomalyType}`,
+      description: anomaly.description || "",
+      severity: anomaly.severity || "medium",
+      sourceIp: anomaly.sourceIp || null,
+      destinationIp: null,
+      user: null, // Will be enriched from profile
+      hostname: null,
+      mitreTactic: anomaly.anomalyCategory || "",
+      mitreTechnique: evidence.mitreTechniqueId || undefined,
+      killChainOrder: TACTIC_ORDER[anomaly.anomalyCategory || ""] || 99,
+      evidenceLogIds: anomaly.relatedLogIds || [],
+    });
+  }
+
+  // 3. High-severity logs (threat_score > 7 or error level with security categories)
+  const recentLogs = await db.select().from(securityLogs)
+    .where(and(
+      eq(securityLogs.tenantId, tenantId),
+      gte(securityLogs.timestamp, windowStart),
+      or(
+        sql`${securityLogs.threatScore} >= 7`,
+        and(eq(securityLogs.level, "error"), sql`${securityLogs.category} IN ('authentication', 'firewall', 'ids', 'edr', 'malware', 'threat', 'credential_access', 'execution', 'persistence', 'lateral_movement', 'exfiltration', 'defense_evasion')`)
+      ),
+    ))
+    .orderBy(desc(securityLogs.timestamp))
+    .limit(500);
+
+  for (const logEntry of recentLogs) {
+    events.push({
+      id: `log:${logEntry.id}`,
+      type: "log",
+      timestamp: new Date(logEntry.timestamp || Date.now()),
+      title: `${logEntry.source}: ${logEntry.category}`,
+      description: (logEntry.message || "").substring(0, 500),
+      severity: logEntry.level === "error" ? "high" : "medium",
+      sourceIp: logEntry.sourceIp || null,
+      destinationIp: logEntry.destinationIp || null,
+      user: logEntry.user || null,
+      hostname: null,
+      mitreTactic: logEntry.category || "",
+      mitreTechnique: undefined,
+      killChainOrder: TACTIC_ORDER[logEntry.category || ""] || 99,
+      evidenceLogIds: [logEntry.id],
+    });
+  }
+
+  return events;
+}
+
+// ── Persist Chain to DB ──────────────────────────────────────────────────────
+
+async function persistChain(chain: CausalityChain, tenantId: string): Promise<string | null> {
+  try {
+    // Create attack path
+    const [path] = await db.insert(attackPaths).values({
+      name: `Chain: ${chain.rootCause.title}`,
+      description: `${chain.events.length} correlated events across ${chain.attackZone.length} entities. Kill chain: ${chain.killChainPhases.join(" → ")}. Root cause: ${chain.rootCause.title} at ${chain.rootCause.timestamp.toISOString()}.`,
+      attackType: chain.killChainPhases.includes("Lateral Movement") ? "lateral_movement" :
+                  chain.killChainPhases.includes("Exfiltration") ? "data_exfiltration" :
+                  chain.killChainPhases.includes("Credential Access") ? "credential_theft" : "apt",
+      severity: chain.severity,
+      confidence: chain.confidence,
+      startTime: chain.startTime,
+      endTime: chain.endTime,
+      isActive: true,
+      totalNodes: chain.attackZone.length,
+      totalEdges: chain.events.length - 1,
+      affectedAssets: [...chain.affectedEntities.ips, ...chain.affectedEntities.hosts],
+      killChainPhases: chain.killChainPhases,
+      tenantId,
+      generatedBy: "causality_engine",
+      lastAnalyzedAt: new Date(),
+    } as any).returning();
+
+    if (!path) return null;
+
+    // Create nodes for each entity
+    const nodeMap = new Map<string, string>(); // entity → nodeId
+    let posX = 0;
+
+    for (const entity of chain.attackZone) {
+      const [type, value] = entity.split(":");
+      const [node] = await db.insert(attackPathNodes).values({
+        attackPathId: path.id,
+        nodeType: type === "ip" ? "host" : type === "user" ? "user" : "host",
+        nodeLabel: value,
+        ipAddress: type === "ip" ? value : null,
+        hostname: type === "host" ? value : null,
+        username: type === "user" ? value : null,
+        isCompromised: true,
+        riskScore: chain.severity === "critical" ? 90 : chain.severity === "high" ? 70 : 50,
+        mitreTechniques: chain.events.filter(e =>
+          (e.sourceIp === value || e.destinationIp === value || e.user === value || e.hostname === value) && e.mitreTechnique
+        ).map(e => e.mitreTechnique!),
+        positionX: posX * 200,
+        positionY: (posX % 3) * 120 + 30,  // Deterministic staggered layout
+      } as any).returning();
+
+      if (node) nodeMap.set(entity, node.id);
+      posX++;
+    }
+
+    // Create edges between events
+    for (let i = 1; i < chain.events.length; i++) {
+      const prev = chain.events[i - 1];
+      const curr = chain.events[i];
+
+      const prevEntity = prev.sourceIp ? `ip:${prev.sourceIp}` :
+                        prev.user ? `user:${prev.user}` : null;
+      const currEntity = curr.sourceIp ? `ip:${curr.sourceIp}` :
+                        curr.destinationIp ? `ip:${curr.destinationIp}` :
+                        curr.user ? `user:${curr.user}` : null;
+
+      if (prevEntity && currEntity && nodeMap.has(prevEntity) && nodeMap.has(currEntity)) {
+        await db.insert(attackPathEdges).values({
+          attackPathId: path.id,
+          sourceNodeId: nodeMap.get(prevEntity)!,
+          targetNodeId: nodeMap.get(currEntity)!,
+          edgeType: curr.mitreTactic?.includes("Lateral") ? "lateral_movement" :
+                    curr.mitreTactic?.includes("Credential") ? "credential_theft" :
+                    curr.mitreTactic?.includes("Exfiltration") ? "data_access" : "network_connection",
+          edgeLabel: `${curr.title} (${curr.mitreTactic || "unknown"})`,
+          timestamp: curr.timestamp,
+          technique: curr.mitreTechnique,
+          tactic: curr.mitreTactic,
+          confidence: chain.confidence,
+          evidenceLogIds: curr.evidenceLogIds,
+        } as any);
+      }
+    }
+
+    log.info("Chain persisted", {
+      chainId: path.id, events: chain.events.length,
+      entities: chain.attackZone.length, phases: chain.killChainPhases.length,
+      severity: chain.severity, confidence: chain.confidence,
+    });
+
+    return path.id;
+  } catch (err: any) {
+    log.error("Failed to persist chain", { error: err.message });
+    return null;
+  }
+}
+
+// ── Main Analysis Cycle ──────────────────────────────────────────────────────
+
+export async function runCausalityAnalysis(tenantId?: string): Promise<{
+  chainsDiscovered: number;
+  totalEvents: number;
+  tenants: number;
+}> {
+  let totalChains = 0;
+  let totalEvents = 0;
+  let tenantsProcessed = 0;
+
+  try {
+    const targetTenants = tenantId
+      ? [{ id: tenantId }]
+      : await db.select({ id: tenants.id }).from(tenants);
+
+    for (const tenant of targetTenants) {
+      tenantsProcessed++;
+
+      // Collect events from all sources
+      const events = await collectEvents(tenant.id);
+      totalEvents += events.length;
+
+      if (events.length < CONFIG.MIN_EVENTS_FOR_CHAIN) continue;
+
+      // Discover chains using entity correlation
+      const chains = buildChains(events);
+
+      // Persist chains to DB
+      for (const chain of chains) {
+        const chainId = await persistChain(chain, tenant.id);
+
+        if (chainId) {
+          totalChains++;
+
+          // WebSocket notify
+          wsManager.broadcastToTenant(tenant.id, "attack_chain_discovered", {
+            chainId,
+            severity: chain.severity,
+            events: chain.events.length,
+            entities: chain.attackZone.length,
+            phases: chain.killChainPhases,
+            rootCause: chain.rootCause.title,
+          });
+        }
+      }
+    }
+  } catch (err: any) {
+    log.error("Causality analysis failed", { error: err.message });
+  }
+
+  if (totalChains > 0) {
+    log.info("Causality analysis complete", { chains: totalChains, events: totalEvents, tenants: tenantsProcessed });
+  }
+
+  return { chainsDiscovered: totalChains, totalEvents, tenants: tenantsProcessed };
+}
+
+// ── On-Demand: Analyze a specific offense ────────────────────────────────────
+
+export async function analyzeOffense(offenseId: string, tenantId: string): Promise<{
+  chain: CausalityChain | null;
+  chainId: string | null;
+  rootCause: ChainEvent | null;
+  timeline: ChainEvent[];
+  attackZone: string[];
+}> {
+  const [offense] = await db.select().from(offenses)
+    .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId)));
+
+  if (!offense) return { chain: null, chainId: null, rootCause: null, timeline: [], attackZone: [] };
+
+  // Collect events related to this offense's entities
+  const events = await collectEvents(tenantId);
+
+  // Filter to events that share entities with the offense
+  const offenseIps = (offense.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
+  const relevantEvents = events.filter(e =>
+    offenseIps.some(ip => e.sourceIp === ip || e.destinationIp === ip) ||
+    (offense.source && (e.sourceIp === offense.source || e.hostname === offense.source))
+  );
+
+  if (relevantEvents.length < 2) {
+    return { chain: null, chainId: null, rootCause: null, timeline: relevantEvents, attackZone: offenseIps };
+  }
+
+  const chains = buildChains(relevantEvents);
+  if (chains.length === 0) {
+    return { chain: null, chainId: null, rootCause: null, timeline: relevantEvents, attackZone: offenseIps };
+  }
+
+  const chain = chains[0]; // Most significant chain
+  const chainId = await persistChain(chain, tenantId);
+
+  // Link chain to offense
+  if (chainId) {
+    await db.update(attackPaths).set({ offenseId }).where(eq(attackPaths.id, chainId)).catch(() => {});
+  }
+
+  return {
+    chain,
+    chainId,
+    rootCause: chain.rootCause,
+    timeline: chain.events,
+    attackZone: chain.attackZone,
+  };
+}
+
+// ── Background Cycle ─────────────────────────────────────────────────────────
+
+let cycleTimer: NodeJS.Timeout | null = null;
+
+export function startCausalityEngine(): void {
+  log.info("Causality Engine starting", {
+    cycleInterval: `${CONFIG.CYCLE_INTERVAL_MS / 60000}min`,
+    chainWindow: `${CONFIG.CHAIN_WINDOW_HOURS}h`,
+    minEvents: CONFIG.MIN_EVENTS_FOR_CHAIN,
+  });
+
+  async function cycle() {
+    await runCausalityAnalysis();
+  }
+
+  // First run after 2 minutes
+  setTimeout(cycle, 120_000);
+  cycleTimer = setInterval(cycle, CONFIG.CYCLE_INTERVAL_MS);
+  cycleTimer.unref();
+}
+
+export function stopCausalityEngine(): void {
+  if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
+  log.info("Causality Engine stopped");
+}

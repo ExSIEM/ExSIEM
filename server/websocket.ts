@@ -1,0 +1,358 @@
+import { WebSocketServer, WebSocket } from "ws";
+import { createChildLogger } from "./logger";
+const wsLog = createChildLogger("websocket");
+import type { Server } from "http";
+import type { IncomingMessage } from "http";
+import type { Duplex } from "stream";
+import type { SessionStore } from "express-session";
+import cookie from "cookie";
+
+interface WebSocketClient extends WebSocket {
+  userId?: string;
+  tenantId?: string;
+  isAlive?: boolean;
+  authenticated?: boolean;
+}
+
+interface BroadcastMessage {
+  type: string;
+  payload: any;
+  tenantId?: string;
+  timestamp: string;
+}
+
+type SessionData = {
+  user?: {
+    id?: string;
+    tenantId?: string;
+  };
+};
+
+class WebSocketManager {
+  private wss: WebSocketServer | null = null;
+  private clients: Map<string, Set<WebSocketClient>> = new Map();
+  private heartbeatInterval: NodeJS.Timeout | null = null;
+  private sessionStore: SessionStore | null = null;
+  private sessionSecret: string = "";
+
+  initialize(server: Server, sessionStore?: SessionStore, sessionSecret?: string) {
+    this.wss = new WebSocketServer({ noServer: true });
+    this.sessionStore = sessionStore || null;
+    this.sessionSecret = sessionSecret || "";
+    
+    server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      const url = new URL(request.url || "", `http://${request.headers.host}`);
+      
+      if (url.pathname === "/ws") {
+        this.wss!.handleUpgrade(request, socket, head, (ws) => {
+          this.wss!.emit("connection", ws, request);
+        });
+      }
+    });
+
+    this.wss.on("connection", async (ws: WebSocketClient, req) => {
+      ws.isAlive = true;
+      ws.authenticated = false;
+
+      ws.send(JSON.stringify({
+        type: "connected",
+        payload: { message: "WebSocket connection established", authenticated: false },
+        timestamp: new Date().toISOString()
+      }));
+
+      await this.authenticateFromSession(ws, req);
+
+      if (!ws.authenticated) {
+        ws.send(JSON.stringify({
+          type: "auth_required",
+          payload: { message: "Session authentication required. Please log in." },
+          timestamp: new Date().toISOString()
+        }));
+        ws.close(4401, "Authentication required");
+        return;
+      }
+
+      ws.on("pong", () => {
+        ws.isAlive = true;
+      });
+
+      ws.on("message", (data) => {
+        try {
+          const message = JSON.parse(data.toString());
+          this.handleMessage(ws, message);
+        } catch (error) {
+          wsLog.error("WebSocket message parse error:", { error: (error as any)?.message });
+        }
+      });
+
+      ws.on("close", () => {
+        this.removeClient(ws);
+      });
+
+      ws.on("error", (error) => {
+        wsLog.error("WebSocket error:", { error: (error as any)?.message });
+        this.removeClient(ws);
+      });
+    });
+    
+    this.startHeartbeat();
+  }
+
+  private async authenticateFromSession(ws: WebSocketClient, req: IncomingMessage): Promise<void> {
+    if (!this.sessionStore || !req.headers.cookie) {
+      return;
+    }
+
+    try {
+      const cookies = cookie.parse(req.headers.cookie);
+      const sessionCookie = cookies["connect.sid"];
+      
+      if (!sessionCookie) {
+        return;
+      }
+
+      const sessionId = this.extractSessionId(sessionCookie);
+      if (!sessionId) {
+        return;
+      }
+
+      return new Promise((resolve) => {
+        this.sessionStore!.get(sessionId, (err, session) => {
+          if (err || !session) {
+            resolve();
+            return;
+          }
+
+          const sessionData = session as SessionData;
+          if (sessionData?.user?.id) {
+            ws.userId = sessionData.user.id;
+            ws.tenantId = sessionData.user.tenantId || sessionData.user.id;
+            ws.authenticated = true;
+            this.addClient(ws);
+            
+            ws.send(JSON.stringify({
+              type: "authenticated",
+              payload: { userId: ws.userId, tenantId: ws.tenantId },
+              timestamp: new Date().toISOString()
+            }));
+          }
+          resolve();
+        });
+      });
+    } catch (error) {
+      wsLog.error("WebSocket session auth error:", { error: (error as any)?.message });
+    }
+  }
+
+  private extractSessionId(cookieValue: string): string | null {
+    if (cookieValue.startsWith("s:")) {
+      const dotIndex = cookieValue.indexOf(".");
+      if (dotIndex > 2) {
+        return cookieValue.substring(2, dotIndex);
+      }
+    }
+    return cookieValue;
+  }
+
+  private startHeartbeat() {
+    this.heartbeatInterval = setInterval(() => {
+      this.wss?.clients.forEach((ws) => {
+        const client = ws as WebSocketClient;
+        if (client.isAlive === false) {
+          this.removeClient(client);
+          return client.terminate();
+        }
+        client.isAlive = false;
+        client.ping();
+      });
+    }, 30000);
+
+    wsLog.info("WebSocket server initialized on /ws");
+  }
+
+  private handleMessage(ws: WebSocketClient, message: any) {
+    switch (message.type) {
+      case "authenticate":
+        ws.send(JSON.stringify({ 
+          type: "auth_status", 
+          payload: { 
+            authenticated: ws.authenticated || false,
+            message: ws.authenticated ? "Already authenticated via session" : "Session-based authentication required"
+          },
+          timestamp: new Date().toISOString() 
+        }));
+        break;
+      case "subscribe":
+        if (ws.authenticated && ws.tenantId) {
+          const tenantScopedChannel = `${ws.tenantId}:${message.channel}`;
+          this.subscribeToChannel(ws, tenantScopedChannel);
+        } else {
+          ws.send(JSON.stringify({ 
+            type: "error", 
+            payload: { message: "Authentication required for subscriptions" },
+            timestamp: new Date().toISOString() 
+          }));
+        }
+        break;
+      case "unsubscribe":
+        if (ws.tenantId) {
+          const tenantScopedChannel = `${ws.tenantId}:${message.channel}`;
+          this.unsubscribeFromChannel(ws, tenantScopedChannel);
+        }
+        break;
+      case "ping":
+        ws.send(JSON.stringify({ type: "pong", timestamp: new Date().toISOString() }));
+        break;
+      default:
+        wsLog.info("Unknown WebSocket message type:", message.type);
+    }
+  }
+
+  private addClient(ws: WebSocketClient) {
+    const tenantId = ws.tenantId || "default";
+    
+    if (!this.clients.has(tenantId)) {
+      this.clients.set(tenantId, new Set());
+    }
+    this.clients.get(tenantId)!.add(ws);
+  }
+
+  private subscribeToChannel(ws: WebSocketClient, tenantScopedChannel: string) {
+    const key = `channel:${tenantScopedChannel}`;
+    if (!this.clients.has(key)) {
+      this.clients.set(key, new Set());
+    }
+    this.clients.get(key)!.add(ws);
+    
+    ws.send(JSON.stringify({
+      type: "subscribed",
+      payload: { channel: tenantScopedChannel },
+      timestamp: new Date().toISOString()
+    }));
+  }
+
+  private unsubscribeFromChannel(ws: WebSocketClient, tenantScopedChannel: string) {
+    const key = `channel:${tenantScopedChannel}`;
+    this.clients.get(key)?.delete(ws);
+  }
+
+  private removeClient(ws: WebSocketClient) {
+    this.clients.forEach((clientSet) => {
+      clientSet.delete(ws);
+    });
+  }
+
+  broadcastToTenant(tenantId: string, type: string, payload: any) {
+    const message: BroadcastMessage = {
+      type,
+      payload,
+      tenantId,
+      timestamp: new Date().toISOString()
+    };
+    const messageStr = JSON.stringify(message);
+
+    const tenantClients = this.clients.get(tenantId);
+    if (tenantClients) {
+      tenantClients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(messageStr);
+        }
+      });
+    }
+  }
+
+  broadcastToChannel(tenantId: string, channel: string, type: string, payload: any) {
+    const message: BroadcastMessage = {
+      type,
+      payload,
+      tenantId,
+      timestamp: new Date().toISOString()
+    };
+    const messageStr = JSON.stringify(message);
+
+    const key = `channel:${tenantId}:${channel}`;
+    const channelClients = this.clients.get(key);
+    if (channelClients) {
+      channelClients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN && client.tenantId === tenantId) {
+          client.send(messageStr);
+        }
+      });
+    }
+  }
+
+  broadcastToAll(type: string, payload: any, isTenantAgnostic: boolean = false) {
+    if (!isTenantAgnostic) {
+      if (process.env.NODE_ENV === "production") {
+        throw new Error("broadcastToAll requires isTenantAgnostic=true in production to prevent cross-tenant data leakage");
+      }
+      wsLog.warn("broadcastToAll called without isTenantAgnostic flag - ensure payload contains no tenant-specific data");
+    }
+    const message: BroadcastMessage = {
+      type,
+      payload,
+      timestamp: new Date().toISOString()
+    };
+    const messageStr = JSON.stringify(message);
+
+    this.wss?.clients.forEach((client) => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(messageStr);
+      }
+    });
+  }
+
+  notifyNewThreat(tenantId: string, threat: any) {
+    this.broadcastToTenant(tenantId, "threat:new", threat);
+    this.broadcastToChannel(tenantId, "threats", "threat:new", threat);
+  }
+
+  notifyOffenseCreated(tenantId: string, offense: any) {
+    this.broadcastToTenant(tenantId, "offense:created", offense);
+    this.broadcastToChannel(tenantId, "offenses", "offense:created", offense);
+  }
+
+  notifyOffenseUpdated(tenantId: string, offense: any) {
+    this.broadcastToTenant(tenantId, "offense:updated", offense);
+    this.broadcastToChannel(tenantId, "offenses", "offense:updated", offense);
+  }
+
+  notifyAlertGenerated(tenantId: string, alert: any) {
+    this.broadcastToTenant(tenantId, "alert:new", alert);
+    this.broadcastToChannel(tenantId, "alerts", "alert:new", alert);
+  }
+
+  notifyPlaybookExecuted(tenantId: string, execution: any) {
+    this.broadcastToTenant(tenantId, "playbook:executed", execution);
+    this.broadcastToChannel(tenantId, "playbooks", "playbook:executed", execution);
+  }
+
+  notifySystemMetricsUpdated(tenantId: string, metrics: any) {
+    this.broadcastToTenant(tenantId, "metrics:updated", metrics);
+  }
+
+  notifyDarkWebAlert(tenantId: string, alert: any) {
+    this.broadcastToTenant(tenantId, "darkweb:alert", alert);
+  }
+
+  notifyUebaAnomaly(tenantId: string, anomaly: any) {
+    this.broadcastToTenant(tenantId, "ueba:anomaly", anomaly);
+  }
+
+  getConnectionCount(): number {
+    return this.wss?.clients.size || 0;
+  }
+
+  getTenantConnectionCount(tenantId: string): number {
+    return this.clients.get(tenantId)?.size || 0;
+  }
+
+  shutdown() {
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval);
+    }
+    this.wss?.close();
+  }
+}
+
+export const wsManager = new WebSocketManager();

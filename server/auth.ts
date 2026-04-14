@@ -1,0 +1,607 @@
+import * as client from "openid-client";
+import { createChildLogger } from "./logger";
+const authLog = createChildLogger("auth");
+import { Strategy, type VerifyFunction } from "openid-client/passport";
+
+import passport from "passport";
+import session from "express-session";
+import type { Express, RequestHandler, Request } from "express";
+import memoize from "memoizee";
+import connectPg from "connect-pg-simple";
+import { storage } from "./storage";
+import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
+import { SecurityEvents } from "./security";
+
+function parseUserAgent(ua: string | undefined): string {
+  if (!ua) return 'Unknown';
+  if (ua.includes('Mobile')) return 'Mobile Browser';
+  if (ua.includes('Chrome')) return 'Chrome Desktop';
+  if (ua.includes('Firefox')) return 'Firefox Desktop';
+  if (ua.includes('Safari')) return 'Safari Desktop';
+  if (ua.includes('Edge')) return 'Edge Desktop';
+  return 'Desktop Browser';
+}
+
+async function recordLoginEvent(claims: any, success: boolean, req?: Request, failureReason?: string) {
+  try {
+    const userId = claims?.sub;
+    const email = claims?.email;
+    const ip = req?.ip || 'unknown';
+    const userAgent = req?.get?.('User-Agent') || 'unknown';
+
+    let suspicious = false;
+    const suspiciousReasons: string[] = [];
+
+    if (userId && success) {
+      const recentLogins = await storage.getRecentLoginsByUser(userId, 5);
+      if (recentLogins.length > 0) {
+        const knownIPs = new Set(recentLogins.map(l => l.ipAddress));
+        if (!knownIPs.has(ip) && knownIPs.size > 0) {
+          suspicious = true;
+          suspiciousReasons.push('Login from new IP address');
+        }
+      }
+    }
+
+    await storage.createLoginEvent({
+      userId,
+      tenantId: claims?.tenant_id || userId,
+      email,
+      ipAddress: ip,
+      userAgent,
+      success,
+      failureReason,
+      authMethod: 'oidc',
+      suspicious,
+      suspiciousReasons: suspiciousReasons.length > 0 ? suspiciousReasons : null,
+    });
+
+    if (success) {
+      await storage.resetFailedAttempts(userId);
+    }
+
+    await storage.createSecurityAuditEvent({
+      eventType: success ? 'login_success' : 'login_failure',
+      severity: success ? 'low' : 'high',
+      source: 'authentication',
+      description: success ? `User ${email} logged in successfully` : `Failed login attempt for ${email}: ${failureReason}`,
+      details: { userId, email, ip, suspicious, suspiciousReasons },
+      userId,
+      tenantId: claims?.tenant_id || userId,
+      ipAddress: ip,
+      userAgent,
+      outcome: success ? 'success' : 'failure',
+    });
+  } catch (err) {
+    authLog.error("Failed to record login event:", { error: (err as any)?.message || err });
+  }
+}
+
+async function recordSessionCreation(sessionId: string, userId: string, tenantId: string, req?: Request) {
+  try {
+    await storage.createSessionAudit({
+      sessionId,
+      userId,
+      tenantId,
+      ipAddress: req?.ip || 'unknown',
+      userAgent: req?.get?.('User-Agent') || 'unknown',
+      deviceInfo: parseUserAgent(req?.get?.('User-Agent')),
+    });
+  } catch (err) {
+    authLog.error("Failed to record session creation:", { error: (err as any)?.message || err });
+  }
+}
+
+const OIDC_ENABLED = !!(process.env.OIDC_DOMAINS || process.env.REPLIT_DOMAINS);
+
+if (!OIDC_ENABLED) {
+  authLog.info("[Auth] OIDC_DOMAINS not set — OIDC SSO disabled, using native auth only");
+}
+
+const PRIMARY_AUTH_DOMAIN = OIDC_ENABLED
+  ? (process.env.OIDC_DOMAINS || process.env.REPLIT_DOMAINS)!.split(",")[0].trim()
+  : "";
+
+const getOidcConfig = memoize(
+  async () => {
+    if (!OIDC_ENABLED) throw new Error("OIDC SSO not configured in this environment");
+    return await client.discovery(
+      new URL(process.env.ISSUER_URL ?? "https://accounts.google.com"),
+      process.env.OIDC_CLIENT_ID! || process.env.REPL_ID!
+    );
+  },
+  { maxAge: 3600 * 1000 }
+);
+
+const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
+const pgStore = connectPg(session);
+const globalSessionStore = new pgStore({
+  conString: process.env.DATABASE_URL,
+  createTableIfMissing: true,
+  ttl: sessionTtl,
+  tableName: "sessions",
+});
+
+export function getSessionStore() {
+  return globalSessionStore;
+}
+
+export function getSession() {
+  const isProduction = process.env.NODE_ENV === 'production';
+  return session({
+    secret: process.env.SESSION_SECRET!,
+    store: globalSessionStore,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      secure: isProduction,
+      sameSite: 'lax',
+      maxAge: sessionTtl,
+    },
+  });
+}
+
+function updateUserSession(
+  user: any,
+  tokens: client.TokenEndpointResponse & client.TokenEndpointResponseHelpers
+) {
+  user.claims = tokens.claims();
+  user.access_token = tokens.access_token;
+  user.refresh_token = tokens.refresh_token;
+  user.expires_at = user.claims?.exp;
+}
+
+async function upsertUser(
+  claims: any,
+) {
+  const userId = claims["sub"];
+  const email = claims["email"] || `${userId}@user.local`;
+  const userName = [claims["first_name"], claims["last_name"]].filter(Boolean).join(" ") || email || "User";
+  
+  // Ensure tenant exists for this user (auto-provision for new logins)
+  await storage.ensureTenantForUser(userId, `${userName}'s Organization`, email);
+  
+  // Now upsert the user with the tenant ID
+  await storage.upsertUser({
+    id: userId,
+    email: claims["email"],
+    firstName: claims["first_name"],
+    lastName: claims["last_name"],
+    profileImageUrl: claims["profile_image_url"],
+  });
+}
+
+export async function setupAuth(app: Express) {
+  app.set("trust proxy", 1);
+  app.use(getSession());
+  app.use(passport.initialize());
+  app.use(passport.session());
+
+  if (!OIDC_ENABLED) {
+    passport.serializeUser((user: Express.User, cb) => cb(null, user));
+    passport.deserializeUser((user: Express.User, cb) => cb(null, user));
+    authLog.info("[Auth] OIDC SSO routes skipped — native auth only");
+    return;
+  }
+
+  const config = await getOidcConfig();
+
+  const verify: VerifyFunction = async (
+    tokens: client.TokenEndpointResponse & client.TokenEndpointResponseHelpers,
+    verified: passport.AuthenticateCallback
+  ) => {
+    const startTime = process.hrtime();
+    const claims = tokens.claims();
+    
+    try {
+      if (!claims) {
+        throw new Error('No claims received from OIDC provider');
+      }
+
+      const user = {};
+      updateUserSession(user, tokens);
+      await upsertUser(claims);
+      
+      // Log successful authentication
+      auditLog(
+        SecurityEvents.LOGIN_SUCCESS,
+        {
+          userId: claims.sub,
+          email: claims.email,
+          authMethod: 'oidc',
+          tokenExpiry: claims.exp,
+          timestamp: new Date().toISOString()
+        }
+      );
+
+      securityLog(
+        SecurityEvents.LOGIN_SUCCESS,
+        {
+          userId: claims.sub,
+          email: claims.email,
+          authMethod: 'oidc',
+          sessionCreated: true
+        },
+        'low'
+      );
+
+      // Log performance metrics for authentication
+      const [seconds, nanoseconds] = process.hrtime(startTime);
+      const duration = seconds * 1000 + nanoseconds / 1000000;
+      performanceLog('oidc_authentication', duration, { userId: claims.sub });
+      
+      verified(null, user);
+    } catch (error) {
+      // Log authentication failure
+      errorLog(error as Error, { 
+        userId: claims?.sub,
+        email: claims?.email,
+        authMethod: 'oidc'
+      });
+
+      auditLog(
+        SecurityEvents.LOGIN_FAILURE,
+        {
+          userId: claims?.sub,
+          email: claims?.email,
+          authMethod: 'oidc',
+          error: (error as Error).message,
+          timestamp: new Date().toISOString()
+        }
+      );
+
+      securityLog(
+        SecurityEvents.LOGIN_FAILURE,
+        {
+          userId: claims?.sub,
+          email: claims?.email,
+          authMethod: 'oidc',
+          error: (error as Error).message
+        },
+        'high'
+      );
+
+      verified(error as Error, null);
+    }
+  };
+
+  // Keep track of registered strategies to avoid duplicates
+  const registeredStrategies = new Set<string>();
+
+  // Helper function to ensure strategy exists for a domain (dynamic registration)
+  const ensureStrategy = (domain: string) => {
+    const strategyName = `oidc:${domain}`;
+    if (!registeredStrategies.has(strategyName)) {
+      const strategy = new Strategy(
+        {
+          name: strategyName,
+          config,
+          scope: "openid email profile offline_access",
+          callbackURL: `https://${domain}/api/callback`,
+        },
+        verify,
+      );
+      passport.use(strategy);
+      registeredStrategies.add(strategyName);
+      authLog.info(`Registered auth strategy for domain: ${domain}`);
+    }
+  };
+
+  // Pre-register strategies for known domains
+  for (const domain of (process.env.OIDC_DOMAINS || process.env.REPLIT_DOMAINS)!.split(",")) {
+    ensureStrategy(domain.trim());
+  }
+
+  passport.serializeUser((user: Express.User, cb) => cb(null, user));
+  passport.deserializeUser((user: Express.User, cb) => cb(null, user));
+
+  app.get("/api/login", (req, res, next) => {
+    // Use primary domain for authentication to avoid issues with internal hostnames
+    const authDomain = PRIMARY_AUTH_DOMAIN;
+    ensureStrategy(authDomain);
+    authLog.info(`Login initiated - using auth domain: ${authDomain} (request hostname: ${req.hostname})`);
+    passport.authenticate(`oidc:${authDomain}`, {
+      prompt: "login consent",
+      scope: ["openid", "email", "profile", "offline_access"],
+    })(req, res, next);
+  });
+
+  app.get("/api/callback", (req, res, next) => {
+    const authDomain = PRIMARY_AUTH_DOMAIN;
+    ensureStrategy(authDomain);
+    authLog.info(`Callback received - using auth domain: ${authDomain} (request hostname: ${req.hostname})`);
+    passport.authenticate(`oidc:${authDomain}`, async (err: any, user: any, info: any) => {
+      if (err || !user) {
+        await recordLoginEvent(info || {}, false, req, err?.message || 'Authentication failed');
+        return res.redirect("/api/login");
+      }
+
+      req.logIn(user, async (loginErr) => {
+        if (loginErr) {
+          await recordLoginEvent(user?.claims || {}, false, req, loginErr.message);
+          return res.redirect("/api/login");
+        }
+
+        const claims = user.claims;
+        const userId = claims?.sub;
+        const tenantId = claims?.tenant_id || userId;
+
+        await recordLoginEvent(claims, true, req);
+        await recordSessionCreation(req.sessionID, userId, tenantId, req);
+
+        req.session.regenerate?.((regenerateErr: any) => {
+          if (regenerateErr) {
+            authLog.error("Session regeneration failed:", { error: (regenerateErr as any)?.message || regenerateErr });
+          }
+          req.logIn(user, () => {
+            res.redirect("/");
+          });
+        }) || res.redirect("/");
+      });
+    })(req, res, next);
+  });
+
+  app.get("/api/logout", (req, res) => {
+    // Handle native session logout
+    const nativeUserId = (req.session as any)?.nativeUserId;
+    if (nativeUserId) {
+      (req.session as any).nativeUserId = undefined;
+      req.session.destroy((err) => {
+        if (err) authLog.error("Session destroy error on logout:", { error: (err as any)?.message || err });
+        res.clearCookie('connect.sid');
+        res.redirect('/');
+      });
+      return;
+    }
+
+    const user = req.user as any;
+    const userId = user?.claims?.sub;
+    const userEmail = user?.claims?.email;
+    const sessionId = req.sessionID;
+    
+    if (userId && sessionId) {
+      storage.revokeSession(sessionId, userId, 'User logout').catch((err: any) => authLog.error("Failed to revoke session on logout:", { error: err?.message || err }));
+      storage.createSecurityAuditEvent({
+        eventType: 'logout',
+        severity: 'low',
+        source: 'authentication',
+        description: `User ${userEmail} logged out`,
+        details: { userId, email: userEmail },
+        userId,
+        tenantId: user?.claims?.tenant_id || userId,
+        ipAddress: req.ip || 'unknown',
+        userAgent: req.get?.('User-Agent') || 'unknown',
+        outcome: 'success',
+      }).catch((err: any) => authLog.error("Failed to record logout event:", { error: err?.message || err }));
+    }
+    
+    req.logout(() => {
+      // Log logout event
+      auditLog(
+        SecurityEvents.LOGOUT,
+        {
+          userId,
+          email: userEmail,
+          sessionEnded: true,
+          timestamp: new Date().toISOString()
+        },
+        undefined,
+        req
+      );
+
+      securityLog(
+        SecurityEvents.LOGOUT,
+        {
+          userId,
+          email: userEmail,
+          sessionEnded: true,
+          ip: req.ip
+        },
+        'low',
+        user,
+        req
+      );
+
+      res.redirect(
+        client.buildEndSessionUrl(config, {
+          client_id: process.env.OIDC_CLIENT_ID! || process.env.REPL_ID!,
+          post_logout_redirect_uri: `https://${PRIMARY_AUTH_DOMAIN}`,
+        }).href
+      );
+    });
+  });
+}
+
+export const isAuthenticated: RequestHandler = async (req, res, next) => {
+  const startTime = process.hrtime();
+
+  // Check native session auth first (username/password login)
+  const nativeUserId = (req.session as any)?.nativeUserId;
+  if (nativeUserId) {
+    try {
+      const dbUser = await storage.getUser(nativeUserId);
+      if (dbUser) {
+        (req as any).user = {
+          id: dbUser.id,
+          email: dbUser.email,
+          firstName: dbUser.firstName,
+          lastName: dbUser.lastName,
+          profileImageUrl: dbUser.profileImageUrl,
+          tenantId: (dbUser as any).tenantId || dbUser.id,
+          role: (dbUser as any).role || 'analyst',
+          claims: {
+            sub: dbUser.id,
+            email: dbUser.email,
+            first_name: dbUser.firstName,
+            last_name: dbUser.lastName,
+          },
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+        };
+        performanceLog('auth_check', 0, { userId: dbUser.id, method: 'native_session' });
+        return next();
+      }
+    } catch (err) {
+      authLog.error("Native session user lookup failed:", { error: (err as any)?.message || err });
+    }
+    // Invalid native session - clear it
+    (req.session as any).nativeUserId = undefined;
+  }
+
+  const user = req.user as any;
+  const userId = user?.claims?.sub;
+  const userEmail = user?.claims?.email;
+
+  // Check if user is authenticated via OIDC SSO
+  if (!req.isAuthenticated() || !user?.expires_at) {
+    // Log unauthorized access attempt
+    auditLog(
+      SecurityEvents.UNAUTHORIZED_ACCESS,
+      {
+        userId: userId || 'anonymous',
+        email: userEmail || 'unknown',
+        reason: 'not_authenticated',
+        path: req.path,
+        method: req.method,
+        timestamp: new Date().toISOString()
+      },
+      undefined,
+      req
+    );
+
+    securityLog(
+      SecurityEvents.UNAUTHORIZED_ACCESS,
+      {
+        userId: userId || 'anonymous',
+        path: req.path,
+        method: req.method,
+        reason: 'not_authenticated',
+        ip: req.ip
+      },
+      'medium',
+      user,
+      req
+    );
+
+    return res.status(401).json({ message: "Unauthorized" });
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  
+  // If token is still valid, proceed
+  if (now <= user.expires_at) {
+    // Log performance metrics for auth check
+    const [seconds, nanoseconds] = process.hrtime(startTime);
+    const duration = seconds * 1000 + nanoseconds / 1000000;
+    performanceLog('auth_check', duration, { userId, tokenValid: true });
+    
+    return next();
+  }
+
+  // Token expired, try to refresh
+  const refreshToken = user.refresh_token;
+  if (!refreshToken) {
+    // Log token expiry without refresh token
+    auditLog(
+      SecurityEvents.UNAUTHORIZED_ACCESS,
+      {
+        userId,
+        email: userEmail,
+        reason: 'token_expired_no_refresh',
+        path: req.path,
+        method: req.method,
+        timestamp: new Date().toISOString()
+      },
+      undefined,
+      req
+    );
+
+    securityLog(
+      SecurityEvents.UNAUTHORIZED_ACCESS,
+      {
+        userId,
+        path: req.path,
+        method: req.method,
+        reason: 'token_expired_no_refresh',
+        ip: req.ip
+      },
+      'medium',
+      user,
+      req
+    );
+
+    res.status(401).json({ message: "Unauthorized" });
+    return;
+  }
+
+  try {
+    const config = await getOidcConfig();
+    const tokenResponse = await client.refreshTokenGrant(config, refreshToken);
+    updateUserSession(user, tokenResponse);
+    
+    // Log successful token refresh
+    auditLog(
+      'token_refresh_success',
+      {
+        userId,
+        email: userEmail,
+        newExpiry: tokenResponse.claims()?.exp,
+        timestamp: new Date().toISOString()
+      },
+      undefined,
+      req
+    );
+
+    // Log performance metrics for token refresh
+    const [seconds, nanoseconds] = process.hrtime(startTime);
+    const duration = seconds * 1000 + nanoseconds / 1000000;
+    performanceLog('token_refresh', duration, { userId, success: true });
+    
+    return next();
+  } catch (error) {
+    // Log token refresh failure
+    errorLog(error as Error, {
+      userId,
+      email: userEmail,
+      operation: 'token_refresh'
+    }, user, req);
+
+    auditLog(
+      SecurityEvents.UNAUTHORIZED_ACCESS,
+      {
+        userId,
+        email: userEmail,
+        reason: 'token_refresh_failed',
+        path: req.path,
+        method: req.method,
+        error: (error as Error).message,
+        timestamp: new Date().toISOString()
+      },
+      undefined,
+      req
+    );
+
+    securityLog(
+      SecurityEvents.UNAUTHORIZED_ACCESS,
+      {
+        userId,
+        path: req.path,
+        method: req.method,
+        reason: 'token_refresh_failed',
+        error: (error as Error).message,
+        ip: req.ip
+      },
+      'high',
+      user,
+      req
+    );
+
+    // Log performance metrics for failed token refresh
+    const [seconds, nanoseconds] = process.hrtime(startTime);
+    const duration = seconds * 1000 + nanoseconds / 1000000;
+    performanceLog('token_refresh', duration, { userId, success: false });
+
+    res.status(401).json({ message: "Unauthorized" });
+    return;
+  }
+};

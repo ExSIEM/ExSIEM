@@ -1,0 +1,771 @@
+/**
+ * ExSIEM Feature Routes v0.1.0
+ * Routes for: SOAR Playbooks, UEBA Behavior Analytics, Dark Web Monitoring
+ */
+
+import { Router, Request, Response } from "express";
+import { z } from "zod";
+import { db } from "../db";
+import { isAuthenticated } from "../auth";
+import { enforceTenantIsolation, apiLimiter } from "../security";
+import { createChildLogger } from "../logger";
+const featureLog = createChildLogger("features");
+import {
+  soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions,
+  uebaUserProfiles, uebaAnomalies, uebaRiskRules,
+  credentialMonitoringDomains, credentialBreaches, alerts,
+} from "@shared/schema";
+import { eq, and, desc, sql } from "drizzle-orm";
+import { executePlaybook } from "../soarEngine";
+import { runUebaAnalysis } from "../uebaEngine";
+import { scanDomainNow } from "../darkWebMonitor";
+
+const router = Router();
+
+// ===== SOAR PLAYBOOKS =====
+
+router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const playbooks = await db.select().from(soarPlaybooks)
+      .where(tenantId ? eq(soarPlaybooks.tenantId, tenantId) : undefined)
+      .orderBy(desc(soarPlaybooks.updatedAt));
+
+    // Include step count for each playbook
+    const withSteps = await Promise.all(playbooks.map(async (p) => {
+      const [stepCount] = await db.select({ count: sql<number>`count(*)::int` })
+        .from(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, p.id));
+      return { ...p, stepCount: stepCount?.count || 0 };
+    }));
+
+    res.json(withSteps);
+  } catch (error: any) {
+    featureLog.error("Error fetching playbooks", { error: error?.message });
+    res.status(500).json({ error: "Failed to fetch playbooks" });
+  }
+});
+
+const playbookCreateSchema = z.object({
+  name: z.string().min(1).max(200),
+  description: z.string().max(2000).optional(),
+  category: z.string().min(1),
+  triggerType: z.enum(["manual", "alert_based", "offense_based", "scheduled", "threshold"]),
+  triggerConditions: z.any().optional(),
+  isEnabled: z.boolean().optional(),
+  priority: z.number().int().min(1).max(10).optional(),
+  requiresApproval: z.boolean().optional(),
+  steps: z.array(z.object({
+    name: z.string().min(1),
+    actionType: z.string().min(1),
+    actionConfig: z.any(),
+    onSuccess: z.string().optional(),
+    onFailure: z.string().optional(),
+  })).optional(),
+});
+
+const investigateSchema = z.object({
+  query: z.string().min(1).max(5000),
+  offenseId: z.string().optional(),
+});
+
+router.post("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const userId = (req.user as any)?.claims?.sub;
+    
+    const parsed = playbookCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    }
+    const { steps, ...playbookData } = parsed.data;
+
+    const [playbook] = await db.insert(soarPlaybooks).values({
+      ...playbookData,
+      tenantId,
+      createdBy: userId,
+    }).returning();
+
+    // Create steps if provided
+    if (steps && Array.isArray(steps)) {
+      for (let i = 0; i < steps.length; i++) {
+        await db.insert(soarPlaybookSteps).values({
+          playbookId: playbook.id,
+          stepOrder: i + 1,
+          ...steps[i],
+        });
+      }
+    }
+
+    res.status(201).json(playbook);
+  } catch (error: any) {
+    featureLog.error("Error creating playbook", { error: error?.message });
+    res.status(500).json({ error: "Failed to create playbook" });
+  }
+});
+
+router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const [playbook] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
+    if (!playbook) return res.status(404).json({ error: "Playbook not found" });
+
+    const steps = await db.select().from(soarPlaybookSteps)
+      .where(eq(soarPlaybookSteps.playbookId, playbook.id))
+      .orderBy(soarPlaybookSteps.stepOrder);
+
+    res.json({ ...playbook, steps });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch playbook" });
+  }
+});
+
+router.patch("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const [updated] = await db.update(soarPlaybooks)
+      .set({ ...req.body, updatedAt: new Date() })
+      .where(eq(soarPlaybooks.id, req.params.id)).returning();
+    res.json(updated);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to update playbook" });
+  }
+});
+
+router.delete("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    await db.delete(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, req.params.id));
+    await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
+    res.json({ message: "Playbook deleted" });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to delete playbook" });
+  }
+});
+
+// Execute a playbook
+router.post("/soar/playbooks/:id/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const userId = (req.user as any)?.claims?.sub;
+    const { triggerSource = "manual", triggerEntityId, triggerEntityType, inputData } = req.body;
+
+    const result = await executePlaybook(
+      req.params.id,
+      userId,
+      triggerSource,
+      triggerEntityId,
+      triggerEntityType,
+      inputData,
+    );
+
+    res.json(result);
+  } catch (error: any) {
+    featureLog.error("Playbook execution error", { error: error?.message });
+    res.status(500).json({ error: error.message || "Playbook execution failed" });
+  }
+});
+
+// Get playbook executions
+router.get("/soar/executions", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const playbookId = req.query.playbookId as string;
+
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(soarPlaybookExecutions.tenantId, tenantId));
+    if (playbookId) conditions.push(eq(soarPlaybookExecutions.playbookId, playbookId));
+
+    const executions = await db.select().from(soarPlaybookExecutions)
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(desc(soarPlaybookExecutions.createdAt))
+      .limit(100);
+
+    res.json(executions);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch executions" });
+  }
+});
+
+// ===== UEBA USER PROFILES =====
+
+router.get("/ueba/user-profiles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const riskLevel = req.query.riskLevel as string;
+
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(uebaUserProfiles.tenantId, tenantId));
+    if (riskLevel) conditions.push(eq(uebaUserProfiles.riskLevel, riskLevel));
+
+    const profiles = await db.select().from(uebaUserProfiles)
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(desc(uebaUserProfiles.riskScore))
+      .limit(200);
+
+    res.json(profiles);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch user profiles" });
+  }
+});
+
+router.get("/ueba/user-profiles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const [profile] = await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.id, req.params.id));
+    if (!profile) return res.status(404).json({ error: "Profile not found" });
+
+    // Include recent anomalies
+    const anomalies = await db.select().from(uebaAnomalies)
+      .where(eq(uebaAnomalies.userProfileId, profile.id))
+      .orderBy(desc(uebaAnomalies.detectedAt))
+      .limit(50);
+
+    res.json({ ...profile, anomalies });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch profile" });
+  }
+});
+
+// ===== UEBA ANOMALIES =====
+
+router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const anomalies = await db.select().from(uebaAnomalies)
+      .where(tenantId ? eq(uebaAnomalies.tenantId, tenantId) : undefined)
+      .orderBy(desc(uebaAnomalies.detectedAt))
+      .limit(200);
+    res.json(anomalies);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch anomalies" });
+  }
+});
+
+router.patch("/ueba/anomalies/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const [updated] = await db.update(uebaAnomalies)
+      .set(req.body)
+      .where(eq(uebaAnomalies.id, req.params.id)).returning();
+    res.json(updated);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to update anomaly" });
+  }
+});
+
+// ===== UEBA RISK RULES =====
+
+router.get("/ueba/risk-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const rules = await db.select().from(uebaRiskRules)
+      .where(tenantId ? eq(uebaRiskRules.tenantId, tenantId) : undefined)
+      .orderBy(desc(uebaRiskRules.createdAt));
+    res.json(rules);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch risk rules" });
+  }
+});
+
+// Trigger manual UEBA analysis
+router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant required" });
+    const result = await runUebaAnalysis(tenantId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Analysis failed: " + error.message });
+  }
+});
+
+// ===== DARK WEB MONITORING (manual scan trigger) =====
+
+router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const result = await scanDomainNow(req.params.id);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+export default router;
+
+// ===== AGENTIC AI INVESTIGATION =====
+
+import { investigate, getAvailableActions } from "../agenticAI";
+
+router.post("/ai-analyst/investigate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const userId = (req.user as any)?.claims?.sub;
+    
+    const parsed = investigateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+    }
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+
+    const result = await investigate(parsed.data.query, {
+      tenantId,
+      userId,
+      offenseId: parsed.data.offenseId,
+    });
+
+    res.json(result);
+  } catch (error: any) {
+    featureLog.error("AI investigation error", { error: error?.message });
+    res.status(500).json({ error: error.message || "Investigation failed" });
+  }
+});
+
+router.get("/ai-analyst/actions", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    res.json(getAvailableActions());
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch actions" });
+  }
+});
+
+
+// ===== STORAGE TIERING =====
+
+import { getStorageTierStats, runTieringCycle } from "../storageTieringEngine";
+
+router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant required" });
+    const stats = await getStorageTierStats(tenantId);
+    res.json({
+      ...stats,
+      tierPolicy: {
+        hot: "24 hours — PostgreSQL, full indexes, fastest queries",
+        warm: "7 days — PostgreSQL, rawPayload stripped, reduced footprint",
+        cold: "6 months — Compressed NDJSON in object storage (S3/GCS/MinIO/local)",
+        frozen: "Unlimited — Max-compressed archive, cheapest storage class",
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch tier stats" });
+  }
+});
+
+router.post("/storage/tier-cycle", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    await runTieringCycle();
+    res.json({ message: "Tiering cycle completed" });
+  } catch (error: any) {
+    res.status(500).json({ error: "Tiering cycle failed: " + error.message });
+  }
+});
+
+
+// ===== ARTIFACT CROSS-CASE CORRELATION =====
+
+import { getRelatedOffensesForArtifact } from "../artifactLifecycle";
+
+router.get("/artifacts/cross-case/:value", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant required" });
+
+    const results = await getRelatedOffensesForArtifact(req.params.value, tenantId);
+    res.json({
+      artifactValue: req.params.value,
+      offenseCount: results.length,
+      offenses: results,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: "Cross-case lookup failed" });
+  }
+});
+
+
+// ===== OLLAMA AUTO-DISCOVERY =====
+
+import { handleOllamaDiscovery } from "../ollamaDiscovery";
+
+router.post("/ai/ollama-discover", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const result = await handleOllamaDiscovery();
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Ollama discovery failed: " + error.message });
+  }
+});
+
+// ===== LIVE DASHBOARD STATS (for WebSocket counters) =====
+
+import { getPipelineStats } from "../realtimePipeline";
+import { batchLogWriter } from "../batchLogWriter";
+
+router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const pipeline = getPipelineStats();
+    const ingestion = batchLogWriter.getStats();
+
+    // Get live counts from DB
+    const [alertCount] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(alerts).where(and(
+        tenantId ? eq(alerts.tenantId, tenantId) : sql`1=1`,
+        eq(alerts.status, "new"),
+      ));
+
+    const [offenseCount] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(soarPlaybookExecutions).where(
+        tenantId ? eq(soarPlaybookExecutions.tenantId, tenantId) : sql`1=1`
+      );
+
+    const os = await import("os");
+    const mem = process.memoryUsage();
+
+    res.json({
+      eps: ingestion.eventsPerSecond || 0,
+      totalLogsProcessed: pipeline.logsProcessed || 0,
+      totalAlertsCreated: pipeline.alertsCreated || 0,
+      totalOffensesCreated: pipeline.offensesCreated || 0,
+      aiAnalysesRun: pipeline.aiAnalyzed || 0,
+      correlationMatches: pipeline.correlationMatches || 0,
+      openAlerts: alertCount?.count || 0,
+      memoryUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
+      memoryTotalMB: Math.round(mem.heapTotal / 1024 / 1024),
+      cpuCount: os.cpus().length,
+      uptimeSeconds: Math.floor(process.uptime()),
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch live stats" });
+  }
+});
+
+
+// ===== LOG PARSER REGISTRY =====
+
+import { PARSER_REGISTRY } from "../logParsers";
+
+router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    res.json({
+      totalParsers: PARSER_REGISTRY.length,
+      parsers: PARSER_REGISTRY,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch parser registry" });
+  }
+});
+
+
+// ===== CUSTOM PARSER EDITOR (QRadar DSM Editor equivalent) =====
+
+import { customParsers } from "@shared/schema";
+import { testParser, getCustomParserStats, refreshCustomParsers } from "../customParserEngine";
+
+// List all custom parsers for this tenant
+router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const parsers = await db.select().from(customParsers)
+      .where(tenantId ? eq(customParsers.tenantId, tenantId) : sql`1=1`)
+      .orderBy(customParsers.priority);
+    res.json(parsers);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to list custom parsers" });
+  }
+});
+
+// Get a single custom parser
+router.get("/custom-parsers/:id", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const [parser] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id));
+    if (!parser) return res.status(404).json({ error: "Parser not found" });
+    res.json(parser);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch parser" });
+  }
+});
+
+// Create a new custom parser
+const customParserSchema = z.object({
+  name: z.string().min(1).max(200),
+  description: z.string().max(2000).optional(),
+  isEnabled: z.boolean().default(true),
+  priority: z.number().int().min(1).max(999).default(100),
+  detectRegex: z.string().min(1),
+  detectContains: z.string().optional(),
+  fieldRules: z.array(z.object({
+    field: z.string().min(1),
+    regex: z.string().optional(),
+    group: z.number().int().optional(),
+    value: z.string().optional(),
+    default: z.string().optional(),
+    map: z.record(z.string()).optional(),
+    type: z.enum(["string", "number"]).optional(),
+  })).min(1),
+  defaultSource: z.string().optional(),
+  defaultCategory: z.string().optional(),
+  defaultLevel: z.enum(["error", "warn", "info", "debug"]).optional(),
+  timestampField: z.string().optional(),
+  timestampFormat: z.string().optional(),
+  overridesBuiltIn: z.string().optional(),
+});
+
+router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    const userId = (req.user as any)?.claims?.sub;
+    const parsed = customParserSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+
+    // Validate regex compiles
+    try { new RegExp(parsed.data.detectRegex); } catch (e: any) {
+      return res.status(400).json({ error: `Invalid detect regex: ${e.message}` });
+    }
+    for (const rule of parsed.data.fieldRules) {
+      if (rule.regex) {
+        try { new RegExp(rule.regex); } catch (e: any) {
+          return res.status(400).json({ error: `Invalid regex for field "${rule.field}": ${e.message}` });
+        }
+      }
+    }
+
+    const [result] = await db.insert(customParsers).values({
+      ...parsed.data,
+      tenantId,
+      createdBy: userId,
+    } as any).returning();
+
+    // Hot-reload parsers
+    await refreshCustomParsers();
+
+    res.status(201).json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to create parser: " + error.message });
+  }
+});
+
+// Update a custom parser
+router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const [result] = await db.update(customParsers)
+      .set({ ...req.body, updatedAt: new Date() })
+      .where(eq(customParsers.id, req.params.id))
+      .returning();
+    if (!result) return res.status(404).json({ error: "Parser not found" });
+
+    await refreshCustomParsers();
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to update parser" });
+  }
+});
+
+// Delete a custom parser
+router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    await db.delete(customParsers).where(eq(customParsers.id, req.params.id));
+    await refreshCustomParsers();
+    res.json({ deleted: true });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to delete parser" });
+  }
+});
+
+// Live test a parser against sample log lines (does NOT save)
+router.post("/custom-parsers/test", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const { config, sampleLines } = req.body;
+    if (!config || !sampleLines || !Array.isArray(sampleLines)) {
+      return res.status(400).json({ error: "Requires 'config' object and 'sampleLines' string array" });
+    }
+    const result = testParser(config, sampleLines);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Test failed: " + error.message });
+  }
+});
+
+// Get custom parser engine stats
+router.get("/custom-parsers/stats", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    res.json(getCustomParserStats());
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to get stats" });
+  }
+});
+
+
+// ===== ANALYTICS ENGINE STATS =====
+
+import { DETECTORS, BLADE_CONFIG } from "../uebaEngine";
+
+router.get("/blade/detectors", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const detectors = DETECTORS.map(d => ({
+      name: d.name,
+      tactic: d.tactic,
+    }));
+
+    const tactics = [...new Set(DETECTORS.map(d => d.tactic))];
+
+    res.json({
+      totalDetectors: DETECTORS.length,
+      tactics: tactics.length,
+      config: {
+        cycleIntervalSeconds: BLADE_CONFIG.CYCLE_INTERVAL_MS / 1000,
+        baselineWindowDays: BLADE_CONFIG.BASELINE_WINDOW_DAYS,
+        minEventsForBaseline: BLADE_CONFIG.MIN_EVENTS_FOR_BASELINE,
+        anomalyZScoreThreshold: BLADE_CONFIG.ANOMALY_ZSCORE_THRESHOLD,
+      },
+      detectorsByTactic: tactics.map(t => ({
+        tactic: t,
+        detectors: detectors.filter(d => d.tactic === t).map(d => d.name),
+      })),
+      detectors,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to fetch detector info" });
+  }
+});
+
+
+// ===== CAUSALITY ENGINE — Attack Chain Analysis =====
+
+import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
+
+// Trigger causality analysis for a tenant
+router.post("/causality/analyze", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const result = await runCausalityAnalysis(tenantId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Causality analysis failed: " + error.message });
+  }
+});
+
+// Analyze causality chain for a specific offense
+router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const result = await analyzeOffense(req.params.offenseId, tenantId);
+    res.json({
+      chainId: result.chainId,
+      rootCause: result.rootCause ? {
+        type: result.rootCause.type,
+        title: result.rootCause.title,
+        timestamp: result.rootCause.timestamp,
+        sourceIp: result.rootCause.sourceIp,
+        mitreTactic: result.rootCause.mitreTactic,
+        mitreTechnique: result.rootCause.mitreTechnique,
+      } : null,
+      timeline: result.timeline.map(e => ({
+        id: e.id, type: e.type, title: e.title, timestamp: e.timestamp,
+        severity: e.severity, sourceIp: e.sourceIp, destinationIp: e.destinationIp,
+        mitreTactic: e.mitreTactic, mitreTechnique: e.mitreTechnique,
+      })),
+      attackZone: result.attackZone,
+      killChainPhases: result.chain?.killChainPhases || [],
+      confidence: result.chain?.confidence || 0,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: "Offense analysis failed: " + error.message });
+  }
+});
+
+
+// ===== ExQL — ExSIEM Query Language =====
+
+import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
+
+router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const { query } = req.body;
+    if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
+    const result = await executeExQL(query, tenantId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "ExQL execution failed: " + error.message });
+  }
+});
+
+router.get("/exql/syntax", async (req: Request, res: Response) => {
+  res.json(EXQL_SYNTAX_HELP);
+});
+
+// ===== Threat Intelligence Hub =====
+
+import { getFeeds, addFeed, removeFeed, pollFeed, runThreatIntelCycle } from "../threatIntelHub";
+
+router.get("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Response) => {
+  res.json(getFeeds());
+});
+
+router.post("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const feed = addFeed(req.body);
+    res.status(201).json(feed);
+  } catch (error: any) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+router.delete("/threat-intel/feeds/:id", isAuthenticated, async (req: Request, res: Response) => {
+  const removed = removeFeed(req.params.id);
+  res.json({ success: removed });
+});
+
+router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const result = await runThreatIntelCycle();
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Threat intel poll failed: " + error.message });
+  }
+});
+
+
+// ===== Saved Searches (Scheduled Queries) =====
+
+import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, getRunHistory } from "../savedSearches";
+
+router.get("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req.user as any)?.tenantId;
+  if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+  res.json(listSavedSearches(tenantId));
+});
+
+router.post("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req.user as any)?.tenantId;
+  const userId = (req.user as any)?.claims?.sub;
+  if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+  const search = createSavedSearch({ ...req.body, tenantId, createdBy: userId, isEnabled: req.body.isEnabled ?? true, alertOnResults: req.body.alertOnResults ?? false, alertSeverity: req.body.alertSeverity || "medium", alertMinResults: req.body.alertMinResults || 1 });
+  res.status(201).json(search);
+});
+
+router.patch("/saved-searches/:id", isAuthenticated, async (req: Request, res: Response) => {
+  const result = updateSavedSearch(req.params.id, req.body);
+  if (!result) return res.status(404).json({ error: "Not found" });
+  res.json(result);
+});
+
+router.delete("/saved-searches/:id", isAuthenticated, async (req: Request, res: Response) => {
+  deleteSavedSearch(req.params.id);
+  res.json({ success: true });
+});
+
+router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const result = await runSavedSearch(req.params.id);
+    if (!result) return res.status(404).json({ error: "Saved search not found" });
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "Execution failed: " + error.message });
+  }
+});
+
+router.get("/saved-searches/:id/history", isAuthenticated, async (req: Request, res: Response) => {
+  res.json(getRunHistory(req.params.id));
+});
+

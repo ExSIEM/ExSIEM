@@ -1,0 +1,3082 @@
+import { sql } from "drizzle-orm";
+import { pgTable, text, varchar, timestamp, jsonb, integer, decimal, boolean, real, index } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod";
+
+export const tenants = pgTable("tenants", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  // Legacy fields - will be deprecated
+  bindplaneAgentId: text("bindplane_agent_id").unique(),
+  fluentbitAgentId: text("fluentbit_agent_id").unique(),
+  contactEmail: text("contact_email").notNull(),
+  alertThreshold: text("alert_threshold").notNull().default("high"), // critical, high, medium, low
+  emailEnabled: boolean("email_enabled").default(true),
+  autoOffenseThreshold: real("auto_offense_threshold").notNull().default(8.0), // 1-10 scale for automatic offense creation
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Session storage table for authentication
+export const sessions = pgTable(
+  "sessions",
+  {
+    sid: varchar("sid").primaryKey(),
+    sess: jsonb("sess").notNull(),
+    expire: timestamp("expire").notNull(),
+  },
+  (table) => [index("IDX_session_expire").on(table.expire)],
+);
+
+// Custom roles for fine-grained access control
+export const roles = pgTable("roles", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  description: text("description"),
+  permissions: jsonb("permissions").notNull(), // Array of permission strings
+  isSystemRole: boolean("is_system_role").default(false), // Built-in roles vs custom
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// System security configuration and lockdown control
+export const systemSecurity = pgTable("system_security", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  isLocked: boolean("is_locked").default(false).notNull(),
+  lockdownEnabledAt: timestamp("lockdown_enabled_at"),
+  lockdownEnabledBy: varchar("lockdown_enabled_by").references(() => users.id),
+  allowSelfDeletion: boolean("allow_self_deletion").default(false).notNull(),
+  maintenanceMode: boolean("maintenance_mode").default(false).notNull(),
+  maintenanceMessage: text("maintenance_message"),
+  allowedOperations: jsonb("allowed_operations").default('["health_check", "login"]'), // Operations allowed during lockdown
+  emergencyUnlockCode: text("emergency_unlock_code"), // Encrypted emergency code
+  maxFailedUnlockAttempts: integer("max_failed_unlock_attempts").default(5),
+  failedUnlockAttempts: integer("failed_unlock_attempts").default(0),
+  lockdownUntil: timestamp("lockdown_until"), // Auto-unlock time
+  securityAuditRequired: boolean("security_audit_required").default(false),
+  lastSecurityAudit: timestamp("last_security_audit"),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Global retention policies for artifacts, offenses, and logs
+export const retentionPolicies = pgTable("retention_policies", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  isDefault: boolean("is_default").default(false),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  iocRetentionDays: integer("ioc_retention_days").default(90),
+  offenseRetentionDays: integer("offense_retention_days").default(365),
+  logRetentionDays: integer("log_retention_days").default(90),
+  // Storage tiering durations (Splunk-like hot/warm/cold/frozen)
+  hotRetentionHours: integer("hot_retention_hours").default(24),       // Hot: 24 hours (PostgreSQL, full indexed)
+  warmRetentionDays: integer("warm_retention_days").default(7),        // Warm: 7 days (PostgreSQL, reduced indexes)
+  coldRetentionDays: integer("cold_retention_days").default(180),      // Cold: 6 months (object storage, compressed)
+  frozenRetentionDays: integer("frozen_retention_days").default(0),    // Frozen: 0=unlimited (object storage, max compression)
+  alertRetentionDays: integer("alert_retention_days").default(180),
+  reportRetentionDays: integer("report_retention_days").default(730),
+  aiInsightRetentionDays: integer("ai_insight_retention_days").default(365),
+  autoDeleteEnabled: boolean("auto_delete_enabled").default(false),
+  complianceMode: text("compliance_mode"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  createdBy: varchar("created_by"),
+}, (table) => [
+  index("idx_retention_policies_tenant").on(table.tenantId),
+  index("idx_retention_policies_default").on(table.isDefault),
+]);
+
+export const insertRetentionPolicySchema = createInsertSchema(retentionPolicies).omit({ id: true, createdAt: true, updatedAt: true });
+export type InsertRetentionPolicy = z.infer<typeof insertRetentionPolicySchema>;
+export type RetentionPolicy = typeof retentionPolicies.$inferSelect;
+
+// Custom log parser definitions (user-created regex-based parsers, like QRadar DSM Editor)
+export const customParsers = pgTable("custom_parsers", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),                   // "Cisco Firepower Custom" or "My App Logs"
+  description: text("description"),
+  isEnabled: boolean("is_enabled").default(true),
+  priority: integer("priority").default(100),      // Lower = tried first. Built-in = 1000.
+
+  // Detection: how to know if a log line belongs to this parser
+  detectRegex: text("detect_regex").notNull(),     // Regex that must match for this parser to be used
+  detectContains: text("detect_contains"),         // Simple string-contains check (faster than regex, optional)
+
+  // Field extraction rules: array of { field, regex, group?, default? }
+  fieldRules: jsonb("field_rules").notNull(),      // Array of FieldExtractionRule[]
+
+  // Default values for fields not extracted
+  defaultSource: text("default_source"),           // e.g., "my-firewall"
+  defaultCategory: text("default_category"),       // e.g., "firewall"
+  defaultLevel: text("default_level", { enum: ["error", "warn", "info", "debug"] }).default("info"),
+
+  // Timestamp parsing
+  timestampField: text("timestamp_field"),         // Which extracted field contains the timestamp
+  timestampFormat: text("timestamp_format"),       // Optional: strftime-style format hint
+
+  // Override: if set, replaces a built-in parser instead of adding a new one
+  overridesBuiltIn: text("overrides_built_in"),    // e.g., "fortigate" to replace the built-in Fortinet parser
+
+  // Stats
+  matchCount: integer("match_count").default(0),
+  lastMatchAt: timestamp("last_match_at"),
+  errorCount: integer("error_count").default(0),
+  lastError: text("last_error"),
+
+  // Metadata
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_custom_parsers_tenant").on(table.tenantId),
+  index("idx_custom_parsers_enabled").on(table.isEnabled),
+  index("idx_custom_parsers_priority").on(table.priority),
+]);
+
+export const insertCustomParserSchema = createInsertSchema(customParsers).omit({ id: true, createdAt: true, updatedAt: true, matchCount: true, lastMatchAt: true, errorCount: true, lastError: true });
+export type InsertCustomParser = z.infer<typeof insertCustomParserSchema>;
+export type CustomParser = typeof customParsers.$inferSelect;
+
+// User storage table for analyst authentication
+export const users = pgTable("users", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  email: varchar("email").unique(),
+  firstName: varchar("first_name"),
+  lastName: varchar("last_name"),
+  profileImageUrl: varchar("profile_image_url"),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  roleId: varchar("role_id").references(() => roles.id),
+  passwordHash: text("password_hash"),
+  role: text("role").default("analyst"),
+  mfaEnabled: boolean("mfa_enabled").default(false),
+  mfaSecret: text("mfa_secret"),
+  backupCodes: text("backup_codes").array(),
+  lastLoginAt: timestamp("last_login_at"),
+  loginAttempts: integer("login_attempts").default(0),
+  lockedUntil: timestamp("locked_until"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_users_tenant").on(table.tenantId),
+  index("idx_users_email").on(table.email),
+]);
+
+export const uploadedFiles = pgTable("uploaded_files", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  filename: text("filename").notNull(),
+  fileType: text("file_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  uploadedAt: timestamp("uploaded_at").defaultNow(),
+  status: text("status").notNull().default("pending"),
+  userId: varchar("user_id").references(() => users.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  bindplaneAgentId: text("bindplane_agent_id"),
+  fluentbitAgentId: text("fluentbit_agent_id"),
+}, (table) => [
+  index("idx_uploaded_files_tenant").on(table.tenantId),
+  index("idx_uploaded_files_status").on(table.status),
+  index("idx_uploaded_files_uploaded_at").on(table.uploadedAt),
+]);
+
+export const aiInsights = pgTable("ai_insights", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  category: text("category").notNull(),
+  severity: text("severity").notNull(),
+  confidence: decimal("confidence", { precision: 5, scale: 2 }).notNull(),
+  aiModel: text("ai_model").notNull(),
+  threatScore: decimal("threat_score", { precision: 5, scale: 2 }),
+  iocCount: integer("ioc_count").default(0),
+  mispTags: text("misp_tags").array(),
+  createdAt: timestamp("created_at").defaultNow(),
+  fileId: varchar("file_id").references(() => uploadedFiles.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  emailSent: boolean("email_sent").default(false),
+}, (table) => [
+  index("idx_ai_insights_tenant").on(table.tenantId),
+  index("idx_ai_insights_severity").on(table.severity),
+  index("idx_ai_insights_created_at").on(table.createdAt),
+  index("idx_ai_insights_file").on(table.fileId),
+]);
+
+export const reports = pgTable("reports", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  title: text("title").notNull(),
+  type: text("type").notNull(),
+  dateRange: text("date_range").notNull(),
+  format: text("format").notNull(),
+  generatedAt: timestamp("generated_at").defaultNow(),
+  downloadUrl: text("download_url"),
+  userId: varchar("user_id").references(() => users.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+}, (table) => [
+  index("idx_reports_tenant").on(table.tenantId),
+  index("idx_reports_generated_at").on(table.generatedAt),
+]);
+
+export const systemMetrics = pgTable("system_metrics", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  threatsDetected: integer("threats_detected").notNull(),
+  logsProcessed: integer("logs_processed").notNull(),
+  securityInsights: integer("security_insights").notNull(),
+  criticalAlerts: integer("critical_alerts").notNull(),
+  averageThreatScore: decimal("average_threat_score", { precision: 5, scale: 2 }).notNull(),
+  recordedAt: timestamp("recorded_at").defaultNow(),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+});
+
+export const aiModels = pgTable("ai_models", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  modelType: text("model_type", { 
+    enum: ["custom_api", "openai", "anthropic", "google", "local", "ollama", "huggingface", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt"] 
+  }).notNull(),
+  endpoint: text("endpoint"), // API endpoint for custom models
+  apiKey: text("api_key"), // API key for commercial models (encrypted)
+  headers: jsonb("headers"), // Additional headers for API requests
+  maxTokens: integer("max_tokens").default(4096),
+  temperature: real("temperature").default(0.7),
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  priority: integer("priority").default(1).notNull(), // Processing priority (1 = highest)
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  capabilities: jsonb("capabilities"), // e.g., ["threat_detection", "log_analysis", "ioc_extraction"]
+  costPerToken: real("cost_per_token").default(0), // Cost estimation
+  description: text("description"),
+  modelPath: text("model_path"), // Local file path or object storage path for model files
+  modelSize: text("model_size"), // Model size (e.g., "7B", "13B", "70B")
+  quantization: text("quantization"), // Quantization type (e.g., "4-bit", "8-bit", "fp16")
+  gpuLayers: integer("gpu_layers"), // Number of layers to run on GPU (0 = CPU only)
+  gpuAccelerated: boolean("gpu_accelerated").default(false), // Explicitly mark as GPU model for tier routing
+  contextLength: integer("context_length").default(4096), // Maximum context window
+  batchSize: integer("batch_size").default(1), // Batch processing size
+  
+  // Enhanced deployment configuration including Ori.co GPU hosting
+  deploymentType: text("deployment_type", { 
+    enum: ["cloud_api", "local_server", "docker", "native", "serverless", "ori_gpu"] 
+  }).default("cloud_api"),
+  
+  // Ori.co GPU deployment configuration
+  oriInstanceType: text("ori_instance_type"), // h100, a100, l4, etc.
+  oriGpuCount: integer("ori_gpu_count").default(1),
+  oriRegion: text("ori_region"), // us-east-1, us-west-2, etc.
+  oriProjectId: text("ori_project_id"),
+  oriInstanceId: text("ori_instance_id"), // Current running instance
+  oriInstanceStatus: text("ori_instance_status"), // running, paused, stopped
+  oriEstimatedCost: text("ori_estimated_cost"), // Hourly cost estimate
+  healthCheckUrl: text("health_check_url"), // Endpoint for health checks
+  artifactStoragePath: text("artifact_storage_path"), // Object storage path for model artifacts
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const modelConfigurations = pgTable("model_configurations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  systemPrompt: text("system_prompt"),
+  maxRetries: integer("max_retries").default(3),
+  timeoutMs: integer("timeout_ms").default(30000),
+  customParameters: jsonb("custom_parameters"), // Model-specific parameters
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// AI Task Assignments - Maps models to specific platform tasks with custom prompts
+export const aiTaskAssignments = pgTable("ai_task_assignments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
+  taskType: text("task_type", {
+    enum: [
+      "log_ingestion",           // Preprocessing and parsing incoming logs
+      "log_search",              // Natural language log queries
+      "threat_analysis_low",     // Threat analysis for low severity (score 1-3)
+      "threat_analysis_medium",  // Threat analysis for medium severity (score 4-6)
+      "threat_analysis_high",    // Threat analysis for high severity (score 7-8)
+      "threat_analysis_critical",// Threat analysis for critical severity (score 9-10)
+      "ioc_extraction",          // Extract indicators of compromise
+      "rule_generation",         // Generate correlation rules from descriptions
+      "report_generation",       // Generate security reports
+      "anomaly_detection",       // Detect anomalies in patterns
+      "misp_correlation",        // Correlate with MISP threat intel
+      "triage",                  // Initial alert triage and categorization
+      "incident_response",        // Incident response recommendations
+      "entity_profiling"          // ML entity profiling and artifact stitching
+    ]
+  }).notNull(),
+  systemPrompt: text("system_prompt").notNull(), // Task-specific instructions embedded in every request
+  priority: integer("priority").default(1).notNull(), // If multiple models assigned to same task
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  maxTokens: integer("max_tokens").default(2000),
+  temperature: real("temperature").default(0.1),
+  minThreatScore: real("min_threat_score"), // For threat analysis tasks - minimum score to handle
+  maxThreatScore: real("max_threat_score"), // For threat analysis tasks - maximum score to handle
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Ori.co GPU hosting configurations per tenant
+export const oriConfigurations = pgTable("ori_configurations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  apiToken: text("api_token").notNull(), // Encrypted Ori.co API token
+  defaultProjectId: text("default_project_id"),
+  defaultRegion: text("default_region").default("us-east-1"),
+  monthlyCostLimit: real("monthly_cost_limit").default(100), // Cost limit in USD
+  currentMonthlySpend: real("current_monthly_spend").default(0),
+  autoShutdownEnabled: boolean("auto_shutdown_enabled").default(true),
+  maxIdleMinutes: integer("max_idle_minutes").default(30),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Track active Ori.co GPU instances
+export const oriInstances = pgTable("ori_instances", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }),
+  oriInstanceId: text("ori_instance_id").notNull(), // Ori.co instance ID
+  instanceType: text("instance_type").notNull(), // h100, a100, l4, etc.
+  gpuCount: integer("gpu_count").default(1),
+  region: text("region").notNull(),
+  status: text("status", { enum: ["pending", "running", "paused", "stopped", "error"] }).notNull(),
+  endpoint: text("endpoint"), // API endpoint when running
+  hourlyRate: real("hourly_rate").notNull(), // Cost per hour in USD
+  totalCost: real("total_cost").default(0), // Total accumulated cost
+  startedAt: timestamp("started_at").defaultNow(),
+  lastActiveAt: timestamp("last_active_at").defaultNow(),
+  errorMessage: text("error_message"),
+  deploymentLogs: jsonb("deployment_logs"), // Deployment and management logs
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const aiModelStatus = pgTable("ai_model_status", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
+  status: text("status", { enum: ["active", "inactive", "error", "testing"] }).notNull().default("inactive"),
+  lastHealthCheck: timestamp("last_health_check").defaultNow(),
+  responseTime: integer("response_time"), // in milliseconds
+  errorCount: integer("error_count").default(0),
+  successCount: integer("success_count").default(0),
+  lastError: text("last_error"),
+  uptime: real("uptime").default(0), // percentage
+  processingRate: decimal("processing_rate", { precision: 5, scale: 2 }).default('0'), // requests per minute
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Model artifacts and storage
+export const modelArtifacts = pgTable("model_artifacts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
+  artifactType: text("artifact_type", { 
+    enum: ["model_weights", "config_file", "tokenizer", "inference_log", "batch_result", "fine_tuning_data"] 
+  }).notNull(),
+  storagePath: text("storage_path").notNull(), // Object storage path
+  fileName: text("file_name").notNull(),
+  fileSize: integer("file_size"), // Size in bytes
+  fileHash: text("file_hash"), // SHA256 hash for integrity
+  contentType: text("content_type"),
+  isPublic: boolean("is_public").default(false),
+  version: text("version"), // Artifact version
+  metadata: jsonb("metadata"), // Additional artifact metadata
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  uploadedBy: varchar("uploaded_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Inference job queue for batch processing
+export const inferenceJobs = pgTable("inference_jobs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  modelId: varchar("model_id").references(() => aiModels.id, { onDelete: "cascade" }).notNull(),
+  jobType: text("job_type", { 
+    enum: ["single_inference", "batch_processing", "log_analysis", "threat_detection"] 
+  }).notNull(),
+  inputData: jsonb("input_data").notNull(), // Input parameters and data
+  outputData: jsonb("output_data"), // Results from inference
+  status: text("status", { 
+    enum: ["pending", "processing", "completed", "failed", "cancelled"] 
+  }).default("pending"),
+  priority: integer("priority").default(5), // 1-10 priority scale
+  estimatedTokens: integer("estimated_tokens"),
+  actualTokens: integer("actual_tokens"),
+  processingTimeMs: integer("processing_time_ms"),
+  errorMessage: text("error_message"),
+  resultStoragePath: text("result_storage_path"), // Object storage path for results
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: varchar("created_by").references(() => users.id),
+  startedAt: timestamp("started_at"),
+  completedAt: timestamp("completed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Insert schemas
+export const insertUploadedFileSchema = createInsertSchema(uploadedFiles).omit({
+  id: true,
+  uploadedAt: true,
+});
+
+export const insertAiInsightSchema = createInsertSchema(aiInsights).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertReportSchema = createInsertSchema(reports).omit({
+  id: true,
+  generatedAt: true,
+});
+
+export const insertSystemMetricsSchema = createInsertSchema(systemMetrics).omit({
+  id: true,
+  recordedAt: true,
+});
+
+export const insertAiModelSchema = createInsertSchema(aiModels).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertModelConfigurationSchema = createInsertSchema(modelConfigurations).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertAiModelStatusSchema = createInsertSchema(aiModelStatus).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertAiTaskAssignmentSchema = createInsertSchema(aiTaskAssignments).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertTenantSchema = createInsertSchema(tenants).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertUserSchema = createInsertSchema(users).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+// Upsert schema for authentication
+export const upsertUserSchema = createInsertSchema(users).pick({
+  id: true,
+  email: true,
+  firstName: true,
+  lastName: true,
+  profileImageUrl: true,
+});
+
+// System security lockdown schema
+export const insertSystemSecuritySchema = createInsertSchema(systemSecurity).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+// Types
+export type InsertTenant = z.infer<typeof insertTenantSchema>;
+export type Tenant = typeof tenants.$inferSelect;
+export type InsertUser = z.infer<typeof insertUserSchema>;
+export type UpsertUser = z.infer<typeof upsertUserSchema>;
+export type User = typeof users.$inferSelect;
+export type InsertSystemSecurity = z.infer<typeof insertSystemSecuritySchema>;
+export type SystemSecurity = typeof systemSecurity.$inferSelect;
+
+// Enhanced user type with role information for authentication
+export type UserWithRole = User & {
+  role?: string | null;
+  roleDisplayName?: string | null;
+  rolePermissions?: string[] | null;
+};
+export type InsertUploadedFile = z.infer<typeof insertUploadedFileSchema>;
+export type UploadedFile = typeof uploadedFiles.$inferSelect;
+export type InsertAiInsight = z.infer<typeof insertAiInsightSchema>;
+export type AiInsight = typeof aiInsights.$inferSelect;
+export type InsertReport = z.infer<typeof insertReportSchema>;
+export type Report = typeof reports.$inferSelect;
+export type InsertSystemMetrics = z.infer<typeof insertSystemMetricsSchema>;
+export type SystemMetrics = typeof systemMetrics.$inferSelect;
+export type InsertAiModel = z.infer<typeof insertAiModelSchema>;
+export type AiModel = typeof aiModels.$inferSelect;
+export type InsertModelConfiguration = z.infer<typeof insertModelConfigurationSchema>;
+export type ModelConfiguration = typeof modelConfigurations.$inferSelect;
+export type InsertAiModelStatus = z.infer<typeof insertAiModelStatusSchema>;
+export type AiModelStatus = typeof aiModelStatus.$inferSelect;
+
+export type InsertAiTaskAssignment = z.infer<typeof insertAiTaskAssignmentSchema>;
+export type AiTaskAssignment = typeof aiTaskAssignments.$inferSelect;
+
+// Task types for AI model assignment
+export const AI_TASK_TYPES = [
+  "log_ingestion",
+  "log_search", 
+  "threat_analysis_low",
+  "threat_analysis_medium",
+  "threat_analysis_high",
+  "threat_analysis_critical",
+  "ioc_extraction",
+  "rule_generation",
+  "correlation_rule_generation",
+  "report_generation",
+  "anomaly_detection",
+  "misp_correlation",
+  "triage",
+  "incident_response",
+  "compliance_checking",
+  "vulnerability_assessment",
+  "forensic_analysis"
+] as const;
+
+export type AiTaskType = typeof AI_TASK_TYPES[number];
+
+// New AI model artifact and job types
+export const insertModelArtifactSchema = createInsertSchema(modelArtifacts).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+export type InsertModelArtifact = z.infer<typeof insertModelArtifactSchema>;
+export type ModelArtifact = typeof modelArtifacts.$inferSelect;
+
+export const insertInferenceJobSchema = createInsertSchema(inferenceJobs).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+export type InsertInferenceJob = z.infer<typeof insertInferenceJobSchema>;
+export type InferenceJob = typeof inferenceJobs.$inferSelect;
+
+// Security Logs schema for log search functionality with encrypted storage
+export const securityLogs = pgTable("security_logs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  timestamp: timestamp("timestamp").defaultNow().notNull(),
+  source: text("source").notNull(),
+  level: text("level", { enum: ["error", "warn", "info", "debug"] }).notNull(),
+  message: text("message").notNull(),
+  sourceIp: text("source_ip"),
+  destinationIp: text("destination_ip"),
+  port: integer("port"),
+  protocol: text("protocol"),
+  action: text("action"),
+  user: text("user"),
+  category: text("category").notNull(),
+  threatScore: integer("threat_score"),
+  iocs: text("iocs").array(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  
+  // Encrypted storage tier fields
+  storageTier: text("storage_tier", { enum: ["hot", "warm", "cold", "frozen"] }).default("hot"),
+  objectKey: text("object_key"), // Reference to cloud/local object storage (Parquet file)
+  encryptionKeyId: text("encryption_key_id"), // Reference to encryption key used
+  compressionFormat: text("compression_format", { enum: ["zstd", "gzip", "lz4", "none"] }).default("zstd"),
+  
+  // AI prioritization fields
+  aiPriorityScore: real("ai_priority_score"), // 0-1 score from AI triage
+  isSecurityRelevant: boolean("is_security_relevant").default(true),
+  aiTriageModel: text("ai_triage_model"), // Which model classified this log
+  aiTriagedAt: timestamp("ai_triaged_at"),
+  
+  // Agent ingestion tracking
+  sourceAgentType: text("source_agent_type", { enum: ["bindplane", "fluentbit", "syslog", "direct_api", "custom"] }),
+  sourceAgentId: text("source_agent_id"),
+  ingestBatchId: text("ingest_batch_id"), // Group logs from same ingestion batch
+  
+  // Raw and normalized payloads
+  rawPayload: jsonb("raw_payload"), // Original log data (hot tier only)
+  normalizedPayload: jsonb("normalized_payload"), // Standardized format
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_security_logs_tenant_timestamp").on(table.tenantId, table.timestamp),
+  index("idx_security_logs_storage_tier").on(table.storageTier),
+  index("idx_security_logs_priority").on(table.aiPriorityScore),
+  index("idx_security_logs_level").on(table.level),
+  index("idx_security_logs_source").on(table.source),
+  index("idx_security_logs_source_ip").on(table.sourceIp),
+  index("idx_security_logs_category").on(table.category),
+  index("idx_security_logs_tenant_level_ts").on(table.tenantId, table.level, table.timestamp),
+]);
+
+export const insertSecurityLogSchema = createInsertSchema(securityLogs).omit({
+  id: true,
+  createdAt: true,
+});
+
+export type InsertSecurityLog = z.infer<typeof insertSecurityLogSchema>;
+export type SecurityLog = typeof securityLogs.$inferSelect;
+
+// Log storage configurations per tenant
+export const logStorageConfigs = pgTable("log_storage_configs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  
+  // Storage backend configuration
+  storageBackend: text("storage_backend", { enum: ["local", "gcs", "s3", "azure_blob", "minio"] }).default("local"),
+  bucketName: text("bucket_name"),
+  bucketRegion: text("bucket_region"),
+  basePath: text("base_path").default("/logs"), // Base path within bucket
+  
+  // Provider-specific endpoint (for MinIO/custom S3-compatible)
+  customEndpoint: text("custom_endpoint"),
+  
+  // Encrypted credential references (never store plaintext)
+  credentialId: text("credential_id"), // Reference to encrypted secret vault
+  gcpServiceAccountHash: text("gcp_service_account_hash"), // SHA-256 hash of service account JSON (for verification)
+  awsAccessKeyIdMasked: text("aws_access_key_id_masked"), // Last 4 chars only for UI display
+  azureTenantId: text("azure_tenant_id"),
+  azureClientIdMasked: text("azure_client_id_masked"), // Last 4 chars only
+  
+  // Connection status
+  connectionStatus: text("connection_status", { enum: ["untested", "connected", "failed", "expired"] }).default("untested"),
+  lastConnectionTest: timestamp("last_connection_test"),
+  connectionErrorMessage: text("connection_error_message"),
+  
+  // Encryption configuration
+  encryptionEnabled: boolean("encryption_enabled").default(true),
+  encryptionAlgorithm: text("encryption_algorithm", { enum: ["aes-256-gcm", "aes-256-cbc", "chacha20-poly1305"] }).default("aes-256-gcm"),
+  keyRotationDays: integer("key_rotation_days").default(90),
+  clientSideEncryption: boolean("client_side_encryption").default(true), // Encrypt before upload
+  
+  // Compression settings
+  compressionEnabled: boolean("compression_enabled").default(true),
+  compressionLevel: integer("compression_level").default(3), // 1-9 for zstd
+  
+  // Tiering policies
+  hotRetentionDays: integer("hot_retention_days").default(7), // Keep in hot tier
+  coldRetentionDays: integer("cold_retention_days").default(90), // Keep in cold tier before archive
+  archiveRetentionDays: integer("archive_retention_days").default(365), // Total retention
+  autoTierEnabled: boolean("auto_tier_enabled").default(true),
+  
+  // Storage format
+  storageFormat: text("storage_format", { enum: ["parquet", "ndjson", "orc", "avro"] }).default("parquet"),
+  partitionBy: text("partition_by").array().default(sql`ARRAY['date', 'severity']`),
+  maxFileSize: integer("max_file_size").default(134217728), // 128MB default
+  
+  // Cost tracking
+  estimatedStorageCost: real("estimated_storage_cost").default(0),
+  lastCostCalculatedAt: timestamp("last_cost_calculated_at"),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const insertLogStorageConfigSchema = createInsertSchema(logStorageConfigs).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type InsertLogStorageConfig = z.infer<typeof insertLogStorageConfigSchema>;
+export type LogStorageConfig = typeof logStorageConfigs.$inferSelect;
+
+// Log storage buckets - supports multiple buckets per tenant
+export const logStorageBuckets = pgTable("log_storage_buckets", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  
+  // Bucket identification
+  name: text("name").notNull(), // Human-readable name
+  description: text("description"),
+  
+  // Storage provider configuration
+  storageBackend: text("storage_backend", { enum: ["local", "gcs", "s3", "azure_blob", "minio"] }).notNull(),
+  bucketName: text("bucket_name").notNull(), // Actual bucket/container name
+  bucketRegion: text("bucket_region"),
+  basePath: text("base_path").default("/logs"), // Base path within bucket
+  
+  // Provider-specific endpoint (for MinIO/custom S3-compatible)
+  customEndpoint: text("custom_endpoint"),
+  
+  // Role/purpose tags for bucket selection
+  role: text("role", { enum: ["hot", "warm", "cold", "frozen", "ingest", "export", "general"] }).notNull().default("general"),
+  isPrimary: boolean("is_primary").default(false), // Primary bucket for this role
+  
+  // Encrypted credentials (stored securely, never echoed back)
+  gcpServiceAccountKey: text("gcp_service_account_key"), // Encrypted JSON
+  gcpServiceAccountHash: text("gcp_service_account_hash"), // SHA-256 hash for verification
+  awsAccessKeyId: text("aws_access_key_id"), // Encrypted
+  awsSecretAccessKey: text("aws_secret_access_key"), // Encrypted
+  awsAccessKeyIdMasked: text("aws_access_key_id_masked"), // Last 4 chars for UI
+  azureAccountName: text("azure_account_name"),
+  azureAccountKey: text("azure_account_key"), // Encrypted
+  azureTenantId: text("azure_tenant_id"),
+  azureClientId: text("azure_client_id"),
+  azureClientSecret: text("azure_client_secret"), // Encrypted
+  azureClientIdMasked: text("azure_client_id_masked"), // Last 4 chars for UI
+  minioAccessKey: text("minio_access_key"), // Encrypted
+  minioSecretKey: text("minio_secret_key"), // Encrypted
+  minioAccessKeyMasked: text("minio_access_key_masked"), // Last 4 chars for UI
+  
+  // Connection status
+  connectionStatus: text("connection_status", { enum: ["untested", "connected", "failed", "expired"] }).default("untested"),
+  lastConnectionTest: timestamp("last_connection_test"),
+  connectionErrorMessage: text("connection_error_message"),
+  
+  // Bucket-level settings (can override tenant-level policies)
+  encryptionEnabled: boolean("encryption_enabled").default(true),
+  compressionEnabled: boolean("compression_enabled").default(true),
+  retentionDays: integer("retention_days"), // Override tenant retention for this bucket
+  
+  // Cost tracking
+  estimatedStorageCost: real("estimated_storage_cost").default(0),
+  storageUsedBytes: integer("storage_used_bytes").default(0),
+  lastSyncAt: timestamp("last_sync_at"),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_storage_buckets_tenant").on(table.tenantId),
+  index("idx_storage_buckets_role").on(table.tenantId, table.role),
+]);
+
+export const insertLogStorageBucketSchema = createInsertSchema(logStorageBuckets).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type InsertLogStorageBucket = z.infer<typeof insertLogStorageBucketSchema>;
+export type LogStorageBucket = typeof logStorageBuckets.$inferSelect;
+
+// Encryption keys for log data at rest
+export const logEncryptionKeys = pgTable("log_encryption_keys", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  keyId: text("key_id").notNull().unique(), // External key identifier
+  encryptedKey: text("encrypted_key").notNull(), // AES-256-GCM encrypted DEK
+  keyAlgorithm: text("key_algorithm").default("aes-256-gcm"),
+  status: text("status", { enum: ["active", "rotating", "retired", "revoked"] }).default("active"),
+  version: integer("version").default(1),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at"),
+  rotatedAt: timestamp("rotated_at"),
+  rotatedFromKeyId: text("rotated_from_key_id"), // Previous key if rotated
+});
+
+export const insertLogEncryptionKeySchema = createInsertSchema(logEncryptionKeys).omit({
+  id: true,
+  createdAt: true,
+});
+
+export type InsertLogEncryptionKey = z.infer<typeof insertLogEncryptionKeySchema>;
+export type LogEncryptionKey = typeof logEncryptionKeys.$inferSelect;
+
+// Log agent configurations for Bindplane/Fluent Bit
+export const logAgentConfigs = pgTable("log_agent_configs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  agentType: text("agent_type", { enum: ["bindplane", "fluentbit", "syslog", "custom"] }).notNull(),
+  
+  // Connection settings
+  ingestEndpoint: text("ingest_endpoint"), // TLS endpoint for log ingestion
+  authMethod: text("auth_method", { enum: ["api_key", "mtls", "bearer_token", "basic"] }).default("api_key"),
+  authCredentialId: text("auth_credential_id"), // Reference to encrypted credential
+  authTokenHash: text("auth_token_hash"), // SHA-256 hash of bearer token for secure storage
+  tokenPrefix: text("token_prefix"), // First 8 chars of token for debugging/identification
+  tlsEnabled: boolean("tls_enabled").default(true),
+  tlsCertificateId: text("tls_certificate_id"), // Reference to TLS certificate
+  
+  // Token lifecycle
+  tokenIssuedAt: timestamp("token_issued_at"),
+  tokenExpiresAt: timestamp("token_expires_at"),
+  tokenLastUsedAt: timestamp("token_last_used_at"),
+  tokenRevokedAt: timestamp("token_revoked_at"),
+  tokenRotatedFromId: text("token_rotated_from_id"), // Previous agent config ID if rotated
+  
+  // Agent-specific configuration
+  config: jsonb("config").notNull(), // Agent-specific configuration (parsers, filters, etc.)
+  parserConfigs: jsonb("parser_configs"), // Log parsing rules
+  filterRules: jsonb("filter_rules"), // Pre-ingestion filtering
+  
+  // Health and status
+  isEnabled: boolean("is_enabled").default(true),
+  isActive: boolean("is_active").default(true),
+  lastHeartbeatAt: timestamp("last_heartbeat_at"),
+  lastErrorMessage: text("last_error_message"),
+  status: text("status", { enum: ["connected", "disconnected", "error", "pending"] }).default("pending"),
+  
+  // Metrics
+  logsReceivedTotal: integer("logs_received_total").default(0),
+  logsDroppedTotal: integer("logs_dropped_total").default(0),
+  bytesReceivedTotal: integer("bytes_received_total").default(0),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const insertLogAgentConfigSchema = createInsertSchema(logAgentConfigs).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type InsertLogAgentConfig = z.infer<typeof insertLogAgentConfigSchema>;
+export type LogAgentConfig = typeof logAgentConfigs.$inferSelect;
+
+// Log object storage references (Parquet files in cloud/local)
+export const logObjectReferences = pgTable("log_object_references", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  
+  // Object location
+  objectKey: text("object_key").notNull(), // Full path in storage
+  storageBackend: text("storage_backend", { enum: ["local", "gcs", "s3", "azure_blob", "minio"] }).notNull(),
+  bucketName: text("bucket_name"),
+  bucketId: varchar("bucket_id").references(() => logStorageBuckets.id, { onDelete: "set null" }), // Reference to specific bucket config
+  
+  // File metadata
+  fileFormat: text("file_format", { enum: ["parquet", "ndjson", "orc", "avro"] }).notNull(),
+  fileSizeBytes: integer("file_size_bytes").notNull(),
+  compressionFormat: text("compression_format", { enum: ["zstd", "gzip", "lz4", "none"] }).default("zstd"),
+  rowCount: integer("row_count").notNull(),
+  
+  // Encryption info
+  isEncrypted: boolean("is_encrypted").default(true),
+  encryptionKeyId: text("encryption_key_id"),
+  
+  // Partition info
+  partitionDate: timestamp("partition_date").notNull(),
+  partitionSeverity: text("partition_severity"),
+  
+  // Time range covered
+  minTimestamp: timestamp("min_timestamp").notNull(),
+  maxTimestamp: timestamp("max_timestamp").notNull(),
+  
+  // Storage tier
+  storageTier: text("storage_tier", { enum: ["hot", "warm", "cold", "frozen"] }).default("warm"),
+  
+  // Indexing info for search
+  indexedAt: timestamp("indexed_at"),
+  searchIndexPath: text("search_index_path"), // Path to search index if separate
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_log_objects_tenant_date").on(table.tenantId, table.partitionDate),
+  index("idx_log_objects_tier").on(table.storageTier),
+]);
+
+export const insertLogObjectReferenceSchema = createInsertSchema(logObjectReferences).omit({
+  id: true,
+  createdAt: true,
+});
+
+export type InsertLogObjectReference = z.infer<typeof insertLogObjectReferenceSchema>;
+export type LogObjectReference = typeof logObjectReferences.$inferSelect;
+
+// AI log triage configurations
+export const aiLogTriageConfigs = pgTable("ai_log_triage_configs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  
+  // Model to use for triage
+  triageModelId: varchar("triage_model_id").references(() => aiModels.id),
+  
+  // Triage thresholds
+  securityRelevanceThreshold: real("security_relevance_threshold").default(0.5), // 0-1
+  hotTierThreshold: real("hot_tier_threshold").default(0.7), // Score above this goes to hot
+  priorityBoostCategories: text("priority_boost_categories").array(), // Categories to prioritize
+  
+  // Processing settings
+  batchSize: integer("batch_size").default(100),
+  processingIntervalSeconds: integer("processing_interval_seconds").default(30),
+  maxLatencyMs: integer("max_latency_ms").default(5000),
+  
+  // Model settings for triage
+  systemPrompt: text("system_prompt"),
+  maxTokensPerLog: integer("max_tokens_per_log").default(500),
+  
+  isEnabled: boolean("is_enabled").default(true),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const insertAiLogTriageConfigSchema = createInsertSchema(aiLogTriageConfigs).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type InsertAiLogTriageConfig = z.infer<typeof insertAiLogTriageConfigSchema>;
+export type AiLogTriageConfig = typeof aiLogTriageConfigs.$inferSelect;
+
+// Notification channels for alerts and notifications
+export const notificationChannels = pgTable("notification_channels", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  type: text("type", { enum: ["email", "slack", "teams", "webhook", "sms", "push"] }).notNull(),
+  config: jsonb("config").notNull(), // Channel-specific configuration
+  isEnabled: boolean("is_enabled").default(true),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Alert rules and escalation policies
+export const alertRules = pgTable("alert_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  conditions: jsonb("conditions").notNull(), // Rule conditions (severity, category, etc.)
+  isEnabled: boolean("is_enabled").default(true),
+  cooldownMinutes: integer("cooldown_minutes").default(5),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Alert rule to notification channel mapping
+export const alertRuleChannels = pgTable("alert_rule_channels", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  ruleId: varchar("rule_id").references(() => alertRules.id, { onDelete: "cascade" }),
+  channelId: varchar("channel_id").references(() => notificationChannels.id, { onDelete: "cascade" }),
+  priority: integer("priority").default(0), // 0 = immediate, higher = escalation levels
+  delayMinutes: integer("delay_minutes").default(0),
+});
+
+// Network assets and inventory
+export const networkAssets = pgTable("network_assets", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  assetType: text("asset_type").notNull(),
+  ipAddress: text("ip_address"),
+  macAddress: text("mac_address"),
+  hostname: text("hostname"),
+  operatingSystem: text("operating_system"),
+  version: text("version"),
+  location: text("location"),
+  department: text("department"),
+  owner: text("owner"),
+  criticality: text("criticality").default("medium"),
+  status: text("status").default("active"),
+  lastSeen: timestamp("last_seen").defaultNow(),
+  discoveredAt: timestamp("discovered_at").defaultNow(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  segmentId: varchar("segment_id"),
+  parentAssetId: varchar("parent_asset_id"), // For hierarchical relationships (self-ref handled via relations)
+  metadata: jsonb("metadata"), // Additional asset-specific data
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_network_assets_tenant").on(table.tenantId),
+  index("idx_network_assets_ip").on(table.ipAddress),
+]);
+
+// Network hierarchy and topology
+export const networkSegments = pgTable("network_segments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  networkRange: text("network_range").notNull(), // CIDR notation
+  vlanId: integer("vlan_id"),
+  segmentType: text("segment_type", { 
+    enum: ["dmz", "internal", "guest", "management", "production", "development", "iot"] 
+  }).notNull(),
+  securityZone: text("security_zone", { enum: ["trusted", "untrusted", "restricted", "public", "guest"] }).default("trusted"),
+  parentSegmentId: varchar("parent_segment_id"), // Self-reference to parent segment (handled via relations)
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// MSSP Onboarding Progress Tracking
+export const onboardingProgress = pgTable("onboarding_progress", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  currentStep: integer("current_step").notNull().default(1),
+  totalSteps: integer("total_steps").notNull().default(8),
+  completedSteps: jsonb("completed_steps").notNull().default(sql`'[]'::jsonb`), // Array of completed step numbers
+  stepData: jsonb("step_data").notNull().default(sql`'{}'::jsonb`), // Data collected during onboarding
+  isCompleted: boolean("is_completed").default(false),
+  startedAt: timestamp("started_at").defaultNow(),
+  completedAt: timestamp("completed_at"),
+  lastActivityAt: timestamp("last_activity_at").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Asset to network segment mapping
+export const assetSegmentMapping = pgTable("asset_segment_mapping", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  assetId: varchar("asset_id").references(() => networkAssets.id, { onDelete: "cascade" }),
+  segmentId: varchar("segment_id").references(() => networkSegments.id, { onDelete: "cascade" }),
+  assignedAt: timestamp("assigned_at").defaultNow(),
+});
+
+// Mobile device registrations for push notifications
+export const mobileDevices = pgTable("mobile_devices", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }),
+  deviceToken: text("device_token").notNull(), // FCM/APNS token
+  platform: text("platform", { enum: ["ios", "android"] }).notNull(),
+  deviceInfo: jsonb("device_info"), // Device model, OS version, etc.
+  isActive: boolean("is_active").default(true),
+  lastUsed: timestamp("last_used").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Insert schemas for new tables
+export const insertRoleSchema = createInsertSchema(roles).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertNotificationChannelSchema = createInsertSchema(notificationChannels).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertAlertRuleSchema = createInsertSchema(alertRules).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertNetworkAssetSchema = createInsertSchema(networkAssets).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertNetworkSegmentSchema = createInsertSchema(networkSegments).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertMobileDeviceSchema = createInsertSchema(mobileDevices).omit({
+  id: true,
+  createdAt: true,
+});
+
+// MISP configuration and integration
+export const mispConfigurations = pgTable("misp_configurations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(), // Friendly name for this MISP instance
+  url: text("url").notNull(), // MISP API URL (e.g., https://misp.example.com)
+  apiKey: text("api_key").notNull(), // MISP API key for authentication
+  isEnabled: boolean("is_enabled").default(true),
+  syncDirection: text("sync_direction", { 
+    enum: ["pull", "push", "bidirectional"] 
+  }).default("pull"), // How to sync with MISP
+  lastSync: timestamp("last_sync"),
+  syncInterval: integer("sync_interval").default(3600), // Sync interval in seconds
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// IOC management system
+export const iocEntries = pgTable("ioc_entries", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  type: text("type", { 
+    enum: ["IP", "Domain", "URL", "Hash", "Email", "Registry", "File"] 
+  }).notNull(),
+  value: text("value").notNull(),
+  confidence: integer("confidence").default(50), // 0-100 confidence score
+  source: text("source").notNull(), // Source of the IOC (MISP, VirusTotal, etc.)
+  tags: text("tags").array().default([]),
+  description: text("description"),
+  firstSeen: timestamp("first_seen").defaultNow(),
+  lastSeen: timestamp("last_seen").defaultNow(),
+  threatLevel: text("threat_level", { 
+    enum: ["low", "medium", "high", "critical"] 
+  }).default("medium"),
+  isActive: boolean("is_active").default(true),
+  mispEventId: varchar("misp_event_id"), // Reference to MISP event
+  mispUuid: varchar("misp_uuid"), // MISP UUID for this attribute
+  tlp: text("tlp", { enum: ["white", "green", "amber", "red"] }).default("white"),
+  detectionCount: integer("detection_count").default(0),
+  falsePositiveCount: integer("false_positive_count").default(0),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_ioc_entries_tenant").on(table.tenantId),
+  index("idx_ioc_entries_type").on(table.type),
+  index("idx_ioc_entries_value").on(table.value),
+  index("idx_ioc_entries_last_seen").on(table.lastSeen),
+  index("idx_ioc_entries_tenant_type").on(table.tenantId, table.iocType),
+]);
+
+// Reference sets for organizing IOCs
+export const referencesets = pgTable("referencesets", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  category: text("category").notNull(),
+  isPublic: boolean("is_public").default(false),
+  owner: text("owner").notNull(),
+  tags: text("tags").array().default([]),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Link IOCs to reference sets
+export const iocReferenceSetMapping = pgTable("ioc_referenceset_mapping", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  iocId: varchar("ioc_id").references(() => iocEntries.id, { onDelete: "cascade" }),
+  referenceSetId: varchar("reference_set_id").references(() => referencesets.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Additional types
+export type Role = typeof roles.$inferSelect;
+export type InsertRole = z.infer<typeof insertRoleSchema>;
+export type NotificationChannel = typeof notificationChannels.$inferSelect;
+export type InsertNotificationChannel = z.infer<typeof insertNotificationChannelSchema>;
+export type AlertRule = typeof alertRules.$inferSelect;
+export type InsertAlertRule = z.infer<typeof insertAlertRuleSchema>;
+export type NetworkAsset = typeof networkAssets.$inferSelect;
+export type InsertNetworkAsset = z.infer<typeof insertNetworkAssetSchema>;
+export type NetworkSegment = typeof networkSegments.$inferSelect;
+export type InsertNetworkSegment = z.infer<typeof insertNetworkSegmentSchema>;
+export type MobileDevice = typeof mobileDevices.$inferSelect;
+export type InsertMobileDevice = z.infer<typeof insertMobileDeviceSchema>;
+
+// Offenses and incident tracking
+export const offenses = pgTable("offenses", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  severity: text("severity", { enum: ["critical", "high", "medium", "low"] }).notNull(),
+  status: text("status", { enum: ["open", "investigating", "resolved", "closed", "false_positive"] }).default("open"),
+  category: text("category").notNull(), // e.g., "malware", "data_breach", "unauthorized_access"
+  source: text("source").notNull(), // Source that detected the offense
+  assignedTo: varchar("assigned_to").references(() => users.id),
+  riskScore: integer("risk_score").default(0), // 0-100 risk assessment
+  impactAssessment: text("impact_assessment"),
+  responseActions: jsonb("response_actions"), // Array of actions taken
+  iocCount: integer("ioc_count").default(0),
+  logCount: integer("log_count").default(0), // Number of associated logs
+  artifactCount: integer("artifact_count").default(0), // Number of digital artifacts
+  relatedOffenses: text("related_offenses").array(), // IDs of related offenses
+  mispTags: text("misp_tags").array(), // MISP threat intelligence tags
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdBy: varchar("created_by").references(() => users.id),
+  firstSeen: timestamp("first_seen").defaultNow(),
+  lastUpdated: timestamp("last_updated").defaultNow(),
+  resolvedAt: timestamp("resolved_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_offenses_tenant_status").on(table.tenantId, table.status),
+  index("idx_offenses_severity").on(table.severity),
+  index("idx_offenses_created_at").on(table.createdAt),
+  index("idx_offenses_assigned_to").on(table.assignedTo),
+]);
+
+export const offenseArtifacts = pgTable("offense_artifacts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }),
+  artifactType: text("artifact_type", { 
+    enum: ["ip_address", "domain", "url", "file_hash", "email", "user_account", "process", "registry_key", "certificate", "malware_sample"] 
+  }).notNull(),
+  value: text("value").notNull(),
+  description: text("description"),
+  source: text("source").notNull(),
+  confidence: integer("confidence").default(50),
+  isMalicious: boolean("is_malicious").default(false),
+  threatIntelMatch: boolean("threat_intel_match").default(false),
+  metadata: jsonb("metadata"),
+  retentionDays: integer("retention_days").default(365),  // Max 1 year
+  expiresAt: timestamp("expires_at"),
+  relevanceScore: real("relevance_score").default(100),   // 0-100, decays over time
+  lastRelevanceUpdate: timestamp("last_relevance_update").defaultNow(),
+  linkedOffenseCount: integer("linked_offense_count").default(1), // How many cases reference this artifact value
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  firstSeen: timestamp("first_seen").defaultNow(),
+  lastSeen: timestamp("last_seen").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_offense_artifacts_offense").on(table.offenseId),
+  index("idx_offense_artifacts_tenant").on(table.tenantId),
+  index("idx_offense_artifacts_type").on(table.artifactType),
+  index("idx_offense_artifacts_value").on(table.value),
+  index("idx_offense_artifacts_tenant_value").on(table.tenantId, table.value),
+  index("idx_offense_artifacts_expires").on(table.expiresAt),
+  index("idx_offense_artifacts_relevance").on(table.relevanceScore),
+]);
+
+// Log to offense associations
+export const logOffenseMapping = pgTable("log_offense_mapping", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  logId: varchar("log_id").references(() => securityLogs.id, { onDelete: "cascade" }),
+  offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }),
+  relevance: text("relevance", { enum: ["primary", "supporting", "related", "context"] }).default("related"),
+  confidence: integer("confidence").default(50), // How confident we are in this association
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Offense timeline and activity tracking
+export const offenseActivities = pgTable("offense_activities", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }),
+  activityType: text("activity_type", { 
+    enum: ["created", "updated", "assigned", "status_changed", "comment_added", "artifact_added", "log_linked", "resolved", "note_added"] 
+  }).notNull(),
+  description: text("description").notNull(),
+  userId: varchar("user_id").references(() => users.id),
+  metadata: jsonb("metadata"), // Additional activity data
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Case management notes for offenses
+export const offenseNotes = pgTable("offense_notes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }).notNull(),
+  title: text("title").notNull(),
+  content: text("content").notNull(),
+  noteType: text("note_type", { 
+    enum: ["investigation", "analysis", "evidence", "action_taken", "decision", "communication", "technical", "general"] 
+  }).default("general"),
+  priority: text("priority", { enum: ["high", "medium", "low"] }).default("medium"),
+  tags: text("tags").array(), // Searchable tags for organization
+  isPrivate: boolean("is_private").default(false), // Private notes only visible to assigned analysts
+  authorId: varchar("author_id").references(() => users.id).notNull(),
+  editedBy: varchar("edited_by").references(() => users.id),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  aiAccessible: boolean("ai_accessible").default(true), // Whether AI can access this note for analysis
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// File attachments for case management notes
+export const noteAttachments = pgTable("note_attachments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  noteId: varchar("note_id").references(() => offenseNotes.id, { onDelete: "cascade" }).notNull(),
+  offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }).notNull(),
+  filename: text("filename").notNull(),
+  originalName: text("original_name").notNull(),
+  mimeType: text("mime_type").notNull(),
+  fileSize: integer("file_size").notNull(), // Size in bytes
+  storagePath: text("storage_path").notNull(), // Path in object storage
+  description: text("description"),
+  fileType: text("file_type", { 
+    enum: ["screenshot", "document", "image", "log", "pcap", "evidence", "report", "other"] 
+  }).default("other"),
+  uploadedBy: varchar("uploaded_by").references(() => users.id).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Insert schemas for offense tables
+export const insertOffenseSchema = createInsertSchema(offenses).omit({
+  id: true,
+  createdAt: true,
+  lastUpdated: true,
+});
+
+export const insertOffenseArtifactSchema = createInsertSchema(offenseArtifacts).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertLogOffenseMappingSchema = createInsertSchema(logOffenseMapping).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertOffenseActivitySchema = createInsertSchema(offenseActivities).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertOffenseNoteSchema = createInsertSchema(offenseNotes).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertNoteAttachmentSchema = createInsertSchema(noteAttachments).omit({
+  id: true,
+  createdAt: true,
+});
+
+// MISP and IOC insert schemas
+export const insertMispConfigurationSchema = createInsertSchema(mispConfigurations).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertIocEntrySchema = createInsertSchema(iocEntries).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertReferenceSetSchema = createInsertSchema(referencesets).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertIocReferenceSetMappingSchema = createInsertSchema(iocReferenceSetMapping).omit({
+  id: true,
+  createdAt: true,
+});
+
+// AI Query Cache for cost optimization
+export const aiQueryCache = pgTable("ai_query_cache", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  queryHash: text("query_hash").notNull().unique(), // SHA256 hash of query + context
+  originalQuery: text("original_query").notNull(),
+  contextType: text("context_type", { enum: ["offense", "log_search", "general", "threat_analysis"] }).notNull(),
+  contextId: text("context_id"), // Offense ID, log file ID, etc.
+  aiModel: text("ai_model").notNull(),
+  response: jsonb("response").notNull(), // The cached AI response
+  responseTime: integer("response_time"), // Response time in milliseconds
+  tokenCount: integer("token_count"), // Approximate tokens used
+  estimatedCost: decimal("estimated_cost", { precision: 10, scale: 6 }), // Cost in USD
+  hitCount: integer("hit_count").default(1), // How many times this cache was used
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  userId: varchar("user_id").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  lastAccessedAt: timestamp("last_accessed_at").defaultNow(),
+  expiresAt: timestamp("expires_at"), // Cache expiration time
+});
+
+// Additional types for offenses
+export type Offense = typeof offenses.$inferSelect;
+export type InsertOffense = z.infer<typeof insertOffenseSchema>;
+export type OffenseArtifact = typeof offenseArtifacts.$inferSelect;
+export type InsertOffenseArtifact = z.infer<typeof insertOffenseArtifactSchema>;
+export type LogOffenseMapping = typeof logOffenseMapping.$inferSelect;
+export type InsertLogOffenseMapping = z.infer<typeof insertLogOffenseMappingSchema>;
+export type OffenseActivity = typeof offenseActivities.$inferSelect;
+export type InsertOffenseActivity = z.infer<typeof insertOffenseActivitySchema>;
+export type OffenseNote = typeof offenseNotes.$inferSelect;
+export type InsertOffenseNote = z.infer<typeof insertOffenseNoteSchema>;
+export type NoteAttachment = typeof noteAttachments.$inferSelect;
+export type InsertNoteAttachment = z.infer<typeof insertNoteAttachmentSchema>;
+
+// AI Query Cache types
+export type AiQueryCache = typeof aiQueryCache.$inferSelect;
+export const insertAiQueryCacheSchema = createInsertSchema(aiQueryCache).omit({
+  id: true,
+  hitCount: true,
+  createdAt: true,
+  lastAccessedAt: true,
+});
+export type InsertAiQueryCache = z.infer<typeof insertAiQueryCacheSchema>;
+
+// MISP and IOC types
+export type MispConfiguration = typeof mispConfigurations.$inferSelect;
+export type InsertMispConfiguration = z.infer<typeof insertMispConfigurationSchema>;
+export type IocEntry = typeof iocEntries.$inferSelect;
+export type InsertIocEntry = z.infer<typeof insertIocEntrySchema>;
+export type ReferenceSet = typeof referencesets.$inferSelect;
+export type InsertReferenceSet = z.infer<typeof insertReferenceSetSchema>;
+export type IocReferenceSetMapping = typeof iocReferenceSetMapping.$inferSelect;
+export type InsertIocReferenceSetMapping = z.infer<typeof insertIocReferenceSetMappingSchema>;
+
+// Onboarding schemas
+export const insertOnboardingProgressSchema = createInsertSchema(onboardingProgress).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export type OnboardingProgress = typeof onboardingProgress.$inferSelect;
+export type InsertOnboardingProgress = z.infer<typeof insertOnboardingProgressSchema>;
+
+// Modern Agent Management System
+export const agents = pgTable("agents", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(), // Human-readable name
+  type: text("type").notNull(), // 'fluentbit', 'bindplane', 'syslog', 'custom'
+  apiKey: text("api_key").notNull().unique(), // Secure API key for authentication
+  apiKeyHash: text("api_key_hash").notNull(), // Hashed version for storage
+  tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),
+  
+  // Agent metadata
+  description: text("description"),
+  hostname: text("hostname"),
+  ipAddress: text("ip_address"),
+  operatingSystem: text("operating_system"),
+  agentVersion: text("agent_version"),
+  
+  // Configuration
+  logSources: jsonb("log_sources").default([]), // Array of log source paths/configs
+  tags: jsonb("tags").default([]), // Array of tags for categorization
+  
+  // Security & Status
+  status: text("status").notNull().default("active"), // active, inactive, revoked, suspended
+  lastSeen: timestamp("last_seen"),
+  lastIpAddress: text("last_ip_address"),
+  certificateFingerprint: text("certificate_fingerprint"), // For mTLS
+  
+  // Audit fields
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  revokedAt: timestamp("revoked_at"),
+  revokedBy: varchar("revoked_by").references(() => users.id),
+}, (table) => [
+  index("idx_agents_tenant").on(table.tenantId),
+]);
+
+// Agent activity and health monitoring
+export const agentActivity = pgTable("agent_activity", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  agentId: varchar("agent_id").references(() => agents.id).notNull(),
+  
+  // Activity tracking
+  activityType: text("activity_type").notNull(), // 'heartbeat', 'log_upload', 'config_update'
+  timestamp: timestamp("timestamp").defaultNow(),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  
+  // Performance metrics
+  logsProcessed: integer("logs_processed").default(0),
+  bytesTransferred: integer("bytes_transferred").default(0),
+  processingTimeMs: integer("processing_time_ms").default(0),
+  
+  // Status and errors
+  status: text("status").notNull().default("success"), // success, error, warning
+  errorMessage: text("error_message"),
+  metadata: jsonb("metadata").default({}),
+});
+
+// Agent schema for validation
+export const insertAgentSchema = createInsertSchema(agents).omit({
+  id: true,
+  apiKeyHash: true, // This will be generated from apiKey
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertAgentActivitySchema = createInsertSchema(agentActivity).omit({
+  id: true,
+  timestamp: true,
+});
+
+export type Agent = typeof agents.$inferSelect;
+export type InsertAgent = z.infer<typeof insertAgentSchema>;
+export type AgentActivity = typeof agentActivity.$inferSelect;
+export type InsertAgentActivity = z.infer<typeof insertAgentActivitySchema>;
+
+// SOC Dashboard - Data Sources table
+export const dataSources = pgTable("data_sources", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  type: text("type").notNull(), // windows, linux, firewall, endpoint, cloud, etc.
+  status: text("status").notNull().default("active"), // active, inactive, error
+  connectionStatus: text("connection_status").notNull().default("connected"), // connected, disconnected, error
+  vendor: text("vendor"), // Microsoft, Fortinet, CrowdStrike, etc.
+  version: text("version"),
+  lastSeen: timestamp("last_seen").defaultNow(),
+  eventsPerDay: integer("events_per_day").default(0),
+  position: jsonb("position"), // {x: number, y: number} for visualization
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// SOC Dashboard - Data Source Connections table
+export const dataSourceConnections = pgTable("data_source_connections", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  sourceId: varchar("source_id").references(() => dataSources.id),
+  targetId: varchar("target_id").references(() => dataSources.id),
+  connectionType: text("connection_type").notNull(), // direct, api, agent, syslog
+  dataFlow: integer("data_flow").default(0), // events per hour
+  latency: integer("latency"), // milliseconds
+  isActive: boolean("is_active").default(true),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// SOC Dashboard - Case Processing Metrics table
+export const caseProcessingMetrics = pgTable("case_processing_metrics", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  date: timestamp("date").notNull().defaultNow(),
+  totalCases: integer("total_cases").default(0),
+  automatedCases: integer("automated_cases").default(0),
+  manualCases: integer("manual_cases").default(0),
+  resolvedCases: integer("resolved_cases").default(0),
+  openCases: integer("open_cases").default(0),
+  escalatedCases: integer("escalated_cases").default(0),
+  averageResolutionTime: integer("average_resolution_time"), // minutes
+  falsePositiveRate: real("false_positive_rate"), // percentage
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Zod schemas for SOC Dashboard
+export const insertDataSourceSchema = createInsertSchema(dataSources).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertDataSourceConnectionSchema = createInsertSchema(dataSourceConnections).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertCaseProcessingMetricsSchema = createInsertSchema(caseProcessingMetrics).omit({
+  id: true,
+  createdAt: true,
+});
+
+// Zod type inference for SOC Dashboard
+export type DataSource = typeof dataSources.$inferSelect;
+export type DataSourceInsert = z.infer<typeof insertDataSourceSchema>;
+export type DataSourceConnection = typeof dataSourceConnections.$inferSelect;
+export type DataSourceConnectionInsert = z.infer<typeof insertDataSourceConnectionSchema>;
+export type CaseProcessingMetrics = typeof caseProcessingMetrics.$inferSelect;
+export type CaseProcessingMetricsInsert = z.infer<typeof insertCaseProcessingMetricsSchema>;
+
+// Custom Dashboards table for user-created dashboard layouts
+export const customDashboards = pgTable("custom_dashboards", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  isShared: boolean("is_shared").default(false),
+  createdBy: varchar("created_by").references(() => users.id).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),
+  tags: text("tags").array(), // For categorization
+  layoutConfig: jsonb("layout_config").notNull(), // Grid layout configuration
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Dashboard Widgets table for individual widget configurations
+export const dashboardWidgets = pgTable("dashboard_widgets", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  dashboardId: varchar("dashboard_id").references(() => customDashboards.id, { onDelete: "cascade" }).notNull(),
+  widgetType: text("widget_type").notNull(), // metric_card, line_chart, bar_chart, log_table, threat_map, kpi_metric
+  title: text("title").notNull(),
+  dataSource: text("data_source").notNull(), // ai_insights, security_logs, system_metrics, offenses
+  position: jsonb("position").notNull(), // {x: number, y: number, width: number, height: number}
+  configuration: jsonb("configuration").notNull(), // Widget-specific settings
+  filters: jsonb("filters"), // Data filtering options
+  refreshInterval: integer("refresh_interval").default(300), // seconds
+  isVisible: boolean("is_visible").default(true),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Dashboard Shared Access table for sharing dashboards between users
+export const dashboardSharedAccess = pgTable("dashboard_shared_access", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  dashboardId: varchar("dashboard_id").references(() => customDashboards.id, { onDelete: "cascade" }).notNull(),
+  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  accessLevel: text("access_level").notNull().default("view"), // view, edit, admin
+  grantedBy: varchar("granted_by").references(() => users.id).notNull(),
+  grantedAt: timestamp("granted_at").defaultNow(),
+});
+
+// AI Dashboard Requests table for tracking dashboard generation requests
+export const aiDashboardRequests = pgTable("ai_dashboard_requests", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+  prompt: text("prompt").notNull(), // Original natural language request
+  intent: jsonb("intent"), // Structured AI parsing results
+  draft: jsonb("draft"), // Generated dashboard configuration
+  status: text("status", { 
+    enum: ["generating", "preview", "saved", "failed"] 
+  }).notNull().default("generating"),
+  modelUsed: text("model_used"), // AI model that processed the request
+  tokens: integer("tokens"), // Token usage for cost tracking
+  errorMessage: text("error_message"), // Error details if status is failed
+  dashboardId: varchar("dashboard_id").references(() => customDashboards.id, { onDelete: "set null" }), // Link to created dashboard if saved
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Zod schemas for Custom Dashboards
+export const insertCustomDashboardSchema = createInsertSchema(customDashboards).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertDashboardWidgetSchema = createInsertSchema(dashboardWidgets).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertDashboardSharedAccessSchema = createInsertSchema(dashboardSharedAccess).omit({
+  id: true,
+  grantedAt: true,
+});
+
+export const insertAiDashboardRequestSchema = createInsertSchema(aiDashboardRequests).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+// Zod type inference for Custom Dashboards
+export type CustomDashboard = typeof customDashboards.$inferSelect;
+export type InsertCustomDashboard = z.infer<typeof insertCustomDashboardSchema>;
+export type DashboardWidget = typeof dashboardWidgets.$inferSelect;
+export type InsertDashboardWidget = z.infer<typeof insertDashboardWidgetSchema>;
+export type DashboardSharedAccess = typeof dashboardSharedAccess.$inferSelect;
+export type InsertDashboardSharedAccess = z.infer<typeof insertDashboardSharedAccessSchema>;
+export type AiDashboardRequest = typeof aiDashboardRequests.$inferSelect;
+export type InsertAiDashboardRequest = z.infer<typeof insertAiDashboardRequestSchema>;
+
+// Platform Branding Configuration for white-labeling
+export const brandingConfigurations = pgTable("branding_configurations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull().unique(),
+  platformName: text("platform_name").notNull().default("ExSIEM"),
+  logoUrl: text("logo_url"), // Primary logo
+  logoLightUrl: text("logo_light_url"), // Logo for light theme
+  logoDarkUrl: text("logo_dark_url"), // Logo for dark theme
+  faviconUrl: text("favicon_url"),
+  primaryColor: text("primary_color").default("#3b82f6"), // Hex color
+  secondaryColor: text("secondary_color").default("#8b5cf6"),
+  accentColor: text("accent_color").default("#10b981"),
+  customCss: text("custom_css"), // Custom CSS overrides
+  emailFromName: text("email_from_name"),
+  emailFromAddress: text("email_from_address"),
+  supportEmail: text("support_email"),
+  supportUrl: text("support_url"),
+  documentationUrl: text("documentation_url"),
+  customDomain: text("custom_domain"),
+  footerText: text("footer_text"),
+  loginPageMessage: text("login_page_message"),
+  isActive: boolean("is_active").default(true),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Custom Themes for advanced UI customization
+export const customThemes = pgTable("custom_themes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  themeMode: text("theme_mode", { enum: ["light", "dark", "auto"] }).default("auto"),
+  colorScheme: jsonb("color_scheme").notNull(), // Complete color palette
+  typography: jsonb("typography"), // Font settings
+  spacing: jsonb("spacing"), // Layout spacing
+  borderRadius: jsonb("border_radius"), // Border radius values
+  shadows: jsonb("shadows"), // Shadow values
+  isDefault: boolean("is_default").default(false),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Custom Detection Rules for threat detection
+export const detectionRules = pgTable("detection_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  category: text("category", { 
+    enum: ["malware", "intrusion", "data_exfiltration", "policy_violation", "anomaly", "custom"] 
+  }).notNull(),
+  severity: text("severity", { enum: ["critical", "high", "medium", "low"] }).notNull(),
+  ruleLogic: jsonb("rule_logic").notNull(), // Detection logic (conditions, patterns, ML model)
+  ruleType: text("rule_type", { 
+    enum: ["signature", "behavioral", "statistical", "ml", "correlation", "regex"] 
+  }).notNull(),
+  dataSource: text("data_source").array(), // Which data sources to apply to
+  matchPattern: text("match_pattern"), // Regex or pattern matching
+  threshold: jsonb("threshold"), // Threshold configuration
+  timeWindow: integer("time_window"), // Time window in seconds
+  mitreAttackIds: text("mitre_attack_ids").array(), // MITRE ATT&CK mappings
+  isEnabled: boolean("is_enabled").default(true),
+  falsePositiveRate: decimal("false_positive_rate", { precision: 5, scale: 2 }),
+  confidence: decimal("confidence", { precision: 5, scale: 2 }),
+  autoCreateOffense: boolean("auto_create_offense").default(false),
+  createdBy: varchar("created_by").references(() => users.id),
+  lastTriggered: timestamp("last_triggered"),
+  triggerCount: integer("trigger_count").default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Report Templates for customized reporting
+export const reportTemplates = pgTable("report_templates", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  templateType: text("template_type", { 
+    enum: ["executive", "technical", "compliance", "incident", "threat_intelligence", "custom"] 
+  }).notNull(),
+  sections: jsonb("sections").notNull(), // Report sections configuration
+  brandingConfig: jsonb("branding_config"), // Template-specific branding
+  coverPage: jsonb("cover_page"), // Cover page configuration
+  headerFooter: jsonb("header_footer"), // Header/footer configuration
+  dataQueries: jsonb("data_queries").notNull(), // Data to include
+  chartConfigurations: jsonb("chart_configurations"), // Charts to include
+  schedule: jsonb("schedule"), // Auto-generation schedule
+  recipients: text("recipients").array(), // Email recipients
+  format: text("format", { enum: ["pdf", "excel", "html", "docx"] }).default("pdf"),
+  isShared: boolean("is_shared").default(false),
+  createdBy: varchar("created_by").references(() => users.id),
+  lastGenerated: timestamp("last_generated"),
+  generationCount: integer("generation_count").default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// DEPRECATED: Use soarPlaybooks instead - kept for database compatibility
+// Automation Playbooks for workflow automation (LEGACY - DO NOT USE)
+export const automationPlaybooks = pgTable("automation_playbooks", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  trigger: jsonb("trigger").notNull(), // Trigger configuration (event, schedule, webhook)
+  triggerType: text("trigger_type", { 
+    enum: ["event", "schedule", "webhook", "manual", "api"] 
+  }).notNull(),
+  actions: jsonb("actions").notNull(), // Array of actions to execute
+  conditions: jsonb("conditions"), // Additional conditions to check
+  variables: jsonb("variables"), // Playbook variables
+  errorHandling: jsonb("error_handling"), // Error handling configuration
+  isEnabled: boolean("is_enabled").default(true),
+  runMode: text("run_mode", { enum: ["sequential", "parallel"] }).default("sequential"),
+  timeout: integer("timeout").default(300), // Timeout in seconds
+  retryConfig: jsonb("retry_config"), // Retry configuration
+  createdBy: varchar("created_by").references(() => users.id),
+  lastExecuted: timestamp("last_executed"),
+  executionCount: integer("execution_count").default(0),
+  successCount: integer("success_count").default(0),
+  failureCount: integer("failure_count").default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// DEPRECATED: Use soarPlaybookExecutions instead - kept for database compatibility
+// Playbook Execution History (LEGACY - DO NOT USE)
+export const playbookExecutions = pgTable("playbook_executions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  playbookId: varchar("playbook_id").references(() => automationPlaybooks.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  triggeredBy: varchar("triggered_by").references(() => users.id),
+  triggerEvent: jsonb("trigger_event"), // Event that triggered execution
+  status: text("status", { 
+    enum: ["running", "completed", "failed", "cancelled", "timeout"] 
+  }).notNull(),
+  startTime: timestamp("start_time").defaultNow(),
+  endTime: timestamp("end_time"),
+  duration: integer("duration"), // Duration in seconds
+  executionLog: jsonb("execution_log"), // Detailed execution log
+  actionsCompleted: integer("actions_completed").default(0),
+  actionsFailed: integer("actions_failed").default(0),
+  errorMessage: text("error_message"),
+  result: jsonb("result"), // Execution result
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Integration Webhooks for external integrations
+export const integrationWebhooks = pgTable("integration_webhooks", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  url: text("url").notNull(),
+  method: text("method", { enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] }).default("POST"),
+  headers: jsonb("headers"), // Custom headers
+  authentication: jsonb("authentication"), // Auth configuration
+  events: text("events").array(), // Events to trigger on
+  payloadTemplate: jsonb("payload_template"), // Payload template
+  retryPolicy: jsonb("retry_policy"),
+  isEnabled: boolean("is_enabled").default(true),
+  secret: text("secret"), // Webhook secret for verification
+  createdBy: varchar("created_by").references(() => users.id),
+  lastTriggered: timestamp("last_triggered"),
+  triggerCount: integer("trigger_count").default(0),
+  successCount: integer("success_count").default(0),
+  failureCount: integer("failure_count").default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Webhook Execution Logs
+export const webhookLogs = pgTable("webhook_logs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  webhookId: varchar("webhook_id").references(() => integrationWebhooks.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  event: text("event").notNull(),
+  payload: jsonb("payload"),
+  request: jsonb("request"), // Request details
+  response: jsonb("response"), // Response details
+  statusCode: integer("status_code"),
+  success: boolean("success").notNull(),
+  errorMessage: text("error_message"),
+  duration: integer("duration"), // Duration in milliseconds
+  retryCount: integer("retry_count").default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Zod schemas for Platform Customization
+export const insertBrandingConfigurationSchema = createInsertSchema(brandingConfigurations).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertCustomThemeSchema = createInsertSchema(customThemes).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertDetectionRuleSchema = createInsertSchema(detectionRules).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastTriggered: true,
+  triggerCount: true,
+});
+
+export const insertReportTemplateSchema = createInsertSchema(reportTemplates).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastGenerated: true,
+  generationCount: true,
+});
+
+export const insertAutomationPlaybookSchema = createInsertSchema(automationPlaybooks).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastExecuted: true,
+  executionCount: true,
+  successCount: true,
+  failureCount: true,
+});
+
+export const insertPlaybookExecutionSchema = createInsertSchema(playbookExecutions).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertIntegrationWebhookSchema = createInsertSchema(integrationWebhooks).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastTriggered: true,
+  triggerCount: true,
+  successCount: true,
+  failureCount: true,
+});
+
+export const insertWebhookLogSchema = createInsertSchema(webhookLogs).omit({
+  id: true,
+  createdAt: true,
+});
+
+// Zod type inference for Platform Customization
+export type BrandingConfiguration = typeof brandingConfigurations.$inferSelect;
+export type InsertBrandingConfiguration = z.infer<typeof insertBrandingConfigurationSchema>;
+export type CustomTheme = typeof customThemes.$inferSelect;
+export type InsertCustomTheme = z.infer<typeof insertCustomThemeSchema>;
+export type DetectionRule = typeof detectionRules.$inferSelect;
+export type InsertDetectionRule = z.infer<typeof insertDetectionRuleSchema>;
+export type ReportTemplate = typeof reportTemplates.$inferSelect;
+export type InsertReportTemplate = z.infer<typeof insertReportTemplateSchema>;
+export type AutomationPlaybook = typeof automationPlaybooks.$inferSelect;
+export type InsertAutomationPlaybook = z.infer<typeof insertAutomationPlaybookSchema>;
+export type PlaybookExecution = typeof playbookExecutions.$inferSelect;
+export type InsertPlaybookExecution = z.infer<typeof insertPlaybookExecutionSchema>;
+export type IntegrationWebhook = typeof integrationWebhooks.$inferSelect;
+export type InsertIntegrationWebhook = z.infer<typeof insertIntegrationWebhookSchema>;
+export type WebhookLog = typeof webhookLogs.$inferSelect;
+export type InsertWebhookLog = z.infer<typeof insertWebhookLogSchema>;
+
+// ===== PRODUCTION SIEM ENHANCEMENTS =====
+
+// Log Ingestion Sources - Configure real-time log collection endpoints
+export const logIngestionSources = pgTable("log_ingestion_sources", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  sourceType: text("source_type", { 
+    enum: ["syslog_udp", "syslog_tcp", "syslog_tls", "webhook", "agent", "cloud_api", "file_watch", "kafka", "beats"] 
+  }).notNull(),
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  
+  // Connection settings
+  listenPort: integer("listen_port"), // For syslog receivers
+  webhookToken: text("webhook_token"), // Secret token for webhook authentication
+  apiEndpoint: text("api_endpoint"), // For cloud API sources
+  
+  // Parser configuration
+  parserType: text("parser_type", { 
+    enum: ["auto", "syslog_rfc3164", "syslog_rfc5424", "json", "cef", "leef", "csv", "regex", "grok"] 
+  }).default("auto"),
+  parserConfig: jsonb("parser_config"), // Custom parser settings
+  
+  // Enrichment
+  enrichGeoip: boolean("enrich_geoip").default(true),
+  enrichAssetTags: boolean("enrich_asset_tags").default(true),
+  enrichThreatIntel: boolean("enrich_threat_intel").default(true),
+  
+  // Rate limiting
+  maxEventsPerSecond: integer("max_events_per_second").default(1000),
+  burstLimit: integer("burst_limit").default(5000),
+  
+  // Status tracking
+  status: text("status", { enum: ["active", "paused", "error", "configuring"] }).default("configuring"),
+  lastEventAt: timestamp("last_event_at"),
+  eventsReceived: integer("events_received").default(0),
+  eventsDropped: integer("events_dropped").default(0),
+  errorMessage: text("error_message"),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Enhanced Alerts with Lifecycle Management
+export const alerts = pgTable("alerts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  
+  // Alert identification
+  alertNumber: integer("alert_number").notNull(), // Sequential number per tenant
+  title: text("title").notNull(),
+  description: text("description"),
+  
+  // Classification
+  severity: text("severity", { enum: ["critical", "high", "medium", "low", "informational"] }).notNull(),
+  category: text("category", { enum: ["malware", "intrusion", "phishing", "dos", "data_exfil", "policy_violation", "reconnaissance", "other"] }).notNull(),
+  
+  // Lifecycle status
+  status: text("status", { 
+    enum: ["new", "acknowledged", "investigating", "escalated", "resolved", "closed", "false_positive"] 
+  }).default("new").notNull(),
+  
+  // Assignment and ownership
+  assignedTo: varchar("assigned_to").references(() => users.id),
+  escalatedTo: varchar("escalated_to").references(() => users.id),
+  escalationLevel: integer("escalation_level").default(0),
+  
+  // SLA tracking
+  slaResponseDue: timestamp("sla_response_due"),
+  slaResolutionDue: timestamp("sla_resolution_due"),
+  slaResponseMet: boolean("sla_response_met"),
+  slaResolutionMet: boolean("sla_resolution_met"),
+  acknowledgedAt: timestamp("acknowledged_at"),
+  resolvedAt: timestamp("resolved_at"),
+  
+  // Source information
+  sourceLogIds: text("source_log_ids").array(), // Related security log IDs
+  sourceRuleId: varchar("source_rule_id").references(() => detectionRules.id),
+  correlationRuleId: varchar("correlation_rule_id").references(() => correlationRules.id),
+  
+  // MITRE ATT&CK mapping
+  mitreTechniqueIds: text("mitre_technique_ids").array(), // e.g., ["T1566.001", "T1204"]
+  
+  // Threat intelligence
+  threatScore: real("threat_score"), // 0-10 scale
+  confidenceScore: real("confidence_score"), // 0-100%
+  iocs: jsonb("iocs"), // Extracted indicators of compromise
+  
+  // Deduplication
+  fingerprint: text("fingerprint"), // Hash for deduplication
+  duplicateCount: integer("duplicate_count").default(1),
+  firstSeenAt: timestamp("first_seen_at").defaultNow(),
+  lastSeenAt: timestamp("last_seen_at").defaultNow(),
+  
+  // Automation
+  autoRemediationAttempted: boolean("auto_remediation_attempted").default(false),
+  playbookExecutionId: varchar("playbook_execution_id"),
+  
+  // Case linkage
+  offenseId: varchar("offense_id").references(() => offenses.id),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_alerts_tenant_status").on(table.tenantId, table.status),
+  index("idx_alerts_severity").on(table.severity),
+  index("idx_alerts_fingerprint").on(table.fingerprint),
+]);
+
+// Alert notes and activity log
+export const alertNotes = pgTable("alert_notes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  alertId: varchar("alert_id").references(() => alerts.id, { onDelete: "cascade" }).notNull(),
+  userId: varchar("user_id").references(() => users.id),
+  noteType: text("note_type", { enum: ["comment", "status_change", "assignment", "escalation", "action", "system"] }).notNull(),
+  content: text("content").notNull(),
+  previousValue: text("previous_value"), // For tracking changes
+  newValue: text("new_value"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Correlation Rules for multi-event detection
+export const correlationRules = pgTable("correlation_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  
+  // Rule logic
+  ruleType: text("rule_type", { 
+    enum: ["sequence", "threshold", "aggregation", "baseline_deviation", "pattern_match"] 
+  }).notNull(),
+  conditions: jsonb("conditions").notNull(), // Rule conditions in structured format
+  ruleLogic: jsonb("rule_logic"), // Complete rule logic including custom expressions
+  timeWindowMinutes: integer("time_window_minutes").default(5),
+  
+  // Output configuration
+  outputSeverity: text("output_severity", { enum: ["critical", "high", "medium", "low"] }).default("high"),
+  outputCategory: text("output_category"),
+  alertTitle: text("alert_title"), // Template for generated alert title
+  
+  // MITRE ATT&CK mapping
+  mitreTactics: text("mitre_tactics").array(),
+  mitreTechniqueIds: text("mitre_technique_ids").array(),
+  
+  // Statistics
+  triggerCount: integer("trigger_count").default(0),
+  lastTriggered: timestamp("last_triggered"),
+  falsePositiveCount: integer("false_positive_count").default(0),
+  
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_correlation_rules_tenant_enabled").on(table.tenantId, table.isEnabled),
+  index("idx_correlation_rules_type").on(table.ruleType),
+]);
+
+// MITRE ATT&CK Framework Reference
+export const mitreAttackTechniques = pgTable("mitre_attack_techniques", {
+  id: varchar("id").primaryKey(), // e.g., "T1566.001"
+  name: text("name").notNull(), // e.g., "Spearphishing Attachment"
+  description: text("description"),
+  tacticIds: text("tactic_ids").array(), // e.g., ["TA0001"]
+  tacticNames: text("tactic_names").array(), // e.g., ["Initial Access"]
+  platforms: text("platforms").array(), // e.g., ["Windows", "Linux", "macOS"]
+  dataSources: text("data_sources").array(),
+  detectionMethods: text("detection_methods"),
+  mitigations: text("mitigations").array(),
+  externalReferences: jsonb("external_references"),
+  isSubtechnique: boolean("is_subtechnique").default(false),
+  parentTechniqueId: text("parent_technique_id"),
+  version: text("version"),
+  lastUpdated: timestamp("last_updated").defaultNow(),
+});
+
+// Compliance Report Templates
+export const complianceReports = pgTable("compliance_reports", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  
+  // Compliance framework
+  framework: text("framework", { 
+    enum: ["pci_dss", "hipaa", "soc2", "iso27001", "nist_csf", "gdpr", "cis_controls", "custom"] 
+  }).notNull(),
+  frameworkVersion: text("framework_version"),
+  
+  // Report configuration
+  sections: jsonb("sections").notNull(), // Report sections and content
+  includeExecutiveSummary: boolean("include_executive_summary").default(true),
+  includeDetailedFindings: boolean("include_detailed_findings").default(true),
+  includeRemediation: boolean("include_remediation").default(true),
+  includeEvidence: boolean("include_evidence").default(true),
+  
+  // Schedule
+  isScheduled: boolean("is_scheduled").default(false),
+  scheduleFrequency: text("schedule_frequency", { enum: ["daily", "weekly", "monthly", "quarterly", "annually"] }),
+  scheduleDayOfWeek: integer("schedule_day_of_week"), // 0-6
+  scheduleDayOfMonth: integer("schedule_day_of_month"), // 1-31
+  scheduleTime: text("schedule_time"), // HH:MM format
+  nextScheduledRun: timestamp("next_scheduled_run"),
+  
+  // Distribution
+  emailRecipients: text("email_recipients").array(),
+  exportFormat: text("export_format", { enum: ["pdf", "html", "csv", "json"] }).default("pdf"),
+  
+  // History
+  lastGeneratedAt: timestamp("last_generated_at"),
+  generationCount: integer("generation_count").default(0),
+  
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Generated Report Instances
+export const complianceReportRuns = pgTable("compliance_report_runs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  reportId: varchar("report_id").references(() => complianceReports.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  
+  // Report period
+  periodStart: timestamp("period_start").notNull(),
+  periodEnd: timestamp("period_end").notNull(),
+  
+  // Status
+  status: text("status", { enum: ["generating", "completed", "failed"] }).default("generating"),
+  errorMessage: text("error_message"),
+  
+  // Results
+  overallScore: real("overall_score"), // 0-100%
+  passedControls: integer("passed_controls"),
+  failedControls: integer("failed_controls"),
+  partialControls: integer("partial_controls"),
+  notApplicableControls: integer("not_applicable_controls"),
+  
+  // Storage
+  storageUrl: text("storage_url"), // Object storage path
+  fileSizeBytes: integer("file_size_bytes"),
+  
+  // Metadata
+  generatedBy: varchar("generated_by").references(() => users.id),
+  startedAt: timestamp("started_at").defaultNow(),
+  completedAt: timestamp("completed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Integration Connectors for external systems
+export const integrationConnectors = pgTable("integration_connectors", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  
+  // Connector type
+  connectorType: text("connector_type", { 
+    enum: ["ticketing", "notification", "threat_intel", "siem_export", "soar", "email", "sms", "chat"] 
+  }).notNull(),
+  provider: text("provider", { 
+    enum: ["slack", "discord", "teams", "telegram", "mattermost", "email_smtp", "custom_webhook", "jira", "servicenow", "pagerduty", "opsgenie", "ntfy", "twilio", "stix_taxii"] 
+  }).notNull(),
+  
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  
+  // Configuration (encrypted sensitive fields stored in secrets)
+  config: jsonb("config").notNull(), // Non-sensitive configuration
+  credentialSecretId: text("credential_secret_id"), // Reference to encrypted credentials
+  
+  // API settings
+  apiEndpoint: text("api_endpoint"),
+  apiVersion: text("api_version"),
+  rateLimit: integer("rate_limit"), // Requests per minute
+  
+  // Status
+  status: text("status", { enum: ["active", "error", "disabled", "configuring"] }).default("configuring"),
+  lastSyncAt: timestamp("last_sync_at"),
+  lastError: text("last_error"),
+  successCount: integer("success_count").default(0),
+  errorCount: integer("error_count").default(0),
+  
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// System Health Metrics for monitoring
+export const systemHealthMetrics = pgTable("system_health_metrics", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  
+  // Component identification
+  component: text("component", { 
+    enum: ["api_server", "log_ingestion", "correlation_engine", "ai_pipeline", "database", "storage", "queue"] 
+  }).notNull(),
+  
+  // Metrics
+  cpuPercent: real("cpu_percent"),
+  memoryPercent: real("memory_percent"),
+  diskPercent: real("disk_percent"),
+  requestsPerSecond: real("requests_per_second"),
+  averageLatencyMs: real("average_latency_ms"),
+  errorRate: real("error_rate"),
+  queueDepth: integer("queue_depth"),
+  activeConnections: integer("active_connections"),
+  
+  // Status
+  status: text("status", { enum: ["healthy", "degraded", "unhealthy", "unknown"] }).default("unknown"),
+  statusMessage: text("status_message"),
+  
+  recordedAt: timestamp("recorded_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_health_metrics_component_time").on(table.component, table.recordedAt),
+]);
+
+// SLA Configurations
+export const slaConfigurations = pgTable("sla_configurations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  isDefault: boolean("is_default").default(false),
+  
+  // Response time targets (in minutes)
+  criticalResponseMinutes: integer("critical_response_minutes").default(15),
+  highResponseMinutes: integer("high_response_minutes").default(60),
+  mediumResponseMinutes: integer("medium_response_minutes").default(240),
+  lowResponseMinutes: integer("low_response_minutes").default(480),
+  
+  // Resolution time targets (in minutes)
+  criticalResolutionMinutes: integer("critical_resolution_minutes").default(240),
+  highResolutionMinutes: integer("high_resolution_minutes").default(480),
+  mediumResolutionMinutes: integer("medium_resolution_minutes").default(1440),
+  lowResolutionMinutes: integer("low_resolution_minutes").default(2880),
+  
+  // Business hours (for SLA calculation)
+  businessHoursOnly: boolean("business_hours_only").default(true),
+  businessHoursStart: text("business_hours_start").default("09:00"),
+  businessHoursEnd: text("business_hours_end").default("17:00"),
+  businessDays: integer("business_days").array().default(sql`ARRAY[1,2,3,4,5]`), // Monday=1, Friday=5
+  timezone: text("timezone").default("UTC"),
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Data Fields - Detected and configured log fields for correlation rules
+export const dataFields = pgTable("data_fields", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  
+  // Field identification
+  fieldName: text("field_name").notNull(), // e.g., "source.ip", "user.name"
+  displayName: text("display_name").notNull(), // e.g., "Source IP Address"
+  description: text("description"),
+  
+  // Field categorization
+  category: text("category", { 
+    enum: ["timestamp", "network", "authentication", "host", "user", "process", "file", "http", "dns", "email", "threat", "system", "custom"] 
+  }).notNull(),
+  
+  // Field type and format
+  dataType: text("data_type", { 
+    enum: ["string", "integer", "float", "boolean", "array", "object", "ip", "datetime", "duration"] 
+  }).notNull(),
+  format: text("format"), // e.g., "ipv4", "ipv6", "email", "url", "timestamp_iso8601"
+  
+  // Schema standard alignment
+  schemaStandard: text("schema_standard", { 
+    enum: ["ecs", "cim", "cef", "leef", "custom"] 
+  }).default("custom"),
+  ecsFieldPath: text("ecs_field_path"), // ECS equivalent field path
+  cimFieldName: text("cim_field_name"), // Splunk CIM equivalent
+  
+  // Usage metadata
+  isBuiltIn: boolean("is_built_in").default(false), // System-provided vs user-created
+  isEnabled: boolean("is_enabled").default(true),
+  usageCount: integer("usage_count").default(0), // How often used in rules
+  lastSeenAt: timestamp("last_seen_at"), // Last time detected in logs
+  
+  // Source tracking (for AI-detected fields)
+  detectedBy: text("detected_by", { 
+    enum: ["manual", "ai", "import", "system"] 
+  }).default("manual"),
+  detectedFromSource: text("detected_from_source"), // Log source that first detected this field
+  
+  // Sample values (for validation and testing)
+  sampleValues: jsonb("sample_values"), // Array of example values
+  validationPattern: text("validation_pattern"), // Regex pattern for validation
+  
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_data_fields_tenant").on(table.tenantId),
+  index("idx_data_fields_category").on(table.category),
+  index("idx_data_fields_name").on(table.fieldName),
+]);
+
+// Insert schemas for new tables
+export const insertLogIngestionSourceSchema = createInsertSchema(logIngestionSources).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  eventsReceived: true,
+  eventsDropped: true,
+});
+
+export const insertAlertSchema = createInsertSchema(alerts).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  duplicateCount: true,
+  firstSeenAt: true,
+  lastSeenAt: true,
+});
+
+export const insertAlertNoteSchema = createInsertSchema(alertNotes).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertCorrelationRuleSchema = createInsertSchema(correlationRules).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  triggerCount: true,
+  lastTriggered: true,
+  falsePositiveCount: true,
+});
+
+export const insertComplianceReportSchema = createInsertSchema(complianceReports).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastGeneratedAt: true,
+  generationCount: true,
+});
+
+export const insertComplianceReportRunSchema = createInsertSchema(complianceReportRuns).omit({
+  id: true,
+  createdAt: true,
+  startedAt: true,
+  completedAt: true,
+});
+
+export const insertIntegrationConnectorSchema = createInsertSchema(integrationConnectors).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  successCount: true,
+  errorCount: true,
+});
+
+export const insertSystemHealthMetricSchema = createInsertSchema(systemHealthMetrics).omit({
+  id: true,
+  recordedAt: true,
+});
+
+export const insertSlaConfigurationSchema = createInsertSchema(slaConfigurations).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertDataFieldSchema = createInsertSchema(dataFields).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  usageCount: true,
+  lastSeenAt: true,
+});
+
+// Types for new tables
+export type LogIngestionSource = typeof logIngestionSources.$inferSelect;
+export type InsertLogIngestionSource = z.infer<typeof insertLogIngestionSourceSchema>;
+export type Alert = typeof alerts.$inferSelect;
+export type InsertAlert = z.infer<typeof insertAlertSchema>;
+export type AlertNote = typeof alertNotes.$inferSelect;
+export type InsertAlertNote = z.infer<typeof insertAlertNoteSchema>;
+export type CorrelationRule = typeof correlationRules.$inferSelect;
+export type InsertCorrelationRule = z.infer<typeof insertCorrelationRuleSchema>;
+export type MitreAttackTechnique = typeof mitreAttackTechniques.$inferSelect;
+export type ComplianceReport = typeof complianceReports.$inferSelect;
+export type InsertComplianceReport = z.infer<typeof insertComplianceReportSchema>;
+export type ComplianceReportRun = typeof complianceReportRuns.$inferSelect;
+export type InsertComplianceReportRun = z.infer<typeof insertComplianceReportRunSchema>;
+export type IntegrationConnector = typeof integrationConnectors.$inferSelect;
+export type InsertIntegrationConnector = z.infer<typeof insertIntegrationConnectorSchema>;
+export type SystemHealthMetric = typeof systemHealthMetrics.$inferSelect;
+export type InsertSystemHealthMetric = z.infer<typeof insertSystemHealthMetricSchema>;
+export type SlaConfiguration = typeof slaConfigurations.$inferSelect;
+export type InsertSlaConfiguration = z.infer<typeof insertSlaConfigurationSchema>;
+export type DataField = typeof dataFields.$inferSelect;
+export type InsertDataField = z.infer<typeof insertDataFieldSchema>;
+
+// ==========================================
+// SOAR PLAYBOOKS - Automated Response
+// ==========================================
+
+export const soarPlaybooks = pgTable("soar_playbooks", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  category: text("category").notNull(), // incident_response, threat_containment, investigation, remediation, notification
+  triggerType: text("trigger_type").notNull(), // manual, alert_based, offense_based, scheduled, threshold
+  triggerConditions: jsonb("trigger_conditions"), // Conditions that trigger the playbook
+  isEnabled: boolean("is_enabled").default(true).notNull(),
+  isTemplate: boolean("is_template").default(false), // Template playbooks for reuse
+  priority: integer("priority").default(5), // 1-10 priority for execution order
+  estimatedDuration: integer("estimated_duration"), // Estimated run time in seconds
+  requiresApproval: boolean("requires_approval").default(false), // Require human approval before execution
+  approvalTimeoutMinutes: integer("approval_timeout_minutes").default(60),
+  maxConcurrentExecutions: integer("max_concurrent_executions").default(1),
+  cooldownMinutes: integer("cooldown_minutes").default(5), // Minimum time between executions
+  tags: text("tags").array(),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  createdBy: varchar("created_by").references(() => users.id),
+  lastModifiedBy: varchar("last_modified_by").references(() => users.id),
+  executionCount: integer("execution_count").default(0),
+  successCount: integer("success_count").default(0),
+  failureCount: integer("failure_count").default(0),
+  lastExecutedAt: timestamp("last_executed_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_soar_playbooks_tenant").on(table.tenantId, table.isEnabled),
+  index("idx_soar_playbooks_trigger").on(table.triggerType),
+]);
+
+export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  playbookId: varchar("playbook_id").references(() => soarPlaybooks.id, { onDelete: "cascade" }).notNull(),
+  stepOrder: integer("step_order").notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  actionType: text("action_type").notNull(), // block_ip, isolate_host, send_notification, create_ticket, run_script, api_call, query_logs, enrichment, wait, condition
+  actionConfig: jsonb("action_config").notNull(), // Action-specific configuration
+  onSuccess: text("on_success").default("continue"), // continue, skip_next, goto_step, end
+  onFailure: text("on_failure").default("stop"), // stop, continue, retry, goto_step
+  retryCount: integer("retry_count").default(0),
+  retryDelaySeconds: integer("retry_delay_seconds").default(30),
+  timeoutSeconds: integer("timeout_seconds").default(300),
+  isParallel: boolean("is_parallel").default(false), // Can run in parallel with next step
+  conditionLogic: jsonb("condition_logic"), // Conditional execution logic
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const soarPlaybookExecutions = pgTable("soar_playbook_executions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  playbookId: varchar("playbook_id").references(() => soarPlaybooks.id).notNull(),
+  triggeredBy: varchar("triggered_by").references(() => users.id),
+  triggerSource: text("trigger_source").notNull(), // manual, alert, offense, schedule, api
+  triggerEntityId: varchar("trigger_entity_id"), // ID of alert/offense that triggered
+  triggerEntityType: text("trigger_entity_type"), // alert, offense, log
+  status: text("status").notNull().default("pending"), // pending, waiting_approval, running, completed, failed, cancelled
+  startedAt: timestamp("started_at"),
+  completedAt: timestamp("completed_at"),
+  duration: integer("duration"), // Duration in milliseconds
+  currentStep: integer("current_step").default(0),
+  totalSteps: integer("total_steps").default(0),
+  stepsCompleted: integer("steps_completed").default(0),
+  stepsFailed: integer("steps_failed").default(0),
+  executionLog: jsonb("execution_log"), // Detailed execution log
+  inputData: jsonb("input_data"), // Input parameters for this execution
+  outputData: jsonb("output_data"), // Results/outputs from the execution
+  errorMessage: text("error_message"),
+  approvedBy: varchar("approved_by").references(() => users.id),
+  approvedAt: timestamp("approved_at"),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_soar_exec_playbook").on(table.playbookId),
+  index("idx_soar_exec_tenant").on(table.tenantId),
+  index("idx_soar_exec_status").on(table.status),
+]);
+
+// ==========================================
+// ATTACK PATH VISUALIZATION
+// ==========================================
+
+export const attackPaths = pgTable("attack_paths", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "set null" }),
+  name: text("name").notNull(),
+  description: text("description"),
+  attackType: text("attack_type"), // lateral_movement, privilege_escalation, data_exfiltration, ransomware, apt
+  severity: text("severity").notNull().default("medium"), // critical, high, medium, low
+  confidence: real("confidence").default(0.5), // 0-1 confidence score
+  startTime: timestamp("start_time"),
+  endTime: timestamp("end_time"),
+  isActive: boolean("is_active").default(true),
+  totalNodes: integer("total_nodes").default(0),
+  totalEdges: integer("total_edges").default(0),
+  affectedAssets: text("affected_assets").array(),
+  threatActorProfile: jsonb("threat_actor_profile"), // Suspected threat actor info
+  killChainPhases: text("kill_chain_phases").array(), // MITRE ATT&CK kill chain phases covered
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  generatedBy: text("generated_by").default("manual"), // manual, ai, correlation
+  lastAnalyzedAt: timestamp("last_analyzed_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const attackPathNodes = pgTable("attack_path_nodes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  attackPathId: varchar("attack_path_id").references(() => attackPaths.id, { onDelete: "cascade" }).notNull(),
+  nodeType: text("node_type").notNull(), // host, user, process, file, network, service, credential
+  nodeLabel: text("node_label").notNull(),
+  nodeData: jsonb("node_data"), // Additional node metadata
+  ipAddress: text("ip_address"),
+  hostname: text("hostname"),
+  username: text("username"),
+  processName: text("process_name"),
+  serviceName: text("service_name"),
+  assetId: varchar("asset_id"), // Reference to network asset
+  isCompromised: boolean("is_compromised").default(false),
+  compromisedAt: timestamp("compromised_at"),
+  riskScore: real("risk_score").default(0), // 0-100 risk score
+  mitreTechniques: text("mitre_techniques").array(), // Associated MITRE ATT&CK techniques
+  positionX: real("position_x").default(0), // For visualization layout
+  positionY: real("position_y").default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const attackPathEdges = pgTable("attack_path_edges", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  attackPathId: varchar("attack_path_id").references(() => attackPaths.id, { onDelete: "cascade" }).notNull(),
+  sourceNodeId: varchar("source_node_id").references(() => attackPathNodes.id, { onDelete: "cascade" }).notNull(),
+  targetNodeId: varchar("target_node_id").references(() => attackPathNodes.id, { onDelete: "cascade" }).notNull(),
+  edgeType: text("edge_type").notNull(), // lateral_movement, privilege_escalation, data_access, network_connection, credential_theft
+  edgeLabel: text("edge_label"),
+  timestamp: timestamp("timestamp"),
+  technique: text("technique"), // MITRE ATT&CK technique ID
+  tactic: text("tactic"), // MITRE ATT&CK tactic
+  confidence: real("confidence").default(0.5),
+  evidenceLogIds: text("evidence_log_ids").array(), // Log IDs that support this edge
+  edgeData: jsonb("edge_data"), // Additional edge metadata
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ==========================================
+// COST & ROI TRACKING
+// ==========================================
+
+export const costMetrics = pgTable("cost_metrics", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  periodStart: timestamp("period_start").notNull(),
+  periodEnd: timestamp("period_end").notNull(),
+  periodType: text("period_type").notNull(), // daily, weekly, monthly, quarterly, yearly
+  
+  // Threat prevention value
+  threatsBlocked: integer("threats_blocked").default(0),
+  estimatedDamagePreventedUsd: real("estimated_damage_prevented_usd").default(0),
+  malwareIncidentsBlocked: integer("malware_incidents_blocked").default(0),
+  phishingAttacksBlocked: integer("phishing_attacks_blocked").default(0),
+  dataBreachesPreventedEstimate: integer("data_breaches_prevented_estimate").default(0),
+  
+  // Time savings
+  automatedResponsesCount: integer("automated_responses_count").default(0),
+  manualHoursSaved: real("manual_hours_saved").default(0),
+  meanTimeToDetectMinutes: real("mean_time_to_detect_minutes"),
+  meanTimeToRespondMinutes: real("mean_time_to_respond_minutes"),
+  falsePositivesReduced: integer("false_positives_reduced").default(0),
+  
+  // Compliance value
+  complianceAuditsSupported: integer("compliance_audits_supported").default(0),
+  complianceViolationsPrevented: integer("compliance_violations_prevented").default(0),
+  estimatedFinesPrevented: real("estimated_fines_prevented").default(0),
+  
+  // Operational metrics
+  logsProcessed: integer("logs_processed").default(0),
+  alertsGenerated: integer("alerts_generated").default(0),
+  offensesInvestigated: integer("offenses_investigated").default(0),
+  incidentsResolved: integer("incidents_resolved").default(0),
+  
+  // Cost calculation
+  platformCostUsd: real("platform_cost_usd").default(0),
+  staffTimeSavedUsd: real("staff_time_saved_usd").default(0),
+  totalRoiUsd: real("total_roi_usd").default(0),
+  roiPercentage: real("roi_percentage").default(0),
+  
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const threatValueEstimates = pgTable("threat_value_estimates", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  threatCategory: text("threat_category").notNull().unique(), // ransomware, data_breach, phishing, malware, ddos, insider_threat
+  displayName: text("display_name").notNull(),
+  description: text("description"),
+  averageCostUsd: real("average_cost_usd").notNull(), // Average cost per incident
+  minimumCostUsd: real("minimum_cost_usd"),
+  maximumCostUsd: real("maximum_cost_usd"),
+  recoveryTimeHours: real("recovery_time_hours"),
+  dataSource: text("data_source"), // Source of cost estimate (e.g., IBM Cost of Data Breach Report)
+  lastUpdated: timestamp("last_updated").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// ==========================================
+// DARK WEB & CREDENTIAL MONITORING
+// ==========================================
+
+export const credentialMonitoringDomains = pgTable("credential_monitoring_domains", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  domain: text("domain").notNull(), // e.g., company.com
+  isVerified: boolean("is_verified").default(false),
+  verificationCode: text("verification_code"),
+  verifiedAt: timestamp("verified_at"),
+  isActive: boolean("is_active").default(true),
+  lastCheckAt: timestamp("last_check_at"),
+  nextCheckAt: timestamp("next_check_at"),
+  checkFrequencyHours: integer("check_frequency_hours").default(24),
+  totalBreachesFound: integer("total_breaches_found").default(0),
+  totalCredentialsExposed: integer("total_credentials_exposed").default(0),
+  alertOnNewBreach: boolean("alert_on_new_breach").default(true),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const credentialBreaches = pgTable("credential_breaches", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  domainId: varchar("domain_id").references(() => credentialMonitoringDomains.id, { onDelete: "cascade" }),
+  email: text("email").notNull(),
+  emailHash: text("email_hash"), // Hashed email for deduplication
+  breachSource: text("breach_source").notNull(), // Name of the breach/data dump
+  breachDate: timestamp("breach_date"),
+  discoveredAt: timestamp("discovered_at").defaultNow(),
+  dataTypesExposed: text("data_types_exposed").array(), // password, hash, phone, address, ssn, credit_card
+  passwordIncluded: boolean("password_included").default(false),
+  passwordStrength: text("password_strength"), // weak, medium, strong (if password was in breach)
+  severity: text("severity").notNull().default("medium"), // critical, high, medium, low
+  status: text("status").notNull().default("new"), // new, notified, investigating, resolved, ignored
+  notifiedAt: timestamp("notified_at"),
+  notifiedTo: varchar("notified_to").references(() => users.id),
+  resolvedAt: timestamp("resolved_at"),
+  resolvedBy: varchar("resolved_by").references(() => users.id),
+  resolutionNotes: text("resolution_notes"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_cred_breaches_domain").on(table.domainId),
+  index("idx_cred_breaches_tenant").on(table.tenantId, table.status),
+  index("idx_cred_breaches_dedup").on(table.domainId, table.breachSource, table.emailHash),
+]);
+
+export const darkWebMentions = pgTable("dark_web_mentions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  mentionType: text("mention_type").notNull(), // brand, domain, credential, executive, data_sale
+  sourceType: text("source_type").notNull(), // paste_site, forum, marketplace, chat
+  sourceName: text("source_name"), // Name of the source (if available)
+  sourceUrl: text("source_url"), // Onion URL or reference
+  content: text("content"), // Snippet of the mention
+  matchedKeywords: text("matched_keywords").array(),
+  threatLevel: text("threat_level").notNull().default("medium"), // critical, high, medium, low, informational
+  discoveredAt: timestamp("discovered_at").defaultNow(),
+  status: text("status").notNull().default("new"), // new, reviewing, confirmed, false_positive, resolved
+  assignedTo: varchar("assigned_to").references(() => users.id),
+  resolvedAt: timestamp("resolved_at"),
+  resolutionNotes: text("resolution_notes"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// ==========================================
+// UEBA - User & Entity Behavior Analytics
+// ==========================================
+
+export const uebaUserProfiles = pgTable("ueba_user_profiles", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  userId: varchar("user_id"), // Internal user ID or external identity
+  username: text("username").notNull(),
+  email: text("email"),
+  department: text("department"),
+  role: text("role"),
+  riskScore: real("risk_score").default(0), // 0-100 current risk score
+  riskLevel: text("risk_level").default("low"), // critical, high, medium, low
+  riskFactors: jsonb("risk_factors"), // Detailed risk breakdown
+  behaviorBaselineComplete: boolean("behavior_baseline_complete").default(false),
+  baselineStartDate: timestamp("baseline_start_date"),
+  baselineEndDate: timestamp("baseline_end_date"),
+  normalLoginHours: jsonb("normal_login_hours"), // Typical login time windows
+  normalLocations: text("normal_locations").array(), // Expected geographic locations
+  normalDevices: text("normal_devices").array(), // Known devices
+  normalApplications: text("normal_applications").array(), // Frequently used apps
+  normalDataAccessPatterns: jsonb("normal_data_access_patterns"),
+  averageSessionDuration: real("average_session_duration"), // In minutes
+  averageActionsPerSession: real("average_actions_per_session"),
+  lastActivityAt: timestamp("last_activity_at"),
+  lastLoginAt: timestamp("last_login_at"),
+  lastAnomalyAt: timestamp("last_anomaly_at"),
+  anomalyCount30Days: integer("anomaly_count_30_days").default(0),
+  isWatched: boolean("is_watched").default(false), // Under enhanced monitoring
+  watchReason: text("watch_reason"),
+  watchedBy: varchar("watched_by").references(() => users.id),
+  watchedAt: timestamp("watched_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_ueba_profiles_tenant").on(table.tenantId),
+  index("idx_ueba_profiles_risk").on(table.riskScore),
+  index("idx_ueba_profiles_user").on(table.userId),
+  index("idx_ueba_profiles_risk_level").on(table.tenantId, table.riskLevel),
+]);
+
+export const uebaAnomalies = pgTable("ueba_anomalies", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  userProfileId: varchar("user_profile_id").references(() => uebaUserProfiles.id, { onDelete: "cascade" }),
+  anomalyType: text("anomaly_type").notNull(), // impossible_travel, unusual_hours, excessive_access, privilege_escalation, data_hoarding, new_device, failed_auth_spike
+  anomalyCategory: text("anomaly_category").notNull(), // access, authentication, data, privilege, location, timing
+  severity: text("severity").notNull().default("medium"), // critical, high, medium, low
+  riskContribution: real("risk_contribution").default(0), // How much this adds to user's risk score
+  description: text("description").notNull(),
+  detectedAt: timestamp("detected_at").defaultNow(),
+  eventTimestamp: timestamp("event_timestamp"),
+  baselineDeviation: real("baseline_deviation"), // How far from normal (standard deviations)
+  evidenceData: jsonb("evidence_data"), // Detailed evidence
+  sourceIp: text("source_ip"),
+  sourceLocation: text("source_location"),
+  deviceInfo: text("device_info"),
+  applicationAccessed: text("application_accessed"),
+  resourceAccessed: text("resource_accessed"),
+  actionType: text("action_type"), // login, file_access, download, upload, delete, share
+  status: text("status").notNull().default("new"), // new, investigating, confirmed, false_positive, resolved
+  assignedTo: varchar("assigned_to").references(() => users.id),
+  resolvedAt: timestamp("resolved_at"),
+  resolvedBy: varchar("resolved_by").references(() => users.id),
+  resolutionNotes: text("resolution_notes"),
+  linkedOffenseId: varchar("linked_offense_id").references(() => offenses.id),
+  relatedLogIds: text("related_log_ids").array(),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_ueba_anomalies_tenant").on(table.tenantId),
+  index("idx_ueba_anomalies_profile").on(table.userProfileId),
+  index("idx_ueba_anomalies_type").on(table.anomalyType),
+  index("idx_ueba_anomalies_detected").on(table.detectedAt),
+]);
+
+export const uebaRiskRules = pgTable("ueba_risk_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id),
+  name: text("name").notNull(),
+  description: text("description"),
+  ruleCategory: text("rule_category").notNull(), // authentication, data_access, privilege, behavior, location
+  isEnabled: boolean("is_enabled").default(true),
+  isSystemRule: boolean("is_system_rule").default(false), // Built-in vs custom
+  conditions: jsonb("conditions").notNull(), // Rule conditions
+  riskScoreImpact: real("risk_score_impact").notNull(), // Points to add to risk score when triggered
+  anomalyType: text("anomaly_type").notNull(), // Type of anomaly to create
+  anomalySeverity: text("anomaly_severity").default("medium"),
+  cooldownMinutes: integer("cooldown_minutes").default(60), // Don't re-trigger within this period
+  triggerCount: integer("trigger_count").default(0),
+  lastTriggeredAt: timestamp("last_triggered_at"),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// ==========================================
+// Security Hardening Tables
+// ==========================================
+
+export const loginEvents = pgTable("login_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id"),
+  tenantId: varchar("tenant_id"),
+  email: text("email"),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  success: boolean("success").notNull(),
+  failureReason: text("failure_reason"),
+  authMethod: text("auth_method").default("oidc"),
+  geoLocation: text("geo_location"),
+  suspicious: boolean("suspicious").default(false),
+  suspiciousReasons: jsonb("suspicious_reasons"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_login_events_user").on(table.userId),
+  index("idx_login_events_tenant").on(table.tenantId),
+  index("idx_login_events_created").on(table.createdAt),
+  index("idx_login_events_ip").on(table.ipAddress),
+]);
+
+export const accountLockouts = pgTable("account_lockouts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull(),
+  tenantId: varchar("tenant_id"),
+  failedAttempts: integer("failed_attempts").default(0),
+  lastFailedAt: timestamp("last_failed_at"),
+  lockedUntil: timestamp("locked_until"),
+  lockReason: text("lock_reason"),
+  unlockedBy: varchar("unlocked_by"),
+  unlockedAt: timestamp("unlocked_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_account_lockouts_user").on(table.userId),
+]);
+
+export const securityAuditEvents = pgTable("security_audit_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  eventType: text("event_type").notNull(),
+  severity: text("severity").notNull().default("low"),
+  source: text("source").default("system"),
+  description: text("description"),
+  details: jsonb("details"),
+  userId: varchar("user_id"),
+  tenantId: varchar("tenant_id"),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  resourceType: text("resource_type"),
+  resourceId: text("resource_id"),
+  outcome: text("outcome").default("success"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_security_events_type").on(table.eventType),
+  index("idx_security_events_severity").on(table.severity),
+  index("idx_security_events_tenant").on(table.tenantId),
+  index("idx_security_events_created").on(table.createdAt),
+  index("idx_security_events_user").on(table.userId),
+]);
+
+export const sessionAudit = pgTable("session_audit", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  sessionId: text("session_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  tenantId: varchar("tenant_id"),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  deviceInfo: text("device_info"),
+  lastSeenAt: timestamp("last_seen_at").defaultNow(),
+  revokedAt: timestamp("revoked_at"),
+  revokedBy: varchar("revoked_by"),
+  revokeReason: text("revoke_reason"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_session_audit_user").on(table.userId),
+  index("idx_session_audit_session").on(table.sessionId),
+  index("idx_session_audit_tenant").on(table.tenantId),
+]);
+
+export const insertLoginEventSchema = createInsertSchema(loginEvents).omit({ id: true, createdAt: true });
+export const insertAccountLockoutSchema = createInsertSchema(accountLockouts).omit({ id: true, createdAt: true });
+export const insertSecurityAuditEventSchema = createInsertSchema(securityAuditEvents).omit({ id: true, createdAt: true });
+export const insertSessionAuditSchema = createInsertSchema(sessionAudit).omit({ id: true, createdAt: true });
+
+export type LoginEvent = typeof loginEvents.$inferSelect;
+export type InsertLoginEvent = z.infer<typeof insertLoginEventSchema>;
+export type AccountLockout = typeof accountLockouts.$inferSelect;
+export type InsertAccountLockout = z.infer<typeof insertAccountLockoutSchema>;
+export type SecurityAuditEvent = typeof securityAuditEvents.$inferSelect;
+export type InsertSecurityAuditEvent = z.infer<typeof insertSecurityAuditEventSchema>;
+export type SessionAuditRecord = typeof sessionAudit.$inferSelect;
+export type InsertSessionAudit = z.infer<typeof insertSessionAuditSchema>;
+
+// Insert schemas for new tables
+export const insertSoarPlaybookSchema = createInsertSchema(soarPlaybooks).omit({
+  id: true, createdAt: true, updatedAt: true, executionCount: true, successCount: true, failureCount: true, lastExecutedAt: true
+});
+export const insertSoarPlaybookStepSchema = createInsertSchema(soarPlaybookSteps).omit({ id: true, createdAt: true });
+export const insertSoarPlaybookExecutionSchema = createInsertSchema(soarPlaybookExecutions).omit({ id: true, createdAt: true });
+export const insertAttackPathSchema = createInsertSchema(attackPaths).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertAttackPathNodeSchema = createInsertSchema(attackPathNodes).omit({ id: true, createdAt: true });
+export const insertAttackPathEdgeSchema = createInsertSchema(attackPathEdges).omit({ id: true, createdAt: true });
+export const insertCostMetricSchema = createInsertSchema(costMetrics).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertThreatValueEstimateSchema = createInsertSchema(threatValueEstimates).omit({ id: true, createdAt: true });
+export const insertCredentialMonitoringDomainSchema = createInsertSchema(credentialMonitoringDomains).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertCredentialBreachSchema = createInsertSchema(credentialBreaches).omit({ id: true, createdAt: true });
+export const insertDarkWebMentionSchema = createInsertSchema(darkWebMentions).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertUebaUserProfileSchema = createInsertSchema(uebaUserProfiles).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertUebaAnomalySchema = createInsertSchema(uebaAnomalies).omit({ id: true, createdAt: true });
+export const insertUebaRiskRuleSchema = createInsertSchema(uebaRiskRules).omit({ id: true, createdAt: true, updatedAt: true });
+
+// Types for new tables
+export type SoarPlaybook = typeof soarPlaybooks.$inferSelect;
+export type InsertSoarPlaybook = z.infer<typeof insertSoarPlaybookSchema>;
+export type SoarPlaybookStep = typeof soarPlaybookSteps.$inferSelect;
+export type InsertSoarPlaybookStep = z.infer<typeof insertSoarPlaybookStepSchema>;
+export type SoarPlaybookExecution = typeof soarPlaybookExecutions.$inferSelect;
+export type InsertSoarPlaybookExecution = z.infer<typeof insertSoarPlaybookExecutionSchema>;
+export type AttackPath = typeof attackPaths.$inferSelect;
+export type InsertAttackPath = z.infer<typeof insertAttackPathSchema>;
+export type AttackPathNode = typeof attackPathNodes.$inferSelect;
+export type InsertAttackPathNode = z.infer<typeof insertAttackPathNodeSchema>;
+export type AttackPathEdge = typeof attackPathEdges.$inferSelect;
+export type InsertAttackPathEdge = z.infer<typeof insertAttackPathEdgeSchema>;
+export type CostMetric = typeof costMetrics.$inferSelect;
+export type InsertCostMetric = z.infer<typeof insertCostMetricSchema>;
+export type ThreatValueEstimate = typeof threatValueEstimates.$inferSelect;
+export type InsertThreatValueEstimate = z.infer<typeof insertThreatValueEstimateSchema>;
+export type CredentialMonitoringDomain = typeof credentialMonitoringDomains.$inferSelect;
+export type InsertCredentialMonitoringDomain = z.infer<typeof insertCredentialMonitoringDomainSchema>;
+export type CredentialBreach = typeof credentialBreaches.$inferSelect;
+export type InsertCredentialBreach = z.infer<typeof insertCredentialBreachSchema>;
+export type DarkWebMention = typeof darkWebMentions.$inferSelect;
+export type InsertDarkWebMention = z.infer<typeof insertDarkWebMentionSchema>;
+export type UebaUserProfile = typeof uebaUserProfiles.$inferSelect;
+export type InsertUebaUserProfile = z.infer<typeof insertUebaUserProfileSchema>;
+export type UebaAnomaly = typeof uebaAnomalies.$inferSelect;
+export type InsertUebaAnomaly = z.infer<typeof insertUebaAnomalySchema>;
+export type UebaRiskRule = typeof uebaRiskRules.$inferSelect;
+export type InsertUebaRiskRule = z.infer<typeof insertUebaRiskRuleSchema>;
+
+export const apiKeys = pgTable("api_keys", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id"),
+  userId: varchar("user_id").notNull(),
+  name: text("name").notNull(),
+  keyHash: text("key_hash").notNull(),
+  keyPrefix: text("key_prefix").notNull(),
+  scopes: text("scopes").array().default([]),
+  expiresAt: timestamp("expires_at"),
+  lastUsedAt: timestamp("last_used_at"),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  revokedAt: timestamp("revoked_at"),
+  revokedBy: varchar("revoked_by"),
+}, (table) => [
+  index("idx_api_keys_tenant").on(table.tenantId),
+  index("idx_api_keys_user").on(table.userId),
+  index("idx_api_keys_hash").on(table.keyHash),
+  index("idx_api_keys_active").on(table.isActive),
+]);
+
+export const insertApiKeySchema = createInsertSchema(apiKeys).omit({ id: true, createdAt: true });
+export type InsertApiKey = z.infer<typeof insertApiKeySchema>;
+export type ApiKey = typeof apiKeys.$inferSelect;
+
+export const ipAccessRules = pgTable("ip_access_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id"),
+  ruleType: text("rule_type", { enum: ["allow", "block"] }).notNull(),
+  ipAddress: text("ip_address").notNull(),
+  cidrRange: text("cidr_range"),
+  description: text("description"),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdBy: varchar("created_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at"),
+}, (table) => [
+  index("idx_ip_access_rules_tenant").on(table.tenantId),
+  index("idx_ip_access_rules_type_active").on(table.ruleType, table.isActive),
+  index("idx_ip_access_rules_ip").on(table.ipAddress),
+]);
+
+export const insertIpAccessRuleSchema = createInsertSchema(ipAccessRules).omit({ id: true, createdAt: true });
+export type InsertIpAccessRule = z.infer<typeof insertIpAccessRuleSchema>;
+export type IpAccessRule = typeof ipAccessRules.$inferSelect;
+
+export const complianceFrameworks = pgTable("compliance_frameworks", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id"),
+  name: text("name").notNull(),
+  version: text("version"),
+  description: text("description"),
+  controlCount: integer("control_count").default(0),
+  controls: jsonb("controls").default([]),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_compliance_frameworks_tenant").on(table.tenantId),
+]);
+
+export const insertComplianceFrameworkSchema = createInsertSchema(complianceFrameworks).omit({ id: true, createdAt: true });
+export type InsertComplianceFramework = z.infer<typeof insertComplianceFrameworkSchema>;
+export type ComplianceFramework = typeof complianceFrameworks.$inferSelect;
+
+// ==========================================
+// ML Entity Profiling & Artifact Stitching
+// ==========================================
+
+export const entityProfiles = pgTable("entity_profiles", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  entityType: text("entity_type", {
+    enum: ["ip_address", "domain", "url", "file_hash", "email", "user_account", "hostname", "process"]
+  }).notNull(),
+  normalizedValue: text("normalized_value").notNull(),
+  displayName: text("display_name"),
+  riskScore: real("risk_score").default(0),
+  riskLevel: text("risk_level", { enum: ["critical", "high", "medium", "low", "info"] }).default("info"),
+  confidence: integer("confidence").default(0),
+  totalSightings: integer("total_sightings").default(0),
+  sourceSummary: jsonb("source_summary"),
+  tags: text("tags").array().default([]),
+  firstSeen: timestamp("first_seen").defaultNow(),
+  lastSeen: timestamp("last_seen").defaultNow(),
+  mlSummary: text("ml_summary"),
+  mlTags: text("ml_tags").array().default([]),
+  mlRiskFactors: jsonb("ml_risk_factors"),
+  mlRecommendedActions: text("ml_recommended_actions").array().default([]),
+  mlLastAnalyzedAt: timestamp("ml_last_analyzed_at"),
+  mlModelUsed: varchar("ml_model_used"),
+  relatedEntityIds: text("related_entity_ids").array().default([]),
+  status: text("status", { enum: ["active", "resolved", "watchlisted", "whitelisted"] }).default("active"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_entity_profiles_tenant").on(table.tenantId),
+  index("idx_entity_profiles_type").on(table.entityType),
+  index("idx_entity_profiles_value").on(table.normalizedValue),
+  index("idx_entity_profiles_risk").on(table.tenantId, table.riskLevel),
+]);
+
+export const entitySightings = pgTable("entity_sightings", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  entityProfileId: varchar("entity_profile_id").references(() => entityProfiles.id, { onDelete: "cascade" }).notNull(),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  sourceType: text("source_type", {
+    enum: ["offense_artifact", "ioc_entry", "security_log", "ai_insight", "ueba_anomaly", "ueba_profile", "manual"]
+  }).notNull(),
+  sourceId: varchar("source_id"),
+  sourceField: text("source_field"),
+  context: text("context"),
+  confidence: integer("confidence").default(50),
+  severity: text("severity", { enum: ["critical", "high", "medium", "low", "info"] }).default("info"),
+  metadata: jsonb("metadata"),
+  seenAt: timestamp("seen_at").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_entity_sightings_profile").on(table.entityProfileId),
+  index("idx_entity_sightings_tenant").on(table.tenantId),
+  index("idx_entity_sightings_source").on(table.sourceType),
+]);
+
+export const entityProfilingConfigs = pgTable("entity_profiling_configs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  entityType: text("entity_type", {
+    enum: ["ip_address", "domain", "url", "file_hash", "email", "user_account", "hostname", "process"]
+  }).notNull(),
+  isEnabled: boolean("is_enabled").default(true),
+  enabledSources: jsonb("enabled_sources").default(sql`'{"offense_artifacts": true, "ioc_entries": true, "security_logs": true, "ai_insights": true, "ueba_anomalies": true, "ueba_profiles": true}'::jsonb`),
+  fieldMappings: jsonb("field_mappings"),
+  weights: jsonb("weights").default(sql`'{"offense_artifacts": 1.0, "ioc_entries": 1.5, "security_logs": 0.5, "ai_insights": 1.2, "ueba_anomalies": 1.8, "ueba_profiles": 1.0}'::jsonb`),
+  riskThresholds: jsonb("risk_thresholds").default(sql`'{"low": 0, "medium": 25, "high": 50, "critical": 75}'::jsonb`),
+  autoProfile: boolean("auto_profile").default(false),
+  profileIntervalMinutes: integer("profile_interval_minutes").default(60),
+  minSightingsForProfile: integer("min_sightings_for_profile").default(2),
+  aiEnriched: boolean("ai_enriched").default(true),
+  customPromptSuffix: text("custom_prompt_suffix"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_entity_profiling_configs_tenant").on(table.tenantId),
+]);
+
+export const insertEntityProfileSchema = createInsertSchema(entityProfiles).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertEntitySightingSchema = createInsertSchema(entitySightings).omit({ id: true, createdAt: true });
+export const insertEntityProfilingConfigSchema = createInsertSchema(entityProfilingConfigs).omit({ id: true, createdAt: true, updatedAt: true });
+
+export type EntityProfile = typeof entityProfiles.$inferSelect;
+export type InsertEntityProfile = z.infer<typeof insertEntityProfileSchema>;
+export type EntitySighting = typeof entitySightings.$inferSelect;
+export type InsertEntitySighting = z.infer<typeof insertEntitySightingSchema>;
+export type EntityProfilingConfig = typeof entityProfilingConfigs.$inferSelect;
+export type InsertEntityProfilingConfig = z.infer<typeof insertEntityProfilingConfigSchema>;

@@ -1,0 +1,977 @@
+#!/bin/bash
+
+# ExSIEM - Comprehensive Uninstaller
+# Version: 0.8.2 (March 2026)
+# Complete removal of ExSIEM installation
+# Supports safe uninstallation with backup options
+#
+# Compatible with ExSIEM 0.2.0 including:
+# - AI Task Assignment System (BYOA) configurations
+# - All SIEM components, correlation rules, and alert data
+
+# Do NOT use set -e — cleanup commands legitimately return non-zero
+# (pkill when nothing running, certbot when cert absent, etc.)
+set +e
+
+# Color codes for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+PURPLE='\033[0;35m'
+CYAN='\033[0;36m'
+NC='\033[0m' # No Color
+
+# Configuration
+INSTALL_DIR="/opt/exsiem"
+SERVICE_USER="exsiem"
+DB_NAME="exsiem_db"
+DB_USER="exsiem_user"
+LOG_DIR="/var/log/exsiem-installer"
+UNINSTALL_LOG="$LOG_DIR/uninstall.log"
+BACKUP_DIR="/opt/exsiem-backups"
+START_TIME=$(date +%s)
+CLEANUP_LOG_DIR=""
+
+# Uninstall options
+FORCE_REMOVE=false
+KEEP_DATA=false
+KEEP_BACKUPS=true
+REMOVE_DEPENDENCIES=false
+INTERACTIVE=true
+
+# Print functions with logging
+log_message() {
+    local level="$1"
+    local message="$2"
+    local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    echo "[$timestamp] [$level] $message" >> "$UNINSTALL_LOG"
+}
+
+print_banner() {
+    echo -e "${CYAN}"
+    echo "================================================================"
+    echo "                    ExSIEM Uninstaller                         "
+    echo "           Complete Removal Tool with Backup Options           "
+    echo "================================================================"
+    echo -e "${NC}"
+}
+
+print_info() { 
+    echo -e "${BLUE}[INFO]${NC} $1"
+    log_message "INFO" "$1"
+}
+
+print_success() { 
+    echo -e "${GREEN}[SUCCESS]${NC} $1"
+    log_message "SUCCESS" "$1"
+}
+
+print_warning() { 
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+    log_message "WARNING" "$1"
+}
+
+print_error() { 
+    echo -e "${RED}[ERROR]${NC} $1"
+    log_message "ERROR" "$1"
+}
+
+print_step() { 
+    echo -e "${PURPLE}[STEP]${NC} $1"
+    log_message "STEP" "$1"
+}
+
+# Setup logging
+setup_uninstall_logging() {
+    mkdir -p "$LOG_DIR"
+    touch "$UNINSTALL_LOG"
+    chmod 644 "$UNINSTALL_LOG"
+    
+    log_message "INIT" "ExSIEM uninstaller started at $(date)"
+    log_message "INIT" "Uninstall options - Force: $FORCE_REMOVE, Keep Data: $KEEP_DATA, Keep Backups: $KEEP_BACKUPS"
+}
+
+# Display usage
+usage() {
+    cat << EOF
+ExSIEM - Comprehensive Uninstaller
+
+Usage: $0 [OPTIONS]
+
+OPTIONS:
+    -f, --force              Force removal without confirmation prompts
+    -d, --keep-data          Keep database and user data
+    -b, --remove-backups     Remove all backup files
+    -r, --remove-deps        Remove installed dependencies (Node.js, PostgreSQL, etc.)
+    --no-interactive         Run in non-interactive mode
+    -h, --help              Show this help message
+
+EXAMPLES:
+    # Interactive uninstall with data backup
+    sudo bash uninstall.sh
+
+    # Force uninstall keeping data
+    sudo bash uninstall.sh --force --keep-data
+
+    # Complete removal including dependencies
+    sudo bash uninstall.sh --force --remove-deps --remove-backups
+
+WARNINGS:
+    - This will permanently remove ExSIEM and its configuration
+    - Database data will be lost unless --keep-data is specified
+    - Always backup important data before uninstalling
+
+EOF
+}
+
+# Parse command line arguments
+parse_uninstall_args() {
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            -f|--force)
+                FORCE_REMOVE=true
+                INTERACTIVE=false
+                shift
+                ;;
+            -d|--keep-data)
+                KEEP_DATA=true
+                shift
+                ;;
+            -b|--remove-backups)
+                KEEP_BACKUPS=false
+                shift
+                ;;
+            -r|--remove-deps)
+                REMOVE_DEPENDENCIES=true
+                shift
+                ;;
+            --no-interactive)
+                INTERACTIVE=false
+                shift
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                print_error "Unknown option: $1"
+                usage
+                exit 1
+                ;;
+        esac
+    done
+}
+
+# Check if running as root
+check_root() {
+    if [[ $EUID -ne 0 ]]; then
+        print_error "This uninstaller must be run as root"
+        echo "Usage: sudo bash uninstall.sh"
+        exit 1
+    fi
+}
+
+# Confirmation prompts
+confirm_uninstall() {
+    if [[ "$INTERACTIVE" == true ]]; then
+        print_warning "This will uninstall ExSIEM and remove its components"
+        
+        if [[ "$KEEP_DATA" == false ]]; then
+            print_warning "DATABASE AND USER DATA WILL BE PERMANENTLY DELETED"
+        fi
+        
+        if [[ "$REMOVE_DEPENDENCIES" == true ]]; then
+            print_warning "System dependencies (Node.js, PostgreSQL, etc.) will be removed"
+        fi
+        
+        echo ""
+        read -p "Are you sure you want to continue? (Type 'yes' to confirm): " -r
+        if [[ ! $REPLY == "yes" ]]; then
+            print_info "Uninstall cancelled by user"
+            exit 0
+        fi
+        echo ""
+    fi
+}
+
+# Create final backup before uninstall
+create_final_backup() {
+    if [[ "$KEEP_DATA" == true ]] || [[ "$KEEP_BACKUPS" == true ]]; then
+        print_step "Creating final backup before uninstall..."
+        
+        local backup_timestamp=$(date +%Y%m%d-%H%M%S)
+        local final_backup_dir="$BACKUP_DIR/final-backup-$backup_timestamp"
+        
+        mkdir -p "$final_backup_dir"
+        
+        # Backup application files
+        if [[ -d "$INSTALL_DIR" ]]; then
+            print_info "Backing up application files..."
+            tar -czf "$final_backup_dir/application-files.tar.gz" \
+                --exclude=node_modules \
+                --exclude=.git \
+                -C "$INSTALL_DIR" . 2>/dev/null || true
+        fi
+        
+        # Backup database
+        if [[ "$KEEP_DATA" == true ]] && command -v pg_dump &>/dev/null; then
+            print_info "Backing up database..."
+            if sudo -u postgres pg_dump "$DB_NAME" > "$final_backup_dir/database.sql" 2>/dev/null; then
+                print_success "Database backup created"
+            else
+                print_warning "Database backup failed"
+            fi
+        fi
+        
+        # Backup configuration files
+        print_info "Backing up configuration files..."
+        mkdir -p "$final_backup_dir/config"
+        
+        cp /etc/nginx/sites-available/exsiem "$final_backup_dir/config/" 2>/dev/null || true
+        cp /etc/systemd/system/exsiem.service "$final_backup_dir/config/" 2>/dev/null || true
+        cp "$INSTALL_DIR/.env" "$final_backup_dir/config/" 2>/dev/null || true
+        
+        # Create backup manifest
+        cat > "$final_backup_dir/backup-manifest.txt" << EOF
+ExSIEM Final Backup - $(date)
+=====================================
+
+Backup Location: $final_backup_dir
+Backup Timestamp: $backup_timestamp
+Uninstall Options:
+  - Force Remove: $FORCE_REMOVE
+  - Keep Data: $KEEP_DATA
+  - Keep Backups: $KEEP_BACKUPS
+  - Remove Dependencies: $REMOVE_DEPENDENCIES
+
+Contents:
+$(ls -la "$final_backup_dir")
+
+System Information:
+- OS: $(lsb_release -d 2>/dev/null | cut -f2 || echo "Unknown")
+- Hostname: $(hostname)
+- User: $(whoami)
+- Date: $(date)
+EOF
+        
+        chmod 600 "$final_backup_dir/backup-manifest.txt"
+        print_success "Final backup created at: $final_backup_dir"
+        log_message "BACKUP" "Final backup created: $final_backup_dir"
+    fi
+}
+
+# Kill all processes whose command line references the install directory
+kill_exsiem_processes() {
+    local timeout_secs=15
+    local waited=0
+
+    # Send SIGTERM to any process running from the install dir
+    pkill -TERM -f "$INSTALL_DIR" 2>/dev/null
+    # Also catch any process explicitly named 'exsiem' (systemd exec wrapper etc.)
+    pkill -TERM -x exsiem 2>/dev/null
+
+    # Wait up to $timeout_secs for them to exit cleanly
+    while pgrep -f "$INSTALL_DIR" >/dev/null 2>&1; do
+        if [[ $waited -ge $timeout_secs ]]; then
+            print_warning "Processes did not exit after ${timeout_secs}s — sending SIGKILL"
+            pkill -KILL -f "$INSTALL_DIR" 2>/dev/null
+            sleep 1
+            break
+        fi
+        sleep 1
+        ((waited++))
+    done
+
+    # Final check
+    if pgrep -f "$INSTALL_DIR" >/dev/null 2>&1; then
+        print_warning "Some processes may still be alive (PID: $(pgrep -f "$INSTALL_DIR" | tr '\n' ' '))"
+        log_message "WARNING" "Processes still running after kill attempt"
+    else
+        log_message "INFO" "All ExSIEM processes terminated"
+    fi
+}
+
+# Stop all ExSIEM services
+stop_services() {
+    print_step "Stopping ExSIEM services..."
+
+    # ── systemd service ───────────────────────────────────────────────────────
+    if systemctl is-active --quiet exsiem 2>/dev/null; then
+        print_info "Stopping ExSIEM systemd service..."
+        systemctl stop exsiem 2>/dev/null
+        # Give systemd up to 10 s to complete graceful shutdown
+        local waited=0
+        while systemctl is-active --quiet exsiem 2>/dev/null && [[ $waited -lt 10 ]]; do
+            sleep 1; ((waited++))
+        done
+        if systemctl is-active --quiet exsiem 2>/dev/null; then
+            print_warning "Service did not stop cleanly — using kill"
+            systemctl kill --signal=SIGKILL exsiem 2>/dev/null
+            sleep 1
+        fi
+        print_success "ExSIEM systemd service stopped"
+    else
+        print_info "ExSIEM systemd service not running"
+    fi
+
+    # Disable so it won't restart on reboot
+    if systemctl is-enabled --quiet exsiem 2>/dev/null; then
+        systemctl disable exsiem 2>/dev/null
+        print_success "ExSIEM systemd service disabled"
+    fi
+
+    # ── Kill any remaining Node.js / tsx processes from the install dir ───────
+    print_info "Terminating any remaining ExSIEM processes..."
+    kill_exsiem_processes
+
+    # ── Docker containers labelled 'exsiem' ───────────────────────────────────
+    if command -v docker &>/dev/null && docker info &>/dev/null 2>&1; then
+        local exsiem_containers
+        exsiem_containers=$(docker ps -a -q --filter "name=exsiem" 2>/dev/null)
+        if [[ -n "$exsiem_containers" ]]; then
+            print_info "Stopping and removing ExSIEM Docker containers..."
+            docker stop $exsiem_containers 2>/dev/null
+            docker rm   $exsiem_containers 2>/dev/null
+            print_success "ExSIEM Docker containers removed"
+        fi
+
+        # Remove ExSIEM-specific Docker volumes
+        local exsiem_volumes
+        exsiem_volumes=$(docker volume ls -q --filter "name=exsiem" 2>/dev/null)
+        if [[ -n "$exsiem_volumes" ]]; then
+            print_info "Removing ExSIEM Docker volumes..."
+            docker volume rm $exsiem_volumes 2>/dev/null
+            print_success "ExSIEM Docker volumes removed"
+        fi
+    fi
+
+    log_message "SUCCESS" "All ExSIEM services and processes stopped"
+}
+
+# Remove systemd service
+remove_systemd_service() {
+    print_step "Removing systemd service..."
+    
+    if [[ -f /etc/systemd/system/exsiem.service ]]; then
+        print_info "Removing systemd service file..."
+        rm -f /etc/systemd/system/exsiem.service
+        systemctl daemon-reload
+        print_success "Systemd service removed"
+    else
+        print_info "Systemd service file not found"
+    fi
+    
+    log_message "SUCCESS" "Systemd service removed"
+}
+
+# Remove Nginx configuration
+remove_nginx_config() {
+    print_step "Removing Nginx configuration..."
+    
+    # Remove enabled site
+    if [[ -L /etc/nginx/sites-enabled/exsiem ]]; then
+        print_info "Removing enabled Nginx site..."
+        rm -f /etc/nginx/sites-enabled/exsiem
+    fi
+    
+    # Remove available site
+    if [[ -f /etc/nginx/sites-available/exsiem ]]; then
+        print_info "Removing Nginx site configuration..."
+        rm -f /etc/nginx/sites-available/exsiem
+    fi
+    
+    # Test and reload Nginx if it's running
+    if systemctl is-active --quiet nginx; then
+        print_info "Reloading Nginx configuration..."
+        if nginx -t 2>/dev/null; then
+            systemctl reload nginx
+            print_success "Nginx configuration reloaded"
+        else
+            print_warning "Nginx configuration test failed"
+        fi
+    fi
+    
+    log_message "SUCCESS" "Nginx configuration removed"
+}
+
+# Remove SSL certificates
+remove_ssl_certificates() {
+    print_step "Removing SSL certificates..."
+    
+    if command -v certbot &>/dev/null; then
+        # Try to detect domain from the nginx config or certbot certificates
+        local detected_domain=""
+        if [[ -f /etc/nginx/sites-available/exsiem ]]; then
+            detected_domain=$(grep -m1 'server_name' /etc/nginx/sites-available/exsiem 2>/dev/null | awk '{print $2}' | tr -d ';' || true)
+            # Ignore localhost as it won't have a cert
+            [[ "$detected_domain" == "localhost" ]] && detected_domain=""
+        fi
+        
+        # Use explicit DOMAIN if set, otherwise use detected domain
+        local target_domain="${DOMAIN:-$detected_domain}"
+        
+        if [[ -n "$target_domain" ]]; then
+            print_info "Removing SSL certificate for $target_domain..."
+            certbot delete --cert-name "$target_domain" --non-interactive 2>/dev/null || true
+        fi
+        
+        # Check for any exsiem-related certificates
+        if certbot certificates 2>/dev/null | grep -q exsiem; then
+            print_info "Removing ExSIEM-related certificates..."
+            print_warning "Manual certificate cleanup may be required. Check: certbot certificates"
+        fi
+    fi
+    
+    log_message "SUCCESS" "SSL certificate removal attempted"
+}
+
+# Remove application files
+remove_application() {
+    print_step "Removing application files..."
+    
+    if [[ -d "$INSTALL_DIR" ]]; then
+        print_info "Removing application directory: $INSTALL_DIR"
+        rm -rf "$INSTALL_DIR"
+        print_success "Application directory removed"
+    else
+        print_info "Application directory not found"
+    fi
+    
+    log_message "SUCCESS" "Application files removed"
+}
+
+# Remove system user
+remove_system_user() {
+    print_step "Removing system user..."
+    
+    if id "$SERVICE_USER" &>/dev/null; then
+        print_info "Removing system user: $SERVICE_USER"
+        
+        # Kill any running processes by the user
+        pkill -u "$SERVICE_USER" 2>/dev/null || true
+        sleep 2
+        
+        # Remove user WITHOUT -r flag — the home directory (/opt/exsiem) is already
+        # handled by remove_application(). Using -r here would be dangerous if
+        # remove_application was skipped or failed.
+        userdel "$SERVICE_USER" 2>/dev/null || true
+        print_success "System user removed"
+    else
+        print_info "System user not found"
+    fi
+    
+    log_message "SUCCESS" "System user removed"
+}
+
+# Remove database
+remove_database() {
+    if [[ "$KEEP_DATA" == true ]]; then
+        print_step "Keeping database data as requested..."
+        log_message "INFO" "Database preserved due to --keep-data option"
+        return 0
+    fi
+    
+    print_step "Removing database..."
+    
+    if command -v psql &>/dev/null; then
+        # Drop database
+        if sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -qw "$DB_NAME"; then
+            print_info "Dropping database: $DB_NAME"
+            sudo -u postgres dropdb "$DB_NAME" 2>/dev/null || print_warning "Failed to drop database"
+        fi
+        
+        # Drop user
+        if sudo -u postgres psql -t -c '\du' | cut -d \| -f 1 | grep -qw "$DB_USER"; then
+            print_info "Dropping database user: $DB_USER"
+            sudo -u postgres dropuser "$DB_USER" 2>/dev/null || print_warning "Failed to drop database user"
+        fi
+        
+        print_success "Database and user removed"
+    else
+        print_warning "PostgreSQL not found - database removal skipped"
+    fi
+    
+    # Remove credential file left by the installer
+    if [[ -f /root/.exsiem_db_password ]]; then
+        rm -f /root/.exsiem_db_password
+        print_info "Removed /root/.exsiem_db_password credential file"
+    fi
+    
+    # Remove GPU/AI sysctl entries if they were added by the installer
+    if [[ -f /etc/sysctl.conf ]] && grep -q "GPU/AI workload optimizations" /etc/sysctl.conf 2>/dev/null; then
+        print_info "Removing ExSIEM sysctl entries..."
+        sed -i '/# GPU\/AI workload optimizations/,/^$/d' /etc/sysctl.conf
+        sysctl -p 2>/dev/null || true
+        print_info "Removed sysctl tuning entries"
+    fi
+    
+    log_message "SUCCESS" "Database removal completed"
+}
+
+# Remove log files and directories
+remove_logs() {
+    print_step "Removing log files..."
+    
+    # Remove application logs
+    if [[ -d /var/log/exsiem ]]; then
+        print_info "Removing ExSIEM log directory..."
+        rm -rf /var/log/exsiem
+    fi
+    
+    # Remove logrotate configuration
+    if [[ -f /etc/logrotate.d/exsiem ]]; then
+        print_info "Removing logrotate configuration..."
+        rm -f /etc/logrotate.d/exsiem
+    fi
+    
+    # Remove installer logs if not keeping backups
+    if [[ -d "$LOG_DIR" ]] && [[ "$KEEP_BACKUPS" == false ]]; then
+        print_info "Installer logs will be removed after uninstall completes..."
+        # Mark for removal — the main() function will handle this after display
+        CLEANUP_LOG_DIR="$LOG_DIR"
+    fi
+    
+    log_message "SUCCESS" "Log files removed"
+}
+
+# Remove cron jobs and scheduled tasks
+remove_scheduled_tasks() {
+    print_step "Removing scheduled tasks..."
+
+    # ── Per-user crontab for the service account ──────────────────────────────
+    if id "$SERVICE_USER" &>/dev/null; then
+        crontab -u "$SERVICE_USER" -r 2>/dev/null
+        print_info "Removed crontab for user: $SERVICE_USER"
+    fi
+
+    # ── Dedicated cron file (e.g. /etc/cron.d/exsiem) ────────────────────────
+    if [[ -f /etc/cron.d/exsiem ]]; then
+        rm -f /etc/cron.d/exsiem
+        print_info "Removed /etc/cron.d/exsiem"
+    fi
+
+    # ── /etc/crontab inline entries added by the installer ────────────────────
+    # The installer appended: "0 2 * * * exsiem /opt/exsiem/scripts/backup.sh"
+    if [[ -f /etc/crontab ]] && grep -q "exsiem\|$INSTALL_DIR" /etc/crontab 2>/dev/null; then
+        print_info "Removing ExSIEM entries from /etc/crontab..."
+        # Remove any line that references exsiem or the install dir
+        sed -i "/exsiem\|$(echo "$INSTALL_DIR" | sed 's/\//\\\//g')/d" /etc/crontab
+        print_success "ExSIEM entries removed from /etc/crontab"
+    fi
+
+    # ── /etc/cron.daily, /etc/cron.weekly ────────────────────────────────────
+    for crondir in /etc/cron.daily /etc/cron.weekly /etc/cron.monthly; do
+        if [[ -f "$crondir/exsiem" ]]; then
+            rm -f "$crondir/exsiem"
+            print_info "Removed $crondir/exsiem"
+        fi
+    done
+
+    # ── systemd timers named 'exsiem*' ────────────────────────────────────────
+    while IFS= read -r timer; do
+        [[ -z "$timer" ]] && continue
+        systemctl stop    "$timer" 2>/dev/null
+        systemctl disable "$timer" 2>/dev/null
+        rm -f "/etc/systemd/system/$timer"
+        print_info "Removed systemd timer: $timer"
+    done < <(systemctl list-timers --all 2>/dev/null | awk '/exsiem/{print $1}')
+
+    systemctl daemon-reload 2>/dev/null
+
+    print_success "Scheduled tasks removed"
+    log_message "SUCCESS" "Scheduled tasks removed"
+}
+
+# Remove firewall rules
+remove_firewall_rules() {
+    print_step "Removing firewall rules..."
+
+    # ── UFW ───────────────────────────────────────────────────────────────────
+    if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+        print_info "Removing ExSIEM UFW rules..."
+
+        # Only remove ExSIEM-SPECIFIC ports. DO NOT remove 80/443 as they may be
+        # used by other services on this machine (other web apps, reverse proxies, etc.)
+        # The syslog ports (5514) are ExSIEM-specific and safe to remove.
+        local -a exsiem_only_rules=(
+            "5514/udp"
+            "5514/tcp"
+        )
+        for rule in "${exsiem_only_rules[@]}"; do
+            if ufw status 2>/dev/null | grep -q "$rule"; then
+                ufw delete allow "$rule" 2>/dev/null && \
+                    print_info "Removed UFW rule: allow $rule"
+            fi
+        done
+
+        # Remove port 5000 if it was opened (app internal port — ExSIEM specific)
+        if ufw status numbered 2>/dev/null | grep -q "5000"; then
+            ufw delete allow 5000/tcp 2>/dev/null
+            print_info "Removed UFW rule: allow 5000/tcp"
+        fi
+
+        print_info "Ports 80/443 were NOT removed (may be used by other services)"
+        print_info "To remove them manually: ufw delete allow 80/tcp && ufw delete allow 443/tcp"
+
+        print_success "UFW firewall rules removed"
+    elif command -v ufw &>/dev/null; then
+        print_info "UFW is installed but not active — no rules to remove"
+    fi
+
+    # ── fail2ban ──────────────────────────────────────────────────────────────
+    if command -v fail2ban-client &>/dev/null; then
+        # Remove ExSIEM-specific jail if present
+        if [[ -f /etc/fail2ban/jail.d/exsiem.conf ]]; then
+            rm -f /etc/fail2ban/jail.d/exsiem.conf
+            print_info "Removed fail2ban jail: /etc/fail2ban/jail.d/exsiem.conf"
+            systemctl reload fail2ban 2>/dev/null || true
+        fi
+
+        # If entries were added inline to jail.local, strip them out
+        if [[ -f /etc/fail2ban/jail.local ]] && grep -q "exsiem\|$INSTALL_DIR" /etc/fail2ban/jail.local 2>/dev/null; then
+            print_warning "ExSIEM entries found in /etc/fail2ban/jail.local — removing..."
+            sed -i "/exsiem\|$(echo "$INSTALL_DIR" | sed 's/\//\\\//g')/d" /etc/fail2ban/jail.local
+            systemctl reload fail2ban 2>/dev/null || true
+            print_success "fail2ban jail entries removed"
+        fi
+
+        # Remove any ExSIEM filter definition
+        if [[ -f /etc/fail2ban/filter.d/exsiem.conf ]]; then
+            rm -f /etc/fail2ban/filter.d/exsiem.conf
+            print_info "Removed fail2ban filter: /etc/fail2ban/filter.d/exsiem.conf"
+        fi
+    fi
+
+    print_success "Firewall rules removed"
+    log_message "SUCCESS" "Firewall rule removal completed"
+}
+
+# Remove dependencies (optional)
+remove_dependencies() {
+    if [[ "$REMOVE_DEPENDENCIES" == false ]]; then
+        print_step "Keeping system dependencies as requested..."
+        return 0
+    fi
+    
+    print_step "Removing system dependencies..."
+    print_warning "This will remove Node.js, PostgreSQL, Docker, and other dependencies"
+    
+    if [[ "$INTERACTIVE" == true ]]; then
+        read -p "Are you sure? This may affect other applications (y/N): " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Dependency removal skipped"
+            return 0
+        fi
+    fi
+    
+    # Remove Node.js
+    if command -v node &>/dev/null; then
+        print_info "Removing Node.js..."
+        apt remove -y nodejs npm 2>/dev/null || true
+        
+        # Remove NodeSource repository
+        rm -f /etc/apt/sources.list.d/nodesource.list 2>/dev/null || true
+        rm -f /usr/share/keyrings/nodesource.gpg 2>/dev/null || true
+    fi
+    
+    # Remove PostgreSQL (carefully)
+    if command -v psql &>/dev/null; then
+        print_warning "PostgreSQL removal requested"
+        print_warning "This will remove ALL PostgreSQL databases and users"
+        
+        if [[ "$INTERACTIVE" == true ]]; then
+            read -p "Remove PostgreSQL? (y/N): " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                apt remove -y postgresql postgresql-contrib postgresql-client 2>/dev/null || true
+                print_info "PostgreSQL removed"
+            fi
+        elif [[ "$FORCE_REMOVE" == true ]]; then
+            apt remove -y postgresql postgresql-contrib postgresql-client 2>/dev/null || true
+            print_info "PostgreSQL removed (forced)"
+        fi
+    fi
+    
+    # Remove Docker (carefully)
+    if command -v docker &>/dev/null; then
+        print_warning "Docker removal requested"
+        
+        if [[ "$INTERACTIVE" == true ]]; then
+            read -p "Remove Docker? This may affect other containers (y/N): " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                systemctl stop docker 2>/dev/null || true
+                apt remove -y docker docker-engine docker.io containerd runc 2>/dev/null || true
+                print_info "Docker removed"
+            fi
+        elif [[ "$FORCE_REMOVE" == true ]]; then
+            systemctl stop docker 2>/dev/null || true
+            apt remove -y docker docker-engine docker.io containerd runc 2>/dev/null || true
+            print_info "Docker removed (forced)"
+        fi
+    fi
+    
+    # Remove Nginx (carefully)
+    if command -v nginx &>/dev/null; then
+        print_warning "Nginx removal requested"
+        
+        if [[ "$INTERACTIVE" == true ]]; then
+            read -p "Remove Nginx? This may affect other websites (y/N): " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                systemctl stop nginx 2>/dev/null || true
+                apt remove -y nginx nginx-common 2>/dev/null || true
+                print_info "Nginx removed"
+            fi
+        elif [[ "$FORCE_REMOVE" == true ]]; then
+            systemctl stop nginx 2>/dev/null || true
+            apt remove -y nginx nginx-common 2>/dev/null || true
+            print_info "Nginx removed (forced)"
+        fi
+    fi
+    
+    # Clean up packages
+    apt autoremove -y 2>/dev/null || true
+    apt autoclean 2>/dev/null || true
+    
+    log_message "SUCCESS" "Dependencies removal completed"
+}
+
+# Remove backup files
+remove_backups() {
+    if [[ "$KEEP_BACKUPS" == true ]]; then
+        print_step "Keeping backup files as requested..."
+        log_message "INFO" "Backups preserved"
+        return 0
+    fi
+    
+    print_step "Removing backup files..."
+    
+    if [[ -d "$BACKUP_DIR" ]]; then
+        print_warning "This will permanently delete all ExSIEM backups"
+        
+        if [[ "$INTERACTIVE" == true ]]; then
+            read -p "Delete all backup files? (y/N): " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                rm -rf "$BACKUP_DIR"
+                print_success "Backup files removed"
+            else
+                print_info "Backup files preserved"
+            fi
+        elif [[ "$FORCE_REMOVE" == true ]]; then
+            rm -rf "$BACKUP_DIR"
+            print_success "Backup files removed (forced)"
+        fi
+    else
+        print_info "No backup directory found"
+    fi
+    
+    log_message "SUCCESS" "Backup removal completed"
+}
+
+# Verify complete removal
+verify_removal() {
+    print_step "Verifying complete removal..."
+
+    local issues=0
+
+    # Helper: run_check_r "label" <test_command>  — prints PASS/FAIL row
+    check_removed() {
+        local label="$1"; shift
+        if eval "$*" >/dev/null 2>&1; then
+            printf "  ${RED}[FAIL]${NC}  %-45s (still present)\n" "$label"
+            log_message "WARNING" "Still present: $label"
+            ((issues++))
+        else
+            printf "  ${GREEN}[PASS]${NC}  %-45s\n" "$label"
+        fi
+    }
+
+    echo ""
+    echo -e "${CYAN}  Checking removal status...${NC}"
+    echo ""
+
+    # ── Application directory ─────────────────────────────────────────────────
+    check_removed "Install dir ($INSTALL_DIR)" "test -d '$INSTALL_DIR'"
+
+    # ── systemd service files ─────────────────────────────────────────────────
+    check_removed "systemd service file" "test -f /etc/systemd/system/exsiem.service"
+    check_removed "systemd service active" "systemctl is-active --quiet exsiem 2>/dev/null"
+
+    # ── Nginx configuration ───────────────────────────────────────────────────
+    check_removed "Nginx site config" \
+        "test -f /etc/nginx/sites-available/exsiem -o -f /etc/nginx/sites-enabled/exsiem"
+
+    # ── Service user ──────────────────────────────────────────────────────────
+    check_removed "Service user ($SERVICE_USER)" "id '$SERVICE_USER' 2>/dev/null"
+
+    # ── Database (only if we were supposed to remove it) ──────────────────────
+    if [[ "$KEEP_DATA" == false ]] && command -v psql &>/dev/null; then
+        check_removed "PostgreSQL database ($DB_NAME)" \
+            "sudo -u postgres psql -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw '$DB_NAME'"
+    fi
+
+    # ── Cron entries ──────────────────────────────────────────────────────────
+    check_removed "Cron entries in /etc/crontab" \
+        "grep -q 'exsiem' /etc/crontab 2>/dev/null"
+    check_removed "Cron file /etc/cron.d/exsiem" "test -f /etc/cron.d/exsiem"
+
+    # ── Processes ─────────────────────────────────────────────────────────────
+    # Only check for processes that have the install directory in their cmdline.
+    # This avoids false positives from journald, cron logs, or the uninstaller itself.
+    check_removed "Running processes from $INSTALL_DIR" \
+        "pgrep -f '$INSTALL_DIR' >/dev/null 2>&1"
+
+    # ── Log directory ─────────────────────────────────────────────────────────
+    check_removed "Application log dir (/var/log/exsiem)" "test -d /var/log/exsiem"
+
+    echo ""
+    if [[ $issues -eq 0 ]]; then
+        print_success "All components verified removed — clean uninstall confirmed"
+        log_message "SUCCESS" "Complete removal verified"
+    else
+        print_warning "$issues component(s) were not fully removed (see above)"
+        print_info "Uninstall log: $UNINSTALL_LOG"
+        log_message "WARNING" "Incomplete removal: $issues item(s) still present"
+    fi
+}
+
+# Display completion summary
+display_uninstall_completion() {
+    local END_TIME DURATION dur_min dur_sec
+    END_TIME=$(date +%s)
+    DURATION=$((END_TIME - START_TIME))
+    dur_min=$((DURATION / 60))
+    dur_sec=$((DURATION % 60))
+
+    echo ""
+    echo -e "${GREEN}"
+    echo "╔══════════════════════════════════════════════════════════════╗"
+    echo "║                                                              ║"
+    echo "║             ExSIEM Uninstallation Complete                  ║"
+    echo "║                                                              ║"
+    echo "╚══════════════════════════════════════════════════════════════╝"
+    echo -e "${NC}"
+
+    # ── What was removed ──────────────────────────────────────────────────────
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                    Removal Summary                          │${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Install directory:"   "${GREEN}removed${NC}"
+    printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "systemd service:"     "${GREEN}stopped + removed${NC}"
+    printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Nginx site config:"   "${GREEN}removed${NC}"
+    printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Cron jobs:"           "${GREEN}removed${NC}"
+    printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "UFW firewall rules:"  "${GREEN}removed${NC}"
+    printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Service user:"        "${GREEN}removed${NC}"
+    local db_status deps_status backup_status
+    db_status=$(  [[ "$KEEP_DATA"          == true ]] && echo "${YELLOW}preserved${NC}" || echo "${GREEN}removed${NC}")
+    backup_status=$([[ "$KEEP_BACKUPS"     == true ]] && echo "${YELLOW}preserved${NC}" || echo "${GREEN}removed${NC}")
+    deps_status=$(  [[ "$REMOVE_DEPENDENCIES" == true ]] && echo "${GREEN}removed${NC}" || echo "${YELLOW}preserved${NC}")
+    printf "${CYAN}│${NC}  %-28s %-30b ${CYAN}│${NC}\n" "Database:"            "$db_status"
+    printf "${CYAN}│${NC}  %-28s %-30b ${CYAN}│${NC}\n" "Backups:"             "$backup_status"
+    printf "${CYAN}│${NC}  %-28s %-30b ${CYAN}│${NC}\n" "System dependencies:" "$deps_status"
+    printf "${CYAN}│${NC}  %-28s ${GREEN}%-30s${NC} ${CYAN}│${NC}\n" "Duration:"            "${dur_min}m ${dur_sec}s"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+
+    echo ""
+
+    # ── Preserved data info ───────────────────────────────────────────────────
+    if [[ "$KEEP_BACKUPS" == true ]] && [[ -d "$BACKUP_DIR" ]]; then
+        echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+        echo -e "${CYAN}│                    Preserved Backups                        │${NC}"
+        echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+        printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Location:" "$BACKUP_DIR"
+        printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Items:" "$(ls -1 "$BACKUP_DIR" 2>/dev/null | wc -l)"
+        echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+        echo ""
+    fi
+
+    if [[ "$KEEP_DATA" == true ]]; then
+        echo -e "${YELLOW}  PostgreSQL database '$DB_NAME' and user '$DB_USER' were preserved.${NC}"
+        echo -e "  To drop them manually:"
+        echo -e "    ${CYAN}sudo -u postgres dropdb $DB_NAME${NC}"
+        echo -e "    ${CYAN}sudo -u postgres dropuser $DB_USER${NC}"
+        echo ""
+    fi
+
+    # ── Post-uninstall checklist ──────────────────────────────────────────────
+    if [[ "$REMOVE_DEPENDENCIES" == false ]]; then
+        echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+        echo -e "${CYAN}│               Post-Uninstall Checklist                      │${NC}"
+        echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+        echo ""
+        echo "  System packages (Node.js, PostgreSQL, Docker, Nginx) were kept."
+        echo "  To remove them as well:"
+        echo -e "    ${CYAN}sudo bash $(basename "$0") --remove-deps${NC}"
+        echo ""
+        echo "  If any SSL certificates remain:"
+        echo -e "    ${CYAN}sudo certbot certificates${NC}"
+        echo -e "    ${CYAN}sudo certbot delete --cert-name <domain>${NC}"
+        echo ""
+    fi
+
+    # ── Log file ──────────────────────────────────────────────────────────────
+    echo -e "  Uninstall log: ${CYAN}$UNINSTALL_LOG${NC}"
+    echo ""
+    echo -e "${GREEN}ExSIEM has been removed from this system.${NC}"
+    echo ""
+}
+
+# Main uninstall function
+main() {
+    # Check for help flag before doing anything else (allows --help without root)
+    for arg in "$@"; do
+        if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
+            usage
+            exit 0
+        fi
+    done
+    
+    setup_uninstall_logging
+    
+    print_banner
+    log_message "INIT" "ExSIEM uninstaller started with PID $$"
+    
+    parse_uninstall_args "$@"
+    check_root
+    confirm_uninstall
+    
+    log_message "INIT" "Starting uninstallation process"
+    
+    # Execute uninstall steps
+    create_final_backup
+    stop_services
+    remove_systemd_service
+    remove_nginx_config
+    remove_ssl_certificates
+    remove_scheduled_tasks
+    remove_firewall_rules
+    remove_application
+    remove_system_user
+    remove_database
+    remove_logs
+    remove_dependencies
+    remove_backups
+    
+    # Verify and complete
+    verify_removal
+    
+    # Calculate uninstall time
+    END_TIME=$(date +%s)
+    UNINSTALL_DURATION=$((END_TIME - START_TIME))
+    
+    log_message "COMPLETE" "Uninstallation completed in ${UNINSTALL_DURATION} seconds"
+    
+    display_uninstall_completion
+
+    # Deferred log directory cleanup (after all logging is done)
+    if [[ -n "${CLEANUP_LOG_DIR:-}" ]] && [[ -d "$CLEANUP_LOG_DIR" ]]; then
+        rm -rf "$CLEANUP_LOG_DIR"
+    fi
+}
+
+# Run main function
+main "$@"

@@ -1,0 +1,174 @@
+version: '3.8'
+
+services:
+  # Main application service
+  exsiem:
+    build:
+      context: ../
+      dockerfile: deploy/Dockerfile
+    container_name: exsiem-app
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://exsiem:${DB_PASSWORD}@postgres:5432/exsiem_db
+      - SESSION_SECRET=${SESSION_SECRET}
+      - PORT=5000
+      - HOST=0.0.0.0
+      # Cluster & Performance
+      - CLUSTER_WORKERS=${CLUSTER_WORKERS:-auto}
+      - DB_POOL_MAX=${DB_POOL_MAX:-50}
+      # Storage Tiering
+      - COLD_STORAGE_PATH=/app/cold-storage
+      - FROZEN_STORAGE_PATH=/app/frozen-storage
+      # Authentication
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - ISSUER_URL=${ISSUER_URL:-}
+      - OIDC_DOMAINS=${OIDC_DOMAINS:-}
+      # AI Models
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      # Notifications
+      - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      # Object Storage (S3/MinIO for cold/frozen tiers)
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - MINIO_ENDPOINT=${MINIO_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5000:5000"
+      - "5514:5514/udp"   # Syslog UDP ingest
+      - "5514:5514/tcp"   # Syslog TCP ingest
+    volumes:
+      - app_uploads:/app/uploads
+      - app_logs:/var/log/exsiem
+      - cold_storage:/app/cold-storage
+      - frozen_storage:/app/frozen-storage
+    networks:
+      - exsiem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # PostgreSQL database
+  postgres:
+    image: postgres:16-alpine
+    container_name: exsiem-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=exsiem_db
+      - POSTGRES_USER=exsiem
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    command: >
+      postgres
+        -c shared_buffers=256MB
+        -c effective_cache_size=768MB
+        -c work_mem=16MB
+        -c maintenance_work_mem=128MB
+        -c wal_buffers=64MB
+        -c max_wal_size=2GB
+        -c checkpoint_completion_target=0.9
+        -c random_page_cost=1.1
+        -c max_connections=200
+        -c log_min_duration_statement=1000
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - exsiem-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U exsiem -d exsiem_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Redis for session storage and caching (optional)
+  redis:
+    image: redis:7-alpine
+    container_name: exsiem-redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    networks:
+      - exsiem-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Nginx reverse proxy
+  nginx:
+    image: nginx:alpine
+    container_name: exsiem-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - exsiem
+    networks:
+      - exsiem-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # AI Model Service (separate container for model inference)
+  ai-service:
+    build:
+      context: ../
+      dockerfile: deploy/Dockerfile.ai-service
+    container_name: exsiem-ai
+    restart: unless-stopped
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - MODEL_ENDPOINT=${AI_MODEL_ENDPOINT:-http://localhost:8000}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - exsiem-network
+    volumes:
+      - ai_models:/app/models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  app_uploads:
+    driver: local
+  app_logs:
+    driver: local
+  cold_storage:
+    driver: local
+  frozen_storage:
+    driver: local
+  ai_models:
+    driver: local
+
+networks:
+  exsiem-network:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.20.0.0/16

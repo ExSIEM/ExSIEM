@@ -1,0 +1,65 @@
+{
+    "keep": {
+        "days": true,
+        "amount": 30
+    },
+    "auditLog": "/home/runner/workspace/logs/.33522b9aa1a6dd099d28da77894cb4b2cd5cf0a8-audit.json",
+    "files": [
+        {
+            "date": 1770740240384,
+            "name": "/home/runner/workspace/logs/error-2026-02-10.log",
+            "hash": "3d5b410464f3802b140b708720b574a338ded7a104665940d87d9569ddc93c2b"
+        },
+        {
+            "date": 1770772186662,
+            "name": "/home/runner/workspace/logs/error-2026-02-11.log",
+            "hash": "da3f2c8c37b834f90cd2eab10618b5de82538115f35085fb206d01554ce21610"
+        },
+        {
+            "date": 1770858511421,
+            "name": "/home/runner/workspace/logs/error-2026-02-12.log",
+            "hash": "2b6192cd6d8005a8eb6ed67c8e78bc51f53862f6c2d913ae53e90cb768eebc4e"
+        },
+        {
+            "date": 1770942426739,
+            "name": "/home/runner/workspace/logs/error-2026-02-13.log",
+            "hash": "c58758358ec734f413b46a1a02046900f32ceb29ceb32e10f3c46ae5510264a9"
+        },
+        {
+            "date": 1771351914737,
+            "name": "/home/runner/workspace/logs/error-2026-02-17.log",
+            "hash": "2e9cd3fa504a5cdd0f723cacc8517e155426b292cd7f662ec137611d790e8de4"
+        },
+        {
+            "date": 1772265439820,
+            "name": "/home/runner/workspace/logs/error-2026-02-28.log",
+            "hash": "cf207491486cc6c9e53f06476c51341abe65489bd9416cc44292f54b7f72b4fa"
+        },
+        {
+            "date": 1772477346458,
+            "name": "/home/runner/workspace/logs/error-2026-03-02.log",
+            "hash": "719bf23d745fb30eeb553aee080f61465052d9859d0c7a6fdbfc1a93da5b683d"
+        },
+        {
+            "date": 1772496289130,
+            "name": "/home/runner/workspace/logs/error-2026-03-03.log",
+            "hash": "6c00044f5add9b16a5e9842c86b27a24f2211035a335b4be01e5584b0770332a"
+        },
+        {
+            "date": 1772583365275,
+            "name": "/home/runner/workspace/logs/error-2026-03-04.log",
+            "hash": "923200006c07b9acda67b79dcd0832c3eb0c04f77bfa9b43b712a7a452cfaf03"
+        },
+        {
+            "date": 1772832995612,
+            "name": "/home/runner/workspace/logs/error-2026-03-06.log",
+            "hash": "3a84990da7e99df2c0eec9a063ddfc8fa93fbf9e2f95f4ef0de3ec3e3f955cfe"
+        },
+        {
+            "date": 1772848003204,
+            "name": "/home/runner/workspace/logs/error-2026-03-07.log",
+            "hash": "dbc1760ad0d0cd926a642239e9160efa23d0e7a7b5e67ff3d98519e91ed6e60b"
+        }
+    ],
+    "hashType": "sha256"
+}

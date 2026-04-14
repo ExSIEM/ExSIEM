@@ -1,0 +1,1212 @@
+import { useQuery } from "@tanstack/react-query";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Brain, Bell, User, ArrowLeft, Globe, Activity, Shield, Target, AlertTriangle, Eye, Network, Zap, ExternalLink, Hash, Mail, Database, X, Copy, Search, MapPin, Clock, Download, Settings, TrendingUp, BarChart3 } from "lucide-react";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { useAuth } from "@/hooks/useAuth";
+import { Link } from "wouter";
+import FileUpload from "@/components/FileUpload";
+import ProcessingPipeline from "@/components/ProcessingPipeline";
+import AIModelCard from "@/components/AIModelCard";
+import CostReductionChart from "@/components/CostReductionChart";
+import InsightsPanel from "@/components/InsightsPanel";
+import ReportGenerator from "@/components/ReportGenerator";
+import MetricsCard from "@/components/MetricsCard";
+import { useState, useEffect, useMemo } from "react";
+import type { SystemMetrics, AiModelStatus } from "@shared/schema";
+import {
+  SecurityGauge,
+  ThreatHeatmap,
+  ThreatRadarChart,
+  SeverityDonut,
+  ThreatTrendChart,
+  EnhancedMetricCard,
+  ThreatTimeline,
+  AttackVectorChart,
+  Sparkline
+} from "@/components/charts/EnhancedCharts";
+
+// Enhanced Threat Interface
+interface ThreatEvent {
+  id: number;
+  timestamp: Date;
+  type: string;
+  source: string;
+  severity: string;
+  description: string;
+  cvss: number;
+  geolocation: {
+    country: string;
+    city: string;
+    lat: number;
+    lng: number;
+  };
+  affectedAssets: number;
+  mispEvent?: {
+    id: string;
+    url: string;
+    tags: string[];
+    threat_level: string;
+    published: boolean;
+  } | null;
+  iocs: {
+    type: string;
+    value: string;
+    confidence: number;
+    source: string;
+    malware_family?: string;
+  }[];
+  attackTechniques: string[];
+  threatActor: string;
+  campaign: string;
+}
+
+interface IOCEntry {
+  id: string;
+  type: 'IP' | 'Domain' | 'URL' | 'Hash' | 'Email' | 'Registry' | 'File';
+  value: string;
+  confidence: number;
+  source: string;
+  tags: string[];
+  description?: string;
+  firstSeen: Date;
+  lastSeen: Date;
+  threatLevel: 'low' | 'medium' | 'high' | 'critical';
+  isActive: boolean;
+}
+
+interface RefSet {
+  id: string;
+  name: string;
+  description: string;
+  iocCount: number;
+  createdAt: Date;
+  updatedAt: Date;
+  category: string;
+  isPublic: boolean;
+}
+
+// Dashboard Stats Interface
+interface DashboardStats {
+  threatEvents: any[];
+  severityDistribution: { critical: number; high: number; medium: number; low: number };
+  totalOffenses: number;
+  openOffenses: number;
+  resolvedOffenses: number;
+  logSourcesCount: number;
+  iocsCount: number;
+  attackTypeDistribution: { [key: string]: number };
+  attackPatterns: { [key: string]: number };
+  recentOffenses: any[];
+}
+
+// Real-Time Threat Visualization Components
+
+// Severity Distribution showing real threat data
+function SeverityDistributionCard({ stats }: { stats?: DashboardStats }) {
+  const getSeverityColor = (severity: string) => {
+    switch (severity) {
+      case "critical": return "bg-red-600";
+      case "high": return "bg-orange-500";
+      case "medium": return "bg-yellow-500";
+      default: return "bg-green-500";
+    }
+  };
+
+  const total = stats ? 
+    stats.severityDistribution.critical + stats.severityDistribution.high + 
+    stats.severityDistribution.medium + stats.severityDistribution.low : 0;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <Globe className="h-5 w-5 text-blue-600" />
+          <span>Threat Severity Distribution</span>
+          <Badge variant="outline" className="text-xs">Live Data</Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="h-64 bg-gray-900 dark:bg-gray-800 rounded-lg relative overflow-hidden p-4">
+          {total === 0 ? (
+            <div className="flex items-center justify-center h-full text-gray-400">
+              <div className="text-center">
+                <Shield className="h-12 w-12 mx-auto mb-2 opacity-50" />
+                <p>No threats detected</p>
+                <p className="text-xs mt-1">Your environment is secure</p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {['critical', 'high', 'medium', 'low'].map((severity) => {
+                const count = stats?.severityDistribution[severity as keyof typeof stats.severityDistribution] || 0;
+                const percentage = total > 0 ? (count / total) * 100 : 0;
+                return (
+                  <div key={severity} className="space-y-1">
+                    <div className="flex justify-between text-sm text-white">
+                      <span className="capitalize">{severity}</span>
+                      <span>{count} ({percentage.toFixed(1)}%)</span>
+                    </div>
+                    <div className="h-3 bg-gray-700 rounded-full overflow-hidden">
+                      <div 
+                        className={`h-full ${getSeverityColor(severity)} transition-all duration-500`}
+                        style={{ width: `${percentage}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+              <div className="pt-4 border-t border-gray-700">
+                <div className="text-center text-white">
+                  <p className="text-2xl font-bold">{total}</p>
+                  <p className="text-xs text-gray-400">Total Offenses</p>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Live Threat Feed showing real security events from offenses
+function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
+  const getSeverityColor = (severity: string) => {
+    switch (severity) {
+      case "critical": return "text-red-600 bg-red-50 dark:bg-red-900/20";
+      case "high": return "text-orange-600 bg-orange-50 dark:bg-orange-900/20";
+      case "medium": return "text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20";
+      default: return "text-gray-600 bg-gray-50 dark:bg-gray-900/20";
+    }
+  };
+
+  const threatEvents = stats?.threatEvents || [];
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <Activity className="h-5 w-5 text-red-600" />
+          <span>Recent Security Events</span>
+          <Badge variant="outline" className="text-xs">Live Data</Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="space-y-3 max-h-64 overflow-y-auto">
+          {threatEvents.length === 0 ? (
+            <div className="flex items-center justify-center h-32 text-gray-400">
+              <div className="text-center">
+                <Shield className="h-10 w-10 mx-auto mb-2 opacity-50" />
+                <p className="text-sm">No recent security events</p>
+                <p className="text-xs mt-1">Events will appear here as they're detected</p>
+              </div>
+            </div>
+          ) : (
+            threatEvents.map((event: any) => (
+              <Link key={event.id} href={`/offenses`}>
+                <div 
+                  className="border border-gray-200 dark:border-gray-700 rounded-lg p-3 transition-all duration-300 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer hover:border-blue-300 dark:hover:border-blue-600 hover:shadow-md"
+                  data-testid={`threat-event-${event.id}`}
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center space-x-2">
+                      <Badge className={getSeverityColor(event.severity)}>
+                        {(event.severity || 'medium').toUpperCase()}
+                      </Badge>
+                      <Badge variant="outline" className="text-xs">
+                        {event.status || 'open'}
+                      </Badge>
+                    </div>
+                    <span className="text-xs text-gray-500">
+                      {new Date(event.timestamp).toLocaleString()}
+                    </span>
+                  </div>
+                  <h4 className="font-semibold text-sm text-gray-900 dark:text-white">{event.type}</h4>
+                  <p className="text-xs text-gray-600 dark:text-gray-400 mb-2 line-clamp-2">{event.description}</p>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-1 text-xs text-gray-500">
+                      <Network className="h-3 w-3" />
+                      <span>Source: {event.source}</span>
+                    </div>
+                    {event.destinationIp && (
+                      <div className="flex items-center space-x-1 text-xs text-gray-500">
+                        <Target className="h-3 w-3" />
+                        <span>Dest: {event.destinationIp}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </Link>
+            ))
+          )}
+        </div>
+        {threatEvents.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
+            <Link href="/offenses">
+              <Button variant="outline" size="sm" className="w-full" data-testid="button-view-all-offenses">
+                View All Offenses ({stats?.totalOffenses || 0})
+              </Button>
+            </Link>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// Attack Pattern Visualization - Using Real Data
+function AttackPatternChart({ stats }: { stats?: DashboardStats }) {
+  const attackTypes = stats?.attackTypeDistribution || {};
+  const entries = Object.entries(attackTypes);
+  const total = entries.reduce((sum, [_, count]) => sum + (count as number), 0);
+  
+  const colors = ['#ef4444', '#f97316', '#eab308', '#8b5cf6', '#06b6d4', '#10b981'];
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <Target className="h-5 w-5 text-purple-600" />
+          <span>Offense Categories</span>
+          <Badge variant="outline" className="text-xs">Live Data</Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="h-64">
+          {entries.length === 0 ? (
+            <div className="flex items-center justify-center h-full text-gray-400">
+              <div className="text-center">
+                <Target className="h-10 w-10 mx-auto mb-2 opacity-50" />
+                <p className="text-sm">No offense data</p>
+                <p className="text-xs mt-1">Categories will appear as offenses are detected</p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {entries.slice(0, 6).map(([category, count], index) => {
+                const percentage = total > 0 ? ((count as number) / total) * 100 : 0;
+                return (
+                  <div key={category} className="space-y-1">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-700 dark:text-gray-300 truncate">{category}</span>
+                      <span className="text-gray-500">{count as number} ({percentage.toFixed(0)}%)</span>
+                    </div>
+                    <div className="h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                      <div 
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{ 
+                          width: `${percentage}%`,
+                          backgroundColor: colors[index % colors.length]
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Network Status Overview - Using Real Data
+function NetworkStatusCard({ stats }: { stats?: DashboardStats }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <Network className="h-5 w-5 text-blue-600" />
+          <span>System Overview</span>
+          <Badge variant="outline" className="text-xs">Live Data</Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+            <Database className="h-8 w-8 mx-auto mb-2 text-blue-600" />
+            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.logSourcesCount || 0}</p>
+            <p className="text-xs text-gray-500">Log Sources</p>
+          </div>
+          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+            <Target className="h-8 w-8 mx-auto mb-2 text-purple-600" />
+            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.iocsCount || 0}</p>
+            <p className="text-xs text-gray-500">IOCs Tracked</p>
+          </div>
+          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+            <AlertTriangle className="h-8 w-8 mx-auto mb-2 text-orange-600" />
+            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.openOffenses || 0}</p>
+            <p className="text-xs text-gray-500">Open Offenses</p>
+          </div>
+          <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+            <Shield className="h-8 w-8 mx-auto mb-2 text-green-600" />
+            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stats?.resolvedOffenses || 0}</p>
+            <p className="text-xs text-gray-500">Resolved</p>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Legacy Network Topology - Preserved but simplified
+function NetworkTopologyView() {
+  const networkNodes: any[] = [];
+
+  const getNodeColor = (status: string) => {
+    switch (status) {
+      case 'critical': return 'bg-red-600';
+      case 'warning': return 'bg-yellow-500';
+      case 'secure': return 'bg-green-500';
+      default: return 'bg-gray-400';
+    }
+  };
+
+  const getNodeIcon = (type: string) => {
+    switch (type) {
+      case 'firewall': return Shield;
+      case 'router': return Network;
+      case 'server': return Globe;
+      case 'workstation': return Eye;
+      default: return Network;
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <Network className="h-5 w-5 text-blue-600" />
+          <span>Network Topology</span>
+          <Badge variant="outline" className="text-xs">Live Status</Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="h-64 bg-gray-50 dark:bg-gray-800 rounded-lg relative overflow-hidden">
+          {/* Network connections */}
+          <svg className="absolute inset-0 w-full h-full" style={{ zIndex: 1 }}>
+            {/* Connection lines */}
+            <line x1="50%" y1="20%" x2="50%" y2="40%" stroke="#6b7280" strokeWidth="2" strokeDasharray="5,5" />
+            <line x1="50%" y1="40%" x2="30%" y2="70%" stroke="#6b7280" strokeWidth="2" strokeDasharray="5,5" />
+            <line x1="50%" y1="40%" x2="70%" y2="70%" stroke="#6b7280" strokeWidth="2" strokeDasharray="5,5" />
+            <line x1="30%" y1="70%" x2="10%" y2="90%" stroke="#6b7280" strokeWidth="2" strokeDasharray="5,5" />
+            <line x1="70%" y1="70%" x2="90%" y2="90%" stroke="#6b7280" strokeWidth="2" strokeDasharray="5,5" />
+          </svg>
+          
+          {/* Network nodes */}
+          {networkNodes.map((node) => {
+            const IconComponent = getNodeIcon(node.type);
+            return (
+              <div
+                key={node.id}
+                className="absolute transform -translate-x-1/2 -translate-y-1/2"
+                style={{ left: `${node.x}%`, top: `${node.y}%`, zIndex: 2 }}
+              >
+                <div className={`w-8 h-8 rounded-full ${getNodeColor(node.status)} flex items-center justify-center relative`}>
+                  <IconComponent className="h-4 w-4 text-white" />
+                  {node.threats > 0 && (
+                    <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-600 text-white text-xs rounded-full flex items-center justify-center animate-pulse">
+                      {node.threats}
+                    </div>
+                  )}
+                </div>
+                <div className="absolute top-10 left-1/2 transform -translate-x-1/2 text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap">
+                  {node.type}
+                </div>
+              </div>
+            );
+          })}
+          
+          {/* Status legend */}
+          <div className="absolute bottom-2 left-2 space-y-1">
+            <div className="flex items-center space-x-1">
+              <div className="w-2 h-2 bg-red-600 rounded-full" />
+              <span className="text-xs text-gray-600 dark:text-gray-400">Critical</span>
+            </div>
+            <div className="flex items-center space-x-1">
+              <div className="w-2 h-2 bg-yellow-500 rounded-full" />
+              <span className="text-xs text-gray-600 dark:text-gray-400">Warning</span>
+            </div>
+            <div className="flex items-center space-x-1">
+              <div className="w-2 h-2 bg-green-500 rounded-full" />
+              <span className="text-xs text-gray-600 dark:text-gray-400">Secure</span>
+            </div>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// IOC (Indicators of Compromise) Tracker - Using Real API Data
+function IOCTracker() {
+  const { data: iocsData = [], isLoading } = useQuery({
+    queryKey: ['/api/iocs'],
+  });
+
+  const iocs = Array.isArray(iocsData) ? iocsData.slice(0, 4).map((ioc: any) => ({
+    id: ioc.id,
+    type: ioc.type || 'Unknown',
+    value: ioc.value || '',
+    status: ioc.threatLevel === 'critical' || ioc.threatLevel === 'high' ? 'malicious' : 
+            ioc.threatLevel === 'medium' ? 'suspicious' : 'unknown',
+    confidence: ioc.confidence || 0,
+    lastSeen: ioc.lastSeen ? formatTimeAgo(new Date(ioc.lastSeen)) : 'Unknown'
+  })) : [];
+
+  const getStatusColor = (status: string) => {
+    switch (status) {
+      case 'malicious': return 'text-red-600 bg-red-50 dark:bg-red-900/20';
+      case 'suspicious': return 'text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20';
+      default: return 'text-gray-600 bg-gray-50 dark:bg-gray-900/20';
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center space-x-2">
+            <Target className="h-5 w-5 text-red-600" />
+            <span>IOC Tracker</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-center py-8 text-gray-500">Loading IOCs...</div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <Target className="h-5 w-5 text-red-600" />
+          <span>IOC Tracker</span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {iocs.length === 0 ? (
+          <div className="text-center py-8 text-gray-500">
+            <Target className="h-8 w-8 mx-auto mb-2 opacity-50" />
+            <p>No IOCs tracked yet</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {iocs.map((ioc: any) => (
+              <div key={ioc.id} className="border border-gray-200 dark:border-gray-700 rounded-lg p-2">
+                <div className="flex items-center justify-between">
+                  <Badge className={getStatusColor(ioc.status)} variant="outline">
+                    {ioc.type}
+                  </Badge>
+                  <span className="text-xs text-gray-500">{ioc.lastSeen}</span>
+                </div>
+                <div className="mt-1">
+                  <p className="text-sm font-mono text-gray-900 dark:text-white truncate" title={ioc.value}>
+                    {ioc.value}
+                  </p>
+                  <div className="flex items-center justify-between mt-1">
+                    <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1 mr-2">
+                      <div 
+                        className="bg-red-600 h-1 rounded-full transition-all duration-300" 
+                        style={{ width: `${ioc.confidence}%` }}
+                      />
+                    </div>
+                    <span className="text-xs text-gray-500 whitespace-nowrap">{ioc.confidence}%</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// Helper function to format time ago
+function formatTimeAgo(date: Date): string {
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffMins = Math.floor(diffMs / 60000);
+  const diffHours = Math.floor(diffMs / 3600000);
+  const diffDays = Math.floor(diffMs / 86400000);
+  
+  if (diffMins < 1) return 'Just now';
+  if (diffMins < 60) return `${diffMins}m ago`;
+  if (diffHours < 24) return `${diffHours}h ago`;
+  return `${diffDays}d ago`;
+}
+
+// Threat Intelligence Panel - Using Real MISP Data
+function ThreatIntelligencePanel() {
+  const { data: mispConfigs = [], isLoading } = useQuery({
+    queryKey: ['/api/misp-configs'],
+  });
+
+  const intelligence = Array.isArray(mispConfigs) ? mispConfigs.slice(0, 3).map((config: any) => ({
+    id: config.id,
+    source: 'MISP',
+    type: config.name || 'Threat Feed',
+    severity: config.isActive ? 'high' : 'medium',
+    description: config.description || `Connected to ${config.url}`
+  })) : [];
+
+  if (isLoading) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center space-x-2">
+            <Brain className="h-5 w-5 text-purple-600" />
+            <span>Threat Intel</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-center py-8 text-gray-500">Loading threat intelligence...</div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <Brain className="h-5 w-5 text-purple-600" />
+          <span>Threat Intel</span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {intelligence.length === 0 ? (
+          <div className="text-center py-8 text-gray-500">
+            <Brain className="h-8 w-8 mx-auto mb-2 opacity-50" />
+            <p>No threat intel sources configured</p>
+            <p className="text-xs mt-1">Add MISP feeds in IOC Management</p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {intelligence.map((intel: any) => (
+              <div key={intel.id} className="border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+                <div className="flex items-center justify-between mb-2">
+                  <Badge variant="outline" className="text-xs">{intel.source}</Badge>
+                  <Badge className={intel.severity === 'critical' ? 'bg-red-100 text-red-700' : 
+                                  intel.severity === 'high' ? 'bg-orange-100 text-orange-700' : 
+                                  'bg-yellow-100 text-yellow-700'}>
+                    {intel.severity}
+                  </Badge>
+                </div>
+                <h4 className="font-semibold text-sm text-gray-900 dark:text-white">{intel.type}</h4>
+                <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">{intel.description}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// Real-Time Alerts - Using Real Offense Data
+function RealTimeAlerts() {
+  const { data: offensesData = [], isLoading } = useQuery({
+    queryKey: ['/api/offenses'],
+  });
+
+  const alerts = Array.isArray(offensesData) ? offensesData.slice(0, 4).map((offense: any) => ({
+    id: offense.id,
+    time: offense.createdAt ? new Date(offense.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : 'Unknown',
+    message: offense.description || offense.name || 'Security alert detected',
+    severity: offense.severity || 'medium'
+  })) : [];
+
+  if (isLoading) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center space-x-2">
+            <AlertTriangle className="h-5 w-5 text-red-600" />
+            <span>Live Alerts</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="text-center py-8 text-gray-500">Loading alerts...</div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center space-x-2">
+          <AlertTriangle className="h-5 w-5 text-red-600" />
+          <span>Live Alerts</span>
+          {alerts.length > 0 && <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse" />}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {alerts.length === 0 ? (
+          <div className="text-center py-8 text-gray-500">
+            <Shield className="h-8 w-8 mx-auto mb-2 opacity-50" />
+            <p>No active alerts</p>
+            <p className="text-xs mt-1">System is monitoring</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {alerts.map((alert: any) => (
+              <div key={alert.id} className="flex items-center space-x-2 p-2 hover:bg-gray-50 dark:hover:bg-gray-800 rounded">
+                <div className={`w-2 h-2 rounded-full ${
+                  alert.severity === 'critical' ? 'bg-red-600' :
+                  alert.severity === 'high' ? 'bg-orange-500' :
+                  alert.severity === 'medium' ? 'bg-yellow-500' : 'bg-green-500'
+                }`} />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm text-gray-900 dark:text-white truncate">{alert.message}</p>
+                  <p className="text-xs text-gray-500">{alert.time}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// Threat Detail View Component
+function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
+  const [activeTab, setActiveTab] = useState("overview");
+  
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
+  };
+  
+  const getIOCIcon = (type: string) => {
+    switch (type) {
+      case 'IP': return <Network className="h-4 w-4" />;
+      case 'Domain': case 'URL': return <ExternalLink className="h-4 w-4" />;
+      case 'Hash': return <Hash className="h-4 w-4" />;
+      case 'Email': return <Mail className="h-4 w-4" />;
+      default: return <Database className="h-4 w-4" />;
+    }
+  };
+  
+  return (
+    <div className="space-y-6">
+      {/* Overview Section */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Threat Overview</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Type</label>
+                <p className="font-semibold">{threat.type}</p>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">CVSS Score</label>
+                <p className="font-semibold">{threat.cvss}/10</p>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Source IP</label>
+                <p className="font-mono text-sm">{threat.source}</p>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Affected Assets</label>
+                <p className="font-semibold">{threat.affectedAssets}</p>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Threat Actor</label>
+                <p className="font-semibold">{threat.threatActor}</p>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Campaign</label>
+                <p className="font-semibold">{threat.campaign}</p>
+              </div>
+            </div>
+            <div>
+              <label className="text-sm font-medium text-gray-600 dark:text-gray-400">Description</label>
+              <p className="text-sm mt-1">{threat.description}</p>
+            </div>
+          </CardContent>
+        </Card>
+        
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Geolocation & MISP</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              <div className="flex items-center space-x-2">
+                <MapPin className="h-4 w-4 text-gray-500" />
+                <span>{threat.geolocation.city}, {threat.geolocation.country}</span>
+              </div>
+              {threat.mispEvent && (
+                <div className="mt-4 p-3 bg-purple-50 dark:bg-purple-900/20 rounded-lg">
+                  <div className="flex items-center space-x-2 mb-2">
+                    <Badge className="bg-purple-100 text-purple-700 dark:bg-purple-900/40">
+                      MISP Event
+                    </Badge>
+                  </div>
+                  <div className="text-sm space-y-1">
+                    <p><strong>Event ID:</strong> {threat.mispEvent.id}</p>
+                    <p><strong>Threat Level:</strong> {threat.mispEvent.threat_level}</p>
+                    <div className="flex flex-wrap gap-1 mt-2">
+                      {threat.mispEvent.tags.map((tag, index) => (
+                        <Badge key={index} variant="outline" className="text-xs">
+                          {tag}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+      
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <TabsList className="grid w-full grid-cols-3">
+          <TabsTrigger value="overview">IOCs</TabsTrigger>
+          <TabsTrigger value="techniques">Attack Techniques</TabsTrigger>
+          <TabsTrigger value="actions">Response Actions</TabsTrigger>
+        </TabsList>
+        
+        <TabsContent value="overview" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Indicators of Compromise ({threat.iocs.length})</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-3">
+                {threat.iocs.map((ioc, index) => (
+                  <div key={index} className="flex items-center justify-between p-3 border rounded-lg">
+                    <div className="flex items-center space-x-3">
+                      {getIOCIcon(ioc.type)}
+                      <div>
+                        <div className="flex items-center space-x-2">
+                          <Badge variant="outline">{ioc.type}</Badge>
+                          <span className="font-mono text-sm">{ioc.value}</span>
+                        </div>
+                        <div className="text-xs text-gray-500 mt-1">
+                          Source: {ioc.source} | Confidence: {ioc.confidence}%
+                          {ioc.malware_family && ` | Family: ${ioc.malware_family}`}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => copyToClipboard(ioc.value)}
+                    >
+                      <Copy className="h-3 w-3" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+        
+        <TabsContent value="techniques" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>MITRE ATT&CK Techniques</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {threat.attackTechniques.map((technique, index) => (
+                  <div key={index} className="flex items-center justify-between p-3 border rounded-lg">
+                    <div>
+                      <Badge variant="outline">{technique}</Badge>
+                      <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+                        MITRE ATT&CK Technique
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => window.open(`https://attack.mitre.org/techniques/${technique}/`, '_blank')}
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+        
+        <TabsContent value="actions" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Recommended Response Actions</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-3">
+                <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+                  <h4 className="font-semibold text-red-800 dark:text-red-200">Immediate Actions</h4>
+                  <ul className="text-sm text-red-700 dark:text-red-300 mt-2 space-y-1">
+                    <li>• Isolate affected systems from network</li>
+                    <li>• Block source IP address at firewall</li>
+                    <li>• Preserve system state for forensic analysis</li>
+                  </ul>
+                </div>
+                <div className="p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
+                  <h4 className="font-semibold text-yellow-800 dark:text-yellow-200">Investigation</h4>
+                  <ul className="text-sm text-yellow-700 dark:text-yellow-300 mt-2 space-y-1">
+                    <li>• Analyze network traffic for lateral movement</li>
+                    <li>• Check for additional IOCs across environment</li>
+                    <li>• Review authentication logs for compromised accounts</li>
+                  </ul>
+                </div>
+                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
+                  <h4 className="font-semibold text-blue-800 dark:text-blue-200">Recovery</h4>
+                  <ul className="text-sm text-blue-700 dark:text-blue-300 mt-2 space-y-1">
+                    <li>• Update security signatures and rules</li>
+                    <li>• Patch vulnerable systems</li>
+                    <li>• Conduct threat hunting for similar indicators</li>
+                  </ul>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+export default function Dashboard() {
+  const { user } = useAuth();
+  const { data: metrics } = useQuery<SystemMetrics>({
+    queryKey: ["/api/metrics"],
+  });
+
+  const { data: aiModels = [] } = useQuery<AiModelStatus[]>({
+    queryKey: ["/api/ai-models"],
+  });
+
+  // Fetch real dashboard statistics
+  const { data: dashboardStats } = useQuery<DashboardStats>({
+    queryKey: ["/api/dashboard-stats"],
+    refetchInterval: 30000, // Refresh every 30 seconds
+  });
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      {/* Header Navigation */}
+      <header className="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
+        <div className="mx-auto px-6 py-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-4">
+              <Link href="/">
+                <Button variant="ghost" size="sm" className="mr-4">
+                  <ArrowLeft className="h-4 w-4 mr-2" />
+                  Back to Home
+                </Button>
+              </Link>
+              <div className="flex items-center space-x-3">
+                <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
+                  <Brain className="text-primary-foreground text-sm" />
+                </div>
+                <h1 className="text-xl font-bold text-gray-900 dark:text-white">Threat Analytics Dashboard</h1>
+              </div>
+            </div>
+            <div className="flex items-center space-x-4">
+              <ThemeToggle />
+              <button className="p-2 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white">
+                <Bell className="w-4 h-4" />
+              </button>
+              <div className="flex items-center space-x-2">
+                <div className="w-8 h-8 bg-gray-300 dark:bg-gray-600 rounded-full flex items-center justify-center">
+                  <User className="w-4 h-4 text-gray-600 dark:text-gray-300" />
+                </div>
+                <span className="text-sm font-medium text-gray-700 dark:text-gray-200">
+                  {user ? `${(user as any).firstName} ${(user as any).lastName}` : 'User'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex">
+        {/* Sidebar */}
+        <aside className="w-64 bg-white dark:bg-gray-800 shadow-sm h-screen sticky top-0 border-r border-gray-200 dark:border-gray-700">
+          <div className="p-6">
+            <div className="space-y-6">
+              {/* File Upload Section */}
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Security Log Upload</h3>
+                <FileUpload />
+              </div>
+
+              {/* Processing Status */}
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">System Status</h3>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between p-2 bg-green-50 dark:bg-green-900/20 rounded">
+                    <span className="text-sm text-gray-700 dark:text-gray-300">Cloud Storage</span>
+                    <span className="w-2 h-2 bg-green-500 rounded-full"></span>
+                  </div>
+                  <div className="flex items-center justify-between p-2 bg-green-50 dark:bg-green-900/20 rounded">
+                    <span className="text-sm text-gray-700 dark:text-gray-300">AI Models</span>
+                    <span className="w-2 h-2 bg-green-500 rounded-full"></span>
+                  </div>
+                  <div className="flex items-center justify-between p-2 bg-yellow-50 dark:bg-yellow-900/20 rounded">
+                    <span className="text-sm text-gray-700 dark:text-gray-300">Processing Queue</span>
+                    <span className="w-2 h-2 bg-yellow-500 rounded-full"></span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Actions */}
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Quick Actions</h3>
+                <div className="space-y-2">
+                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                    📄 Generate Report
+                  </button>
+                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                    📥 Export Data
+                  </button>
+                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                    ⚙️ Configure Models
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Content Area */}
+        <main className="flex-1 p-6 bg-gray-50 dark:bg-gray-900">
+          {/* Top Metrics Row */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
+            <MetricsCard
+              title="Threats Detected"
+              value={metrics?.threatsDetected?.toString() || '0'}
+              change="+12.5% vs last month"
+              positive={false}
+              icon="🚨"
+            />
+            <MetricsCard
+              title="Logs Processed"
+              value={metrics?.logsProcessed?.toLocaleString() || '0'}
+              change="+8.2% vs last month"
+              positive={true}
+              icon="📄"
+            />
+            <MetricsCard
+              title="Security Insights"
+              value={metrics?.securityInsights?.toString() || '0'}
+              change="+15.3% vs last month"
+              positive={true}
+              icon="🛡️"
+            />
+            <MetricsCard
+              title="Critical Alerts"
+              value={metrics?.criticalAlerts?.toString() || '0'}
+              change="+5.8% vs last month"
+              positive={false}
+              icon="⚠️"
+            />
+          </div>
+
+          {/* AI Models Dashboard Row */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+            {aiModels.map((model) => (
+              <AIModelCard key={model.id} model={model} />
+            ))}
+          </div>
+
+          {/* Cost Reduction Analytics & Processing Pipeline */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+            <CostReductionChart />
+            <ProcessingPipeline />
+          </div>
+
+          {/* Enhanced Analytics Section */}
+          <div className="mb-8">
+            <div className="flex items-center space-x-2 mb-6">
+              <BarChart3 className="h-6 w-6 text-cyan-600" />
+              <h2 className="text-xl font-bold text-gray-900 dark:text-white">Advanced Threat Analytics</h2>
+              <Badge className="bg-cyan-100 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-300">Enhanced</Badge>
+            </div>
+            
+            {/* Security Score Gauges - Using Real Data */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mb-6">
+              <Card>
+                <CardContent className="pt-6">
+                  <SecurityGauge 
+                    value={dashboardStats ? Math.max(0, 100 - (dashboardStats.totalOffenses * 2)) : 0} 
+                    title="Security Score" 
+                    subtitle="Based on offenses"
+                    thresholds={{ low: 40, medium: 60, high: 80 }}
+                  />
+                </CardContent>
+              </Card>
+              <Card>
+                <CardContent className="pt-6">
+                  <SecurityGauge 
+                    value={dashboardStats?.severityDistribution ? 
+                      Math.min(100, (dashboardStats.severityDistribution.critical * 25) + 
+                      (dashboardStats.severityDistribution.high * 15) + 
+                      (dashboardStats.severityDistribution.medium * 5)) : 0
+                    } 
+                    title="Threat Level" 
+                    subtitle="Current risk"
+                    thresholds={{ low: 30, medium: 50, high: 70 }}
+                  />
+                </CardContent>
+              </Card>
+              <Card>
+                <CardContent className="pt-6">
+                  <SecurityGauge 
+                    value={aiModels.filter(m => m.status === 'active').length > 0 ? 
+                      Math.min(100, aiModels.filter(m => m.status === 'active').length * 25) : 0
+                    } 
+                    title="AI Coverage" 
+                    subtitle="Active models"
+                    thresholds={{ low: 25, medium: 50, high: 75 }}
+                  />
+                </CardContent>
+              </Card>
+              <Card>
+                <CardContent className="pt-6">
+                  <SecurityGauge 
+                    value={dashboardStats ? 
+                      Math.min(100, Math.round((dashboardStats.resolvedOffenses / Math.max(dashboardStats.totalOffenses, 1)) * 100)) : 0
+                    } 
+                    title="Resolution Rate" 
+                    subtitle="% resolved"
+                    thresholds={{ low: 30, medium: 60, high: 80 }}
+                  />
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Trend Chart and Radar */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+              <ThreatTrendChart 
+                data={dashboardStats?.recentOffenses?.length ? 
+                  dashboardStats.recentOffenses.map((offense: any) => ({
+                    date: new Date(offense.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+                    threats: 1,
+                    resolved: offense.status === 'resolved' || offense.status === 'closed' ? 1 : 0,
+                    pending: offense.status === 'open' || offense.status === 'investigating' ? 1 : 0
+                  })) : []
+                }
+                title="Recent Threat Activity"
+                height={280}
+              />
+              <ThreatRadarChart 
+                data={dashboardStats?.attackPatterns ? 
+                  Object.entries(dashboardStats.attackPatterns).slice(0, 6).map(([category, count]) => ({
+                    category,
+                    current: count as number,
+                    previous: 0
+                  })) : []
+                }
+                title="Threat Category Comparison"
+              />
+            </div>
+
+            {/* Heatmap and Distribution */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+              <div className="lg:col-span-2">
+                <ThreatHeatmap 
+                  data={[]}
+                  title="Weekly Threat Activity Heatmap"
+                />
+              </div>
+              <SeverityDonut 
+                data={dashboardStats?.severityDistribution ? [
+                  { severity: "critical", count: dashboardStats.severityDistribution.critical },
+                  { severity: "high", count: dashboardStats.severityDistribution.high },
+                  { severity: "medium", count: dashboardStats.severityDistribution.medium },
+                  { severity: "low", count: dashboardStats.severityDistribution.low },
+                ] : []}
+                title="Alert Severity Distribution"
+              />
+            </div>
+
+            {/* Attack Vectors and Timeline - Using Real Data */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <AttackVectorChart 
+                data={dashboardStats?.attackPatterns ? 
+                  Object.entries(dashboardStats.attackPatterns).slice(0, 5).map(([vector, count]) => ({
+                    vector,
+                    count: count as number,
+                    change: 0
+                  })) : []
+                }
+                title="Top Attack Vectors"
+              />
+              <ThreatTimeline 
+                events={dashboardStats?.recentOffenses ? 
+                  dashboardStats.recentOffenses.slice(0, 5).map((offense: any, index: number) => ({
+                    id: offense.id?.toString() || index.toString(),
+                    timestamp: new Date(offense.createdAt),
+                    type: offense.category || 'alert',
+                    severity: offense.severity || 'medium',
+                    title: offense.name || 'Security Event',
+                    description: offense.description || 'Security event detected'
+                  })) : []
+                }
+                title="Recent Threat Timeline"
+                maxItems={5}
+              />
+            </div>
+          </div>
+
+          {/* Real-Time Threat Visualization Dashboard */}
+          <div className="mb-8">
+            <div className="flex items-center space-x-2 mb-6">
+              <Globe className="h-6 w-6 text-red-600" />
+              <h2 className="text-xl font-bold text-gray-900 dark:text-white">Real-Time Threat Intelligence</h2>
+              <Badge className="bg-red-100 text-red-700 dark:bg-red-900/20 dark:text-red-300">LIVE</Badge>
+            </div>
+            
+            {/* Top Row - Severity Distribution and Live Feed */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+              <SeverityDistributionCard stats={dashboardStats} />
+              <LiveThreatFeed stats={dashboardStats} />
+            </div>
+            
+            {/* Middle Row - Attack Patterns and System Overview */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+              <AttackPatternChart stats={dashboardStats} />
+              <NetworkStatusCard stats={dashboardStats} />
+            </div>
+            
+            {/* Bottom Row - IOC Tracking and Threat Intelligence */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <IOCTracker />
+              <ThreatIntelligencePanel />
+              <RealTimeAlerts />
+            </div>
+          </div>
+
+          {/* Recent Insights & Report Generation */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2">
+              <InsightsPanel />
+            </div>
+            <ReportGenerator />
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}

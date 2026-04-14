@@ -1,0 +1,556 @@
+import { useState, useEffect } from "react";
+import { useAuth } from "@/hooks/useAuth";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/hooks/use-toast";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiJson } from "@/lib/queryClient";
+import { isUnauthorizedError } from "@/lib/authUtils";
+import {
+  Bell,
+  Mail,
+  MessageSquare,
+  Smartphone,
+  Webhook,
+  Slack,
+  Plus,
+  Edit,
+  Trash2,
+  TestTube,
+  Check,
+  X,
+  ArrowLeft
+} from "lucide-react";
+import { Link } from "wouter";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import { NotificationSettings } from "@/components/NotificationSettings";
+
+interface NotificationChannel {
+  id: string;
+  name: string;
+  type: "email" | "slack" | "webhook" | "sms" | "mobile_push";
+  isEnabled: boolean;
+  configuration: {
+    email?: string;
+    slackWebhook?: string;
+    webhookUrl?: string;
+    phoneNumber?: string;
+    deviceToken?: string;
+    [key: string]: any;
+  };
+  testStatus?: "success" | "failed" | "pending";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export default function Notifications() {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [showForm, setShowForm] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<NotificationChannel | null>(null);
+
+  // Redirect if not authenticated
+  useEffect(() => {
+    if (!user) {
+      setTimeout(() => {
+        window.location.href = "/api/login";
+      }, 500);
+      return;
+    }
+  }, [user]);
+
+  const { data: channels = [] as NotificationChannel[], isLoading } = useQuery<NotificationChannel[]>({
+    queryKey: ["/api/notification-channels"],
+    retry: false,
+  });
+
+  const createChannelMutation = useMutation({
+    mutationFn: async (channelData: any) => {
+      return apiJson("/api/notification-channels", "POST", channelData);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/notification-channels"] });
+      setShowForm(false);
+      setEditingChannel(null);
+      toast({
+        title: "Success",
+        description: "Notification channel created successfully",
+      });
+    },
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        toast({
+          title: "Unauthorized",
+          description: "You are logged out. Logging in again...",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/api/login";
+        }, 500);
+        return;
+      }
+      toast({
+        title: "Error",
+        description: "Failed to create notification channel",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const updateChannelMutation = useMutation({
+    mutationFn: async ({ id, ...channelData }: any) => {
+      return apiJson(`/api/notification-channels/${id}`, "PATCH", channelData);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/notification-channels"] });
+      setShowForm(false);
+      setEditingChannel(null);
+      toast({
+        title: "Success",
+        description: "Notification channel updated successfully",
+      });
+    },
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        toast({
+          title: "Unauthorized",
+          description: "You are logged out. Logging in again...",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/api/login";
+        }, 500);
+        return;
+      }
+      toast({
+        title: "Error",
+        description: "Failed to update notification channel",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteChannelMutation = useMutation({
+    mutationFn: async (id: string) => {
+      return apiJson(`/api/notification-channels/${id}`, "DELETE");
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/notification-channels"] });
+      toast({
+        title: "Success",
+        description: "Notification channel deleted successfully",
+      });
+    },
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        toast({
+          title: "Unauthorized",
+          description: "You are logged out. Logging in again...",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/api/login";
+        }, 500);
+        return;
+      }
+      toast({
+        title: "Error",
+        description: "Failed to delete notification channel",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const testChannelMutation = useMutation({
+    mutationFn: async (id: string) => {
+      return apiJson(`/api/notification-channels/${id}/test`, "POST");
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/notification-channels"] });
+      toast({
+        title: "Test Sent",
+        description: "Test notification has been sent",
+      });
+    },
+    onError: (error) => {
+      toast({
+        title: "Test Failed",
+        description: "Failed to send test notification",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const getChannelIcon = (type: string) => {
+    switch (type) {
+      case "email": return Mail;
+      case "slack": return MessageSquare;
+      case "webhook": return Webhook;
+      case "sms": return Smartphone;
+      case "mobile_push": return Bell;
+      default: return Bell;
+    }
+  };
+
+  const getChannelTypeName = (type: string) => {
+    switch (type) {
+      case "email": return "Email";
+      case "slack": return "Slack";
+      case "webhook": return "Webhook";
+      case "sms": return "SMS";
+      case "mobile_push": return "Mobile Push";
+      default: return type;
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
+          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading notification channels...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      {/* Header */}
+      <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
+        <div className="container mx-auto px-4 py-4 flex justify-between items-center">
+          <div className="flex items-center space-x-4">
+            <Link href="/">
+              <Button variant="ghost" size="sm">
+                <ArrowLeft className="h-4 w-4 mr-2" />
+                Back to Home
+              </Button>
+            </Link>
+            <div className="flex items-center space-x-2">
+              <Bell className="h-8 w-8 text-yellow-600" />
+              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+                Notification Channels
+              </h1>
+            </div>
+          </div>
+          <Button 
+            onClick={() => setShowForm(true)}
+            className="bg-yellow-600 hover:bg-yellow-700 text-white"
+          >
+            <Plus className="h-4 w-4 mr-2" />
+            Add Channel
+          </Button>
+        </div>
+      </header>
+
+      <main className="container mx-auto px-4 py-8">
+        {/* Browser Push Notifications */}
+        <div className="mb-8">
+          <NotificationSettings />
+        </div>
+
+        {/* Overview */}
+        <div className="mb-8">
+          <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+            Notification Channels
+          </h2>
+          <p className="text-gray-600 dark:text-gray-300">
+            Configure additional notification channels to receive security alerts and system notifications via email, Slack, SMS, mobile push, or webhooks.
+          </p>
+        </div>
+
+        {/* Channels Grid */}
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {channels.map((channel: NotificationChannel) => {
+            const IconComponent = getChannelIcon(channel.type);
+            return (
+              <Card key={channel.id} className="relative">
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-8 h-8 rounded-lg bg-yellow-100 dark:bg-yellow-900/20 flex items-center justify-center">
+                        <IconComponent className="h-4 w-4 text-yellow-600" />
+                      </div>
+                      <div>
+                        <CardTitle className="text-lg">{channel.name}</CardTitle>
+                        <Badge variant={channel.isEnabled ? "default" : "secondary"}>
+                          {getChannelTypeName(channel.type)}
+                        </Badge>
+                      </div>
+                    </div>
+                    <Switch
+                      checked={channel.isEnabled}
+                      onCheckedChange={(enabled) => {
+                        updateChannelMutation.mutate({
+                          id: channel.id,
+                          isEnabled: enabled
+                        });
+                      }}
+                    />
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-3">
+                    <div className="text-sm text-gray-600 dark:text-gray-400">
+                      {channel.type === "email" && `Email: ${channel.configuration.email}`}
+                      {channel.type === "slack" && "Slack webhook configured"}
+                      {channel.type === "webhook" && `URL: ${channel.configuration.webhookUrl}`}
+                      {channel.type === "sms" && `Phone: ${channel.configuration.phoneNumber}`}
+                      {channel.type === "mobile_push" && "Mobile device configured"}
+                    </div>
+                    
+                    {channel.testStatus && (
+                      <div className="flex items-center space-x-1">
+                        {channel.testStatus === "success" ? (
+                          <Check className="h-4 w-4 text-green-600" />
+                        ) : channel.testStatus === "failed" ? (
+                          <X className="h-4 w-4 text-red-600" />
+                        ) : (
+                          <div className="w-4 h-4 animate-spin border-2 border-blue-600 border-t-transparent rounded-full" />
+                        )}
+                        <span className="text-sm text-gray-600 dark:text-gray-400">
+                          Last test: {channel.testStatus}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex space-x-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setEditingChannel(channel);
+                          setShowForm(true);
+                        }}
+                      >
+                        <Edit className="h-3 w-3 mr-1" />
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => testChannelMutation.mutate(channel.id)}
+                        disabled={testChannelMutation.isPending}
+                      >
+                        <TestTube className="h-3 w-3 mr-1" />
+                        Test
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => deleteChannelMutation.mutate(channel.id)}
+                        disabled={deleteChannelMutation.isPending}
+                        className="text-red-600 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+
+        {/* Empty State */}
+        {channels.length === 0 && (
+          <Card className="text-center py-12">
+            <CardContent>
+              <Bell className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+                No notification channels configured
+              </h3>
+              <p className="text-gray-600 dark:text-gray-400 mb-4">
+                Add your first notification channel to receive security alerts and system notifications.
+              </p>
+              <Button onClick={() => setShowForm(true)}>
+                <Plus className="h-4 w-4 mr-2" />
+                Add Notification Channel
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+      </main>
+
+      {/* Channel Form Modal */}
+      {showForm && (
+        <NotificationChannelForm
+          channel={editingChannel}
+          onClose={() => {
+            setShowForm(false);
+            setEditingChannel(null);
+          }}
+          onSubmit={(data) => {
+            if (editingChannel) {
+              updateChannelMutation.mutate({ ...data, id: editingChannel.id });
+            } else {
+              createChannelMutation.mutate(data);
+            }
+          }}
+          isSubmitting={createChannelMutation.isPending || updateChannelMutation.isPending}
+        />
+      )}
+    </div>
+  );
+}
+
+// Notification Channel Form Component
+function NotificationChannelForm({
+  channel,
+  onClose,
+  onSubmit,
+  isSubmitting
+}: {
+  channel?: NotificationChannel | null;
+  onClose: () => void;
+  onSubmit: (data: any) => void;
+  isSubmitting: boolean;
+}) {
+  const [formData, setFormData] = useState({
+    name: channel?.name || "",
+    type: channel?.type || "email",
+    isEnabled: channel?.isEnabled ?? true,
+    configuration: channel?.configuration || {}
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSubmit(formData);
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+      <Card className="w-full max-w-md mx-4">
+        <CardHeader>
+          <CardTitle>
+            {channel ? "Edit Notification Channel" : "Add Notification Channel"}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <Label htmlFor="name">Channel Name</Label>
+              <Input
+                id="name"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                placeholder="e.g., Security Team Email"
+                required
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="type">Channel Type</Label>
+              <Select 
+                value={formData.type} 
+                onValueChange={(value) => setFormData({ ...formData, type: value as any })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="email">Email</SelectItem>
+                  <SelectItem value="slack">Slack</SelectItem>
+                  <SelectItem value="webhook">Webhook</SelectItem>
+                  <SelectItem value="sms">SMS</SelectItem>
+                  <SelectItem value="mobile_push">Mobile Push</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Type-specific configuration */}
+            {formData.type === "email" && (
+              <div>
+                <Label htmlFor="email">Email Address</Label>
+                <Input
+                  id="email"
+                  type="email"
+                  value={formData.configuration.email || ""}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    configuration: { ...formData.configuration, email: e.target.value }
+                  })}
+                  placeholder="security@company.com"
+                  required
+                />
+              </div>
+            )}
+
+            {formData.type === "slack" && (
+              <div>
+                <Label htmlFor="slackWebhook">Slack Webhook URL</Label>
+                <Input
+                  id="slackWebhook"
+                  value={formData.configuration.slackWebhook || ""}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    configuration: { ...formData.configuration, slackWebhook: e.target.value }
+                  })}
+                  placeholder="https://hooks.slack.com/services/..."
+                  required
+                />
+              </div>
+            )}
+
+            {formData.type === "webhook" && (
+              <div>
+                <Label htmlFor="webhookUrl">Webhook URL</Label>
+                <Input
+                  id="webhookUrl"
+                  value={formData.configuration.webhookUrl || ""}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    configuration: { ...formData.configuration, webhookUrl: e.target.value }
+                  })}
+                  placeholder="https://api.example.com/webhooks/alerts"
+                  required
+                />
+              </div>
+            )}
+
+            {formData.type === "sms" && (
+              <div>
+                <Label htmlFor="phoneNumber">Phone Number</Label>
+                <Input
+                  id="phoneNumber"
+                  value={formData.configuration.phoneNumber || ""}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    configuration: { ...formData.configuration, phoneNumber: e.target.value }
+                  })}
+                  placeholder="+1234567890"
+                  required
+                />
+              </div>
+            )}
+
+            <div className="flex items-center space-x-2">
+              <Switch
+                id="enabled"
+                checked={formData.isEnabled}
+                onCheckedChange={(checked) => setFormData({ ...formData, isEnabled: checked })}
+              />
+              <Label htmlFor="enabled">Enable this channel</Label>
+            </div>
+
+            <div className="flex space-x-2 pt-4">
+              <Button type="button" variant="outline" onClick={onClose} className="flex-1">
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isSubmitting} className="flex-1">
+                {isSubmitting ? "Saving..." : channel ? "Update" : "Create"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

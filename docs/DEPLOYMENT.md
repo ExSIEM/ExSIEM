@@ -1,0 +1,546 @@
+# ExSIEM Deployment Guide
+
+---
+
+## Hardware Requirements
+
+Choose the tier that matches your expected ingestion volume. All tiers require a 64-bit x86_64 (AMD64) or ARM64 CPU running Ubuntu 22.04 LTS or 24.04 LTS.
+
+### Quick Reference
+
+| Tier | Tenants | Peak EPS | CPU | RAM | Storage | Network | GPU |
+|---|---|---|---|---|---|---|---|
+| Dev / Demo | 1 | ~1,000 | 2 cores | 4 GB | 20 GB SSD | any | not needed |
+| Small MSSP | up to 5 | ~10,000 | 4 cores | 8 GB | 250 GB NVMe | 1 Gbps | optional |
+| Medium MSSP | up to 25 | ~100,000 | 8 cores | 32 GB | 1 TB NVMe | 1 Gbps | recommended |
+| Large MSSP | up to 100 | ~500,000 | 16+ cores | 64 GB | 4 TB NVMe | 10 Gbps | required |
+| Enterprise | unlimited | 1M+ EPS | 32+ cores | 128 GB | 8 TB NVMe | 10 Gbps | required |
+
+> **EPS = Events Per Second.** 500K EPS equates to approximately 40–50 GB of raw log data per hour. Ensure your storage I/O can sustain at least 200 MB/s sequential write throughput before deploying at that scale.
+
+---
+
+### Tier 1 — Development / Demo
+
+Suitable for evaluation, local testing, and single-analyst use. Not recommended for production MSSP workloads.
+
+| Component | Minimum |
+|---|---|
+| CPU | 2 cores (x86_64 or ARM64) |
+| RAM | 4 GB |
+| Storage | 20 GB (any disk type) |
+| Network | Any — localhost or LAN only |
+| OS | Ubuntu 22.04 LTS / 24.04 LTS |
+| AI | Cloud models only (OpenAI / Anthropic) |
+
+---
+
+### Tier 2 — Small MSSP (up to 10K EPS)
+
+Suitable for MSSPs with up to 5 clients and moderate log volumes. Covers typical SMB environments with ~50 devices per tenant.
+
+| Component | Minimum | Recommended |
+|---|---|---|
+| CPU | 4 cores | 4 cores @ 3.5 GHz+ |
+| RAM | 8 GB | 16 GB |
+| Storage | 250 GB NVMe SSD | 500 GB NVMe SSD |
+| Network | 1 Gbps | 1 Gbps |
+| OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
+| AI | Cloud models (no GPU needed) | Ollama CPU (llama3.2:3b) |
+
+**Storage estimate:** ~3–4 GB per day of raw logs at 10K EPS, approximately 120 GB/month before compression. PostgreSQL compresses well — expect 30–40% reduction.
+
+---
+
+### Tier 3 — Medium MSSP (up to 100K EPS)
+
+Suitable for MSSPs with up to 25 clients. Covers enterprise networks with several hundred devices per tenant.
+
+| Component | Minimum | Recommended |
+|---|---|---|
+| CPU | 8 cores | 8 cores @ 3.8 GHz+ (AMD EPYC or Intel Xeon) |
+| RAM | 32 GB | 64 GB |
+| Storage | 1 TB NVMe SSD | 2 TB NVMe SSD |
+| Network | 1 Gbps | 10 Gbps |
+| OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
+| AI | Cloud models | Ollama with NVIDIA GPU (8 GB+ VRAM) |
+
+**Storage estimate:** ~30–40 GB per day at 100K EPS, approximately 1–1.2 TB/month. Plan for 3–6 months of hot storage.
+
+**PostgreSQL:** Run PostgreSQL on the same server but apply the tuning in the [PostgreSQL Tuning](#postgresql-tuning-for-500k-eps) section. Set `shared_buffers = 8GB` and `work_mem = 128MB` for this tier.
+
+---
+
+### Tier 4 — Large MSSP / Enterprise (up to 500K EPS)
+
+Suitable for MSSPs with up to 100 clients or enterprises with high-density log sources (network taps, EDR agents, cloud trail logs).
+
+| Component | Minimum | Recommended |
+|---|---|---|
+| CPU | 16 cores | 32 cores (dual-socket AMD EPYC or Intel Xeon) |
+| RAM | 64 GB | 128 GB |
+| Storage (OS + app) | 200 GB NVMe | 500 GB NVMe (mirrored) |
+| Storage (PostgreSQL data) | 4 TB NVMe | 8 TB NVMe RAID 0 (2×4 TB) |
+| Network | 10 Gbps | 25 Gbps (dual NIC bonded) |
+| OS | Ubuntu 22.04 LTS | Ubuntu 24.04 LTS |
+| AI GPU | NVIDIA RTX 3090 (24 GB VRAM) | NVIDIA A100 40 GB or 2× RTX 4090 |
+
+**Storage estimate:** ~150–200 GB per day at 500K EPS. Plan for dedicated fast NVMe RAID for PostgreSQL data directory. OS and application can share a separate smaller drive.
+
+**Database:** At this tier, run PostgreSQL on a **dedicated server** or dedicated NVMe RAID volume with the full [PostgreSQL Tuning](#postgresql-tuning-for-500k-eps) applied. Set `shared_buffers = 16GB`, `max_connections = 300`, `effective_io_concurrency = 400`.
+
+---
+
+### GPU Requirements for Local AI Models
+
+A GPU is required if you want on-premise AI analysis without cloud API calls. The AI Resource Manager will automatically escalate to GPU-preferred mode when EPS exceeds 50K or AI response latency exceeds 5 seconds.
+
+| Model Size | Min VRAM | Recommended VRAM | Example GPUs | Use Case |
+|---|---|---|---|---|
+| 3B parameters | 4 GB | 6 GB | RTX 3060, T4, RTX 2060 | Fast classification, log scoring |
+| 7B parameters | 8 GB | 12 GB | RTX 3080, RTX 4070, A10G | Balanced — threat analysis |
+| 13B parameters | 16 GB | 24 GB | RTX 3090, RTX 4090, A30 | Accurate — IOC correlation |
+| 70B parameters | 48 GB | 80 GB | 2× RTX 3090, A100 40 GB, H100 | Maximum accuracy, report generation |
+
+> **Recommended starting point:** An NVIDIA RTX 3080 (10 GB VRAM) running `llama3.2:7b` via Ollama gives a good balance of speed (~25 tokens/sec) and accuracy for threat analysis at up to 100K EPS.
+
+**NVIDIA driver version:** 525+ required. CUDA 11.8+ required for Ollama. CUDA 12.1+ required for vLLM.
+
+**AMD GPU:** ROCm-based inference is supported by Ollama on select AMD cards (RX 6800 XT, RX 7900 XTX, MI100, MI250). Performance varies — NVIDIA is recommended for production.
+
+**CPU-only AI:** Feasible at up to ~10K EPS using small models (llama3.2:3b). The AI Resource Manager will stay in CPU tier and cap throughput automatically. Expect 5–30 second analysis latency per AI call depending on hardware.
+
+---
+
+### Disk I/O Requirements
+
+PostgreSQL is the bottleneck for high-EPS deployments, not CPU or RAM. Storage subsystem requirements by tier:
+
+| Tier | Min Sequential Write | Min IOPS (4K random) | Recommended |
+|---|---|---|---|
+| Dev / Small | 100 MB/s | 5,000 | Any NVMe |
+| Medium | 300 MB/s | 30,000 | Samsung 980 Pro / WD Black SN850 |
+| Large | 1 GB/s | 100,000 | NVMe RAID 0 or enterprise NVMe (Optane P5800X) |
+| Enterprise | 3 GB/s+ | 500,000+ | All-NVMe RAID 0, or dedicated SAN/NVMe-oF |
+
+> **Do not use spinning HDD for PostgreSQL data at any EPS above 5K.** SATA SSD is acceptable up to ~50K EPS. NVMe is required above that.
+
+---
+
+### Network Requirements
+
+| Traffic Type | Protocol | Port | Bandwidth per 100K EPS |
+|---|---|---|---|
+| Syslog ingest | UDP + TCP | 5514 | ~50 Mbps |
+| Web UI + API | HTTPS | 443 | ~10 Mbps |
+| WebSocket (real-time) | WSS | 443 | ~5 Mbps |
+| PostgreSQL (separate server) | TCP | 5432 | ~200 Mbps at 500K EPS |
+
+At 500K EPS syslog ingestion, expect approximately **250 Mbps** of sustained inbound UDP traffic. A 1 Gbps NIC is sufficient for up to ~250K EPS; a 10 Gbps NIC is required above that.
+
+---
+
+## Ubuntu 22.04 / 24.04 — Automated Install
+
+```bash
+# Download and run the install script as root
+curl -fsSL https://raw.githubusercontent.com/your-org/exsiem/main/deploy/ubuntu-install.sh | sudo bash
+```
+
+The script performs the following steps automatically:
+1. Installs Node.js 20, PostgreSQL, Nginx, UFW
+2. Creates a dedicated `exsiem` system user
+3. Clones the repository to `/opt/exsiem`
+4. Generates a random `SESSION_SECRET` and PostgreSQL password
+5. Runs `npm install` and `npm run db:push` to create the schema
+6. Creates and enables `exsiem.service` (systemd)
+7. Configures Nginx as a reverse proxy with WebSocket support and gzip
+8. Opens firewall ports 80, 443, and 5514 (UDP + TCP)
+9. Creates a daily backup cron job to `/opt/exsiem-backup/` with 14-day retention
+
+**After the script completes:**
+```bash
+# Check service status
+systemctl status exsiem
+
+# View logs
+journalctl -u exsiem -f
+
+# Application URL
+http://YOUR_SERVER_IP
+
+# First visit will prompt you to create an admin account
+```
+
+---
+
+## Manual Ubuntu Install
+
+### 1. Install Prerequisites
+
+```bash
+# Node.js 20
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo bash -
+sudo apt-get install -y nodejs
+
+# PostgreSQL
+sudo apt-get install -y postgresql postgresql-contrib
+
+# Build tools
+sudo apt-get install -y git build-essential nginx ufw
+```
+
+### 2. Create User and Directory
+
+```bash
+sudo useradd --system --shell /bin/bash --create-home --home-dir /opt/exsiem exsiem
+sudo mkdir -p /opt/exsiem
+sudo chown exsiem:exsiem /opt/exsiem
+```
+
+### 3. Clone and Configure
+
+```bash
+sudo -u exsiem git clone https://github.com/your-org/exsiem.git /opt/exsiem
+cd /opt/exsiem
+
+# Create .env file
+sudo -u exsiem bash -c 'cat > /opt/exsiem/.env << EOF
+DATABASE_URL=postgresql://exsiem:CHANGE_ME@localhost/exsiem_db
+SESSION_SECRET=$(openssl rand -hex 32)
+NODE_ENV=production
+PORT=5000
+SYSLOG_PORT=5514
+DB_POOL_MAX=50
+EOF'
+
+# Create database
+sudo -u postgres psql << SQL
+CREATE USER exsiem WITH PASSWORD 'CHANGE_ME';
+CREATE DATABASE exsiem_db OWNER exsiem;
+SQL
+```
+
+### 4. Install and Initialize
+
+```bash
+cd /opt/exsiem
+sudo -u exsiem npm install --production
+sudo -u exsiem npm run db:push
+```
+
+### 5. Systemd Service
+
+```bash
+sudo tee /etc/systemd/system/exsiem.service << 'EOF'
+[Unit]
+Description=ExSIEM Security Platform
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=exsiem
+WorkingDirectory=/opt/exsiem
+EnvironmentFile=/opt/exsiem/.env
+ExecStart=/usr/bin/node --experimental-vm-modules dist/server/index.js
+Restart=always
+RestartSec=10
+LimitNOFILE=1000000
+LimitNPROC=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable exsiem
+sudo systemctl start exsiem
+```
+
+### 6. Nginx Reverse Proxy
+
+```bash
+sudo tee /etc/nginx/sites-available/exsiem << 'EOF'
+upstream exsiem_backend {
+    server 127.0.0.1:5000;
+    keepalive 64;
+}
+
+server {
+    listen 80;
+    server_name your-domain.com;
+
+    client_max_body_size 100M;
+    
+    gzip on;
+    gzip_types text/plain application/json application/javascript text/css;
+
+    # WebSocket support
+    location /ws {
+        proxy_pass http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 3600;
+    }
+
+    location / {
+        proxy_pass http://exsiem_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 30;
+        proxy_read_timeout 60;
+    }
+}
+EOF
+
+sudo ln -s /etc/nginx/sites-available/exsiem /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### 7. TLS with Let's Encrypt
+
+```bash
+sudo apt-get install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d your-domain.com
+```
+
+### 8. Firewall
+
+```bash
+sudo ufw allow 22/tcp    # SSH
+sudo ufw allow 80/tcp    # HTTP
+sudo ufw allow 443/tcp   # HTTPS
+sudo ufw allow 5514/udp  # Syslog UDP
+sudo ufw allow 5514/tcp  # Syslog TCP
+sudo ufw enable
+```
+
+---
+
+## Docker
+
+### Build
+
+```bash
+docker build -f deploy/Dockerfile -t exsiem:latest .
+```
+
+### Run (single container)
+
+```bash
+docker run -d \
+  --name exsiem \
+  --restart unless-stopped \
+  -p 5000:5000 \
+  -p 5514:5514/udp \
+  -p 5514:5514/tcp \
+  -e DATABASE_URL="postgresql://exsiem:password@postgres:5432/exsiem_db" \
+  -e SESSION_SECRET="$(openssl rand -hex 32)" \
+  -e NODE_ENV=production \
+  -e DB_POOL_MAX=50 \
+  exsiem:latest
+```
+
+### Docker Compose
+
+```yaml
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: exsiem_db
+      POSTGRES_USER: exsiem
+      POSTGRES_PASSWORD: strongpassword
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U exsiem"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  exsiem:
+    image: exsiem:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5000:5000"
+      - "5514:5514/udp"
+      - "5514:5514/tcp"
+    environment:
+      DATABASE_URL: postgresql://exsiem:strongpassword@postgres:5432/exsiem_db
+      SESSION_SECRET: changeme_use_openssl_rand_hex_32
+      NODE_ENV: production
+      DB_POOL_MAX: "50"
+      SYSLOG_PORT: "5514"
+
+  # Optional: local GPU AI
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+
+volumes:
+  pgdata:
+  ollama_data:
+```
+
+```bash
+docker compose up -d
+
+# Pull an AI model
+docker compose exec ollama ollama pull llama3.2
+
+# Open http://localhost:5000
+```
+
+---
+
+## Updates
+
+### Ubuntu (systemd)
+
+```bash
+# Stop service, pull updates, reinstall, restart
+sudo systemctl stop exsiem
+sudo -u exsiem git -C /opt/exsiem pull
+sudo -u exsiem npm --prefix /opt/exsiem install --production
+sudo -u exsiem npm --prefix /opt/exsiem run build
+sudo -u exsiem npm --prefix /opt/exsiem run db:push
+sudo systemctl start exsiem
+```
+
+Or use the included update script:
+```bash
+sudo exsiem-update
+```
+
+### Docker
+
+```bash
+docker pull exsiem:latest
+docker stop exsiem && docker rm exsiem
+# Re-run the docker run command from above
+```
+
+---
+
+## Backup and Restore
+
+### Automated Backups (Ubuntu)
+
+The install script creates a daily cron job:
+```
+0 2 * * * /opt/exsiem/deploy/backup.sh
+```
+
+Backups are stored in `/opt/exsiem-backup/` and retained for 14 days.
+
+### Manual Backup
+
+```bash
+# Database
+pg_dump -U exsiem exsiem_db | gzip > exsiem_backup_$(date +%Y%m%d).sql.gz
+
+# Application data (uploads, config)
+tar czf exsiem_data_$(date +%Y%m%d).tar.gz /opt/exsiem/.env /opt/exsiem/uploads/
+```
+
+### Restore
+
+```bash
+# Database
+gunzip -c exsiem_backup_20260101.sql.gz | psql -U exsiem exsiem_db
+
+# Re-run schema sync
+cd /opt/exsiem && npm run db:push
+```
+
+---
+
+## PostgreSQL Tuning for 500K+ EPS
+
+Edit `/etc/postgresql/16/main/postgresql.conf`:
+
+```conf
+# Memory (adjust to your server RAM)
+shared_buffers = 4GB                # 25% of total RAM
+effective_cache_size = 12GB         # 75% of total RAM
+work_mem = 64MB
+maintenance_work_mem = 1GB
+wal_buffers = 256MB
+
+# WAL and checkpoints
+checkpoint_completion_target = 0.9
+wal_level = minimal
+max_wal_size = 4GB
+min_wal_size = 1GB
+
+# Connection
+max_connections = 200               # Must be > DB_POOL_MAX
+
+# Performance
+synchronous_commit = off            # Safe for log data; 3-5x write throughput gain
+full_page_writes = off              # Only safe if you have RAID/battery-backed storage
+random_page_cost = 1.1              # SSD-optimized
+effective_io_concurrency = 200      # SSD: set to 200; HDD: set to 2
+
+# Autovacuum (important for high-insert workloads)
+autovacuum_max_workers = 6
+autovacuum_naptime = 10s
+autovacuum_vacuum_scale_factor = 0.01
+autovacuum_analyze_scale_factor = 0.005
+```
+
+```bash
+sudo systemctl restart postgresql
+```
+
+---
+
+## High-Availability Architecture (Advanced)
+
+For deployments requiring HA:
+
+```
+                    ┌───────────────────┐
+                    │   Load Balancer   │
+                    │   (HAProxy/nginx) │
+                    └───────┬───────────┘
+                            │
+             ┌──────────────┴──────────────┐
+             ▼                             ▼
+    ┌─────────────────┐          ┌─────────────────┐
+    │  ExSIEM Node 1  │          │  ExSIEM Node 2  │
+    │  (Active)       │          │  (Active)       │
+    └────────┬────────┘          └────────┬────────┘
+             │                            │
+             └──────────────┬─────────────┘
+                            ▼
+                  ┌──────────────────┐
+                  │  PostgreSQL      │
+                  │  Primary + HA    │
+                  │  (Patroni/pgHA)  │
+                  └──────────────────┘
+```
+
+Each ExSIEM node independently writes to PostgreSQL via the batch writer. No shared state is required between nodes — only the database is shared.
+
+Syslog traffic can be load-balanced using anycast or DNS round-robin across multiple UDP/TCP listeners.

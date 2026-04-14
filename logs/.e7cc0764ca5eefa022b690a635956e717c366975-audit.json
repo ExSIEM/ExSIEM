@@ -1,0 +1,190 @@
+{
+    "keep": {
+        "days": true,
+        "amount": 365
+    },
+    "auditLog": "/home/runner/workspace/logs/.e7cc0764ca5eefa022b690a635956e717c366975-audit.json",
+    "files": [
+        {
+            "date": 1758870994847,
+            "name": "/home/runner/workspace/logs/security-2025-09-26.log",
+            "hash": "824ade035f265b0006b198228b9e4cd9527b722008cec49717a1eeb3e5ca2a38"
+        },
+        {
+            "date": 1759199666040,
+            "name": "/home/runner/workspace/logs/security-2025-09-30.log",
+            "hash": "8537a87cda8d583cbdd9274fe05aaf15d1e9bb33703330c1fa012074f37cca63"
+        },
+        {
+            "date": 1760047238416,
+            "name": "/home/runner/workspace/logs/security-2025-10-09.log",
+            "hash": "a3da69ebd3f5c92c9b105cfa2202c03cfff03e849b7dcf4af9dfa721b9f2fdce"
+        },
+        {
+            "date": 1760054602602,
+            "name": "/home/runner/workspace/logs/security-2025-10-10.log",
+            "hash": "18be5a694c2c90320de9fc106483bbd4a3edff7fe24009bd52800a52381a54bf"
+        },
+        {
+            "date": 1760388684676,
+            "name": "/home/runner/workspace/logs/security-2025-10-13.log",
+            "hash": "c1b39b1007844f0c5114e4fc8c44391e83b5711d778ead4d69683bfb5a62f332"
+        },
+        {
+            "date": 1760657735060,
+            "name": "/home/runner/workspace/logs/security-2025-10-16.log",
+            "hash": "0b56733ca04001928fd596800175e2f82b1d452958dd0cd65cc7bac5d6a2db50"
+        },
+        {
+            "date": 1760668729110,
+            "name": "/home/runner/workspace/logs/security-2025-10-17.log",
+            "hash": "04c99af2d16ad05d7798d830c05504ad50a7800ddc1049dac55056eb40466337"
+        },
+        {
+            "date": 1764736995632,
+            "name": "/home/runner/workspace/logs/security-2025-12-03.log",
+            "hash": "8bb5e0276cbde277d041a27ebb246db1c32ac1fcbf32cbe1379e9ee45c352914"
+        },
+        {
+            "date": 1764806464904,
+            "name": "/home/runner/workspace/logs/security-2025-12-04.log",
+            "hash": "8080ac20cea30873ddd662f6c331d5adc7db0862dbdb775f1939f4293ebd0503"
+        },
+        {
+            "date": 1764910152361,
+            "name": "/home/runner/workspace/logs/security-2025-12-05.log",
+            "hash": "3dcf3750f0fb022d0fdae5f060005bfca64bd2379a60418f682b52eb5efab827"
+        },
+        {
+            "date": 1765237363153,
+            "name": "/home/runner/workspace/logs/security-2025-12-08.log",
+            "hash": "42a2e4213e0978cbec31ca6b4a3337f7d317d564416e687dff3461ecd2d707ae"
+        },
+        {
+            "date": 1765241310723,
+            "name": "/home/runner/workspace/logs/security-2025-12-09.log",
+            "hash": "5bf8eaff12017a423524e0a657d30a1878a2cda38c4a2e531d6656a01f1cc572"
+        },
+        {
+            "date": 1765326354827,
+            "name": "/home/runner/workspace/logs/security-2025-12-10.log",
+            "hash": "50027860764b5e2c8bf59fd4135f9e0aff567a3e0e72bfb13b0a109906f8bdfc"
+        },
+        {
+            "date": 1765772729000,
+            "name": "/home/runner/workspace/logs/security-2025-12-15.log",
+            "hash": "86beea38cf04f00f3941849df0d3358e0b24f5d2927c8dcf48ea1ad3c2486dff"
+        },
+        {
+            "date": 1765843923522,
+            "name": "/home/runner/workspace/logs/security-2025-12-16.log",
+            "hash": "ace2ea17cda1655c85d11e8c7a43fb697754dbd756a920acc0e73067f1408f8d"
+        },
+        {
+            "date": 1765929604779,
+            "name": "/home/runner/workspace/logs/security-2025-12-17.log",
+            "hash": "f8b79a5192b6d7477f0553f5450bf4ea5c313afb985885046b0e384fddbe176c"
+        },
+        {
+            "date": 1766966084297,
+            "name": "/home/runner/workspace/logs/security-2025-12-28.log",
+            "hash": "5d0d416b196eb4c5c6de8d99790e87d0c16a1538cf4c471df057d81bb4d11328"
+        },
+        {
+            "date": 1766968544039,
+            "name": "/home/runner/workspace/logs/security-2025-12-29.log",
+            "hash": "ec9353c10e3a953affa046732923ce0b08b3aa76fdb0077aef6eb3dd856349ab"
+        },
+        {
+            "date": 1767392254467,
+            "name": "/home/runner/workspace/logs/security-2026-01-02.log",
+            "hash": "43efb310d5ae5e267224256e0776b35803ea5df95aab98a090784f1e37c239f9"
+        },
+        {
+            "date": 1768596304868,
+            "name": "/home/runner/workspace/logs/security-2026-01-16.log",
+            "hash": "9c2446f1faa66b951294194bd8fac030195d5f6fa00757d6e25c8353f36d544b"
+        },
+        {
+            "date": 1769126004365,
+            "name": "/home/runner/workspace/logs/security-2026-01-22.log",
+            "hash": "9bcc20939aebfc2ee3a60807c61a84ee42769423501bf172508d582bae843496"
+        },
+        {
+            "date": 1769126866478,
+            "name": "/home/runner/workspace/logs/security-2026-01-23.log",
+            "hash": "fa18cc1755ac56c5a2c0dc43f34687f5b73f3038ca762e35330c38666d5a41d4"
+        },
+        {
+            "date": 1769534941659,
+            "name": "/home/runner/workspace/logs/security-2026-01-27.log",
+            "hash": "6fd2f624478e000fa00d25bb145c9a13c5272d50b42d7e790c537bafc8e9a198"
+        },
+        {
+            "date": 1769612678539,
+            "name": "/home/runner/workspace/logs/security-2026-01-28.log",
+            "hash": "af73eaa52002cc1b95ac95c3cf7e2bc5dca4af88eab6037c1c57d69435a6f0e8"
+        },
+        {
+            "date": 1769809959254,
+            "name": "/home/runner/workspace/logs/security-2026-01-30.log",
+            "hash": "fbceae4b680f8cda372607b3c95498c94b01410c39f15faad5da50d45507877c"
+        },
+        {
+            "date": 1770740240389,
+            "name": "/home/runner/workspace/logs/security-2026-02-10.log",
+            "hash": "7bb9d92bee0a2afc5bddbd7bde3fc43ac4c88647df4dc5e5742f7257c09cc0a6"
+        },
+        {
+            "date": 1770772186666,
+            "name": "/home/runner/workspace/logs/security-2026-02-11.log",
+            "hash": "b1375cbd4d2419946ee4ef845e3921ed4cd9304ba0a0871c54c26206aa58913f"
+        },
+        {
+            "date": 1770858511427,
+            "name": "/home/runner/workspace/logs/security-2026-02-12.log",
+            "hash": "730a13689d31b5e300b74817d4df6417be27b2b9b87e34e0a49d01de48724c96"
+        },
+        {
+            "date": 1770942426742,
+            "name": "/home/runner/workspace/logs/security-2026-02-13.log",
+            "hash": "23ce9d69a67e2e6c1488f3bd7f2e672df68fa3f60cb71ce57784a61ac1ba8197"
+        },
+        {
+            "date": 1771351914741,
+            "name": "/home/runner/workspace/logs/security-2026-02-17.log",
+            "hash": "2b3256c50e367ac094a842a5e6c676b79ac653592d0c46e936f4007aed60e3f2"
+        },
+        {
+            "date": 1772265439823,
+            "name": "/home/runner/workspace/logs/security-2026-02-28.log",
+            "hash": "d80ba32cbe6cecea5e774cc0e73b3626a762c1acf187f75347fb49e549c6370a"
+        },
+        {
+            "date": 1772477346461,
+            "name": "/home/runner/workspace/logs/security-2026-03-02.log",
+            "hash": "ec66be34b3ed033e4ba63d3740807bea019792b4eb073c26f6f52c740981857b"
+        },
+        {
+            "date": 1772496289132,
+            "name": "/home/runner/workspace/logs/security-2026-03-03.log",
+            "hash": "9822141533b11f45544286983bb5d43582269bb6135fe347273f2169f7d34dfd"
+        },
+        {
+            "date": 1772583365278,
+            "name": "/home/runner/workspace/logs/security-2026-03-04.log",
+            "hash": "0ae95cc93ad22557fe6f7e8bdf01a16b9f52c695d3094023000c7fc15b5487c0"
+        },
+        {
+            "date": 1772832995620,
+            "name": "/home/runner/workspace/logs/security-2026-03-06.log",
+            "hash": "83e1b54d76d5cd3230eb86a797521c83c345a26aaedff2e6456b76e8094e3cff"
+        },
+        {
+            "date": 1772848003279,
+            "name": "/home/runner/workspace/logs/security-2026-03-07.log",
+            "hash": "ea03397c2ed2a28cfa16832e1d036dd87aa65752d6f40caa24f7ddd209fe7de6"
+        }
+    ],
+    "hashType": "sha256"
+}

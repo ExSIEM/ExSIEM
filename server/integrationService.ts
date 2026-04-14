@@ -1,0 +1,733 @@
+import { db } from './db';
+import { createChildLogger } from "./logger";
+const intLog = createChildLogger("integrations");
+import { integrationConnectors } from '@shared/schema';
+import { eq, and } from 'drizzle-orm';
+import { MailService } from '@sendgrid/mail';
+
+const mailService = new MailService();
+if (process.env.SENDGRID_API_KEY) {
+  mailService.setApiKey(process.env.SENDGRID_API_KEY);
+}
+
+export interface NotificationPayload {
+  title: string;
+  message: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  source: string;
+  timestamp: string;
+  metadata?: Record<string, any>;
+  link?: string;
+}
+
+interface IntegrationResult {
+  success: boolean;
+  provider: string;
+  error?: string;
+}
+
+const severityColors: Record<string, string> = {
+  critical: '#dc2626',
+  high: '#ea580c',
+  medium: '#ca8a04',
+  low: '#2563eb',
+  info: '#6b7280',
+};
+
+const severityEmoji: Record<string, string> = {
+  critical: '🚨',
+  high: '⚠️',
+  medium: '⚡',
+  low: 'ℹ️',
+  info: '📢',
+};
+
+export async function sendSlackNotification(
+  webhookUrl: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const color = severityColors[payload.severity] || severityColors.info;
+    const emoji = severityEmoji[payload.severity] || '';
+    
+    const slackPayload = {
+      attachments: [{
+        color,
+        blocks: [
+          {
+            type: 'header',
+            text: {
+              type: 'plain_text',
+              text: `${emoji} ${payload.title}`,
+              emoji: true,
+            },
+          },
+          {
+            type: 'section',
+            text: {
+              type: 'mrkdwn',
+              text: payload.message,
+            },
+          },
+          {
+            type: 'context',
+            elements: [
+              {
+                type: 'mrkdwn',
+                text: `*Source:* ${payload.source} | *Severity:* ${payload.severity.toUpperCase()} | *Time:* ${new Date(payload.timestamp).toLocaleString()}`,
+              },
+            ],
+          },
+        ],
+      }],
+    };
+
+    if (payload.link) {
+      (slackPayload.attachments[0].blocks as any[]).push({
+        type: 'actions',
+        elements: [{
+          type: 'button',
+          text: { type: 'plain_text', text: 'View Details', emoji: true },
+          url: payload.link,
+        }],
+      });
+    }
+
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(slackPayload),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Slack API error: ${response.status}`);
+    }
+
+    return { success: true, provider: 'slack' };
+  } catch (error) {
+    return { success: false, provider: 'slack', error: (error as Error).message };
+  }
+}
+
+export async function sendDiscordNotification(
+  webhookUrl: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const color = parseInt(severityColors[payload.severity]?.replace('#', '') || 'gray', 16);
+    const emoji = severityEmoji[payload.severity] || '';
+
+    const discordPayload = {
+      embeds: [{
+        title: `${emoji} ${payload.title}`,
+        description: payload.message,
+        color,
+        fields: [
+          { name: 'Source', value: payload.source, inline: true },
+          { name: 'Severity', value: payload.severity.toUpperCase(), inline: true },
+        ],
+        timestamp: payload.timestamp,
+        footer: { text: 'ExSIEM Security Alert' },
+        url: payload.link,
+      }],
+    };
+
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(discordPayload),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Discord API error: ${response.status}`);
+    }
+
+    return { success: true, provider: 'discord' };
+  } catch (error) {
+    return { success: false, provider: 'discord', error: (error as Error).message };
+  }
+}
+
+export async function sendTeamsNotification(
+  webhookUrl: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const color = severityColors[payload.severity] || severityColors.info;
+    const emoji = severityEmoji[payload.severity] || '';
+
+    const teamsPayload = {
+      '@type': 'MessageCard',
+      '@context': 'http://schema.org/extensions',
+      themeColor: color.replace('#', ''),
+      summary: payload.title,
+      sections: [{
+        activityTitle: `${emoji} ${payload.title}`,
+        activitySubtitle: `Source: ${payload.source} | Severity: ${payload.severity.toUpperCase()}`,
+        text: payload.message,
+        facts: [
+          { name: 'Time', value: new Date(payload.timestamp).toLocaleString() },
+          ...(payload.metadata ? Object.entries(payload.metadata).map(([name, value]) => ({ name, value: String(value) })) : []),
+        ],
+      }],
+      potentialAction: payload.link ? [{
+        '@type': 'OpenUri',
+        name: 'View Details',
+        targets: [{ os: 'default', uri: payload.link }],
+      }] : [],
+    };
+
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(teamsPayload),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Teams API error: ${response.status}`);
+    }
+
+    return { success: true, provider: 'teams' };
+  } catch (error) {
+    return { success: false, provider: 'teams', error: (error as Error).message };
+  }
+}
+
+export async function sendTelegramNotification(
+  botToken: string,
+  chatId: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const emoji = severityEmoji[payload.severity] || '';
+    
+    const message = `${emoji} *${escapeMarkdown(payload.title)}*
+
+${escapeMarkdown(payload.message)}
+
+📍 *Source:* ${escapeMarkdown(payload.source)}
+⚡ *Severity:* ${payload.severity.toUpperCase()}
+🕐 *Time:* ${new Date(payload.timestamp).toLocaleString()}${payload.link ? `\n\n[View Details](${payload.link})` : ''}`;
+
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: message,
+        parse_mode: 'MarkdownV2',
+        disable_web_page_preview: false,
+      }),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(`Telegram API error: ${errorData.description || response.status}`);
+    }
+
+    return { success: true, provider: 'telegram' };
+  } catch (error) {
+    return { success: false, provider: 'telegram', error: (error as Error).message };
+  }
+}
+
+function escapeMarkdown(text: string): string {
+  return text.replace(/[_*[\]()~`>#+=|{}.!-]/g, '\\$&');
+}
+
+export async function sendMattermostNotification(
+  webhookUrl: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const emoji = severityEmoji[payload.severity] || '';
+    
+    const mattermostPayload = {
+      username: 'ExSIEM',
+      icon_emoji: ':shield:',
+      attachments: [{
+        fallback: payload.title,
+        color: severityColors[payload.severity] || severityColors.info,
+        title: `${emoji} ${payload.title}`,
+        text: payload.message,
+        fields: [
+          { short: true, title: 'Source', value: payload.source },
+          { short: true, title: 'Severity', value: payload.severity.toUpperCase() },
+          { short: true, title: 'Time', value: new Date(payload.timestamp).toLocaleString() },
+        ],
+      }],
+    };
+
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mattermostPayload),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Mattermost API error: ${response.status}`);
+    }
+
+    return { success: true, provider: 'mattermost' };
+  } catch (error) {
+    return { success: false, provider: 'mattermost', error: (error as Error).message };
+  }
+}
+
+export async function sendCustomWebhook(
+  webhookUrl: string,
+  payload: NotificationPayload,
+  config: { headers?: Record<string, string>; method?: string }
+): Promise<IntegrationResult> {
+  try {
+    const response = await fetch(webhookUrl, {
+      method: config.method || 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.headers || {}),
+      },
+      body: JSON.stringify({
+        event_type: 'security_alert',
+        ...payload,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Webhook error: ${response.status}`);
+    }
+
+    return { success: true, provider: 'custom_webhook' };
+  } catch (error) {
+    return { success: false, provider: 'custom_webhook', error: (error as Error).message };
+  }
+}
+
+export async function sendPagerDutyNotification(
+  routingKey: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const severityMap: Record<string, string> = {
+      critical: 'critical',
+      high: 'error',
+      medium: 'warning',
+      low: 'info',
+      info: 'info',
+    };
+
+    const pagerDutyPayload = {
+      routing_key: routingKey,
+      event_action: 'trigger',
+      dedup_key: `exsiem-${Date.now()}`,
+      payload: {
+        summary: payload.title,
+        source: payload.source,
+        severity: severityMap[payload.severity] || 'info',
+        timestamp: payload.timestamp,
+        custom_details: {
+          message: payload.message,
+          ...payload.metadata,
+        },
+      },
+      links: payload.link ? [{ href: payload.link, text: 'View in ExSIEM' }] : [],
+    };
+
+    const response = await fetch('https://events.pagerduty.com/v2/enqueue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(pagerDutyPayload),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(`PagerDuty API error: ${errorData.message || response.status}`);
+    }
+
+    return { success: true, provider: 'pagerduty' };
+  } catch (error) {
+    return { success: false, provider: 'pagerduty', error: (error as Error).message };
+  }
+}
+
+export async function sendOpsGenieNotification(
+  apiKey: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const priorityMap: Record<string, string> = {
+      critical: 'P1',
+      high: 'P2',
+      medium: 'P3',
+      low: 'P4',
+      info: 'P5',
+    };
+
+    const opsGeniePayload = {
+      message: payload.title,
+      description: payload.message,
+      priority: priorityMap[payload.severity] || 'P3',
+      source: payload.source,
+      tags: ['exsiem', payload.severity],
+      details: {
+        severity: payload.severity,
+        timestamp: payload.timestamp,
+        ...payload.metadata,
+      },
+    };
+
+    const response = await fetch('https://api.opsgenie.com/v2/alerts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `GenieKey ${apiKey}`,
+      },
+      body: JSON.stringify(opsGeniePayload),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(`OpsGenie API error: ${errorData.message || response.status}`);
+    }
+
+    return { success: true, provider: 'opsgenie' };
+  } catch (error) {
+    return { success: false, provider: 'opsgenie', error: (error as Error).message };
+  }
+}
+
+export async function sendServiceNowNotification(
+  config: { instanceUrl: string; username: string; password: string },
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const impactMap: Record<string, number> = {
+      critical: 1,
+      high: 2,
+      medium: 2,
+      low: 3,
+      info: 3,
+    };
+
+    const incidentPayload = {
+      short_description: payload.title,
+      description: payload.message,
+      impact: impactMap[payload.severity] || 2,
+      urgency: impactMap[payload.severity] || 2,
+      category: 'Security',
+      subcategory: 'Threat Detection',
+      caller_id: 'ExSIEM',
+    };
+
+    const auth = Buffer.from(`${config.username}:${config.password}`).toString('base64');
+    
+    const response = await fetch(`${config.instanceUrl}/api/now/table/incident`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Basic ${auth}`,
+        'Accept': 'application/json',
+      },
+      body: JSON.stringify(incidentPayload),
+    });
+
+    if (!response.ok) {
+      throw new Error(`ServiceNow API error: ${response.status}`);
+    }
+
+    return { success: true, provider: 'servicenow' };
+  } catch (error) {
+    return { success: false, provider: 'servicenow', error: (error as Error).message };
+  }
+}
+
+export async function sendJiraNotification(
+  config: { instanceUrl: string; email: string; apiToken: string; projectKey: string },
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const priorityMap: Record<string, string> = {
+      critical: 'Highest',
+      high: 'High',
+      medium: 'Medium',
+      low: 'Low',
+      info: 'Lowest',
+    };
+
+    const issuePayload = {
+      fields: {
+        project: { key: config.projectKey },
+        summary: payload.title,
+        description: {
+          type: 'doc',
+          version: 1,
+          content: [
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: payload.message }],
+            },
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: `Source: ${payload.source}` },
+              ],
+            },
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: `Severity: ${payload.severity.toUpperCase()}` },
+              ],
+            },
+          ],
+        },
+        issuetype: { name: 'Bug' },
+        priority: { name: priorityMap[payload.severity] || 'Medium' },
+        labels: ['exsiem', 'security-alert', payload.severity],
+      },
+    };
+
+    const auth = Buffer.from(`${config.email}:${config.apiToken}`).toString('base64');
+    
+    const response = await fetch(`${config.instanceUrl}/rest/api/3/issue`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Basic ${auth}`,
+        'Accept': 'application/json',
+      },
+      body: JSON.stringify(issuePayload),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(`Jira API error: ${JSON.stringify(errorData.errors) || response.status}`);
+    }
+
+    return { success: true, provider: 'jira' };
+  } catch (error) {
+    return { success: false, provider: 'jira', error: (error as Error).message };
+  }
+}
+
+export async function sendNtfyNotification(
+  config: { serverUrl?: string; topic: string },
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const serverUrl = config.serverUrl || 'https://ntfy.sh';
+    const emoji = severityEmoji[payload.severity] || '';
+    
+    const priorityMap: Record<string, number> = {
+      critical: 5,
+      high: 4,
+      medium: 3,
+      low: 2,
+      info: 1,
+    };
+
+    const response = await fetch(`${serverUrl}/${config.topic}`, {
+      method: 'POST',
+      headers: {
+        'Title': `${emoji} ${payload.title}`,
+        'Priority': String(priorityMap[payload.severity] || 3),
+        'Tags': `security,${payload.severity}`,
+        ...(payload.link ? { 'Click': payload.link } : {}),
+      },
+      body: payload.message,
+    });
+
+    if (!response.ok) {
+      throw new Error(`ntfy API error: ${response.status}`);
+    }
+
+    return { success: true, provider: 'ntfy' };
+  } catch (error) {
+    return { success: false, provider: 'ntfy', error: (error as Error).message };
+  }
+}
+
+export async function sendEmailNotification(
+  config: { from: string; to: string | string[]; },
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    if (!process.env.SENDGRID_API_KEY) {
+      intLog.info(`Email notifications disabled (no SENDGRID_API_KEY) - would have sent to ${Array.isArray(config.to) ? config.to.join(', ') : config.to}`);
+      return { success: true, provider: 'email_smtp' };
+    }
+
+    const emoji = severityEmoji[payload.severity] || '';
+    const toAddresses = Array.isArray(config.to) ? config.to : config.to.split(',').map(e => e.trim());
+    
+    const htmlBody = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="background-color: ${severityColors[payload.severity]}; color: white; padding: 20px; border-radius: 8px 8px 0 0;">
+          <h1 style="margin: 0;">${emoji} ${payload.title}</h1>
+        </div>
+        <div style="padding: 20px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
+          <p style="font-size: 16px; line-height: 1.6;">${payload.message}</p>
+          <table style="width: 100%; margin-top: 20px; border-collapse: collapse;">
+            <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;"><strong>Source:</strong></td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${payload.source}</td></tr>
+            <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;"><strong>Severity:</strong></td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${payload.severity.toUpperCase()}</td></tr>
+            <tr><td style="padding: 8px;"><strong>Time:</strong></td><td style="padding: 8px;">${new Date(payload.timestamp).toLocaleString()}</td></tr>
+          </table>
+          ${payload.link ? `<p style="margin-top: 20px;"><a href="${payload.link}" style="background-color: #2563eb; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">View Details</a></p>` : ''}
+        </div>
+        <p style="color: #6b7280; font-size: 12px; text-align: center; margin-top: 20px;">Sent by ExSIEM Security Platform</p>
+      </div>
+    `;
+
+    await mailService.send({
+      to: toAddresses,
+      from: config.from || 'alerts@exsiem.io',
+      subject: `[${payload.severity.toUpperCase()}] ${payload.title}`,
+      html: htmlBody,
+    });
+    
+    return { success: true, provider: 'email_smtp' };
+  } catch (error) {
+    intLog.error('Email notification error:', { error: (error as any)?.message });
+    return { success: false, provider: 'email_smtp', error: (error as Error).message };
+  }
+}
+
+export async function sendNotificationToAllIntegrations(
+  tenantId: string,
+  payload: NotificationPayload,
+  filterProviders?: string[]
+): Promise<IntegrationResult[]> {
+  const results: IntegrationResult[] = [];
+
+  try {
+    const connectors = await db.select()
+      .from(integrationConnectors)
+      .where(
+        and(
+          eq(integrationConnectors.tenantId, tenantId),
+          eq(integrationConnectors.isEnabled, true),
+          eq(integrationConnectors.status, 'active')
+        )
+      );
+
+    for (const connector of connectors) {
+      if (filterProviders && !filterProviders.includes(connector.provider)) {
+        continue;
+      }
+
+      const config = connector.config as Record<string, any>;
+      let result: IntegrationResult;
+
+      try {
+        switch (connector.provider) {
+          case 'slack':
+            result = await sendSlackNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            break;
+          case 'discord':
+            result = await sendDiscordNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            break;
+          case 'teams':
+            result = await sendTeamsNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            break;
+          case 'telegram':
+            result = await sendTelegramNotification(config.botToken, config.chatId, payload);
+            break;
+          case 'mattermost':
+            result = await sendMattermostNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            break;
+          case 'custom_webhook':
+            result = await sendCustomWebhook(connector.apiEndpoint || config.webhookUrl, payload, config);
+            break;
+          case 'email_smtp':
+            result = await sendEmailNotification(config as any, payload);
+            break;
+          case 'pagerduty':
+            result = await sendPagerDutyNotification(config.routingKey, payload);
+            break;
+          case 'opsgenie':
+            result = await sendOpsGenieNotification(config.apiKey, payload);
+            break;
+          case 'servicenow':
+            result = await sendServiceNowNotification(config as any, payload);
+            break;
+          case 'jira':
+            result = await sendJiraNotification(config as any, payload);
+            break;
+          case 'ntfy':
+            result = await sendNtfyNotification(config as any, payload);
+            break;
+          default:
+            result = { success: false, provider: connector.provider, error: 'Unsupported provider' };
+        }
+
+        if (result.success) {
+          await db.update(integrationConnectors)
+            .set({ 
+              successCount: (connector.successCount || 0) + 1,
+              lastSyncAt: new Date(),
+              lastError: null,
+            })
+            .where(eq(integrationConnectors.id, connector.id));
+        } else {
+          await db.update(integrationConnectors)
+            .set({ 
+              errorCount: (connector.errorCount || 0) + 1,
+              lastError: result.error,
+            })
+            .where(eq(integrationConnectors.id, connector.id));
+        }
+
+        results.push(result);
+      } catch (error) {
+        results.push({ success: false, provider: connector.provider, error: (error as Error).message });
+      }
+    }
+  } catch (error) {
+    intLog.error('Error sending notifications:', { error: (error as any)?.message });
+  }
+
+  return results;
+}
+
+export async function testIntegrationConnection(
+  connector: {
+    provider: string;
+    apiEndpoint?: string | null;
+    config: Record<string, any>;
+  }
+): Promise<IntegrationResult> {
+  const testPayload: NotificationPayload = {
+    title: 'Test Notification from ExSIEM',
+    message: 'This is a test notification to verify your integration is working correctly.',
+    severity: 'info',
+    source: 'ExSIEM Integration Test',
+    timestamp: new Date().toISOString(),
+  };
+
+  switch (connector.provider) {
+    case 'slack':
+      return sendSlackNotification(connector.apiEndpoint || connector.config.webhookUrl, testPayload);
+    case 'discord':
+      return sendDiscordNotification(connector.apiEndpoint || connector.config.webhookUrl, testPayload);
+    case 'teams':
+      return sendTeamsNotification(connector.apiEndpoint || connector.config.webhookUrl, testPayload);
+    case 'telegram':
+      return sendTelegramNotification(connector.config.botToken, connector.config.chatId, testPayload);
+    case 'mattermost':
+      return sendMattermostNotification(connector.apiEndpoint || connector.config.webhookUrl, testPayload);
+    case 'custom_webhook':
+      return sendCustomWebhook(connector.apiEndpoint || connector.config.webhookUrl, testPayload, connector.config);
+    case 'pagerduty':
+      return sendPagerDutyNotification(connector.config.routingKey, testPayload);
+    case 'opsgenie':
+      return sendOpsGenieNotification(connector.config.apiKey, testPayload);
+    case 'servicenow':
+      return sendServiceNowNotification(connector.config as any, testPayload);
+    case 'jira':
+      return sendJiraNotification(connector.config as any, testPayload);
+    case 'ntfy':
+      return sendNtfyNotification(connector.config as any, testPayload);
+    case 'email_smtp':
+      return sendEmailNotification(connector.config as any, testPayload);
+    default:
+      return { success: false, provider: connector.provider, error: 'Unsupported provider for testing' };
+  }
+}

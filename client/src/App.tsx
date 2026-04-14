@@ -1,0 +1,168 @@
+import { Switch, Route, useLocation } from "wouter";
+import { useEffect } from "react";
+import { queryClient } from "./lib/queryClient";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { Toaster } from "@/components/ui/toaster";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuth } from "@/hooks/useAuth";
+import { WebSocketProvider } from "@/hooks/use-websocket";
+import NotFound from "@/pages/not-found";
+import LoginPage from "@/pages/login";
+import Home from "@/pages/home";
+import UnifiedDashboard from "@/pages/unified-dashboard";
+import Tenants from "@/pages/tenants";
+import AiModels from "@/pages/ai-models";
+import AiTaskAssignments from "@/pages/ai-task-assignments";
+import LogSearch from "@/pages/log-search";
+import ExQLExplorer from "@/pages/exql-explorer";
+import ThreatIntelHub from "@/pages/threat-intel";
+import SavedSearchesPage from "@/pages/saved-searches";
+import LogManagement from "@/pages/log-management";
+import Users from "@/pages/users";
+import Assets from "@/pages/assets";
+import Agents from "@/pages/agents";
+import Roles from "@/pages/roles";
+import Notifications from "@/pages/notifications";
+import NetworkHierarchy from "@/pages/network-hierarchy";
+import MFASetup from "@/pages/mfa-setup";
+import Offenses from "@/pages/offenses";
+import Artifacts from "@/pages/artifacts";
+import IOCManagement from "@/pages/ioc-management";
+import OnboardingWizard from "@/pages/onboarding";
+import AIAnalyst from "@/pages/ai-analyst";
+import APIDocumentation from "@/pages/api-documentation";
+import StorageSettings from "@/pages/storage-settings";
+import RetentionSettings from "@/pages/retention-settings";
+import SIEMAlerts from "@/pages/siem-alerts";
+import CorrelationRules from "@/pages/correlation-rules";
+import DataFields from "@/pages/data-fields";
+import LogSources from "@/pages/log-sources";
+import Integrations from "@/pages/integrations";
+import Compliance from "@/pages/compliance";
+import SLAConfig from "@/pages/sla-config";
+import SoarPlaybooks from "@/pages/soar-playbooks";
+import AttackPath from "@/pages/attack-path";
+import DarkWebMonitoring from "@/pages/dark-web-monitoring";
+import Ueba from "@/pages/ueba";
+import BillingDashboard from "@/pages/billing-dashboard";
+import Observability from "@/pages/observability";
+import SecurityAuditLogs from "@/pages/security-audit-logs";
+import SecurityDashboard from "@/pages/security-dashboard";
+import ApiKeys from "./pages/api-keys";
+import IpAccessRules from "./pages/ip-access-rules";
+import BackupDashboard from "./pages/backup-dashboard";
+import EntityProfiling from "./pages/entity-profiling";
+
+// Redirect component for /soc route to maintain backward compatibility
+function SocRedirect() {
+  const [, setLocation] = useLocation();
+
+  useEffect(() => {
+    setLocation('/soc-view');
+  }, [setLocation]);
+
+  // Show brief loading message while redirecting
+  return (
+    <div className="flex items-center justify-center min-h-screen bg-black text-white" data-testid="soc-redirect-loading">
+      <div className="text-center">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-400 mx-auto mb-4"></div>
+        <p className="text-gray-400">Redirecting to SOC Dashboard...</p>
+      </div>
+    </div>
+  );
+}
+
+function Router() {
+  const { isAuthenticated, isLoading, user } = useAuth();
+  const userData = user as { id?: string; tenantId?: string } | undefined;
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-gray-50 dark:bg-gray-900" data-testid="auth-loading">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-4"></div>
+          <p className="text-gray-500 dark:text-gray-400">Loading...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <Switch>
+        <Route path="/" component={LoginPage} />
+        <Route component={LoginPage} />
+      </Switch>
+    );
+  }
+
+  return (
+    <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
+    <Switch>
+      <Route path="/" component={Home} />
+      <Route path="/dashboard" component={UnifiedDashboard} />
+      <Route path="/security" component={UnifiedDashboard} />
+      <Route path="/tenants" component={Tenants} />
+      <Route path="/ai-models" component={AiModels} />
+      <Route path="/ai-task-assignments" component={AiTaskAssignments} />
+      <Route path="/observability" component={Observability} />
+      <Route path="/security-dashboard" component={SecurityDashboard} />
+      <Route path="/log-search" component={LogSearch} />
+      <Route path="/exql" component={ExQLExplorer} />
+      <Route path="/saved-searches" component={SavedSearchesPage} />
+      <Route path="/threat-intel" component={ThreatIntelHub} />
+      <Route path="/log-management" component={LogManagement} />
+      <Route path="/users" component={Users} />
+      <Route path="/assets" component={Assets} />
+      <Route path="/agents" component={Agents} />
+      <Route path="/roles" component={Roles} />
+      <Route path="/notifications" component={Notifications} />
+      <Route path="/network-hierarchy" component={NetworkHierarchy} />
+      <Route path="/mfa-setup" component={MFASetup} />
+      <Route path="/offenses" component={Offenses} />
+      <Route path="/artifacts" component={Artifacts} />
+      <Route path="/ioc-management" component={IOCManagement} />
+      <Route path="/onboarding" component={OnboardingWizard} />
+      <Route path="/ai-analyst" component={AIAnalyst} />
+      <Route path="/api-documentation" component={APIDocumentation} />
+      <Route path="/storage-settings" component={StorageSettings} />
+      <Route path="/retention-settings" component={RetentionSettings} />
+      <Route path="/siem-alerts" component={SIEMAlerts} />
+      <Route path="/correlation-rules" component={CorrelationRules} />
+      <Route path="/data-fields" component={DataFields} />
+      <Route path="/log-sources" component={LogSources} />
+      <Route path="/integrations" component={Integrations} />
+      <Route path="/compliance" component={Compliance} />
+      <Route path="/sla-config" component={SLAConfig} />
+      <Route path="/operations" component={UnifiedDashboard} />
+      <Route path="/soar-playbooks" component={SoarPlaybooks} />
+      <Route path="/attack-path" component={AttackPath} />
+      <Route path="/roi-dashboard" component={UnifiedDashboard} />
+      <Route path="/dark-web-monitoring" component={DarkWebMonitoring} />
+      <Route path="/ueba" component={Ueba} />
+      <Route path="/billing" component={BillingDashboard} />
+      <Route path="/security-audit-logs" component={SecurityAuditLogs} />
+      <Route path="/api-keys" component={ApiKeys} />
+      <Route path="/ip-access-rules" component={IpAccessRules} />
+      <Route path="/backup-dashboard" component={BackupDashboard} />
+      <Route path="/entity-profiling" component={EntityProfiling} />
+      <Route path="/soc-view" component={UnifiedDashboard} />
+      <Route path="/soc" component={SocRedirect} />
+      <Route component={NotFound} />
+    </Switch>
+    </WebSocketProvider>
+  );
+}
+
+function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <Toaster />
+        <Router />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+export default App;

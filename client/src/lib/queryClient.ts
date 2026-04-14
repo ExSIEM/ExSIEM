@@ -1,0 +1,114 @@
+import { QueryClient, QueryFunction } from "@tanstack/react-query";
+
+async function throwIfResNotOk(res: Response) {
+  if (!res.ok) {
+    const text = (await res.text()) || res.statusText;
+    throw new Error(`${res.status}: ${text}`);
+  }
+}
+
+export async function apiRequest(
+  url: string,
+  method: string,
+  data?: unknown | undefined,
+): Promise<Response> {
+  const res = await fetch(url, {
+    method,
+    headers: data ? { "Content-Type": "application/json" } : {},
+    body: data ? JSON.stringify(data) : undefined,
+    credentials: "include",
+  });
+
+  await throwIfResNotOk(res);
+  return res;
+}
+
+/**
+ * Safe API helper that properly handles JSON parsing with error handling.
+ * Use this instead of apiRequest + .json() pattern which can hang on non-JSON responses.
+ * Returns parsed JSON data or null for empty responses (204 No Content).
+ */
+export async function apiJson<T = unknown>(
+  url: string,
+  method: string = "GET",
+  data?: unknown,
+): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: data ? { "Content-Type": "application/json" } : {},
+    body: data ? JSON.stringify(data) : undefined,
+    credentials: "include",
+  });
+
+  // Handle non-OK responses with proper error extraction
+  if (!res.ok) {
+    let errorMessage = res.statusText;
+    try {
+      const errorData = await res.json();
+      errorMessage = errorData.message || errorData.error || JSON.stringify(errorData);
+    } catch {
+      // If JSON parsing fails, try text
+      try {
+        errorMessage = await res.text() || res.statusText;
+      } catch {
+        // Keep statusText
+      }
+    }
+    throw new Error(errorMessage);
+  }
+
+  // Handle empty responses (204 No Content or empty body)
+  if (res.status === 204) {
+    return null as T;
+  }
+
+  const contentType = res.headers.get("content-type");
+  if (!contentType || !contentType.includes("application/json")) {
+    // Not JSON - return null for success responses without JSON body
+    return null as T;
+  }
+
+  // Parse JSON safely
+  try {
+    const text = await res.text();
+    if (!text || text.trim() === "") {
+      return null as T;
+    }
+    return JSON.parse(text) as T;
+  } catch (e) {
+    throw new Error(`Failed to parse response: ${e instanceof Error ? e.message : 'Unknown error'}`);
+  }
+}
+
+type UnauthorizedBehavior = "returnNull" | "throw";
+export const getQueryFn: <T>(options: {
+  on401: UnauthorizedBehavior;
+}) => QueryFunction<T> =
+  ({ on401: unauthorizedBehavior }) =>
+  async ({ queryKey }) => {
+    const res = await fetch(queryKey.join("/") as string, {
+      credentials: "include",
+    });
+
+    if (unauthorizedBehavior === "returnNull" && res.status === 401) {
+      return null;
+    }
+
+    await throwIfResNotOk(res);
+    return await res.json();
+  };
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      queryFn: getQueryFn({ on401: "throw" }),
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      staleTime: Infinity,
+      retry: false,
+    },
+    mutations: {
+      retry: false,
+    },
+  },
+});

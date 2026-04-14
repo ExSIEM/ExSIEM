@@ -1,0 +1,423 @@
+import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Shield, Eye, EyeOff, Loader2, KeyRound, UserPlus, Lock } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { useToast } from "@/hooks/use-toast";
+import { queryClient } from "@/lib/queryClient";
+import BrandLogo from "@/components/BrandLogo";
+
+const loginSchema = z.object({
+  email: z.string().email("Valid email required"),
+  password: z.string().min(1, "Password is required"),
+});
+
+const registerSchema = z.object({
+  email: z.string().email("Valid email required"),
+  password: z.string().min(8, "Password must be at least 8 characters"),
+  confirmPassword: z.string().min(1, "Please confirm your password"),
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+}).refine((d) => d.password === d.confirmPassword, {
+  message: "Passwords do not match",
+  path: ["confirmPassword"],
+});
+
+const mfaSchema = z.object({
+  code: z.string().min(6, "Enter your 6-digit code").max(10),
+});
+
+type Step = "login" | "mfa" | "register";
+
+export default function LoginPage() {
+  const [, setLocation] = useLocation();
+  const { toast } = useToast();
+  const [step, setStep] = useState<Step>("login");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const { data: setupStatus, isLoading: setupLoading } = useQuery<{ firstInstall: boolean }>({
+    queryKey: ["/api/auth/setup-status"],
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (!setupLoading && setupStatus?.firstInstall) {
+      setStep("register");
+    }
+  }, [setupStatus, setupLoading]);
+
+  const loginForm = useForm<z.infer<typeof loginSchema>>({
+    resolver: zodResolver(loginSchema),
+    defaultValues: { email: "", password: "" },
+  });
+
+  const registerForm = useForm<z.infer<typeof registerSchema>>({
+    resolver: zodResolver(registerSchema),
+    defaultValues: { email: "", password: "", confirmPassword: "", firstName: "", lastName: "" },
+  });
+
+  const mfaForm = useForm<z.infer<typeof mfaSchema>>({
+    resolver: zodResolver(mfaSchema),
+    defaultValues: { code: "" },
+  });
+
+  const loginMutation = useMutation({
+    mutationFn: async (data: z.infer<typeof loginSchema>) => {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        credentials: "include",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || "Login failed");
+      return json;
+    },
+    onSuccess: (data) => {
+      setErrorMsg("");
+      if (data.mfaRequired) {
+        setStep("mfa");
+      } else {
+        queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+        setLocation("/");
+      }
+    },
+    onError: (err: Error) => setErrorMsg(err.message),
+  });
+
+  const registerMutation = useMutation({
+    mutationFn: async (data: z.infer<typeof registerSchema>) => {
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        credentials: "include",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || "Registration failed");
+      return json;
+    },
+    onSuccess: () => {
+      setErrorMsg("");
+      toast({ title: "Admin account created", description: "Welcome to ExSIEM. Let's get you set up." });
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      // First user — redirect to onboarding wizard
+      setLocation("/onboarding");
+    },
+    onError: (err: Error) => setErrorMsg(err.message),
+  });
+
+  const mfaMutation = useMutation({
+    mutationFn: async (data: z.infer<typeof mfaSchema>) => {
+      const res = await fetch("/api/auth/mfa-login-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        credentials: "include",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || "Verification failed");
+      return json;
+    },
+    onSuccess: (data) => {
+      setErrorMsg("");
+      if (data.backupCodeUsed) {
+        toast({
+          title: "Backup code used",
+          description: "One backup code has been consumed. Generate new codes when possible.",
+          variant: "destructive",
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      setLocation("/");
+    },
+    onError: (err: Error) => setErrorMsg(err.message),
+  });
+
+  if (setupLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-gray-50 dark:bg-gray-900">
+        <Loader2 className="h-8 w-8 animate-spin text-cyan-600" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-slate-900 to-cyan-950 flex flex-col">
+      {/* Header */}
+      <header className="border-b border-white/10 px-6 py-4 flex justify-between items-center">
+        <BrandLogo variant="full" size="md" />
+        <ThemeToggle />
+      </header>
+
+      {/* Main */}
+      <main className="flex-1 flex items-center justify-center p-6">
+        <div className="w-full max-w-md space-y-6">
+          {/* Login Card */}
+          {step === "login" && (
+            <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
+              <CardHeader className="text-center pb-2">
+                <div className="mx-auto mb-4 w-16 h-16 bg-cyan-600/20 rounded-full flex items-center justify-center">
+                  <Shield className="h-8 w-8 text-cyan-400" />
+                </div>
+                <CardTitle className="text-2xl font-bold text-white">Sign in to ExSIEM</CardTitle>
+                <CardDescription className="text-gray-400">
+                  Enter your credentials to access the security platform
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 pt-4">
+                {errorMsg && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{errorMsg}</AlertDescription>
+                  </Alert>
+                )}
+                <form onSubmit={loginForm.handleSubmit((d) => loginMutation.mutate(d))} className="space-y-4">
+                  <div className="space-y-1">
+                    <Label htmlFor="email" className="text-gray-300">Email address</Label>
+                    <Input
+                      id="email"
+                      type="email"
+                      placeholder="admin@example.com"
+                      autoComplete="email"
+                      className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                      {...loginForm.register("email")}
+                    />
+                    {loginForm.formState.errors.email && (
+                      <p className="text-xs text-red-400">{loginForm.formState.errors.email.message}</p>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="password" className="text-gray-300">Password</Label>
+                    <div className="relative">
+                      <Input
+                        id="password"
+                        type={showPassword ? "text" : "password"}
+                        placeholder="••••••••"
+                        autoComplete="current-password"
+                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500 pr-10"
+                        {...loginForm.register("password")}
+                      />
+                      <button
+                        type="button"
+                        className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-200"
+                        onClick={() => setShowPassword(!showPassword)}
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {loginForm.formState.errors.password && (
+                      <p className="text-xs text-red-400">{loginForm.formState.errors.password.message}</p>
+                    )}
+                  </div>
+                  <Button
+                    type="submit"
+                    className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-semibold"
+                    disabled={loginMutation.isPending}
+                  >
+                    {loginMutation.isPending ? (
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Signing in...</>
+                    ) : (
+                      "Sign In"
+                    )}
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* 2FA / MFA Verification Card */}
+          {step === "mfa" && (
+            <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
+              <CardHeader className="text-center pb-2">
+                <div className="mx-auto mb-4 w-16 h-16 bg-amber-600/20 rounded-full flex items-center justify-center">
+                  <Lock className="h-8 w-8 text-amber-400" />
+                </div>
+                <CardTitle className="text-2xl font-bold text-white">Two-Factor Authentication</CardTitle>
+                <CardDescription className="text-gray-400">
+                  Enter the 6-digit code from your authenticator app, or a backup code
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 pt-4">
+                {errorMsg && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{errorMsg}</AlertDescription>
+                  </Alert>
+                )}
+                <form onSubmit={mfaForm.handleSubmit((d) => mfaMutation.mutate(d))} className="space-y-4">
+                  <div className="space-y-1">
+                    <Label htmlFor="code" className="text-gray-300">Verification Code</Label>
+                    <Input
+                      id="code"
+                      type="text"
+                      placeholder="000000"
+                      inputMode="numeric"
+                      maxLength={10}
+                      autoComplete="one-time-code"
+                      className="bg-white/10 border-white/20 text-white text-center text-xl tracking-[0.5em] placeholder:text-gray-500 focus:border-cyan-500"
+                      {...mfaForm.register("code")}
+                    />
+                    {mfaForm.formState.errors.code && (
+                      <p className="text-xs text-red-400">{mfaForm.formState.errors.code.message}</p>
+                    )}
+                  </div>
+                  <Button
+                    type="submit"
+                    className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-semibold"
+                    disabled={mfaMutation.isPending}
+                  >
+                    {mfaMutation.isPending ? (
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Verifying...</>
+                    ) : (
+                      <><KeyRound className="mr-2 h-4 w-4" /> Verify Code</>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="w-full text-gray-400 hover:text-white"
+                    onClick={() => { setStep("login"); setErrorMsg(""); mfaForm.reset(); }}
+                  >
+                    ← Back to login
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* First-time Setup / Register Card */}
+          {step === "register" && (
+            <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
+              <CardHeader className="text-center pb-2">
+                <div className="mx-auto mb-4 w-16 h-16 bg-green-600/20 rounded-full flex items-center justify-center">
+                  <UserPlus className="h-8 w-8 text-green-400" />
+                </div>
+                <CardTitle className="text-2xl font-bold text-white">Initial Setup</CardTitle>
+                <CardDescription className="text-gray-400">
+                  Create the first admin account for your ExSIEM deployment
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 pt-4">
+                {errorMsg && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{errorMsg}</AlertDescription>
+                  </Alert>
+                )}
+                <Alert className="border-cyan-700 bg-cyan-900/30 text-cyan-200">
+                  <Shield className="h-4 w-4 text-cyan-400" />
+                  <AlertDescription className="ml-2 text-sm">
+                    This is a first-time setup. Create your admin account to get started. You can enable 2FA after logging in.
+                  </AlertDescription>
+                </Alert>
+                <form onSubmit={registerForm.handleSubmit((d) => registerMutation.mutate(d))} className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="firstName" className="text-gray-300">First Name</Label>
+                      <Input
+                        id="firstName"
+                        placeholder="Jane"
+                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                        {...registerForm.register("firstName")}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="lastName" className="text-gray-300">Last Name</Label>
+                      <Input
+                        id="lastName"
+                        placeholder="Smith"
+                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                        {...registerForm.register("lastName")}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="reg-email" className="text-gray-300">Email address</Label>
+                    <Input
+                      id="reg-email"
+                      type="email"
+                      placeholder="admin@yourcompany.com"
+                      className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500"
+                      {...registerForm.register("email")}
+                    />
+                    {registerForm.formState.errors.email && (
+                      <p className="text-xs text-red-400">{registerForm.formState.errors.email.message}</p>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="reg-password" className="text-gray-300">Password</Label>
+                    <div className="relative">
+                      <Input
+                        id="reg-password"
+                        type={showPassword ? "text" : "password"}
+                        placeholder="Min. 8 characters"
+                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500 pr-10"
+                        {...registerForm.register("password")}
+                      />
+                      <button
+                        type="button"
+                        className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-200"
+                        onClick={() => setShowPassword(!showPassword)}
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {registerForm.formState.errors.password && (
+                      <p className="text-xs text-red-400">{registerForm.formState.errors.password.message}</p>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="confirmPassword" className="text-gray-300">Confirm Password</Label>
+                    <div className="relative">
+                      <Input
+                        id="confirmPassword"
+                        type={showConfirm ? "text" : "password"}
+                        placeholder="Repeat your password"
+                        className="bg-white/10 border-white/20 text-white placeholder:text-gray-500 focus:border-cyan-500 pr-10"
+                        {...registerForm.register("confirmPassword")}
+                      />
+                      <button
+                        type="button"
+                        className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-200"
+                        onClick={() => setShowConfirm(!showConfirm)}
+                      >
+                        {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {registerForm.formState.errors.confirmPassword && (
+                      <p className="text-xs text-red-400">{registerForm.formState.errors.confirmPassword.message}</p>
+                    )}
+                  </div>
+                  <Button
+                    type="submit"
+                    className="w-full bg-green-600 hover:bg-green-500 text-white font-semibold"
+                    disabled={registerMutation.isPending}
+                  >
+                    {registerMutation.isPending ? (
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Creating account...</>
+                    ) : (
+                      <><UserPlus className="mr-2 h-4 w-4" /> Create Admin Account</>
+                    )}
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Footer */}
+          <p className="text-center text-sm text-gray-500">
+            ExSIEM — Enterprise Security Intelligence Platform
+          </p>
+        </div>
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,944 @@
+# Changelog
+
+All notable changes to ExSIEM will be documented in this file.
+
+## [0.6.0] - 2026-03-27
+
+### ExQL Query Language + Threat Intelligence Hub — World-Class SIEM Features
+
+#### ExQL — ExSIEM Query Language (`server/exqlEngine.ts`)
+
+Every major SIEM has its own query language (Splunk=SPL, QRadar=AQL, Sentinel=KQL, XSIAM=XQL, Elastic=EQL). Now ExSIEM has **ExQL** — security-optimized, pipe-based, compiles to SQL.
+
+**Syntax:**
+```
+source=firewall level=error last 24h | top 10 sourceIp
+ip:10.0.0.1 | timeline
+auth failures last 7d | count by sourceIp | head 20
+blade:anomalies severity=critical | timeline
+mitre:T1059 last 7d | count by user
+alerts severity=critical last 1h
+offenses status=open | sort riskScore desc
+```
+
+**Features:**
+- 10 pipe commands: `where`, `top`, `count`, `sort`, `head/tail`, `timeline`, `stats`, `dedup`, `table`, `enrich`
+- 8 shortcuts: `ip:`, `user:`, `mitre:`, `blade:anomalies`, `blade:profiles`, `alerts`, `offenses`, `iocs`
+- Time ranges: `last Nh/Nd/Nw`, `after/before YYYY-MM-DD`, `between X and Y`
+- 6 data sources: security logs, alerts, offenses, BLADE anomalies, BLADE profiles, IOCs
+- Aggregation queries: `top N field`, `count by field`, `stats count by field`
+- Field aliasing: `src`→`sourceIp`, `dst`→`destinationIp`, `sev`→`severity`, etc.
+- Syntax help endpoint with 10 example queries
+
+**API:**
+- `POST /api/exql/execute` — run an ExQL query
+- `GET /api/exql/syntax` — get syntax reference with examples
+
+#### Threat Intelligence Hub (`server/threatIntelHub.ts`)
+
+Multi-source threat intelligence aggregation with automatic log correlation.
+
+**Supported feed types:**
+- STIX/TAXII 2.1 (industry standard)
+- MISP instances (via existing mispService)
+- abuse.ch feeds (URLhaus, Feodo Tracker, MalwareBazaar, ThreatFox)
+- AlienVault OTX pulse subscriptions
+- Custom CSV/JSON feeds
+
+**How it works:**
+1. **Ingest** — polls configured feeds on schedule (default 30min)
+2. **Normalize** — converts all formats to unified IOC schema with type detection (IP, domain, URL, hash, CVE, email, CIDR)
+3. **Correlate** — matches IOCs against recent security logs (last 24h)
+4. **Alert** — creates alerts when traffic matches known threats
+5. **Enrich** — provides context to AI analyst and BLADE
+
+**Parsers included:** STIX bundle parser, abuse.ch CSV parser, OTX pulse parser
+
+**API:**
+- `GET /api/threat-intel/feeds` — list configured feeds
+- `POST /api/threat-intel/feeds` — add a new feed
+- `DELETE /api/threat-intel/feeds/:id` — remove feed
+- `POST /api/threat-intel/poll` — trigger immediate poll cycle
+
+#### Agentic AI: 20 Actions (was 18)
+- `exql_query` — LLM can execute ExQL queries against any data source
+- `check_threat_intel` — LLM can check if an indicator matches threat intel feeds
+
+#### 14 Background Engines (was 13)
+Added: Threat Intelligence Hub (30-min poll cycle with IOC→log correlation)
+
+---
+
+## [0.5.3] - 2026-03-26
+
+### Zero Console Pollution + Dead Code Cleanup + Frontend Wiring
+
+#### Structured Logging: Zero `console.error` / `console.log` / `console.warn`
+Replaced all remaining unstructured console output across the entire server codebase with Winston structured loggers writing to `/var/log/ExSIEM.log` + `/var/log/ExSIEM.error`.
+
+| Metric | Before | After |
+|--------|--------|-------|
+| `console.error` | 91 across 18 files | **0** |
+| `console.log` | 54 across 15 files | **1** (vite.ts dev-only) |
+| `console.warn` | 16 across 5 files | **0** |
+| Files with `createChildLogger` | 15 | **26+** (every server file) |
+
+New child loggers added: `authLog`, `aiLog`, `writerLog`, `sysLog`, `wsLog`, `intLog`, `intRouteLog`, `secLog`, `healthLog`, `onboardLog`, `clusterLog`, `oriLog`, `storageLog`, `apiKeyLog`, `emailLog`, `triageLog`, `objLog`, `lbLog`, `queueLog`, `rulesLog`, `mobileLog`, `cacheLog`, `backupLog`, `entityLog`, `mispLog`, `perfLog`, `dbLog`, `dbConnLog`, `rmLog`.
+
+#### Dead Code Removed
+- `server/logTriageService.ts` (385 lines) — imported by nothing, moved to `_deprecated/`
+- `client/src/pages/landing.tsx` (180 lines) — no route, no imports, deleted
+
+#### 8 Disconnected Endpoints → Wired to Frontend
+
+| Endpoint | Page | What was added |
+|----------|------|----------------|
+| `GET /api/blade/detectors` | `ueba.tsx` | BLADE stats card (detector count + tactics), new "BLADE Detectors" tab showing all detectors grouped by MITRE tactic |
+| `POST /api/causality/analyze` | `attack-path.tsx` | "Discover Chains" button with mutation, toast feedback, auto-refresh |
+| `POST /api/causality/offense/:id` | `offenses.tsx` | "Attack Chain" tab in offense detail dialog with: root cause card, kill chain badges, attack zone entities, scrollable event timeline, confidence score |
+| `GET /api/ai-analyst/actions` | `ai-analyst.tsx` | "Actions" tab showing all 18 available AI actions with name, description, and parameters |
+| `GET /api/custom-parsers` | `log-sources.tsx` | Already had `CustomParsersSection` component (CRUD + live test) — moved into proper "Custom Parsers" tab |
+| `POST /api/custom-parsers` | `log-sources.tsx` | (same — create parser with form) |
+| `POST /api/custom-parsers/test` | `log-sources.tsx` | (same — live test against sample lines) |
+| `GET /api/custom-parsers/stats` | `log-sources.tsx` | (same — engine stats display) |
+
+---
+
+## [0.5.2] - 2026-03-25
+
+### Causality Engine + Production Pipeline Hardening
+
+#### Causality Engine (`server/causalityEngine.ts`, 567 lines)
+Builds attack chains by correlating alerts, BLADE anomalies, and high-severity logs that share entities (IPs, users, hostnames).
+
+- **Chain Discovery:** Union-Find algorithm groups related events within a 24-hour window. Events sharing any entity (source IP, destination IP, user, hostname) are linked into the same chain. Minimum 3 correlated events to form a chain.
+- **Root Cause Identification:** Earliest event at the lowest MITRE kill chain position is identified as the chain origin — the event that started the attack sequence.
+- **Attack Zone Mapping:** All affected entities (IPs, users, hosts) within a chain are mapped, showing the blast radius.
+- **Timeline Reconstruction:** Chronological event sequence with MITRE tactic mapping for kill chain visualization.
+- **Persistence:** Chains written to `attack_paths` / `attack_path_nodes` / `attack_path_edges` tables.
+- **Background cycle:** Every 10 minutes + on-demand via API.
+- **WebSocket push** when chains are discovered.
+
+**API:**
+- `POST /api/causality/analyze` — trigger tenant-wide analysis
+- `POST /api/causality/offense/:offenseId` — analyze specific offense chain
+
+#### Agentic AI: 18 Actions (was 17)
+- Added `analyze_attack_chain` action — LLM can trigger causality analysis for specific offenses or tenant-wide. Returns root cause, timeline, attack zone, kill chain phases.
+
+#### Production Pipeline Fixes
+- **4 broken WebSocket calls fixed** — pipeline used wrong 2-arg signature `broadcastToTenant(id, {object})` instead of correct 3-arg `broadcastToTenant(id, type, payload)`. Alert creation, offense creation, and AI insight broadcasts were silently failing.
+- **BLADE engine WebSocket fixed** — same 2-arg → 3-arg signature fix.
+- **5 empty `catch(() => {})` blocks replaced** with proper error logging:
+  - Rule refresh → `plog.warn("Rule refresh failed")`
+  - SOAR triggers → `plog.warn("SOAR trigger failed")`
+  - Notification dispatch → `plog.warn("Notification dispatch failed")`
+  - Rule stat updates → `plog.debug("Rule stat update failed")`
+  - WebSocket broadcasts → `plog.warn("WebSocket broadcast failed")`
+- **`(wsManager as any)` casts removed** — all WebSocket calls are now type-safe.
+- **Schema fix:** `attack_paths.offenseId` made nullable (chains can exist without linked offenses).
+
+#### 13 Background Engines (was 12)
+Full startup chain: realtimePipeline → seedRules → optimizeDB → ollamaDiscovery → customParsers → causalityEngine → BLADE → darkWeb → retention → alertStitching → storageTiering → artifactLifecycle. All with graceful shutdown.
+
+#### AI Pipeline Production Hardening
+
+**`callAIForAnalysis` response parsing (Audit 1):**
+- `extractContent()` verified: handles OpenAI, Anthropic, Google Gemini, Ollama, raw string, and JSON fallback formats. No changes needed.
+- `parseThreatsFromContent()` **rewritten** — was dangerously greedy:
+  - Now strips markdown code fences (`\`\`\`json ... \`\`\``) before parsing
+  - Tighter regex: `/{[^{}]*"threats"\s*:\s*\[[\s\S]*?\]\s*}/` instead of greedy `/{[\s\S]*"threats"[\s\S]*}/`
+  - 4-stage parsing: threats-array JSON → raw JSON array → single JSON object → keyword-based fallback
+  - Fallback only creates threats when high-confidence keywords are present (ransomware, credential dump, exploit, C2, etc.) — was previously wrapping ALL non-empty LLM output as medium-severity threats
+  - Added `validateThreatInsight()` — ensures every threat has a title before saving
+- `console.error` in aiService.ts → structured `aiLog.error()` with model metadata
+
+**`buildSecurityPrompt` quality (Audit 2):**
+- **Rewritten for production** — was bare minimum (6 fields, no context). Now includes:
+  - All available log fields: timestamp, source, level, category, sourceIp, destinationIp, user, action, parser
+  - Pre-extracted threat indicators: authentication failures, command execution, lateral movement protocols, persistence mechanisms, data exfiltration, CVE references, file hashes
+  - 70% confidence threshold instruction to reduce false positives
+  - ERROR-level logs get "evaluate with higher scrutiny" annotation
+
+**`aiAnalysisSampler` rates (Audit 3) — verified production-ready:**
+
+| Tier | Error | Warn | Info | Debug | Rate Cap/sec |
+|------|-------|------|------|-------|-------------|
+| rule_based | 0% | 0% | 0% | 0% | 0 (pattern matching only) |
+| cpu | 100% | 20% | 3% | 0.5% | 20 |
+| gpu_preferred | 100% | 50% | 10% | 2% | 100 |
+| gpu_forced | 100% | 100% | 30% | 5% | 500 |
+
+- Threat patterns (12 regexes) always bypass sampling — only blocked by rate cap
+- Dedup window: 5 seconds, allows first 3 identical messages before suppressing
+- Auto-tier scaling from `AIResourceManager` based on EPS + latency (observable via `/api/enterprise/ai-resource`)
+- No changes needed — sampler is already correctly tuned
+
+---
+
+## [0.5.1] - 2026-03-25
+
+### LLM Fully Wired — Agentic Investigation System v2.0
+
+The AI analyst now actually thinks. Rewrote the entire investigation pipeline from disconnected SQL queries into a 3-phase LLM-powered system with 17 executable actions.
+
+#### What Changed
+
+**Before:** Frontend called `/api/siem/ai-log-search` → backend did `SELECT * FROM security_logs WHERE message ILIKE '%query%'` → returned raw rows with fake `aiAnalysis` metadata. No LLM involved. No BLADE. No MITRE. No enrichment.
+
+**After:** Frontend calls `/api/ai-analyst/investigate` → LLM plans which actions to take → actions execute against real DB/BLADE/MITRE/IOCs → LLM synthesizes a coherent investigation report.
+
+#### 3-Phase Investigation Flow
+
+1. **PLAN** — User query → LLM reads it → outputs a JSON array of actions to execute. If no LLM is configured, regex fallback parses IPs/domains/users/CVEs from the query and plans appropriate enrichment.
+
+2. **EXECUTE** — Each planned action runs against the real database:
+   - `enrich_ip` queries security_logs + IOC entries + BLADE anomalies + network assets + offenses
+   - `get_blade_anomalies` returns behavioral detections with MITRE technique mappings
+   - `query_logs` does filtered search with level/source/IP/category/timeRange
+   - `check_mitre_patterns` runs the 60-technique pattern library against text
+   - Response actions (`block_ip`, `isolate_host`, `create_ticket`) write to real DB tables
+
+3. **SYNTHESIZE** — All action results → LLM → structured investigation report with: Summary, Findings (with evidence), MITRE ATT&CK mapping, Risk Assessment, Recommended Actions. If no LLM, falls back to a structured template with the same sections.
+
+#### 17 Actions (all connected to real data)
+
+| Category | Actions | Data Source |
+|----------|---------|-------------|
+| Enrichment | `enrich_ip`, `enrich_domain`, `enrich_user`, `enrich_cve` | security_logs, ioc_entries, ueba_user_profiles, ueba_anomalies, network_assets, offenses |
+| Query | `query_logs`, `list_alerts`, `list_assets`, `get_offense` | security_logs, alerts, network_assets, offenses + offense_notes |
+| BLADE | `get_blade_anomalies`, `get_entity_profile` | ueba_anomalies, ueba_user_profiles (risk scores, baselines, behavioral history) |
+| MITRE | `check_mitre_patterns`, `get_mitre_coverage` | mitreAttackLibrary (60 techniques), correlationRules, BLADE detectors |
+| Response | `block_ip`, `isolate_host`, `create_ticket`, `run_playbook` | ioc_entries, alerts, offenses, SOAR engine |
+| Extract | `extract_iocs` | IOC extraction + MITRE pattern matching |
+
+#### LLM Integration
+
+- Uses `aiModelProvider.chat()` which routes to the configured AI backend (Anthropic Claude, OpenAI, Ollama, or any custom model)
+- Planning prompt tells the LLM all 17 available actions with descriptions and parameters
+- Synthesis prompt instructs the LLM to write a structured report with specific evidence citations
+- Temperature 0.1 for planning (deterministic), 0.3 for synthesis (slightly creative)
+- **Works without any LLM configured** — regex fallback extracts entities from queries and plans appropriate actions, structured template builds the report
+
+#### Frontend Rewired
+
+- `ai-analyst.tsx` now calls `/api/ai-analyst/investigate` instead of `/api/siem/ai-log-search`
+- Displays: synthesized report, action count, model used, duration, MITRE mappings, risk assessment
+- Old `/api/siem/ai-log-search` still works for direct log search (used by log-search page)
+
+---
+
+## [0.5.0] - 2026-03-25
+
+### BLADE — Behavioral Learning & Anomaly Detection Engine
+
+Replaced the basic 4-detector UEBA engine (363 lines) with BLADE, a full behavioral analytics engine (1,180 lines) that learns normal behavior and raises MITRE-aligned detections when activity deviates.
+
+#### How BLADE Works
+
+1. **Profiling (learns normal):** Builds statistical baselines across a 14-day sliding window for users, endpoints, and networks. Tracks login hours, source IPs, destination patterns, connection rates, DNS queries, data volumes, error rates, authentication patterns, and more. Baselines update every cycle as the environment changes.
+
+2. **Detection (compares new vs. baseline):** 16 detectors organized by MITRE ATT&CK tactic. Each detector computes z-scores (standard deviations from the mean) against entity baselines. Anomalies trigger when z ≥ 2.5 (configurable). Severity scales with deviation: medium (z ≥ 2.5), high (z ≥ 4.0), critical (z ≥ 6.0).
+
+3. **Alerting (MITRE-aligned):** Anomalies map to specific MITRE techniques. Risk scores flow into user/endpoint profiles. WebSocket push for real-time SOC notification. Risk decays 5% per cycle when no new anomalies are detected.
+
+#### Detectors by MITRE Tactic
+
+| Tactic | Detectors | Techniques |
+|--------|-----------|------------|
+| **Discovery** | Port scan, Network sweep, Connection spike | T1046, T1018, T1135 |
+| **Lateral Movement** | Abnormal remote access (SSH/RDP/SMB), Unusual credential use | T1021, T1078 |
+| **Command & Control** | Beaconing (periodic C2 callbacks), Abnormal DNS (DGA/tunneling), DNS volume spike | T1071, T1568, T1071.004 |
+| **Exfiltration** | Unusual outbound volume | T1048 |
+| **Credential Access** | Brute force, Password spray, Credential dumping (LSASS/SAM/NTDS) | T1110.001, T1110.003, T1003 |
+| **Defense Evasion** | Log clearing, Security tool disabled, Unusual login hours | T1070.001, T1562.001, T1036 |
+| **Execution** | Suspicious command execution (encoded PS, certutil, mshta, etc.) | T1059 |
+| **Persistence** | Scheduled tasks, Service installs, Registry autostart, Crontab | T1053 |
+| **Privilege Escalation** | Sudo abuse, Admin group adds, Token manipulation | T1548 |
+
+#### Profiling Dimensions per Entity Type
+
+**User profiles:** login hour distribution, events per hour, failed auth rate, distinct source IPs per day, distinct destinations per hour, average message volume, distinct categories accessed per day
+
+**Endpoint profiles:** outbound connections per hour, distinct destination IPs per hour, distinct destination ports per hour, error/failure rate, DNS query rate
+
+**Network profiles:** total events per hour, unique source IPs per hour, blocked/denied rate
+
+#### Configuration
+- Cycle interval: 5 minutes (configurable)
+- Baseline window: 14-day sliding window
+- Minimum 100 events per entity before baselines activate
+- Z-score threshold: 2.5 (configurable)
+- Risk decay: 5% per cycle for entities with no new anomalies
+- Max 50 anomalies per cycle (prevents alert storms)
+
+#### API
+- `GET /api/blade/detectors` — Returns all detectors, tactics, configuration
+
+#### Data Requirements
+- More log sources = more detector coverage
+- Minimum 100 log entries per entity for profiling to activate
+- 14 days of stored data for full baseline accuracy
+- Auth logs enable: brute force, password spray, unusual hours, credential use
+- Network logs enable: port scan, sweep, beaconing, DNS anomalies, exfiltration
+- Endpoint logs enable: suspicious execution, persistence, credential dumping, tool tampering
+
+### Query Invalidation Fixes
+
+Fixed 2 real stale-data mutations (out of 24 flagged — the other 22 were intentionally stateless):
+- `log-search.tsx` `createOffenseMutation` — now invalidates `/api/offenses` after creating
+- `offenses.tsx` `generateAiSummaryMutation` — now invalidates `/api/offenses` after generating
+
+---
+
+## [0.4.3] - 2026-03-24
+
+### Tier 1 Quality Fixes — Logging, Migrations, Shutdown
+
+#### Structured Logging → /var/log/ExSIEM.log + ExSIEM.error
+- Rewrote `server/logger.ts` (247 lines) with new log architecture:
+  - **`/var/log/ExSIEM.log`** — ALL logs (info, warn, error, http, debug). Daily rotation, gzip, 30-day retention, 100MB max per file. Symlink always points to current day's file.
+  - **`/var/log/ExSIEM.error`** — ERROR-level only. Daily rotation, gzip, 90-day retention, 50MB max per file.
+  - **`/var/log/ExSIEM-audit.log`** — Audit trail (compliance). 365-day retention.
+  - **`/var/log/ExSIEM-security.log`** — Security events. 365-day retention.
+  - **`/var/log/ExSIEM-performance.log`** — Performance metrics. 30-day retention.
+  - **Automatic fallback**: if `/var/log` isn't writable (dev environment, unprivileged container), falls back to `./logs/` with identical file names.
+- **270 `console.error` → structured Winston logger** across all route files:
+  - `routes.ts`: 196 → 0 (replaced with `routeLog.error()`)
+  - `productionSiem.ts`: 70 → 0 (replaced with `siemLog.error()`)
+  - `featureRoutes.ts`: 4 → 0 (replaced with `featureLog.error()`)
+  - All error logs now include structured metadata: `{ error: message }` instead of raw objects
+
+#### Migration File for custom_parsers
+- Created `migrations/0002_custom_parsers.sql` — DDL for the custom parser table with indexes on tenant, enabled, and priority columns
+
+#### Graceful Shutdown
+- Added `stopCustomParserRefresh()` to SIGTERM/SIGINT handler — was leaking the 60-second refresh timer on restarts
+
+#### Hardcoded Ollama URL
+- `ai-models.tsx`: Ollama endpoint now reads from `window.__EXSIEM_OLLAMA_URL__` if set, falls back to `localhost:11434` as default. Allows runtime configuration without code changes.
+
+#### Logrotate
+- Created `deploy/exsiem-logrotate` config for `/etc/logrotate.d/exsiem`
+- Updated installer to create `/var/log/ExSIEM.*` files with correct ownership and install logrotate rules
+- Updated Dockerfile to grant `/var/log` write access to the exsiem user
+
+---
+
+## [0.4.2] - 2026-03-24
+
+### Backend-Frontend Full Alignment + Deep Feature Audit
+
+#### Backend Response Shape Fixes
+- `GET /api/siem/logs` — enriched with `offenseId` and `offenseTitle` via join to `logOffenseMapping` → `offenses` table. Graceful fallback to null when no mapping exists.
+- `GET /api/siem/alerts` — enriched with `sourceIp`, `destinationIp` (extracted from description), `source` (from category), `ruleName` (from correlationRuleId), `mitreAttackId` (from mitreTechniqueIds[0])
+- `GET /api/siem/alerts/:id` — same enrichment as list endpoint
+- `GET /api/siem/correlation-rules` — added field aliases: `severity` (outputSeverity), `matchCount` (triggerCount), `mitreAttackIds` (mitreTechniqueIds)
+- `GET /api/notification-channels` — added aliases: `configuration` (config), `testStatus`
+
+#### Smoke Tests Rebuilt
+- 53 parser test cases covering: CEF, LEEF, Syslog 5424/3164, auth.log, auditd, Windows (text+XML), Apache/Nginx, Palo Alto, Cisco, Fortinet (expanded), McAfee/Trellix, iptables, Suricata, Zeek, CloudTrail, VPC Flow, Azure, GCP, Cloudflare, CrowdStrike, Defender, Docker, DNS, DHCP, PostgreSQL, Snort, SentinelOne, Carbon Black, Okta, Duo, Zscaler, Squid, Office 365, M365 MessageTrace, Proofpoint, Sysmon, Azure AD, GuardDuty, AWS WAF, Google Workspace, Juniper, pfSense, ModSecurity, VMware, Nginx error, OpenVPN, WireGuard, RADIUS, CyberArk, Symantec, Elasticsearch, OneLogin, Mimecast
+
+#### Deep Feature Audit Results
+- All 79 frontend API patterns verified against 323 backend routes — 100% match
+- All 27 mutation target URLs verified — 100% match
+- All 36 dynamic mutation URLs (template literals) verified — 100% match
+- WebSocket connects correctly to `/ws`
+- apiJson helper has proper error extraction
+- All forms have error handling (destructive toast)
+- Zero broken component imports, zero dead links, zero broken images
+- Zero TODO/FIXME in frontend, zero disabled features
+- Zero `Math.random()`, zero `SecureWatch`, zero `Replit`
+- CIM (Splunk) and LEEF (QRadar) schema references in data-fields are correct industry standard labels
+
+#### OpenAPI Spec Updated
+- Added 7 custom parser endpoints: CRUD, test, stats
+- Updated parser registry endpoint description to reflect 78 formats
+
+#### Documentation Updated
+- `docs/SUPPORTED_LOG_SOURCES.md` — added McAfee/Trellix full suite (3 parsers), Fortinet expanded (16 products), Custom Parser Engine reference
+
+**78 log parsers, 12 background engines, 48 frontend pages — all verified aligned.**
+
+---
+
+## [0.4.1] - 2026-03-24
+
+### Frontend Audit — All 48 Pages Verified
+
+Audited every frontend page against the actual backend. Fixed all API mismatches, eliminated all client-side fake data, and created missing backend endpoints.
+
+#### API Mismatches Fixed
+- `integrations.tsx` — changed `/api/siem/integrations/providers` → `/api/siem/integration-providers` (route name didn't match)
+- `sla-config.tsx` — added `/api/siem/sla-metrics` alias route (frontend called `/sla-metrics`, handler was at `/alerts/sla/metrics`)
+- `offenses.tsx` — fixed queryKey from `/api/offense-logs` to `/api/offenses/logs` (actual fetch URL was already correct, queryKey was stale)
+
+#### Missing Backend Endpoints Created
+- `GET /api/ai/offense-notes` — returns AI-accessible offense notes for analyst context
+- `GET /api/ai/network-hierarchy` — returns network assets + segments for AI context
+- `GET /api/insights` — returns AI analysis history (file upload insights)
+
+#### Fake Data Eliminated (Frontend)
+- `roles.tsx` — replaced `Math.random()` session timestamps with real `user.lastLoginAt` data
+- `roles.tsx` — replaced hardcoded `192.168.1.{100+index}` IPs with actual `lastIpAddress` field
+
+#### Audit Results
+- **35 pages** — all API calls match backend ✅
+- **8 pages** — reference `/api/login` (standard auth redirect, not a bug) ✅
+- **5 pages** — had real mismatches, all now fixed ✅
+- **0 pages** — have `SecureWatch` or `Replit` branding in frontend ✅
+- **0 pages** — have `Math.random()` or fake data generation ✅
+- **0 pages** — import non-existent components ✅
+
+### Custom Parser Engine (QRadar DSM Editor equivalent)
+
+#### Database Schema
+- Added `custom_parsers` table with: name, detectRegex, detectContains, fieldRules (JSON array of extraction rules), defaultSource/Category/Level, timestampField/Format, overridesBuiltIn, priority, match/error stats
+
+#### Engine (`customParserEngine.ts`)
+- Loads user-defined parsers from DB into memory every 60 seconds
+- Custom parsers run BEFORE all built-in parsers in the pipeline
+- `overridesBuiltIn` field lets a custom parser replace a specific built-in (e.g., replace "fortigate" with a custom regex)
+- Field extraction via regex with capture groups, static values, value mapping, type conversion
+- Live test endpoint: test parser config against sample lines without saving
+- Tenant isolation: global parsers match all tenants, tenant-specific parsers only match their tenant
+- Auto-tracks match count, last match time, error count, last error per parser
+
+#### API
+- `GET /api/custom-parsers` — list all custom parsers
+- `GET /api/custom-parsers/:id` — get single parser
+- `POST /api/custom-parsers` — create with Zod validation + regex compilation check
+- `PATCH /api/custom-parsers/:id` — update (hot-reloads immediately)
+- `DELETE /api/custom-parsers/:id` — delete (hot-reloads immediately)
+- `POST /api/custom-parsers/test` — live test against sample lines (doesn't save)
+- `GET /api/custom-parsers/stats` — engine stats (loaded count, overrides, last refresh)
+
+### Fortinet Full Product Suite
+- Expanded FortiGate parser to recognize ALL Fortinet products via devid prefix and devname pattern
+- Now identifies: FortiGate, FortiWeb, FortiMail, FortiSandbox, FortiEDR/XDR, FortiClient, FortiAnalyzer, FortiAuthenticator, FortiNAC, FortiProxy, FortiADC, FortiDLP, FortiNDR, FortiDeceptor, FortiSwitch, FortiAP
+- Maps product-specific subtypes to security categories (waf, email_security, malware, sandbox, edr, authentication, etc.)
+
+### McAfee / Trellix Full Product Suite
+- Syslog parser: handles XML, text, and KV formats from ePO event forwarding
+- Identifies: ePO, ENS (Endpoint Security), VirusScan Enterprise, MVISION/Trellix EDR, DLP, NSM, HIPS, Web Gateway, Application Control
+- JSON parser: handles ePO REST API events, Trellix EDR/MVISION cloud findings, Trellix DLP incidents
+- Maps products to categories: malware, edr, data_loss_prevention, ids, web_filtering, application_control
+
+---
+
+## [0.4.0] - 2026-03-23
+
+### 75 Log Parsers — 30 New Formats
+
+Added 30 new parsers bringing the total from 50 to 75, covering every major security vendor.
+
+#### Endpoint / EDR (6 new)
+- **Windows Sysmon** — 25+ EventID mappings to MITRE categories (ProcessCreate, NetworkConnect, CreateRemoteThread, ProcessAccess/LSASS, FileCreate, Registry, WMI, DNS query, etc.)
+- **Trend Micro Deep Security / Vision One** — JSON with EventType, Severity, HostIP
+- **ESET Protect** — JSON with event_type, threat_name, scanner_id
+- **Symantec / Broadcom Endpoint** — Syslog with Risk name, Virus Found patterns
+- **Sophos Central / Intercept X** — JSON with endpoint_type, severity, threat
+- **CyberArk PAM** — Syslog with PrivateArk/PVWA/PSM privileged access events
+
+#### Identity / Authentication (3 new)
+- **Azure AD / Entra ID** — Sign-in logs JSON with userPrincipalName, status, conditionalAccessStatus
+- **OneLogin** — JSON with event_type_id, actor_user_name, ipaddr
+- **FreeRADIUS / NPS** — Access-Accept/Reject, NAS-IP, Auth-Type patterns
+
+#### Cloud (4 new)
+- **AWS GuardDuty** — JSON findings with severity, threat type, source IP extraction from nested action paths
+- **AWS WAF** — JSON with httpRequest, webaclId, BLOCK/ALLOW action
+- **AWS S3 Access Logs** — Text format with bucket, requester, operation, status
+- **Google Workspace** — JSON audit with actor.email, events, applicationName
+
+#### WAF (3 new)
+- **ModSecurity** — Apache/Nginx WAF with [id] [msg] [severity] tag extraction
+- **Imperva WAF** — JSON with sip, dip, act, alert fields
+- **Akamai WAF** — JSON with attackData, httpMessage, geo fields
+
+#### Network (5 new)
+- **Cisco Meraki** — Syslog with flows/urls/ids-alerts/security_event
+- **Ubiquiti UniFi** — JSON with subsystem, key, IPS/IDS events
+- **Citrix NetScaler / ADC** — Syslog with APPFW/SSLVPN/AAATM module events
+- **OpenVPN** — Syslog with AUTH_FAILED, TLS Error, VERIFY events
+- **WireGuard** — Syslog with handshake and error events
+
+#### Email (2 new)
+- **Mimecast** — JSON with senderAddress, recipientAddress, route, status
+- **Barracuda Email Security** — Syslog with RECV/SCAN/SEND and spam/virus detection
+
+#### Infrastructure (5 new)
+- **VMware vSphere / ESXi** — Syslog with vpxd, hostd, vmkernel, vobd events
+- **Nginx Error Log** — `YYYY/MM/DD [level] pid#tid: message` format with client IP
+- **Elasticsearch Audit** — JSON with event.type, user.name, authentication tracking
+
+#### DevOps (2 new)
+
+---
+
+## [0.3.1] - 2026-03-23
+
+### Microsoft 365 Message Trace Parser
+
+Added two parsers for Exchange Online Message Trace logs:
+
+#### M365 Message Trace JSON (parser #49)
+- Supports REST API (`/MessageTrace`), Graph API, and PowerShell `Get-MessageTraceV2` JSON export
+- Extracts: SenderAddress, RecipientAddress, Subject, Status, FromIP, ToIP, Size, MessageTraceId, MessageId, Organization
+- Handles all field naming variants: camelCase (Graph API), PascalCase (REST API), snake_case (exports)
+- Severity mapping: Delivered=info, Pending/Deferred=warn, Failed/Quarantined/FilteredAsSpam/Malware=error
+- Category: `email` for delivered, `email_threat` for failed/filtered
+
+#### M365 Message Trace CSV (parser #50)
+- Parses Enhanced Summary and Extended Report CSV exports from Exchange Admin Center
+- Auto-detects column layout (handles both standard and alternate field ordering)
+- Extracts email addresses, delivery status, timestamps, and sender IPs from comma-separated fields
+- Skips header rows automatically
+
+Both parsers are wired into the auto-detection pipeline — send MessageTrace JSON via HTTP API or upload CSV exports via the web UI and they're parsed automatically.
+
+**Total: 50 log parsers** across all categories.
+
+---
+
+## [0.3.0] - 2026-03-23
+
+### Comprehensive Security Log Parser Library — 48 Formats
+
+Replaced the original 5-parser system with a dedicated parser library (`logParsers.ts`, 900+ lines) covering every major security log format. Every parser auto-detects its format and normalizes to a common `NormalizedLog` structure for the pipeline.
+
+#### Standards (4 parsers)
+- **CEF** (Common Event Format) — ArcSight, McAfee, Symantec, many SIEMs. Parses all CEF extensions (src, dst, suser, act, etc.)
+- **LEEF** (Log Event Extended Format) — IBM QRadar. Supports LEEF 1.0 and 2.0
+- **Syslog RFC 5424** — Structured syslog with PRI, version, structured-data. Full severity mapping.
+- **Syslog RFC 3164** — BSD traditional syslog with PRI header
+
+#### Operating Systems (4 parsers)
+- **Linux auth.log / secure** — PAM, sshd, sudo, su, useradd with IP and user extraction
+- **Linux auditd** — Audit framework (USER_AUTH, EXECVE, SYSCALL, AVC, etc.)
+- **Windows Event Log** — Both text export (EventID:NNNN) and XML export (<EventID>). Maps 30+ EventIDs to categories (4624/4625 auth, 4720/4732 account mgmt, 4688 process, 1102 defense evasion, 7045 persistence, etc.)
+
+#### Web / Proxy (2 parsers)
+- **Apache/Nginx** — Combined Log Format with status-based severity
+- **HAProxy** — HTTP log format
+
+#### Network / Firewall (5 parsers)
+- **Palo Alto PAN-OS** — CSV syslog (TRAFFIC/THREAT/SYSTEM subtypes)
+- **Cisco IOS/ASA/Firepower** — `%PRODUCT-SEV-MSGID:` syslog format with severity mapping
+- **Fortinet FortiGate** — Key-value format (`logid=`, `devname=`, `srcip=`, `action=`)
+- **iptables/nftables/UFW** — Linux netfilter with SRC/DST/DPT/PROTO extraction
+- **Checkpoint** — SmartConsole LEA format (via FortiGate-style KV parser)
+
+#### IDS / NDR (2 parsers)
+- **Suricata EVE JSON** — Alert, DNS, HTTP, flow event types with severity mapping
+- **Zeek/Bro** — TSV format (conn.log, dns.log, http.log, files.log)
+
+#### Cloud (5 parsers)
+- **AWS CloudTrail** — JSON with userIdentity, eventSource, errorCode extraction
+- **AWS VPC Flow Logs** — Space-separated with ACCEPT/REJECT action mapping
+- **Azure Activity/Diagnostic Logs** — JSON with operationName, callerIpAddress
+- **GCP Cloud Audit Logs** — JSON with protoPayload.methodName, requestMetadata.callerIp
+- **Cloudflare WAF/Firewall** — JSON with ClientIP, Action, Source fields
+
+#### Endpoint / EDR (2 parsers)
+- **CrowdStrike Falcon** — JSON with DetectName, Severity, ComputerName
+- **Microsoft Defender / 365** — JSON with AlertId, Severity, MachineName
+
+#### Infrastructure (4 parsers)
+- **Docker** — JSON log driver format (`log` + `stream` fields, stderr = warn)
+- **Kubernetes** — Structured JSON (`pod`, `namespace`, `container` fields)
+- **DNS (BIND/Unbound)** — Query logs with client IP and record type extraction
+- **DHCP** — ISC DHCPD ACK/OFFER/REQUEST/NAK
+- **PostgreSQL** — `YYYY-MM-DD HH:MM:SS UTC [pid] user@db LOG:` format
+- **MySQL** — Slow query log (`# Time:` prefix)
+
+#### Additional Firewalls (6 parsers — new in 0.3.0)
+- **Juniper SRX/JUNOS** — RT_FLOW, RT_IDS, RT_UTM syslog events
+- **SonicWall** — Key-value format (`id=firewall`, `src=`, `dst=`, `action=`)
+- **pfSense/OPNsense** — filterlog CSV format with full IP/port/protocol extraction
+- **Sophos UTM/XG** — Key-value format (`device=`, `srcip=`, `dstip=`, `action=`)
+- **WatchGuard Firebox** — Key-value with `msg_id=`, `src_ip=`, `dst_ip=`
+- **F5 BIG-IP** — ASM/AFM/LTM syslog (non-CEF; CEF events use the CEF parser)
+
+#### Additional IDS (1 parser — new in 0.3.0)
+- **Snort** — Alert log format: `[**] [sid:rev] signature [**] {proto} src->dst`
+
+#### Additional EDR (2 parsers — new in 0.3.0)
+- **SentinelOne** — JSON with agentDetectedAt, threatInfo, classification
+- **Carbon Black** — JSON with watchlist_id, alert_type, device_name
+
+#### Identity & Authentication (2 parsers — new in 0.3.0)
+- **Okta** — JSON with eventType, actor, outcome, client.ipAddress
+- **Cisco Duo** — JSON with result, factor, access_device.ip
+
+#### Web / Proxy (2 parsers — new in 0.3.0)
+- **Zscaler** — JSON with ClientIP, action, url, threatname
+- **Squid Proxy** — epoch, duration, client IP, TCP_STATUS/code format
+
+#### Email Security (2 parsers — new in 0.3.0)
+- **Office 365** — JSON with Workload, Operation, UserId, ClientIP
+- **Proofpoint** — JSON with spamScore, phishScore, threatsInfoMap
+
+#### Additional Databases (3 parsers — new in 0.3.0)
+- **Oracle Database** — Audit trail: ACTION, DATABASE USER, SESSIONID
+- **Microsoft SQL Server** — Login failed, AUDIT_* events
+- **MongoDB** — Audit log JSON: atype, param, result
+
+#### Network Flow (1 parser — new in 0.3.0)
+- **NetFlow/IPFIX** — nfdump text export: timestamp, proto, src->dst, packets, bytes
+
+#### Reference Guide
+- Created `docs/SUPPORTED_LOG_SOURCES.md` — IBM QRadar DSM-style reference with all 48 parsers, ingestion methods, auto-detection patterns, and custom parser instructions
+
+#### Generic JSON (smart routing)
+JSON logs are automatically routed through specialized parsers in priority order: Suricata → CloudTrail → Azure → GCP → Cloudflare → CrowdStrike → Defender → Docker → Kubernetes → generic fallback
+
+#### Master Parser
+`parseLogLine()` tries all 30 parsers in priority order with instant format detection. Each parsed log includes a `parserUsed` field showing which parser matched. Unknown formats get best-effort level detection from keywords and fall back to `raw`.
+
+#### API
+- `GET /api/parsers` — Returns the full parser registry with format names, vendors, and detection patterns
+
+#### Test Coverage
+- 30+ new parser assertions in smoke tests (one per format)
+- Covers: CEF, LEEF, RFC 5424, RFC 3164, auth.log, auditd, Windows text+XML, macOS, Apache/Nginx, Palo Alto, Cisco, Fortinet, UFW, Suricata, Zeek, CloudTrail, VPC Flow, Azure, GCP, Cloudflare, CrowdStrike, Defender, Docker, DNS, DHCP, PostgreSQL, raw fallback
+
+---
+
+## [0.2.3] - 2026-03-21
+
+### APIs, Documentation, Testing & Developer Experience
+
+#### OpenAPI Spec — 48 documented paths (was 19)
+- Added full documentation for SOAR playbooks (CRUD + execute + executions)
+- Added UEBA user profiles, anomalies, risk rules, manual analysis trigger
+- Added Agentic AI investigation endpoint with 14-action registry
+- Added AI analysis history and live analysis runs
+- Added storage tiering stats and manual cycle trigger
+- Added artifact cross-case correlation lookup
+- Added roles CRUD, billing/usage, MFA config
+- Added dark web manual scan trigger
+- Added Ollama auto-discovery endpoint
+- Added live dashboard stats endpoint
+- Added SIEM log search (paginated + AI-powered) and HTTP ingestion
+
+#### Smoke Test Suite (`npm test`)
+- 6 test groups, 40+ assertions, zero database dependency
+- Tests: MITRE ATT&CK pattern matching (60 techniques)
+- Tests: Log parsers (auth.log, web, JSON, Windows, firewall)
+- Tests: SmartScore risk calculation (critical/low/exfiltration bonus)
+- Tests: Artifact relevance decay curve (fresh/3d/60d/400d/malicious/cross-case)
+- Tests: Agentic AI action registry (14 actions, sensitivity flags)
+- Tests: Out-of-box rules (22 rules, MITRE coverage, required fields)
+
+#### Sample Data for First-Time Users (`samples/`)
+- `attack-scenario.log` — realistic multi-stage attack scenario
+- Covers all 5 log parser formats in one file
+- Triggers 12+ out-of-box correlation rules
+- Attack chain: recon → brute force → SQLi → persistence → lateral movement → credential dump → exfiltration → ransomware → log clearing
+- Includes syslog send instructions for testing
+
+#### Ollama Auto-Discovery (`ollamaDiscovery.ts`)
+- Detects Ollama on localhost/Docker bridge on startup
+- Auto-registers discovered models in ai_models table
+- Sets best model as default based on quality ranking
+- Manual re-discovery via `POST /api/ai/ollama-discover`
+- Zero-config AI from day one
+
+#### Live Dashboard Stats API
+- `GET /api/dashboard/live-stats` — EPS, alert counts, memory, uptime
+- Designed for polling from real-time dashboard components
+
+#### WebSocket Real-Time Pushes (all engines)
+- Alert stitching → `offense:created` on new offense
+- UEBA → `ueba:anomaly` on anomaly detection
+- Artifact lifecycle → `offense:updated` on cross-case correlation
+
+#### Structured Logging (all engines)
+- All 10 engine files switched from `console.log/error` to Winston structured logger
+- Engine-specific child loggers: pipeline, alert-stitching, ueba, soar, darkweb, tiering, artifact-lifecycle, retention, db-optimize
+- Enables log filtering and searching in production
+
+#### Import Fix
+- Added missing `alerts` table import to featureRoutes.ts
+
+---
+
+## [0.2.2] - 2026-03-21
+
+### Critical Runtime Bug Fixes
+
+All bugs discovered via systematic column-by-column audit of every `db.insert()` and `db.select()` in the 10 engine files against the actual Drizzle schema.
+
+#### storageTieringEngine.ts — 6 wrong column names (would crash on first warm→cold transition)
+- `logCount` → `rowCount` (schema column is `row_count`)
+- `firstLogTimestamp` → `minTimestamp` (schema column is `min_timestamp`)
+- `lastLogTimestamp` → `maxTimestamp` (schema column is `max_timestamp`)
+- `sizeBytes` → `fileSizeBytes` (schema column is `file_size_bytes`)
+- Missing required columns `storageBackend` and `bucketName` added to insert
+- Stats queries: `sum(log_count)` → `sum(row_count)`, `sum(size_bytes)` → `sum(file_size_bytes)`
+
+#### alertStitchingEngine.ts — referenced nonexistent column
+- `alert.sourceIp` doesn't exist on alerts table — fixed to extract IPs from `alert.description` via regex
+
+#### iocEntries schema index — wrong column name (would crash on schema push)
+- Index `idx_ioc_entries_type` used `table.iocType` but column is `table.type` — fixed in schema.ts
+
+#### agenticAI.ts block_ip action — 3 wrong column names
+- `iocType: "ip"` → `type: "IP"` (enum value is uppercase)
+- `severity: "high"` → `threatLevel: "high"`
+- `status: "active"` → `isActive: true`
+
+#### dbOptimize.ts — wrong SQL column name
+- `ON ioc_entries (ioc_type)` → `ON ioc_entries (type)`
+
+#### migrations/0001_performance.sql — 2 wrong SQL column names
+- `ON ioc_entries (ioc_type)` → `ON ioc_entries (type)`
+- `ON ioc_entries (tenant_id, ioc_type)` → `ON ioc_entries (tenant_id, type)`
+
+---
+
+## [0.2.1] - 2026-03-20
+
+### Stability, Security & Docker Fixes
+
+#### Graceful Shutdown (Fix #1)
+- All 10 background engines now stop cleanly on SIGTERM/SIGINT
+- Shutdown order: background engines first → flush log buffers → exit
+- Prevents writes to closed DB connections during container stop
+
+#### Dockerfile Rewrite (Fix #2)
+- Added `migrations/`, `scripts/`, `VERSION`, `.env.example` to production image
+- Created cold/frozen storage directories in container
+- Exposed syslog ports 5514/udp and 5514/tcp
+- Upgraded to `start-period=60s` for health check (engines need startup time)
+- Added `postgresql-client` for migration scripts
+
+#### Docker Compose Hardened (Fix #3)
+- Added syslog port mapping (5514 UDP+TCP)
+- Added `cold_storage` and `frozen_storage` named volumes
+- Added `CLUSTER_WORKERS`, `DB_POOL_MAX`, `ANTHROPIC_API_KEY`, S3/MinIO env vars
+- PostgreSQL 16 with inline tuning: shared_buffers=256MB, work_mem=16MB, wal_buffers=64MB, max_connections=200
+- Slow query logging enabled (>1000ms)
+
+#### Health Check Version (Fix #4)
+- Reads version from `VERSION` file instead of hardcoded `1.0.0`
+- Falls back to `0.2.1` if file is missing
+
+#### Dead Code Cleanup (Fix #5)
+- Moved 4 unused service files (2,745 lines) to `server/_deprecated/`
+- `aiDashboardService.ts` (1,074 lines), `federatedSearchService.ts` (496 lines), `logIngestionService.ts` (520 lines), `agentTemplates.ts` (655 lines)
+- All had zero imports anywhere in the codebase
+
+#### Input Validation (Fix #6)
+- Added Zod schemas to `featureRoutes.ts`: playbook creation, AI investigation
+- Added Zod schemas to `missingRoutes.ts`: role creation, AI analysis
+- All validated routes return 400 with structured error details on invalid input
+
+#### Error Handling (Fix #7)
+- All 19 async route handlers in `featureRoutes.ts` now have try/catch (was 18/19)
+
+#### TODO Cleanup (Fix #9)
+- Removed misleading TODO comment in storage.ts (DatabaseStorage already has real DB implementations)
+
+#### Security (Fixes #11, #12)
+- Verified Helmet is applied globally via `setupSecurity()` with production CSP, HSTS, frame ancestors
+- Verified session cookies: `httpOnly: true`, `secure: isProduction`, `sameSite: 'lax'` (modern CSRF protection)
+
+---
+
+## [0.2.0] - 2026-03-20
+
+### XSIAM-Style Intelligent Incident Management
+
+#### Alert Stitching Engine (`alertStitchingEngine.ts`)
+- Automatically groups related alerts into unified offenses (60-second cycle)
+- Four stitching keys: same source IP, same MITRE technique, same correlation rule, same category
+- 30-minute sliding window for alert grouping
+- Builds offense narratives with IOC extraction and MITRE context
+- Configurable max alerts per offense (default 500)
+
+#### SmartScore Risk Prioritization
+- AI-driven risk scoring (0-100) for every offense
+- Factors: severity weight (30pts), alert volume log-scale (15pts), MITRE kill chain progression (20pts), multi-source correlation (10pts), IOC density (10pts), time compression / burst detection (5pts)
+- Critical technique bonuses: +5 credential access, +5 lateral movement, +10 exfiltration
+- Runs automatically after every stitching cycle
+
+#### Agentic AI Investigation Engine (`agenticAI.ts`)
+- 14 executable actions via natural language at the AI Analyst prompt
+- Enrichment: IP (with cross-case correlation), Domain, User (UEBA profile), CVE
+- Queries: Search logs, list alerts, list assets, summarize offense with timeline
+- Containment: Block IP (adds to IOC blocklist), isolate host (creates containment alert)
+- Response: Create ticket, send notification, run SOAR playbook, extract IOCs
+- All actions logged to offense timeline when investigating a case
+- Natural language parser routes queries to appropriate actions
+
+### Splunk-Style Storage Tiering (`storageTieringEngine.ts`)
+- Hot (24h): PostgreSQL, full indexes, raw payload retained
+- Warm (7d): PostgreSQL, raw payload stripped (~40% space savings)
+- Cold (6mo): Exported as compressed NDJSON to object storage (S3/GCS/MinIO/local), deleted from PostgreSQL
+- Frozen (unlimited): Max-compressed archive, cheapest storage class
+- Per-tenant configuration via retention policies
+- Added `hotRetentionHours`, `warmRetentionDays`, `coldRetentionDays`, `frozenRetentionDays` to retention policy schema
+- Updated schema enums from `hot/cold/archive` to `hot/warm/cold/frozen`
+- API: `GET /api/storage/tier-stats`, `POST /api/storage/tier-cycle`
+
+### Artifact Lifecycle & Cross-Case Correlation (`artifactLifecycle.ts`)
+- Relevance decay: 100 (fresh) → 0 (365 days), auto-deleted at 1 year
+- Decay curve tuned for security ops: 24h full → 7d hot → 30d cooling → 90d cold → 365d frozen
+- Malicious artifacts decay 30% slower
+- Cross-case artifacts get log2 boost per linked offense
+- Cross-case correlation (5-minute cycle): same artifact value across offenses → auto-linked
+- Offense `relatedOffenses[]` updated automatically with cross-case links
+- Timeline notes added to each offense about cross-case connections
+- API: `GET /api/artifacts/cross-case/:value`
+- Schema updates: added `relevanceScore`, `lastRelevanceUpdate`, `linkedOffenseCount` to artifacts
+- Added 4 new indexes: value, tenant+value, expires, relevance
+
+### Missing API Routes (`missingRoutes.ts`)
+- `/api/roles` — Full CRUD for custom roles
+- `/api/billing/info` — Plan info (open source, free)
+- `/api/billing/usage` — Real usage metrics from DB (logs, AI analyses, offenses, users, storage)
+- `/api/billing/tenant-usage` — Per-tenant usage breakdown
+- `/api/billing/invoices` — Empty (free software)
+- `/api/ai-analyses` — AI analyst conversation history + live analysis runs
+- `/api/auth/mfa-config` — MFA configuration status for current user
+
+### Pipeline Improvements
+- Alerts now trigger notification dispatch to all configured channels (Slack/Discord/Teams/Telegram/webhook)
+- Offense `logCount` field incremented atomically when logs are linked via `linkLogToOffense()`
+- SOAR playbook auto-triggers fire from pipeline alert creation
+
+### Retention Enforcement Engine (`retentionEngine.ts`)
+- Hourly cycle deletes expired data per tenant retention policy
+- Batch deletion (5000 rows) to avoid long locks
+- Covers: security_logs, alerts (resolved only), ai_insights, login_events, ueba_anomalies, soar_executions
+
+### Database Performance
+- Added indexes to 14 previously unindexed tables
+- `securityLogs`: level, source, sourceIp, category, tenant+level+timestamp composite, GIN trigram on message
+- Artifact indexes: value, tenant+value, expires, relevance (critical for cross-case matching)
+- PostgreSQL auto-tuning script (`scripts/pg-tune.sh`): shared_buffers, work_mem, WAL, parallelism based on RAM
+- Auto-optimization on startup via `dbOptimize.ts`
+- Performance migration: `migrations/0001_performance.sql`
+
+### Installer Fixes
+- Fixed `npm prune --omit=dev` running before `db:push` (deleted drizzle-kit before schema push)
+- Moved prune to `finalize_installation()` after all schema work is done
+- Added cold/frozen storage directory creation (`/opt/exsiem/cold-storage`, `/opt/exsiem/frozen-storage`)
+- Added storage dirs to systemd `ReadWritePaths`
+- Added `CLUSTER_WORKERS`, `DB_POOL_MAX`, `COLD_STORAGE_PATH`, `FROZEN_STORAGE_PATH` to .env template
+
+### Remaining Fake Data Elimination
+- Replaced ALL `Math.random()` in routes.ts and productionSiem.ts (was 40+ occurrences)
+- Log analytics: real DB GROUP BY queries
+- SOC dashboard: real process.memoryUsage(), os.cpus(), batchWriter EPS
+- Report download: real CSV from DB
+- Chart data: real monthly threat counts
+- Notification test: real send via configured channels
+- AI offense summary: real AI call with template fallback
+- MFA provider tests: real HTTP calls to Okta/Duo/Azure AD discovery endpoints
+- Deleted 151 lines of dead `generateMockLogs()` function
+
+---
+
+## [0.1.0] - 2026-03-17
+
+### Initial Release — First Public Open Source Version
+
+#### Core SIEM Engine
+- Real-time syslog ingestion (UDP + TCP, RFC 3164 / RFC 5424) on port 5514
+- High-throughput batch log writer with priority lanes (critical/high/medium/low)
+- Chunked PostgreSQL batch inserts (1,500-row chunks, stays under 65,535 parameter limit)
+- Multi-worker cluster support (auto-scales to all CPU cores in production)
+- Tested architecture for 100K+ EPS per node
+
+#### Real-Time Pipeline (`realtimePipeline.ts`)
+- Correlation engine evaluates rules against every ingested log batch
+- Sliding-window threshold counters for time-based rules
+- AI analysis sampler with per-tenant rate limiting (20 AI calls/sec default)
+- Automatic alert creation from correlation rule matches
+- Automatic offense creation for critical/high severity detections
+- WebSocket push for real-time UI updates (alerts, offenses, AI insights)
+- Pipeline stats exposed via `/api/system-status`
+
+#### MITRE ATT&CK Threat Intelligence (`mitreAttackLibrary.ts`)
+- All 14 MITRE ATT&CK tactics covered with AI prompt templates
+- 60 techniques with regex-based detection patterns for rule-based fallback
+- IOC extraction (IP, domain, MD5, SHA1, SHA256, URL, email, CVE)
+- Comprehensive system prompt for AI models covering full kill chain
+- `matchMitrePatterns()` for fast rule-based detection when AI is unavailable
+
+#### Out-of-Box Rules (`outOfBoxRules.ts`)
+- 22 production-ready correlation rules seeded on first startup
+- Coverage: brute force, password spray, privilege escalation, SQL injection, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV/EDR disable, credential dumping, lateral movement (PsExec, pass-the-hash), ransomware, shadow copy deletion, data exfiltration, DNS tunneling, port scanning
+
+#### Log Parsers
+- Linux auth.log / secure format
+- Apache / Nginx access log format
+- Windows Event Log (text export with EventID parsing)
+- Firewall logs (iptables, Cisco ASA, pf)
+- JSON structured logs (ECS, Fluent Bit, custom)
+- Automatic format detection with fallback to raw ingestion
+
+#### AI Integration
+- Multi-model support: OpenAI, Anthropic, Google Gemini, Ollama, vLLM, llamafile, LM Studio, any OpenAI-compatible endpoint
+- Ollama auto-discovery (`/api/tags`)
+- AI task assignment system (BYOA) with per-task model routing
+- Adaptive AI resource manager (rule_based → CPU → GPU preferred → GPU forced)
+- AI analysis sampler with probabilistic sampling by severity
+- Rule-based fallback when no AI models are configured
+
+#### Authentication & Security
+- Local username/password authentication with bcrypt
+- TOTP-based MFA (Google Authenticator, Authy compatible)
+- Optional OIDC SSO (any OpenID Connect provider)
+- Account lockout after 5 failed attempts
+- Session management with PostgreSQL-backed session store
+- Role-based access control (admin/analyst)
+- Multi-tenant data isolation middleware
+- Rate limiting (auth, API, AI search, file upload)
+- Field-level encryption (AES-256-GCM)
+- Comprehensive security audit logging
+
+#### Storage
+- PostgreSQL primary storage with Drizzle ORM
+- Hot/cold/archive storage tier model
+- Google Cloud Storage backend (fully implemented)
+- Amazon S3 backend (AWS Signature V4, zero-dependency)
+- Local filesystem backup (`/opt/exsiem-backups`)
+- Automated daily backups via cron
+
+#### API
+- RESTful API with full CRUD for all resources
+- API key authentication for programmatic access
+- HTTP log ingestion endpoint (`POST /api/logs/ingest`)
+- Paginated log search with filters (`GET /api/siem/logs`)
+- AI-powered natural language log search (`POST /api/siem/ai-log-search`)
+- Health/readiness/liveness endpoints for orchestration
+- WebSocket real-time event stream
+
+#### Frontend
+- React + TypeScript + Vite
+- shadcn/ui component library
+- 40+ pages covering all SIEM functions
+- Real-time dashboard with WebSocket updates
+- Dark/light theme support
+- Mobile-responsive design
+
+#### Deployment
+- One-command Ubuntu installer (20.04 through 24.04)
+- systemd service with security hardening
+- Nginx reverse proxy with security headers
+- Let's Encrypt SSL auto-configuration
+- UFW firewall with fail2ban
+- Docker Compose deployment option
+- PM2 ecosystem configuration
+
+### Known Limitations (v0.1.0)
+- SOAR playbook execution engine not yet implemented (CRUD only)
+- Dark web monitoring is UI-only (no scanning backend)
+- UEBA behavior analysis is UI-only (no baseline engine)
+- Attack path visualization renders demo data
+- Parquet format writes fall back to NDJSON
+- Azure Blob Storage not yet implemented

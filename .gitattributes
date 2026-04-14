@@ -1,0 +1,22 @@
+# Fix GitHub language detection - mark non-code files appropriately
+
+# Documentation files
+*.md linguist-documentation
+docs/** linguist-documentation
+LICENSE linguist-documentation
+
+# Shell scripts (without extension) that might be detected as Roff
+exsiem-installer linguist-language=Shell
+exsiem-uninstaller linguist-language=Shell
+
+# Ensure TypeScript/TSX files are properly detected
+*.ts linguist-detectable=true
+*.tsx linguist-detectable=true
+
+# Mark generated/config files as vendored (excluded from stats)
+package-lock.json linguist-generated
+*.config.js linguist-vendored
+*.config.ts linguist-vendored
+
+# Assets
+attached_assets/** linguist-vendored

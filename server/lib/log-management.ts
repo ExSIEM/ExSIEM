@@ -1,0 +1,445 @@
+import fs from 'fs/promises';
+import path from 'path';
+import { promisify } from 'util';
+import { exec } from 'child_process';
+import { logger, performanceLogger } from '../logger';
+
+const execAsync = promisify(exec);
+
+interface LogConfig {
+  application: string;
+  error: string;
+  audit: string;
+  security: string;
+  performance: string;
+}
+
+interface LogStatistics {
+  totalSize: number;
+  fileCount: number;
+  oldestFile: Date;
+  newestFile: Date;
+  avgFileSize: number;
+}
+
+interface DiskUsage {
+  total: number;
+  used: number;
+  available: number;
+  percentage: number;
+}
+
+// Environment-specific retention policies
+const retentionPolicies = {
+  development: {
+    application: '7d',
+    error: '14d',
+    audit: '30d',
+    security: '30d',
+    performance: '7d'
+  } as LogConfig,
+  production: {
+    application: process.env.LOG_RETENTION_APPLICATION || '30d',
+    error: process.env.LOG_RETENTION_ERROR || '60d',
+    audit: process.env.LOG_RETENTION_AUDIT || '365d',
+    security: process.env.LOG_RETENTION_SECURITY || '365d',
+    performance: process.env.LOG_RETENTION_PERFORMANCE || '90d'
+  } as LogConfig,
+  enterprise: {
+    application: '90d',
+    error: '180d',
+    audit: '2190d', // 6 years
+    security: '2190d', // 6 years
+    performance: '365d'
+  } as LogConfig
+};
+
+export class LogManager {
+  private logsDir: string;
+  private config: LogConfig;
+  private environment: string;
+
+  constructor() {
+    this.logsDir = path.join(process.cwd(), 'logs');
+    this.environment = process.env.NODE_ENV || 'development';
+    this.config = this.getRetentionConfig();
+  }
+
+  private getRetentionConfig(): LogConfig {
+    const profile = process.env.LOG_RETENTION_PROFILE || this.environment;
+    return retentionPolicies[profile as keyof typeof retentionPolicies] || retentionPolicies.development;
+  }
+
+  // Get comprehensive log statistics
+  async getLogStatistics(): Promise<Record<string, LogStatistics>> {
+    const stats: Record<string, LogStatistics> = {};
+    const logTypes = ['application', 'error', 'audit', 'security', 'performance'];
+
+    for (const logType of logTypes) {
+      try {
+        const pattern = `${logType}-*.log*`;
+        const files = await this.getLogFiles(pattern);
+        
+        if (files.length === 0) {
+          stats[logType] = {
+            totalSize: 0,
+            fileCount: 0,
+            oldestFile: new Date(),
+            newestFile: new Date(),
+            avgFileSize: 0
+          };
+          continue;
+        }
+
+        const fileSizes = await Promise.all(
+          files.map(async (file) => {
+            const fileStat = await fs.stat(path.join(this.logsDir, file));
+            return { name: file, size: fileStat.size, mtime: fileStat.mtime };
+          })
+        );
+
+        const totalSize = fileSizes.reduce((sum, file) => sum + file.size, 0);
+        const dates = fileSizes.map(f => f.mtime);
+        const oldestFile = new Date(Math.min(...dates.map(d => d.getTime())));
+        const newestFile = new Date(Math.max(...dates.map(d => d.getTime())));
+
+        stats[logType] = {
+          totalSize,
+          fileCount: files.length,
+          oldestFile,
+          newestFile,
+          avgFileSize: Math.round(totalSize / files.length)
+        };
+      } catch (error) {
+        logger.warn(`Failed to get statistics for ${logType} logs`, { error: error instanceof Error ? error.message : String(error) });
+        stats[logType] = {
+          totalSize: 0,
+          fileCount: 0,
+          oldestFile: new Date(),
+          newestFile: new Date(),
+          avgFileSize: 0
+        };
+      }
+    }
+
+    return stats;
+  }
+
+  // Get disk usage for logs directory
+  async getDiskUsage(): Promise<DiskUsage> {
+    try {
+      const { stdout } = await execAsync(`du -sb ${this.logsDir}`);
+      const usedBytes = parseInt(stdout.split('\t')[0]);
+
+      const { stdout: dfOutput } = await execAsync(`df -B1 ${this.logsDir}`);
+      const lines = dfOutput.trim().split('\n');
+      const [, , totalStr, usedStr, availableStr] = lines[1].split(/\s+/);
+      
+      const total = parseInt(totalStr);
+      const available = parseInt(availableStr);
+      const percentage = Math.round((usedBytes / total) * 100);
+
+      return {
+        total,
+        used: usedBytes,
+        available,
+        percentage
+      };
+    } catch (error) {
+      logger.warn('Failed to get disk usage', { error: error instanceof Error ? error.message : String(error) });
+      return { total: 0, used: 0, available: 0, percentage: 0 };
+    }
+  }
+
+  // Manual cleanup of old logs
+  async cleanupOldLogs(logType?: string): Promise<{ deletedFiles: string[], freedSpace: number }> {
+    const deletedFiles: string[] = [];
+    let freedSpace = 0;
+
+    const logTypes = logType ? [logType] : ['application', 'error', 'audit', 'security', 'performance'];
+
+    for (const type of logTypes) {
+      const retention = this.config[type as keyof LogConfig];
+      const retentionDays = this.parseRetentionToMs(retention);
+      const cutoffDate = new Date(Date.now() - retentionDays);
+
+      try {
+        const pattern = `${type}-*.log*`;
+        const files = await this.getLogFiles(pattern);
+
+        for (const file of files) {
+          const filePath = path.join(this.logsDir, file);
+          const stat = await fs.stat(filePath);
+
+          if (stat.mtime < cutoffDate) {
+            freedSpace += stat.size;
+            await fs.unlink(filePath);
+            deletedFiles.push(file);
+            
+            logger.info('Deleted old log file', {
+              file,
+              size: stat.size,
+              age: Math.round((Date.now() - stat.mtime.getTime()) / (1000 * 60 * 60 * 24))
+            });
+          }
+        }
+      } catch (error) {
+        logger.error(`Failed to cleanup ${type} logs`, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+
+    performanceLogger.info('Log cleanup completed', {
+      deletedFiles: deletedFiles.length,
+      freedSpace: freedSpace,
+      logTypes
+    });
+
+    return { deletedFiles, freedSpace };
+  }
+
+  // Archive old logs to backup location
+  async archiveLogs(archivePath: string, olderThanDays: number): Promise<string[]> {
+    const archivedFiles: string[] = [];
+    const cutoffDate = new Date(Date.now() - (olderThanDays * 24 * 60 * 60 * 1000));
+
+    try {
+      // Ensure archive directory exists
+      await fs.mkdir(archivePath, { recursive: true });
+
+      // Archive audit and security logs (compliance requirement)
+      const criticalLogTypes = ['audit', 'security'];
+      
+      for (const logType of criticalLogTypes) {
+        const pattern = `${logType}-*.log.gz`;
+        const files = await this.getLogFiles(pattern);
+
+        for (const file of files) {
+          const filePath = path.join(this.logsDir, file);
+          const stat = await fs.stat(filePath);
+
+          if (stat.mtime < cutoffDate) {
+            const archiveFilePath = path.join(archivePath, file);
+            await fs.copyFile(filePath, archiveFilePath);
+            archivedFiles.push(file);
+            
+            logger.info('Archived log file', {
+              file,
+              archivePath: archiveFilePath,
+              originalSize: stat.size
+            });
+          }
+        }
+      }
+
+      // Create archive manifest
+      const manifest = {
+        timestamp: new Date().toISOString(),
+        archivedFiles,
+        totalFiles: archivedFiles.length,
+        cutoffDate: cutoffDate.toISOString(),
+        environment: this.environment
+      };
+
+      await fs.writeFile(
+        path.join(archivePath, `archive-manifest-${new Date().toISOString().split('T')[0]}.json`),
+        JSON.stringify(manifest, null, 2)
+      );
+
+    } catch (error) {
+      logger.error('Failed to archive logs', { error: error instanceof Error ? error.message : String(error), archivePath });
+      throw error;
+    }
+
+    return archivedFiles;
+  }
+
+  // Verify log integrity (for compliance)
+  async verifyLogIntegrity(logType?: string): Promise<{ valid: number, corrupted: string[] }> {
+    const corrupted: string[] = [];
+    let valid = 0;
+
+    const logTypes = logType ? [logType] : ['audit', 'security']; // Focus on critical logs
+
+    for (const type of logTypes) {
+      try {
+        const pattern = `${type}-*.log*`;
+        const files = await this.getLogFiles(pattern);
+
+        for (const file of files) {
+          const filePath = path.join(this.logsDir, file);
+          
+          // Basic integrity checks
+          try {
+            const content = await fs.readFile(filePath, 'utf8');
+            
+            // Check if file contains valid JSON logs
+            const lines = content.trim().split('\n');
+            for (const line of lines) {
+              if (line.trim() && !line.startsWith('{')) {
+                throw new Error('Invalid JSON format');
+              }
+            }
+            
+            valid++;
+          } catch (error) {
+            corrupted.push(file);
+            logger.error('Log integrity check failed', {
+              file,
+              error: error instanceof Error ? error.message : String(error)
+            });
+          }
+        }
+      } catch (error) {
+        logger.error(`Failed to verify ${type} log integrity`, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+
+    return { valid, corrupted };
+  }
+
+  // Health check for logging system
+  async healthCheck(): Promise<{
+    healthy: boolean;
+    issues: string[];
+    stats: Record<string, LogStatistics>;
+    diskUsage: DiskUsage;
+  }> {
+    const issues: string[] = [];
+    
+    try {
+      // Check if logs directory exists and is writable
+      await fs.access(this.logsDir, fs.constants.W_OK);
+    } catch {
+      issues.push('Logs directory is not writable');
+    }
+
+    // Get statistics
+    const stats = await this.getLogStatistics();
+    const diskUsage = await this.getDiskUsage();
+
+    // Check disk usage
+    if (diskUsage.percentage > 90) {
+      issues.push(`Critical disk usage: ${diskUsage.percentage}%`);
+    } else if (diskUsage.percentage > 80) {
+      issues.push(`High disk usage: ${diskUsage.percentage}%`);
+    }
+
+    // Check for very old unrotated logs
+    const now = Date.now();
+    Object.entries(stats).forEach(([logType, stat]) => {
+      if (stat.fileCount > 0) {
+        const daysSinceNewest = (now - stat.newestFile.getTime()) / (1000 * 60 * 60 * 24);
+        if (daysSinceNewest > 2) {
+          issues.push(`${logType} logs haven't been updated in ${Math.round(daysSinceNewest)} days`);
+        }
+      }
+    });
+
+    // Verify log integrity for critical logs
+    const integrity = await this.verifyLogIntegrity();
+    if (integrity.corrupted.length > 0) {
+      issues.push(`${integrity.corrupted.length} corrupted log files detected`);
+    }
+
+    return {
+      healthy: issues.length === 0,
+      issues,
+      stats,
+      diskUsage
+    };
+  }
+
+  // Get list of log files matching pattern
+  private async getLogFiles(pattern: string): Promise<string[]> {
+    try {
+      const files = await fs.readdir(this.logsDir);
+      const regex = new RegExp(pattern.replace('*', '.*'));
+      return files.filter(file => regex.test(file)).sort();
+    } catch (error) {
+      logger.warn(`Failed to read log directory for pattern ${pattern}`, { error: error instanceof Error ? error.message : String(error) });
+      return [];
+    }
+  }
+
+  // Parse retention string (e.g., "30d", "1y") to milliseconds
+  private parseRetentionToMs(retention: string): number {
+    const unit = retention.slice(-1);
+    const value = parseInt(retention.slice(0, -1));
+
+    switch (unit) {
+      case 'd': return value * 24 * 60 * 60 * 1000;
+      case 'w': return value * 7 * 24 * 60 * 60 * 1000;
+      case 'm': return value * 30 * 24 * 60 * 60 * 1000;
+      case 'y': return value * 365 * 24 * 60 * 60 * 1000;
+      default: return 30 * 24 * 60 * 60 * 1000; // Default to 30 days
+    }
+  }
+}
+
+// Global log manager instance
+export const logManager = new LogManager();
+
+// Scheduled cleanup function (can be called by cron job)
+export async function scheduledLogMaintenance(): Promise<void> {
+  try {
+    logger.info('Starting scheduled log maintenance');
+
+    // Run health check
+    const health = await logManager.healthCheck();
+    if (!health.healthy) {
+      logger.warn('Log system health check failed', { issues: health.issues });
+    }
+
+    // Clean up old logs
+    const cleanup = await logManager.cleanupOldLogs();
+    logger.info('Scheduled log cleanup completed', {
+      deletedFiles: cleanup.deletedFiles.length,
+      freedSpace: Math.round(cleanup.freedSpace / (1024 * 1024)) // MB
+    });
+
+    // Archive critical logs if needed (for compliance)
+    if (process.env.LOG_ARCHIVE_PATH && health.diskUsage.percentage > 70) {
+      const archived = await logManager.archiveLogs(
+        process.env.LOG_ARCHIVE_PATH,
+        180 // Archive logs older than 6 months
+      );
+      logger.info('Log archival completed', { archivedFiles: archived.length });
+    }
+
+  } catch (error) {
+    logger.error('Scheduled log maintenance failed', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+// Emergency cleanup function (for disk space emergencies)
+export async function emergencyLogCleanup(): Promise<void> {
+  try {
+    logger.warn('Starting emergency log cleanup');
+
+    // More aggressive cleanup - reduce retention by 50%
+    const aggressiveConfig = {
+      application: '15d',
+      error: '15d',
+      audit: '180d', // Keep audit logs longer for compliance
+      security: '180d', // Keep security logs longer
+      performance: '15d'
+    } as LogConfig;
+
+    const originalConfig = logManager['config'];
+    logManager['config'] = aggressiveConfig;
+
+    const cleanup = await logManager.cleanupOldLogs();
+    
+    // Restore original config
+    logManager['config'] = originalConfig;
+
+    logger.warn('Emergency log cleanup completed', {
+      deletedFiles: cleanup.deletedFiles.length,
+      freedSpace: Math.round(cleanup.freedSpace / (1024 * 1024)) // MB
+    });
+
+  } catch (error) {
+    logger.error('Emergency log cleanup failed', { error: error instanceof Error ? error.message : String(error) });
+    throw error;
+  }
+}

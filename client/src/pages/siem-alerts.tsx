@@ -1,0 +1,603 @@
+import { useState, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useToast } from "@/hooks/use-toast";
+import { useWebSocket } from "@/hooks/use-websocket";
+import { apiJson } from "@/lib/queryClient";
+import { 
+  AlertTriangle, 
+  Bell,
+  Search, 
+  Filter, 
+  Clock, 
+  CheckCircle,
+  XCircle,
+  AlertCircle,
+  ArrowUp,
+  RefreshCw,
+  Eye,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  TrendingUp,
+  Shield,
+  Target
+} from "lucide-react";
+import { Link } from "wouter";
+import SIEMNavigation from "@/components/SIEMNavigation";
+
+interface Alert {
+  id: string;
+  title: string;
+  description: string;
+  severity: string;
+  status: string;
+  source: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  ruleId?: string;
+  ruleName?: string;
+  mitreAttackId?: string;
+  duplicateCount: number;
+  acknowledgedAt?: string;
+  acknowledgedBy?: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  escalatedAt?: string;
+  escalatedTo?: string;
+  tenantId: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+const severityColors: Record<string, string> = {
+  critical: "bg-red-500 text-white",
+  high: "bg-orange-500 text-white",
+  medium: "bg-yellow-500 text-black",
+  low: "bg-blue-500 text-white",
+  informational: "bg-gray-500 text-white"
+};
+
+const statusColors: Record<string, string> = {
+  new: "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200",
+  acknowledged: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
+  investigating: "bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
+  escalated: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
+  resolved: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
+  closed: "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200",
+  false_positive: "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
+};
+
+export default function SIEMAlerts() {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [severityFilter, setSeverityFilter] = useState("all");
+  const [selectedAlert, setSelectedAlert] = useState<Alert | null>(null);
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [expandedAlertId, setExpandedAlertId] = useState<string | null>(null);
+  const [selectedAlertIds, setSelectedAlertIds] = useState<Set<string>>(new Set());
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { subscribe } = useWebSocket();
+
+  const bulkAcknowledge = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/alerts/bulk/acknowledge", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alertIds: [...selectedAlertIds] }),
+      });
+      if (!res.ok) throw new Error("Bulk acknowledge failed");
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      toast({ title: `Acknowledged ${data.updated || selectedAlertIds.size} alerts` });
+      setSelectedAlertIds(new Set());
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+    },
+    onError: (e: any) => toast({ title: "Bulk acknowledge failed", description: e.message, variant: "destructive" }),
+  });
+
+  const bulkClose = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/alerts/bulk/close", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alertIds: [...selectedAlertIds] }),
+      });
+      if (!res.ok) throw new Error("Bulk close failed");
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      toast({ title: `Closed ${data.updated || selectedAlertIds.size} alerts` });
+      setSelectedAlertIds(new Set());
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+    },
+    onError: (e: any) => toast({ title: "Bulk close failed", description: e.message, variant: "destructive" }),
+  });
+
+  const bulkEscalate = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/alerts/bulk/escalate", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alertIds: [...selectedAlertIds] }),
+      });
+      if (!res.ok) throw new Error("Bulk escalate failed");
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      toast({ title: `Escalated ${data.updated || selectedAlertIds.size} alerts` });
+      setSelectedAlertIds(new Set());
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+    },
+    onError: (e: any) => toast({ title: "Bulk escalate failed", description: e.message, variant: "destructive" }),
+  });
+
+  const toggleSelect = (id: string) => {
+    const next = new Set(selectedAlertIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelectedAlertIds(next);
+  };
+
+  // Subscribe to real-time alert events via WebSocket
+  useEffect(() => {
+    const unsubAlert = subscribe("alert_created", (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
+      toast({ title: `New Alert: ${data.title || "Alert"}`, description: data.severity ? `Severity: ${data.severity}` : undefined });
+    });
+    const unsubOffense = subscribe("offense_created", () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+    });
+    return () => { unsubAlert(); unsubOffense(); };
+  }, [subscribe, queryClient, toast]);
+
+  const { data: alerts = [], isLoading } = useQuery<Alert[]>({
+    queryKey: ['/api/siem/alerts'],
+    refetchInterval: 15000,  // Auto-refresh every 15s for SOC analysts
+  });
+
+  const { data: metrics } = useQuery<any>({
+    queryKey: ['/api/siem/metrics/realtime'],
+    refetchInterval: 15000,
+  });
+
+  const acknowledgeMutation = useMutation({
+    mutationFn: async (alertId: string) => {
+      return apiJson(`/api/siem/alerts/${alertId}/acknowledge`, 'POST');
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
+      toast({ title: "Alert acknowledged", description: "The alert has been acknowledged." });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to acknowledge alert.", variant: "destructive" });
+    }
+  });
+
+  const resolveMutation = useMutation({
+    mutationFn: async ({ alertId, isFalsePositive }: { alertId: string; isFalsePositive: boolean }) => {
+      return apiJson(`/api/siem/alerts/${alertId}/resolve`, 'POST', { isFalsePositive, resolution: isFalsePositive ? 'Marked as false positive' : 'Resolved' });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/metrics/realtime'] });
+      toast({ title: "Alert resolved", description: "The alert has been resolved." });
+      setIsDetailOpen(false);
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to resolve alert.", variant: "destructive" });
+    }
+  });
+
+  const escalateMutation = useMutation({
+    mutationFn: async ({ alertId, escalateTo, reason }: { alertId: string; escalateTo: string; reason: string }) => {
+      return apiJson(`/api/siem/alerts/${alertId}/escalate`, 'POST', { escalateTo, reason });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
+      toast({ title: "Alert escalated", description: "The alert has been escalated." });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to escalate alert.", variant: "destructive" });
+    }
+  });
+
+  const safeAlerts = Array.isArray(alerts) ? alerts : [];
+  
+  const filteredAlerts = safeAlerts.filter((alert: Alert) => {
+    const matchesSearch = (alert?.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         (alert?.description || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         (alert?.source || '').toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesStatus = statusFilter === "all" || alert?.status === statusFilter;
+    const matchesSeverity = severityFilter === "all" || alert?.severity === severityFilter;
+    return matchesSearch && matchesStatus && matchesSeverity;
+  });
+
+  const openAlerts = safeAlerts.filter((a: Alert) => !['resolved', 'closed', 'false_positive'].includes(a?.status || ''));
+  const criticalAlerts = safeAlerts.filter((a: Alert) => a?.severity === 'critical' && a?.status === 'new');
+
+  const selectAll = () => {
+    if (selectedAlertIds.size === filteredAlerts.length) setSelectedAlertIds(new Set());
+    else setSelectedAlertIds(new Set(filteredAlerts.map((a: Alert) => a.id)));
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation title="Alert Management" />
+      
+      <div className="container mx-auto py-6 px-4">
+          <div className="flex items-center justify-between mb-6">
+            <div>
+              <h1 className="text-2xl font-semibold text-gray-900 dark:text-white" data-testid="page-title">
+                Alert Management
+              </h1>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                View and manage security alerts from correlation rules
+              </p>
+            </div>
+            <Button onClick={() => queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] })} data-testid="btn-refresh">
+              <RefreshCw className="h-4 w-4 mr-2" />
+              Refresh
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-4 gap-4 mb-6">
+            <Card data-testid="card-critical-alerts">
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Critical Alerts</p>
+                    <p className="text-3xl font-bold text-red-600">{criticalAlerts.length}</p>
+                  </div>
+                  <AlertTriangle className="h-8 w-8 text-red-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card data-testid="card-open-alerts">
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Open Alerts</p>
+                    <p className="text-3xl font-bold text-orange-600">{openAlerts.length}</p>
+                  </div>
+                  <Bell className="h-8 w-8 text-orange-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card data-testid="card-total-alerts">
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Total Alerts</p>
+                    <p className="text-3xl font-bold text-blue-600">{alerts.length}</p>
+                  </div>
+                  <Shield className="h-8 w-8 text-blue-500" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card data-testid="card-active-rules">
+              <CardContent className="pt-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-gray-500">Active Rules</p>
+                    <p className="text-3xl font-bold text-purple-600">{metrics?.correlationRules?.active || 0}</p>
+                  </div>
+                  <Target className="h-8 w-8 text-purple-500" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card className="mb-6" data-testid="card-filters">
+            <CardContent className="pt-6">
+              <div className="flex items-center gap-4">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+                  <Input
+                    placeholder="Search alerts..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="pl-10"
+                    data-testid="input-search"
+                  />
+                </div>
+                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                  <SelectTrigger className="w-48" data-testid="select-status">
+                    <SelectValue placeholder="Filter by status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Statuses</SelectItem>
+                    <SelectItem value="new">New</SelectItem>
+                    <SelectItem value="acknowledged">Acknowledged</SelectItem>
+                    <SelectItem value="investigating">Investigating</SelectItem>
+                    <SelectItem value="escalated">Escalated</SelectItem>
+                    <SelectItem value="resolved">Resolved</SelectItem>
+                    <SelectItem value="closed">Closed</SelectItem>
+                    <SelectItem value="false_positive">False Positive</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={severityFilter} onValueChange={setSeverityFilter}>
+                  <SelectTrigger className="w-48" data-testid="select-severity">
+                    <SelectValue placeholder="Filter by severity" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Severities</SelectItem>
+                    <SelectItem value="critical">Critical</SelectItem>
+                    <SelectItem value="high">High</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="low">Low</SelectItem>
+                    <SelectItem value="informational">Informational</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card data-testid="card-alerts-list">
+            <CardHeader>
+              <CardTitle>Alerts ({filteredAlerts.length})</CardTitle>
+              <CardDescription>Security alerts from correlation rules and detection engines</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {/* Bulk action bar */}
+              {selectedAlertIds.size > 0 && (
+                <div className="mb-4 flex items-center gap-2 p-3 rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
+                  <span className="text-sm font-medium text-blue-900 dark:text-blue-100">
+                    {selectedAlertIds.size} alert{selectedAlertIds.size === 1 ? "" : "s"} selected
+                  </span>
+                  <div className="flex-1" />
+                  <Button size="sm" variant="outline" onClick={() => bulkAcknowledge.mutate()} disabled={bulkAcknowledge.isPending} data-testid="btn-bulk-ack">
+                    <CheckCircle className="h-4 w-4 mr-1" /> Acknowledge
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => bulkEscalate.mutate()} disabled={bulkEscalate.isPending} data-testid="btn-bulk-escalate">
+                    <TrendingUp className="h-4 w-4 mr-1" /> Escalate
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => bulkClose.mutate()} disabled={bulkClose.isPending} data-testid="btn-bulk-close">
+                    <XCircle className="h-4 w-4 mr-1" /> Close
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setSelectedAlertIds(new Set())}>
+                    Clear
+                  </Button>
+                </div>
+              )}
+
+              {/* Select-all header */}
+              {filteredAlerts.length > 0 && (
+                <div className="mb-2 flex items-center gap-2 px-4 py-2 text-xs text-gray-500 border-b">
+                  <input
+                    type="checkbox"
+                    checked={selectedAlertIds.size === filteredAlerts.length && filteredAlerts.length > 0}
+                    onChange={selectAll}
+                    className="h-4 w-4 rounded cursor-pointer"
+                    data-testid="checkbox-select-all"
+                  />
+                  <span>Select all {filteredAlerts.length}</span>
+                </div>
+              )}
+
+              {isLoading ? (
+                <div className="flex items-center justify-center py-12">
+                  <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+                </div>
+              ) : filteredAlerts.length === 0 ? (
+                <div className="text-center py-12 text-gray-500">
+                  <Bell className="h-12 w-12 mx-auto mb-4 text-gray-400" />
+                  <p>No alerts found</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredAlerts.map((alert: Alert) => (
+                    <div
+                      key={alert.id}
+                      className={`border rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors ${
+                        selectedAlertIds.has(alert.id) ? "bg-blue-50 dark:bg-blue-900/10 border-blue-300" : ""
+                      }`}
+                      data-testid={`alert-row-${alert.id}`}
+                    >
+                      <div className="flex items-start justify-between">
+                        <div className="flex items-start gap-4 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={selectedAlertIds.has(alert.id)}
+                            onChange={() => toggleSelect(alert.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-1 h-4 w-4 rounded cursor-pointer"
+                            data-testid={`checkbox-alert-${alert.id}`}
+                          />
+                          <div className={`w-1 h-full min-h-[60px] rounded ${
+                            alert.severity === 'critical' ? 'bg-red-500' :
+                            alert.severity === 'high' ? 'bg-orange-500' :
+                            alert.severity === 'medium' ? 'bg-yellow-500' :
+                            alert.severity === 'low' ? 'bg-blue-500' : 'bg-gray-500'
+                          }`} />
+                          <div className="flex-1">
+                            <div className="flex items-center gap-2 mb-1">
+                              <span className="font-medium text-gray-900 dark:text-white">{alert.title}</span>
+                              <Badge className={severityColors[alert.severity]}>{alert.severity}</Badge>
+                              <Badge className={statusColors[alert.status]}>{alert.status.replace('_', ' ')}</Badge>
+                              {alert.duplicateCount > 1 && (
+                                <Badge variant="outline">x{alert.duplicateCount}</Badge>
+                              )}
+                            </div>
+                            <p className="text-sm text-gray-600 dark:text-gray-400 line-clamp-2">{alert.description}</p>
+                            <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
+                              <span className="flex items-center gap-1">
+                                <Clock className="h-3 w-3" />
+                                {new Date(alert.createdAt).toLocaleString()}
+                              </span>
+                              {alert.source && <span>Source: {alert.source}</span>}
+                              {alert.ruleName && <span>Rule: {alert.ruleName}</span>}
+                              {alert.mitreAttackId && <span>MITRE: {alert.mitreAttackId}</span>}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {alert.status === 'new' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => acknowledgeMutation.mutate(alert.id)}
+                              disabled={acknowledgeMutation.isPending}
+                              data-testid={`btn-ack-${alert.id}`}
+                            >
+                              <CheckCircle className="h-4 w-4 mr-1" />
+                              Acknowledge
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setSelectedAlert(alert);
+                              setIsDetailOpen(true);
+                            }}
+                            data-testid={`btn-view-${alert.id}`}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setExpandedAlertId(expandedAlertId === alert.id ? null : alert.id)}
+                          >
+                            {expandedAlertId === alert.id ? (
+                              <ChevronUp className="h-4 w-4" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4" />
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                      {expandedAlertId === alert.id && (
+                        <div className="mt-4 pl-5 border-l-2 border-gray-200 dark:border-gray-700">
+                          <div className="grid grid-cols-2 gap-4 text-sm">
+                            <div>
+                              <span className="text-gray-500">Source IP:</span>
+                              <span className="ml-2 font-mono">{alert.sourceIp || 'N/A'}</span>
+                            </div>
+                            <div>
+                              <span className="text-gray-500">Destination IP:</span>
+                              <span className="ml-2 font-mono">{alert.destinationIp || 'N/A'}</span>
+                            </div>
+                            {alert.acknowledgedAt && (
+                              <div>
+                                <span className="text-gray-500">Acknowledged:</span>
+                                <span className="ml-2">{new Date(alert.acknowledgedAt).toLocaleString()}</span>
+                              </div>
+                            )}
+                            {alert.escalatedAt && (
+                              <div>
+                                <span className="text-gray-500">Escalated:</span>
+                                <span className="ml-2">{new Date(alert.escalatedAt).toLocaleString()}</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex gap-2 mt-4">
+                            {!['resolved', 'closed', 'false_positive'].includes(alert.status) && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  onClick={() => resolveMutation.mutate({ alertId: alert.id, isFalsePositive: false })}
+                                  disabled={resolveMutation.isPending}
+                                  data-testid={`btn-resolve-${alert.id}`}
+                                >
+                                  <CheckCircle className="h-4 w-4 mr-1" />
+                                  Resolve
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => resolveMutation.mutate({ alertId: alert.id, isFalsePositive: true })}
+                                  disabled={resolveMutation.isPending}
+                                  data-testid={`btn-false-positive-${alert.id}`}
+                                >
+                                  <XCircle className="h-4 w-4 mr-1" />
+                                  False Positive
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => escalateMutation.mutate({ alertId: alert.id, escalateTo: 'security-team', reason: 'Requires further investigation' })}
+                                  disabled={escalateMutation.isPending}
+                                  data-testid={`btn-escalate-${alert.id}`}
+                                >
+                                  <ArrowUp className="h-4 w-4 mr-1" />
+                                  Escalate
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+      <Dialog open={isDetailOpen} onOpenChange={setIsDetailOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Alert Details</DialogTitle>
+          </DialogHeader>
+          {selectedAlert && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2">
+                <Badge className={severityColors[selectedAlert.severity]}>{selectedAlert.severity}</Badge>
+                <Badge className={statusColors[selectedAlert.status]}>{selectedAlert.status.replace('_', ' ')}</Badge>
+              </div>
+              <h3 className="text-lg font-semibold">{selectedAlert.title}</h3>
+              <p className="text-gray-600 dark:text-gray-400">{selectedAlert.description}</p>
+              <div className="grid grid-cols-2 gap-4 text-sm">
+                <div><span className="text-gray-500">Source:</span> {selectedAlert.source}</div>
+                <div><span className="text-gray-500">Source IP:</span> {selectedAlert.sourceIp || 'N/A'}</div>
+                <div><span className="text-gray-500">Destination IP:</span> {selectedAlert.destinationIp || 'N/A'}</div>
+                <div><span className="text-gray-500">Rule:</span> {selectedAlert.ruleName || 'N/A'}</div>
+                <div><span className="text-gray-500">MITRE ATT&CK:</span> {selectedAlert.mitreAttackId || 'N/A'}</div>
+                <div><span className="text-gray-500">Duplicates:</span> {selectedAlert.duplicateCount}</div>
+                <div><span className="text-gray-500">Created:</span> {new Date(selectedAlert.createdAt).toLocaleString()}</div>
+                {selectedAlert.acknowledgedAt && (
+                  <div><span className="text-gray-500">Acknowledged:</span> {new Date(selectedAlert.acknowledgedAt).toLocaleString()}</div>
+                )}
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            {selectedAlert && !['resolved', 'closed', 'false_positive'].includes(selectedAlert.status) && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => resolveMutation.mutate({ alertId: selectedAlert.id, isFalsePositive: true })}
+                  disabled={resolveMutation.isPending}
+                >
+                  False Positive
+                </Button>
+                <Button
+                  onClick={() => resolveMutation.mutate({ alertId: selectedAlert.id, isFalsePositive: false })}
+                  disabled={resolveMutation.isPending}
+                >
+                  Resolve
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

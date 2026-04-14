@@ -1,0 +1,329 @@
+import { isAuthenticated } from "./auth";
+import { Router, Request, Response } from "express";
+import { createChildLogger } from "./logger";
+const entityLog = createChildLogger("entity");
+import { storage } from "./storage";
+import { z } from "zod";
+
+const router = Router();
+
+function getTenantId(req: Request): string {
+  return (req as any).tenantId || (req as any).user?.tenantId || "default";
+}
+
+const updateProfileSchema = z.object({
+  status: z.enum(["active", "resolved", "watchlisted", "whitelisted"]).optional(),
+  displayName: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+}).strict();
+
+const createConfigSchema = z.object({
+  entityType: z.enum(["ip_address", "domain", "url", "file_hash", "email", "user_account", "hostname", "process"]),
+  isEnabled: z.boolean().optional(),
+  enabledSources: z.record(z.boolean()).optional(),
+  fieldMappings: z.any().optional(),
+  weights: z.record(z.number()).optional(),
+  riskThresholds: z.record(z.number()).optional(),
+  autoProfile: z.boolean().optional(),
+  profileIntervalMinutes: z.number().optional(),
+  minSightingsForProfile: z.number().optional(),
+  aiEnriched: z.boolean().optional(),
+  customPromptSuffix: z.string().optional(),
+});
+
+const updateConfigSchema = createConfigSchema.partial().strict();
+
+router.get("/entity-profiles", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { entityType, riskLevel, status } = req.query;
+    const profiles = await storage.getEntityProfiles(tenantId, {
+      entityType: entityType as string,
+      riskLevel: riskLevel as string,
+      status: status as string,
+    });
+    res.json(profiles);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const profile = await storage.getEntityProfile(req.params.id);
+    if (!profile || profile.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Entity profile not found" });
+    }
+    res.json(profile);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get("/entity-profiles/:id/sightings", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const profile = await storage.getEntityProfile(req.params.id);
+    if (!profile || profile.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Entity profile not found" });
+    }
+    const sightings = await storage.getEntitySightings(req.params.id);
+    res.json(sightings);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.delete("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const profile = await storage.getEntityProfile(req.params.id);
+    if (!profile || profile.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Entity profile not found" });
+    }
+    await storage.deleteEntityProfile(req.params.id);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.patch("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const profile = await storage.getEntityProfile(req.params.id);
+    if (!profile || profile.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Entity profile not found" });
+    }
+    const validated = updateProfileSchema.parse(req.body);
+    const updated = await storage.updateEntityProfile(req.params.id, validated);
+    res.json(updated);
+  } catch (error: any) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ error: "Invalid input", details: error.errors });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get("/entity-profiling-configs", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const configs = await storage.getEntityProfilingConfigs(tenantId);
+    res.json(configs);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post("/entity-profiling-configs", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const validated = createConfigSchema.parse(req.body);
+    const config = await storage.createEntityProfilingConfig({ ...validated, tenantId });
+    res.json(config);
+  } catch (error: any) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ error: "Invalid input", details: error.errors });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.patch("/entity-profiling-configs/:id", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const existing = await storage.getEntityProfilingConfig(req.params.id);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Config not found" });
+    }
+    const { tenantId: _, ...body } = req.body;
+    const validated = updateConfigSchema.parse(body);
+    const config = await storage.updateEntityProfilingConfig(req.params.id, validated);
+    res.json(config);
+  } catch (error: any) {
+    if (error instanceof z.ZodError) {
+      return res.status(400).json({ error: "Invalid input", details: error.errors });
+    }
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.delete("/entity-profiling-configs/:id", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const existing = await storage.getEntityProfilingConfig(req.params.id);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Config not found" });
+    }
+    await storage.deleteEntityProfilingConfig(req.params.id);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { entityTypes } = req.body;
+    const typesToProcess = entityTypes || ["ip_address", "domain", "email", "file_hash", "user_account", "url"];
+
+    const results = {
+      profilesCreated: 0,
+      profilesUpdated: 0,
+      sightingsAdded: 0,
+      entityTypes: typesToProcess,
+    };
+
+    for (const entityType of typesToProcess) {
+      const entityMap = new Map<string, { sources: any[]; severity: string; confidence: number }>();
+
+      const artifacts = await storage.getAllArtifacts(tenantId);
+      const typeMapping: Record<string, string> = {
+        ip_address: "ip_address",
+        domain: "domain",
+        url: "url",
+        file_hash: "file_hash",
+        email: "email",
+        user_account: "user_account",
+      };
+
+      for (const artifact of artifacts) {
+        if (artifact.artifactType === typeMapping[entityType]) {
+          const normalizedValue = artifact.value.toLowerCase().trim();
+          if (!entityMap.has(normalizedValue)) {
+            entityMap.set(normalizedValue, { sources: [], severity: "info", confidence: 0 });
+          }
+          const entry = entityMap.get(normalizedValue)!;
+          entry.sources.push({
+            sourceType: "offense_artifact",
+            sourceId: artifact.id,
+            context: `Offense artifact: ${artifact.description || artifact.value}`,
+            confidence: artifact.confidence || 50,
+            severity: artifact.isMalicious ? "high" : "medium",
+          });
+          entry.confidence = Math.max(entry.confidence, artifact.confidence || 50);
+          if (artifact.isMalicious) entry.severity = "high";
+        }
+      }
+
+      const iocTypeMapping: Record<string, string> = {
+        ip_address: "IP",
+        domain: "Domain",
+        url: "URL",
+        file_hash: "Hash",
+        email: "Email",
+      };
+
+      if (iocTypeMapping[entityType]) {
+        const iocs = await storage.getIocEntries(tenantId);
+        for (const ioc of iocs) {
+          if (ioc.type === iocTypeMapping[entityType]) {
+            const normalizedValue = ioc.value.toLowerCase().trim();
+            if (!entityMap.has(normalizedValue)) {
+              entityMap.set(normalizedValue, { sources: [], severity: "info", confidence: 0 });
+            }
+            const entry = entityMap.get(normalizedValue)!;
+            entry.sources.push({
+              sourceType: "ioc_entry",
+              sourceId: ioc.id,
+              context: `IOC: ${ioc.description || ioc.value} (${ioc.source})`,
+              confidence: ioc.confidence || 50,
+              severity: ioc.threatLevel || "medium",
+            });
+            entry.confidence = Math.max(entry.confidence, ioc.confidence || 50);
+            if (ioc.threatLevel === "critical" || ioc.threatLevel === "high") {
+              entry.severity = ioc.threatLevel;
+            }
+          }
+        }
+      }
+
+      for (const [normalizedValue, data] of Array.from(entityMap.entries())) {
+        if (data.sources.length < 1) continue;
+
+        let profile = await storage.getEntityProfileByValue(tenantId, entityType, normalizedValue);
+        const riskScore = Math.min(100, data.sources.length * 15 + data.confidence * 0.3);
+        const riskLevel = riskScore >= 75 ? "critical" : riskScore >= 50 ? "high" : riskScore >= 25 ? "medium" : riskScore > 0 ? "low" : "info";
+
+        if (profile) {
+          await storage.updateEntityProfile(profile.id, {
+            totalSightings: data.sources.length,
+            riskScore,
+            riskLevel,
+            confidence: data.confidence,
+            lastSeen: new Date(),
+            sourceSummary: { sources: data.sources.map((s: any) => s.sourceType) },
+          });
+          results.profilesUpdated++;
+        } else {
+          profile = await storage.createEntityProfile({
+            tenantId,
+            entityType,
+            normalizedValue,
+            displayName: normalizedValue,
+            riskScore,
+            riskLevel,
+            confidence: data.confidence,
+            totalSightings: data.sources.length,
+            sourceSummary: { sources: data.sources.map((s: any) => s.sourceType) },
+            status: "active",
+          });
+          results.profilesCreated++;
+        }
+
+        for (const source of data.sources) {
+          await storage.createEntitySighting({
+            entityProfileId: profile.id,
+            tenantId,
+            sourceType: source.sourceType,
+            sourceId: source.sourceId,
+            context: source.context,
+            confidence: source.confidence,
+            severity: source.severity,
+          });
+          results.sightingsAdded++;
+        }
+      }
+    }
+
+    res.json(results);
+  } catch (error: any) {
+    entityLog.error("Entity aggregation error:", { error: (error as any)?.message });
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get("/entity-profiling/stats", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const profiles = await storage.getEntityProfiles(tenantId);
+
+    const stats = {
+      totalProfiles: profiles.length,
+      byType: {} as Record<string, number>,
+      byRiskLevel: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } as Record<string, number>,
+      avgRiskScore: 0,
+      profiledEntities: profiles.length,
+      aiEnrichedCount: profiles.filter(p => p.mlSummary).length,
+    };
+
+    for (const profile of profiles) {
+      stats.byType[profile.entityType] = (stats.byType[profile.entityType] || 0) + 1;
+      if (profile.riskLevel && stats.byRiskLevel[profile.riskLevel] !== undefined) {
+        stats.byRiskLevel[profile.riskLevel]++;
+      }
+    }
+    stats.avgRiskScore = profiles.length > 0
+      ? Math.round(profiles.reduce((sum, p) => sum + (p.riskScore || 0), 0) / profiles.length)
+      : 0;
+
+    res.json(stats);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+export default router;

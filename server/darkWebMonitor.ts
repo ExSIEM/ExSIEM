@@ -1,0 +1,244 @@
+import { createChildLogger } from "./logger";
+const dwlog = createChildLogger("darkweb");
+/**
+ * ExSIEM Dark Web / Credential Monitoring Engine v0.1.0
+ *
+ * Monitors domains for credential breaches using:
+ *   1. Have I Been Pwned API (free for domain searches)
+ *   2. Public breach notification databases
+ *   3. Configurable custom threat intel feeds
+ *
+ * Runs on a periodic timer based on each domain's checkFrequencyHours.
+ */
+
+import { db } from "./db";
+import { credentialMonitoringDomains, credentialBreaches, tenants } from "@shared/schema";
+import { eq, and, sql, lte } from "drizzle-orm";
+import { createHash } from "crypto";
+
+// ── Breach Check Providers ───────────────────────────────────────────────────
+
+interface BreachResult {
+  breachSource: string;
+  breachDate?: Date;
+  email: string;
+  dataTypesExposed: string[];
+  passwordIncluded: boolean;
+  severity: "critical" | "high" | "medium" | "low";
+}
+
+/**
+ * Check HaveIBeenPwned API for breaches affecting a domain.
+ * The HIBP "breaches" endpoint is free for domain-level queries.
+ * Rate limit: 1 request per 1.5 seconds.
+ */
+async function checkHIBP(domain: string): Promise<BreachResult[]> {
+  const results: BreachResult[] = [];
+  const apiKey = process.env.HIBP_API_KEY; // Optional — required for email-level lookups
+
+  try {
+    // Domain-level breach search (free, no API key needed)
+    const response = await fetch(
+      `https://haveibeenpwned.com/api/v3/breaches?domain=${encodeURIComponent(domain)}`,
+      {
+        headers: {
+          "User-Agent": "ExSIEM-CredentialMonitor",
+          ...(apiKey ? { "hibp-api-key": apiKey } : {}),
+        },
+        signal: AbortSignal.timeout(15000),
+      }
+    );
+
+    if (response.status === 404) return []; // No breaches found
+    if (response.status === 429) {
+      dwlog.warn(" HIBP rate limited, will retry next cycle");
+      return [];
+    }
+    if (!response.ok) {
+      dwlog.warn(`HIBP returned ${response.status} for ${domain}`);
+      return [];
+    }
+
+    const breaches = await response.json() as any[];
+
+    for (const breach of breaches) {
+      const dataTypes = (breach.DataClasses || []) as string[];
+      const hasPassword = dataTypes.some((d: string) =>
+        /password|hash|credential/i.test(d)
+      );
+
+      results.push({
+        breachSource: breach.Name || breach.Title || "Unknown Breach",
+        breachDate: breach.BreachDate ? new Date(breach.BreachDate) : undefined,
+        email: `*@${domain}`, // Domain-level, not specific emails
+        dataTypesExposed: dataTypes.map((d: string) => d.toLowerCase().replace(/\s+/g, "_")),
+        passwordIncluded: hasPassword,
+        severity: hasPassword ? "critical" : dataTypes.length > 3 ? "high" : "medium",
+      });
+    }
+  } catch (err: any) {
+    dwlog.error(`HIBP check failed for ${domain}:`, err.message);
+  }
+
+  return results;
+}
+
+/**
+ * Check public breach aggregator (uses the breach-directory approach).
+ * This checks if a domain has appeared in known public breach compilations.
+ */
+async function checkPublicBreachDatabases(domain: string): Promise<BreachResult[]> {
+  const results: BreachResult[] = [];
+
+  // Check common breach notification sources
+  const sources = [
+    {
+      name: "Firefox Monitor",
+      url: `https://monitor.firefox.com/api/v1/breaches?domain=${domain}`,
+    },
+  ];
+
+  for (const source of sources) {
+    try {
+      const response = await fetch(source.url, {
+        headers: { "User-Agent": "ExSIEM-CredentialMonitor" },
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (!response.ok) continue;
+      const data = await response.json() as any[];
+
+      for (const breach of (Array.isArray(data) ? data : [])) {
+        results.push({
+          breachSource: breach.Name || breach.name || source.name,
+          breachDate: breach.BreachDate || breach.breach_date ? new Date(breach.BreachDate || breach.breach_date) : undefined,
+          email: `*@${domain}`,
+          dataTypesExposed: (breach.DataClasses || breach.data_classes || []).map((d: string) => d.toLowerCase()),
+          passwordIncluded: false,
+          severity: "medium",
+        });
+      }
+    } catch {
+      // Non-fatal — continue with other sources
+    }
+  }
+
+  return results;
+}
+
+// ── Domain Scanner ───────────────────────────────────────────────────────────
+
+async function scanDomain(domainRecord: any): Promise<number> {
+  const domain = domainRecord.domain;
+  let newBreachCount = 0;
+
+  // Gather breaches from all sources
+  const allBreaches = [
+    ...(await checkHIBP(domain)),
+    ...(await checkPublicBreachDatabases(domain)),
+  ];
+
+  // Deduplicate by breach source name
+  const seen = new Set<string>();
+  for (const breach of allBreaches) {
+    const key = `${breach.breachSource}:${breach.email}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    // Check if we already have this breach recorded
+    const emailHash = createHash("sha256").update(breach.email.toLowerCase()).digest("hex");
+    const [existing] = await db.select({ id: credentialBreaches.id })
+      .from(credentialBreaches)
+      .where(and(
+        eq(credentialBreaches.domainId, domainRecord.id),
+        eq(credentialBreaches.breachSource, breach.breachSource),
+        eq(credentialBreaches.emailHash, emailHash),
+      ))
+      .limit(1);
+
+    if (existing) continue; // Already recorded
+
+    // New breach — save it
+    await db.insert(credentialBreaches).values({
+      tenantId: domainRecord.tenantId,
+      domainId: domainRecord.id,
+      email: breach.email,
+      emailHash,
+      breachSource: breach.breachSource,
+      breachDate: breach.breachDate,
+      dataTypesExposed: breach.dataTypesExposed,
+      passwordIncluded: breach.passwordIncluded,
+      severity: breach.severity,
+      status: "new",
+    });
+    newBreachCount++;
+  }
+
+  // Update domain record
+  await db.update(credentialMonitoringDomains).set({
+    lastCheckAt: new Date(),
+    nextCheckAt: new Date(Date.now() + (domainRecord.checkFrequencyHours || 24) * 60 * 60 * 1000),
+    totalBreachesFound: sql`COALESCE(total_breaches_found, 0) + ${newBreachCount}`,
+    totalCredentialsExposed: sql`COALESCE(total_credentials_exposed, 0) + ${newBreachCount}`,
+    updatedAt: new Date(),
+  }).where(eq(credentialMonitoringDomains.id, domainRecord.id));
+
+  return newBreachCount;
+}
+
+// ── Periodic Scanner ─────────────────────────────────────────────────────────
+
+let scanTimer: NodeJS.Timeout | null = null;
+
+export function startDarkWebMonitor(): void {
+  const SCAN_INTERVAL = 15 * 60 * 1000; // Check every 15 minutes for domains due for scan
+
+  async function cycle() {
+    try {
+      // Find domains that are due for their next check
+      const dueDomains = await db.select().from(credentialMonitoringDomains)
+        .where(and(
+          eq(credentialMonitoringDomains.isActive, true),
+          sql`(${credentialMonitoringDomains.nextCheckAt} IS NULL OR ${credentialMonitoringDomains.nextCheckAt} <= NOW())`,
+        ))
+        .limit(10); // Process max 10 per cycle to respect rate limits
+
+      for (const domain of dueDomains) {
+        try {
+          const newBreaches = await scanDomain(domain);
+          if (newBreaches > 0) {
+            dwlog.info(`${domain.domain}: ${newBreaches} new breaches found`);
+          }
+        } catch (err: any) {
+          dwlog.error(`Scan failed for ${domain.domain}:`, err.message);
+        }
+
+        // HIBP rate limit: 1.5 seconds between requests
+        await new Promise(r => setTimeout(r, 2000));
+      }
+    } catch (err: any) {
+      dwlog.error(" Scan cycle error:", err.message);
+    }
+  }
+
+  // Initial scan after 60 seconds
+  setTimeout(cycle, 60_000);
+  scanTimer = setInterval(cycle, SCAN_INTERVAL);
+  scanTimer.unref();
+
+  dwlog.info(" Credential monitoring started (15-minute scan cycle)");
+}
+
+export function stopDarkWebMonitor(): void {
+  if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+}
+
+// Manual trigger for immediate scan
+export async function scanDomainNow(domainId: string): Promise<{ newBreaches: number }> {
+  const [domain] = await db.select().from(credentialMonitoringDomains)
+    .where(eq(credentialMonitoringDomains.id, domainId));
+
+  if (!domain) throw new Error("Domain not found");
+  const newBreaches = await scanDomain(domain);
+  return { newBreaches };
+}

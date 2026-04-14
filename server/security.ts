@@ -1,0 +1,318 @@
+import rateLimit from "express-rate-limit";
+import helmet from "helmet";
+import cors from "cors";
+import type { Express, Request, Response, NextFunction } from "express";
+
+// Rate limiting configuration with proper IPv6 support
+export const createRateLimiter = (windowMs: number, max: number, message: string) => {
+  return rateLimit({
+    windowMs,
+    max,
+    message: { error: message },
+    standardHeaders: true,
+    legacyHeaders: false,
+    // Skip successful requests for general API endpoints to reduce overhead
+    // NOTE: Auth limiter overrides this to false for brute-force protection
+    skipSuccessfulRequests: false,
+    // Use default key generator for IPv6 compatibility
+    keyGenerator: (req: Request) => {
+      const user = (req as any).user;
+      const userId = user?.claims?.sub || 'anonymous';
+      // Use default IP handling with user context
+      return `${req.ip}:${userId}`;
+    },
+    // Disable IPv6 validation warning for custom key generator
+    validate: {
+      keyGeneratorIpFallback: false
+    }
+  });
+};
+
+// Security rate limiters
+export const authLimiter = createRateLimiter(
+  15 * 60 * 1000, // 15 minutes
+  5, // 5 attempts per window per IP/user
+  "Too many authentication attempts, please try again later"
+);
+
+export const apiLimiter = createRateLimiter(
+  15 * 60 * 1000, // 15 minutes
+  100, // 100 requests per window per IP/user
+  "Too many API requests, please try again later"
+);
+
+export const aiSearchLimiter = createRateLimiter(
+  5 * 60 * 1000, // 5 minutes
+  10, // 10 AI searches per window per IP/user
+  "Too many AI search requests, please wait before trying again"
+);
+
+export const uploadLimiter = createRateLimiter(
+  60 * 60 * 1000, // 1 hour
+  20, // 20 uploads per hour per IP/user
+  "Too many file uploads, please wait before uploading again"
+);
+
+// Input validation and sanitization
+export const validateInput = (req: Request, res: Response, next: NextFunction) => {
+  // Remove potentially dangerous characters from query parameters
+  for (const key in req.query) {
+    if (typeof req.query[key] === 'string') {
+      req.query[key] = (req.query[key] as string)
+        .replace(/[<>\"'&]/g, '') // Remove HTML/script injection chars
+        .trim()
+        .substring(0, 1000); // Limit length
+    }
+  }
+
+  // Validate and sanitize request body
+  if (req.body && typeof req.body === 'object') {
+    for (const key in req.body) {
+      if (typeof req.body[key] === 'string') {
+        req.body[key] = req.body[key]
+          .trim()
+          .substring(0, 10000); // Limit length for body fields
+      }
+    }
+  }
+
+  next();
+};
+
+// Tenant isolation middleware
+export const enforceTenantIsolation = (req: Request, res: Response, next: NextFunction) => {
+  const user = (req as any).user;
+  
+  if (!user) {
+    return res.status(401).json({ error: "Authentication required" });
+  }
+
+  // Extract tenant context from user claims or user object (multiple auth strategies)
+  // Priority: claims.tenant_id > user.tenantId > user.id (for single-tenant/dev setups)
+  const userTenantId = user.claims?.tenant_id || user.tenantId || user.id || user.claims?.sub;
+  const requestedTenantId = req.query.tenantId || req.body?.tenantId;
+
+  // Ensure user can only access their tenant's data
+  if (requestedTenantId && userTenantId && requestedTenantId !== userTenantId) {
+    return res.status(403).json({ error: "Access denied: tenant isolation violation" });
+  }
+
+  // Add tenant ID to user object and request for downstream processing
+  if (userTenantId) {
+    user.tenantId = userTenantId;
+  }
+  (req as any).tenantId = userTenantId;
+  next();
+};
+
+// Security headers and CORS configuration
+export const setupSecurity = (app: Express) => {
+  // Security headers - relaxed for development, strict for production
+  const isDevelopment = process.env.NODE_ENV === 'development';
+  
+  app.use(helmet({
+    contentSecurityPolicy: isDevelopment ? false : {
+      directives: {
+        defaultSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+        fontSrc: ["'self'", "https://fonts.gstatic.com"],
+        imgSrc: ["'self'", "data:", "https:"],
+        scriptSrc: ["'self'", "'unsafe-eval'", "'unsafe-inline'"],
+        connectSrc: ["'self'", "wss:", "ws:"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"]
+      }
+    },
+    crossOriginEmbedderPolicy: false,
+    hsts: isDevelopment ? false : {
+      maxAge: 31536000,
+      includeSubDomains: true,
+      preload: true
+    }
+  }));
+
+  // CORS configuration
+  app.use(cors({
+    origin: process.env.NODE_ENV === 'production' 
+      ? process.env.ALLOWED_ORIGINS?.split(',') || false
+      : true, // Allow all origins in development
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
+  }));
+
+  // Input validation on all routes
+  app.use(validateInput);
+
+  // Global API rate limiting
+  app.use('/api', apiLimiter);
+};
+
+import { auditLog as structuredAuditLog, securityLog as structuredSecurityLog } from './logger';
+
+// Enhanced audit logging for security events using structured logging
+export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: Request) => {
+  let event: string;
+  let details: any;
+  let request: Request | undefined;
+
+  // Handle different calling patterns for backward compatibility
+  if (typeof eventOrObject === 'string') {
+    // New format: auditLog(event, details, req)
+    event = eventOrObject;
+    details = detailsOrReq;
+    request = req;
+  } else {
+    // Legacy format: auditLog({event, details, ...}, req)
+    event = eventOrObject.event;
+    details = eventOrObject;
+    request = detailsOrReq;
+  }
+
+  const user = request ? (request as any).user : null;
+  
+  // Extract user information from claims or direct user object
+  const userInfo = user?.claims ? {
+    id: user.claims.sub,
+    email: user.claims.email,
+    tenantId: user.claims.tenant_id,
+    role: user.claims.role
+  } : (user ? {
+    id: user.id,
+    email: user.email,
+    tenantId: user.tenantId,
+    role: user.role
+  } : null);
+
+  // Use the new structured audit logging
+  structuredAuditLog(event, details, userInfo, request);
+  
+  // Also log as security event if it's security-related
+  if (isSecurityEvent(event)) {
+    const severity = getEventSeverity(event, details);
+    structuredSecurityLog(event, details, severity, userInfo, request);
+  }
+};
+
+// Helper function to determine if event is security-related
+function isSecurityEvent(event: string): boolean {
+  const securityEvents = [
+    'login_success', 'login_failure', 'logout', 'unauthorized_access',
+    'tenant_isolation_violation', 'rate_limit_exceeded', 'suspicious_activity',
+    'file_upload', 'ai_search_query', 'config_changed', 'system_lockdown',
+    'mfa_configuration', 'security_alert', 'system_config_updated'
+  ];
+  
+  return securityEvents.includes(event);
+}
+
+// Helper function to determine event severity
+function getEventSeverity(event: string, details: any): 'low' | 'medium' | 'high' | 'critical' {
+  switch (event) {
+    case 'login_failure':
+    case 'unauthorized_access':
+    case 'tenant_isolation_violation':
+    case 'suspicious_activity':
+      return 'high';
+    case 'system_lockdown':
+    case 'security_alert':
+      return 'critical';
+    case 'rate_limit_exceeded':
+    case 'config_changed':
+    case 'mfa_configuration':
+      return 'medium';
+    default:
+      return 'low';
+  }
+}
+
+// Security event types
+export const SecurityEvents = {
+  LOGIN_SUCCESS: 'login_success',
+  LOGIN_FAILURE: 'login_failure',
+  LOGOUT: 'logout',
+  UNAUTHORIZED_ACCESS: 'unauthorized_access',
+  TENANT_ISOLATION_VIOLATION: 'tenant_isolation_violation',
+  RATE_LIMIT_EXCEEDED: 'rate_limit_exceeded',
+  FILE_UPLOAD: 'file_upload',
+  AI_SEARCH_QUERY: 'ai_search_query',
+  SUSPICIOUS_ACTIVITY: 'suspicious_activity',
+  USER_CREATED: 'user_created',
+  USER_UPDATED: 'user_updated',
+  USER_DELETED: 'user_deleted',
+  OFFENSE_CREATED: 'offense_created',
+  OFFENSE_UPDATED: 'offense_updated',
+  OFFENSE_DELETED: 'offense_deleted',
+  CONFIG_CHANGED: 'config_changed',
+  CONFIG_CHANGE: 'config_change',
+  AI_CONFIG_CHANGE: 'ai_config_change',
+  DATA_MODIFIED: 'data_modified',
+  DATA_EXPORT: 'data_export',
+  ALERT_CREATED: 'alert_created',
+  ALERT_UPDATED: 'alert_updated',
+  ALERT_DELETED: 'alert_deleted',
+  IOC_CREATED: 'ioc_created',
+  IOC_UPDATED: 'ioc_updated',
+  IOC_DELETED: 'ioc_deleted',
+  DATA_SYNC: 'data_sync',
+  DASHBOARD_CREATED: 'dashboard_created',
+  DASHBOARD_UPDATED: 'dashboard_updated',
+  DASHBOARD_DELETED: 'dashboard_deleted',
+  DASHBOARD_SHARED: 'dashboard_shared',
+  WIDGET_CREATED: 'widget_created',
+  WIDGET_UPDATED: 'widget_updated',
+  WIDGET_DELETED: 'widget_deleted',
+  AI_DASHBOARD_GENERATED: 'ai_dashboard_generated',
+  // Additional security events
+  SYSTEM_LOCKDOWN: 'system_lockdown',
+  CONFIGURATION_CHANGE: 'configuration_change',
+  DEPLOYMENT_ACTION: 'deployment_action',
+  MFA_CONFIGURATION: 'mfa_configuration',
+  SECURITY_ALERT: 'security_alert',
+  SYSTEM_CONFIG_UPDATED: 'system_config_updated',
+  AUDIT_LOG_ACCESSED: 'audit_log_accessed',
+  // Retention policy events
+  RETENTION_POLICY_CREATED: 'retention_policy_created',
+  RETENTION_POLICY_UPDATED: 'retention_policy_updated',
+  RETENTION_POLICY_DELETED: 'retention_policy_deleted'
+} as const;
+
+// ==========================================
+// FIELD ENCRYPTION UTILITIES
+// ==========================================
+
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
+
+const ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || process.env.SESSION_SECRET || 'default-encryption-key-change-me';
+
+export function encryptField(plaintext: string): string {
+  const salt = randomBytes(16);
+  const key = scryptSync(ENCRYPTION_KEY, salt, 32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${salt.toString('hex')}:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptField(encryptedStr: string): string {
+  try {
+    const [saltHex, ivHex, authTagHex, ciphertextHex] = encryptedStr.split(':');
+    if (!saltHex || !ivHex || !authTagHex || !ciphertextHex) return encryptedStr;
+    const salt = Buffer.from(saltHex, 'hex');
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(authTagHex, 'hex');
+    const ciphertext = Buffer.from(ciphertextHex, 'hex');
+    const key = scryptSync(ENCRYPTION_KEY, salt, 32);
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    return encryptedStr;
+  }
+}
+
+export function isEncrypted(value: string): boolean {
+  return /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/.test(value);
+}

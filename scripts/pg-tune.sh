@@ -1,0 +1,130 @@
+#!/bin/bash
+# ExSIEM PostgreSQL Performance Tuning v0.1.0
+# Auto-configures PostgreSQL for SIEM workloads based on available system RAM.
+#
+# Usage: sudo bash scripts/pg-tune.sh
+#
+# Key tuning targets:
+#   - shared_buffers:      25% of RAM (caches hot data in memory)
+#   - effective_cache_size: 75% of RAM (tells planner how much OS cache to expect)
+#   - work_mem:            Per-sort memory (higher = faster complex queries)
+#   - maintenance_work_mem: VACUUM/CREATE INDEX memory
+#   - wal_buffers:         WAL write buffer (critical for insert throughput)
+#   - checkpoint_completion_target: Spread checkpoint IO over time
+#   - max_connections:     Scaled to cluster workers × pool size
+#   - random_page_cost:    Lowered for NVMe/SSD (tells planner index scans are cheap)
+
+set -e
+
+PG_CONF=$(find /etc/postgresql -name "postgresql.conf" 2>/dev/null | head -1)
+if [[ -z "$PG_CONF" ]]; then
+  echo "ERROR: postgresql.conf not found"
+  exit 1
+fi
+
+# Detect RAM in MB
+RAM_MB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+RAM_GB=$((RAM_MB / 1024))
+echo "Detected RAM: ${RAM_GB}GB (${RAM_MB}MB)"
+
+# Calculate tuning values
+SHARED_BUFFERS="${RAM_GB}GB"                                     # ~25% of RAM (PostgreSQL handles the math)
+if [[ $RAM_GB -le 4 ]]; then
+  SHARED_BUFFERS="$((RAM_MB / 4))MB"
+fi
+EFFECTIVE_CACHE="$((RAM_MB * 3 / 4))MB"                          # 75% of RAM
+WORK_MEM="$((RAM_MB / 100))MB"                                   # ~1% of RAM per sort
+if [[ $WORK_MEM == "0MB" ]]; then WORK_MEM="16MB"; fi
+MAINT_WORK_MEM="$((RAM_MB / 8))MB"                               # 12.5% of RAM for VACUUM
+if [[ $(echo $MAINT_WORK_MEM | tr -dc '0-9') -gt 2048 ]]; then
+  MAINT_WORK_MEM="2GB"                                            # Cap at 2GB
+fi
+WAL_BUFFERS="64MB"                                                # Fixed high for insert throughput
+MAX_CONNECTIONS=$(($(nproc) * 15 + 50))                           # ~15 per core + headroom
+
+# Detect NVMe/SSD
+RANDOM_PAGE_COST="1.1"                                            # Default for SSD/NVMe
+if lsblk -d -o NAME,ROTA 2>/dev/null | grep -q " 1"; then
+  RANDOM_PAGE_COST="4.0"                                          # Spinning disk
+  echo "Detected HDD — using higher random_page_cost"
+else
+  echo "Detected SSD/NVMe — using low random_page_cost"
+fi
+
+echo ""
+echo "Applying PostgreSQL tuning:"
+echo "  shared_buffers        = $SHARED_BUFFERS"
+echo "  effective_cache_size  = $EFFECTIVE_CACHE"
+echo "  work_mem              = $WORK_MEM"
+echo "  maintenance_work_mem  = $MAINT_WORK_MEM"
+echo "  wal_buffers           = $WAL_BUFFERS"
+echo "  max_connections       = $MAX_CONNECTIONS"
+echo "  random_page_cost      = $RANDOM_PAGE_COST"
+echo ""
+
+# Backup original config
+cp "$PG_CONF" "${PG_CONF}.bak.$(date +%Y%m%d)"
+
+# Apply tuning via appending to conf (PostgreSQL uses last value)
+cat >> "$PG_CONF" << PGCONF
+
+# ═══════════════════════════════════════════════════════════════
+# ExSIEM SIEM Performance Tuning (auto-generated $(date +%Y-%m-%d))
+# System: ${RAM_GB}GB RAM, $(nproc) CPU cores
+# ═══════════════════════════════════════════════════════════════
+
+# Memory
+shared_buffers = ${SHARED_BUFFERS}
+effective_cache_size = ${EFFECTIVE_CACHE}
+work_mem = ${WORK_MEM}
+maintenance_work_mem = ${MAINT_WORK_MEM}
+huge_pages = try
+
+# WAL / Write-Ahead Log (critical for insert throughput)
+wal_buffers = ${WAL_BUFFERS}
+wal_level = replica
+max_wal_size = 4GB
+min_wal_size = 1GB
+checkpoint_completion_target = 0.9
+checkpoint_timeout = 15min
+
+# Connections
+max_connections = ${MAX_CONNECTIONS}
+
+# Planner
+random_page_cost = ${RANDOM_PAGE_COST}
+effective_io_concurrency = 200
+default_statistics_target = 200
+
+# Parallelism
+max_worker_processes = $(nproc)
+max_parallel_workers_per_gather = $(($(nproc) / 2))
+max_parallel_workers = $(nproc)
+max_parallel_maintenance_workers = $(($(nproc) / 4 > 0 ? $(nproc) / 4 : 1))
+
+# Logging (SIEM needs fast logging)
+log_min_duration_statement = 1000
+log_checkpoints = on
+log_lock_waits = on
+
+# Autovacuum (aggressive for high-write SIEM tables)
+autovacuum_max_workers = $(($(nproc) / 4 > 2 ? $(nproc) / 4 : 2))
+autovacuum_naptime = 15s
+autovacuum_vacuum_cost_delay = 2ms
+PGCONF
+
+echo "Configuration written to $PG_CONF"
+echo "Restarting PostgreSQL..."
+
+systemctl restart postgresql
+sleep 3
+
+if systemctl is-active --quiet postgresql; then
+  echo "✅ PostgreSQL restarted with optimized configuration"
+else
+  echo "❌ PostgreSQL failed to start — restoring backup"
+  cp "${PG_CONF}.bak.$(date +%Y%m%d)" "$PG_CONF"
+  systemctl restart postgresql
+  echo "Restored original config"
+  exit 1
+fi

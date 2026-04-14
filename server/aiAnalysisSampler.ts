@@ -1,0 +1,236 @@
+/**
+ * AI Analysis Sampler
+ *
+ * At 500K+ EPS you cannot send every log to an AI model — even with a local
+ * GPU cluster running vLLM/Ollama you'd saturate inference capacity instantly.
+ * This service decides WHICH logs are worth AI analysis, in three stages:
+ *
+ * Stage 1 — Hard rules (no AI cost)
+ *   Always analyse: error-level logs, logs that match known threat patterns
+ *   Never analyse:  debug-level noise, repeated identical messages (dedup)
+ *
+ * Stage 2 — Probabilistic sampling by severity
+ *   Configurable per tenant; defaults:
+ *     error   → 100%   (always)
+ *     warn    →  20%
+ *     info    →   3%
+ *     debug   →   0.5%
+ *
+ * Stage 3 — Rate cap
+ *   Max N AI calls per second per tenant (default 20).  Once the cap is hit,
+ *   any further candidates are dropped for that second.
+ *
+ * GPU vs CPU routing:
+ *   When a model has `gpuAccelerated = true` (or the modelType is ollama/vllm
+ *   with a GPU endpoint), it is placed in the "gpu" pool.  Heavy analytical
+ *   tasks (multi-log correlation, threat hunting) are routed to GPU models.
+ *   Lightweight single-log classification is routed to CPU models first.
+ */
+
+import type { BatchLogEntry } from "./batchLogWriter";
+import type { AiModel } from "@shared/schema";
+import { aiResourceManager, TIER_SAMPLE_RATES, TIER_AI_RATE_CAPS } from "./aiResourceManager";
+
+// ── Threat pattern heuristics (fast, no AI cost) ──────────────────────────
+
+const THREAT_PATTERNS: RegExp[] = [
+  /\b(failed|invalid|incorrect)\s+(password|credential|login|auth)/i,
+  /\b(sql\s*injection|xss|cross.site|command\s+injection|path\s+traversal)/i,
+  /\b(brute.?force|dictionary\s+attack|password\s+spray)/i,
+  /\b(privilege\s+escalation|sudo|su\s+-|runas)/i,
+  /\b(reverse\s+shell|bind\s+shell|netcat|nc\s+-[elp])/i,
+  /\b(malware|ransomware|trojan|rootkit|backdoor|spyware)/i,
+  /\b(data\s+exfil|exfiltration|lsass|mimikatz|credential\s+dump)/i,
+  /\b(lateral\s+movement|pass.the.hash|pass.the.ticket|golden\s+ticket)/i,
+  /\b(port\s+scan|nmap|masscan|shodan|censys)/i,
+  /\b(cve-\d{4}-\d+|exploit|zero.?day)/i,
+  /\b(denied|blocked|rejected)\s+.*\b(firewall|acl|policy)/i,
+  /authentication\s+failure/i,
+];
+
+function matchesThreatPattern(message: string): boolean {
+  for (const re of THREAT_PATTERNS) {
+    if (re.test(message)) return true;
+  }
+  return false;
+}
+
+// ── Deduplication window (last 5 seconds, per tenant) ─────────────────────
+
+interface DedupEntry {
+  hash: string;
+  count: number;
+  firstSeen: number;
+}
+
+const dedupWindow = new Map<string, DedupEntry>(); // key = tenantId + ':' + hash
+const DEDUP_TTL_MS = 5_000;
+
+function isDuplicate(tenantId: string, message: string): boolean {
+  const hash = simpleHash(message);
+  const key = `${tenantId}:${hash}`;
+  const now = Date.now();
+
+  const entry = dedupWindow.get(key);
+  if (entry) {
+    if (now - entry.firstSeen < DEDUP_TTL_MS) {
+      entry.count++;
+      return entry.count > 3; // allow first 3 occurrences of the same message
+    }
+  }
+  dedupWindow.set(key, { hash, count: 1, firstSeen: now });
+  return false;
+}
+
+// Simple djb2 hash — fast, good enough for dedup
+function simpleHash(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < Math.min(s.length, 256); i++) {
+    h = ((h << 5) + h) ^ s.charCodeAt(i);
+  }
+  return (h >>> 0).toString(16);
+}
+
+// Clean up dedup entries older than TTL every 10 seconds
+setInterval(() => {
+  const cutoff = Date.now() - DEDUP_TTL_MS;
+  for (const [k, v] of dedupWindow) {
+    if (v.firstSeen < cutoff) dedupWindow.delete(k);
+  }
+}, 10_000);
+
+// ── Per-tenant rate caps ───────────────────────────────────────────────────
+
+interface TenantRateBucket {
+  count: number;
+  resetAt: number;
+}
+
+const tenantRateBuckets = new Map<string, TenantRateBucket>();
+const DEFAULT_AI_RATE_CAP = 20; // AI calls per second per tenant
+
+function withinRateCap(tenantId: string, capPerSecond = DEFAULT_AI_RATE_CAP): boolean {
+  const now = Date.now();
+  let bucket = tenantRateBuckets.get(tenantId);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + 1000 };
+    tenantRateBuckets.set(tenantId, bucket);
+  }
+  if (bucket.count >= capPerSecond) return false;
+  bucket.count++;
+  return true;
+}
+
+// ── Sampling rates by severity ─────────────────────────────────────────────
+
+const DEFAULT_SAMPLE_RATES: Record<string, number> = {
+  error:   1.00,   // 100% — always
+  warn:    0.20,   // 20%
+  info:    0.03,   // 3%
+  debug:   0.005,  // 0.5%
+};
+
+// ── GPU / CPU model pool ───────────────────────────────────────────────────
+
+export interface ModelPool {
+  gpu: AiModel[];
+  cpu: AiModel[];
+}
+
+export function buildModelPool(models: AiModel[]): ModelPool {
+  const pool: ModelPool = { gpu: [], cpu: [] };
+  for (const m of models) {
+    if (!m.isActive) continue;
+    const isGpu =
+      (m as any).gpuAccelerated === true ||
+      ((m.modelType === "ollama" || m.modelType === "vllm" || m.modelType === "llamafile") &&
+        m.endpoint &&
+        !m.endpoint.includes("localhost") === false); // local endpoints assumed GPU if Ollama/vLLM
+    if (isGpu) pool.gpu.push(m);
+    else pool.cpu.push(m);
+  }
+  return pool;
+}
+
+/**
+ * Select the best model for a given task type.
+ *
+ * Heavy tasks (correlation, hunting, report) → GPU preferred
+ * Light tasks (classify, score) → CPU first (preserve GPU for heavy work)
+ */
+export function selectModelForTask(
+  pool: ModelPool,
+  taskType: "classify" | "correlate" | "hunt" | "score" | "report"
+): AiModel | null {
+  const heavy = ["correlate", "hunt", "report"].includes(taskType);
+  const preferred = heavy ? [...pool.gpu, ...pool.cpu] : [...pool.cpu, ...pool.gpu];
+  return preferred[0] ?? null;
+}
+
+// ── Main sampler ──────────────────────────────────────────────────────────
+
+export interface SamplerConfig {
+  sampleRates?: Partial<Record<string, number>>;
+  aiRateCapPerSecond?: number;
+}
+
+export class AIAnalysisSampler {
+  private static instance: AIAnalysisSampler;
+  private tenantConfigs = new Map<string, SamplerConfig>();
+
+  static getInstance(): AIAnalysisSampler {
+    if (!AIAnalysisSampler.instance) {
+      AIAnalysisSampler.instance = new AIAnalysisSampler();
+    }
+    return AIAnalysisSampler.instance;
+  }
+
+  setTenantConfig(tenantId: string, config: SamplerConfig): void {
+    this.tenantConfigs.set(tenantId, config);
+  }
+
+  /**
+   * Returns true if this log entry should be sent to AI analysis.
+   */
+  shouldAnalyze(entry: BatchLogEntry): boolean {
+    const tenantId = entry.tenantId ?? "default";
+    const config = this.tenantConfigs.get(tenantId) ?? {};
+
+    // Tier-aware sampling: GPU tiers sample more; rule_based disables AI entirely
+    const activeTier = aiResourceManager.getActiveTier();
+    if (activeTier === "rule_based") return false;
+    const tierRates = TIER_SAMPLE_RATES[activeTier];
+    const sampleRates = { ...tierRates, ...(config.sampleRates ?? {}) };
+    const cap = config.aiRateCapPerSecond ?? TIER_AI_RATE_CAPS[activeTier] ?? DEFAULT_AI_RATE_CAP;
+
+    const level = entry.level ?? "info";
+    const message = String(entry.message ?? "");
+
+    // Stage 1: threat pattern — always escalate
+    if (matchesThreatPattern(message)) {
+      return withinRateCap(tenantId, cap);
+    }
+
+    // Stage 1: dedup — suppress repeated noise
+    if (isDuplicate(tenantId, message)) return false;
+
+    // Stage 2: probabilistic sampling
+    const rate = sampleRates[level] ?? 0.01;
+    if (Math.random() > rate) return false;
+
+    // Stage 3: rate cap
+    return withinRateCap(tenantId, cap);
+  }
+
+  /** Filter a batch and return only the entries that should be AI-analysed */
+  filterBatch(entries: BatchLogEntry[]): BatchLogEntry[] {
+    return entries.filter(e => this.shouldAnalyze(e));
+  }
+
+  /** Diagnostic stats for the observability dashboard */
+  getRateBuckets(): Record<string, { count: number; resetAt: number }> {
+    return Object.fromEntries(tenantRateBuckets);
+  }
+}
+
+export const aiAnalysisSampler = AIAnalysisSampler.getInstance();

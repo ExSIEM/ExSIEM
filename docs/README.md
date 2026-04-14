@@ -1,0 +1,327 @@
+# ExSIEM — Open-Source Enterprise SIEM Platform
+
+ExSIEM is a production-ready, multi-tenant Security Information and Event Management (SIEM) platform designed for Managed Security Service Providers (MSSPs) and enterprise security teams. It is fully self-hostable, requires no cloud dependencies, and is designed from the ground up to handle **500K+ events per second** on CPU or GPU hardware.
+
+---
+
+## Hardware Requirements
+
+Choose the tier that matches your expected peak ingestion volume.
+
+| Tier | Tenants | Peak EPS | CPU | RAM | Storage | Network | GPU |
+|---|---|---|---|---|---|---|---|
+| Dev / Demo | 1 | ~1,000 | 2 cores | 4 GB | 20 GB SSD | any | not needed |
+| Small MSSP | up to 5 | ~10,000 | 4 cores | 8 GB | 250 GB NVMe | 1 Gbps | optional |
+| Medium MSSP | up to 25 | ~100,000 | 8 cores | 32 GB | 1 TB NVMe | 1 Gbps | recommended |
+| Large MSSP | up to 100 | ~500,000 | 16+ cores | 64 GB | 4 TB NVMe | 10 Gbps | required |
+| Enterprise | unlimited | 1M+ EPS | 32+ cores | 128 GB | 8 TB NVMe | 10 Gbps | required |
+
+**GPU for local AI models (Ollama / vLLM):**
+
+| Model | Min VRAM | Example GPUs |
+|---|---|---|
+| 3B parameters | 4 GB | RTX 3060, T4 |
+| 7B parameters | 8 GB | RTX 3080, RTX 4070, A10G |
+| 13B parameters | 16 GB | RTX 3090, RTX 4090 |
+| 70B parameters | 48 GB | A100 40 GB, 2× RTX 3090, H100 |
+
+A GPU is not required — ExSIEM runs fully on CPU using cloud AI models (OpenAI, Anthropic, Google) or CPU-only Ollama models. GPU is required for on-premise AI analysis above ~10K EPS without cloud API costs.
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for full hardware specifications including disk I/O requirements, network bandwidth estimates, and PostgreSQL sizing by tier.
+
+---
+
+## Table of Contents
+
+1. [Key Features](#key-features)
+2. [Architecture Overview](#architecture-overview)
+3. [Quickstart (Docker)](#quickstart-docker)
+4. [Quickstart (Ubuntu 22.04 / 24.04)](#quickstart-ubuntu-2204--2404)
+5. [Log Ingestion Methods](#log-ingestion-methods)
+6. [AI Analysis Pipeline](#ai-analysis-pipeline)
+7. [Multi-Tenant Setup](#multi-tenant-setup)
+8. [Documentation Index](#documentation-index)
+
+---
+
+## Key Features
+
+| Feature | Detail |
+|---|---|
+| **500K+ EPS throughput** | Ring-buffer batch writer — single bulk INSERT per 10–100 ms vs individual row inserts |
+| **CPU & GPU AI analysis** | Routes analysis to Ollama/vLLM GPU models; falls back to CPU or rule-based |
+| **Multi-protocol ingestion** | Syslog UDP/TCP (RFC 3164 + RFC 5424), HTTP (JSON/NDJSON/plain), file upload |
+| **Multi-tenant isolation** | Every query, API call, and WebSocket message is tenant-scoped |
+| **Zero cloud dependencies** | Works entirely on-premise with local PostgreSQL and local AI models |
+| **Native auth + TOTP 2FA** | Username/password + time-based one-time password; no external IdP required |
+| **MISP integration** | Bi-directional IOC sync with any MISP instance |
+| **SOAR/Playbooks** | Automated response playbooks triggered by correlation rules |
+| **Compliance reporting** | SOC 2, HIPAA, PCI-DSS, NIST, ISO 27001 templates |
+| **Observability dashboard** | Real-time EPS counter, batch writer stats, AI model health, system metrics |
+
+---
+
+## Architecture Overview
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│                          Log Sources                                 │
+│  Firewalls │ Servers │ Network Devices │ Endpoint Agents │ SIEM API  │
+└──────┬──────────────┬────────────────┬──────────────────┬───────────┘
+       │ Syslog UDP/TCP│ HTTP POST      │ File Upload      │ Agent Token
+       │ port 5514     │ /api/logs/ingest│ /api/files/upload│
+       ▼               ▼                ▼                  ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                      Batch Log Writer                                │
+│  4 priority lanes (critical/high/medium/low)                        │
+│  Flushes every 10–100 ms via single bulk INSERT (500K+ EPS capable) │
+└─────────────────────────────┬───────────────────────────────────────┘
+                              │
+             ┌────────────────┼────────────────┐
+             ▼                ▼                ▼
+      ┌─────────────┐  ┌──────────┐   ┌──────────────┐
+      │  PostgreSQL  │  │  AI      │   │  Event Queue  │
+      │  (hot store) │  │ Sampler  │   │  (priority)   │
+      └─────────────┘  └────┬─────┘   └──────┬───────┘
+                            │                 │
+             ┌──────────────┼─────────────────┘
+             ▼              ▼
+      ┌──────────────────────────────────────────┐
+      │            AI Load Balancer              │
+      │  GPU pool (Ollama/vLLM) → heavy tasks    │
+      │  CPU pool (OpenAI/Anthropic) → light tasks│
+      │  Circuit breaker + health monitoring     │
+      └──────────────────┬───────────────────────┘
+                         │
+             ┌───────────┼───────────┐
+             ▼           ▼           ▼
+      ┌──────────┐ ┌──────────┐ ┌──────────┐
+      │  Ollama  │ │   vLLM   │ │  OpenAI  │
+      │ (Local GPU/CPU)       │ │  / Claude│
+      └──────────┘ └──────────┘ └──────────┘
+```
+
+### High-Throughput Ingest Path
+
+The key design decision for 500K+ EPS performance is the **Batch Log Writer** (`server/batchLogWriter.ts`):
+
+- Instead of one `INSERT` per log entry (which would generate 500,000 SQL round-trips/second), logs are accumulated in-memory in four priority lanes.
+- Each lane flushes on a timer **and** when it reaches 50% capacity, using a single `INSERT ... VALUES (...)` statement that writes thousands of rows at once.
+- PostgreSQL handles bulk inserts at 500K–1M+ rows/second on commodity hardware.
+- The connection pool is tuned to 50 connections by default (configurable via `DB_POOL_MAX`).
+
+### AI Analysis Sampling
+
+At 500K EPS you cannot AI-analyze every log. The **AI Analysis Sampler** (`server/aiAnalysisSampler.ts`) applies three stages:
+
+1. **Hard rules** — Always analyse logs that match threat patterns (brute force, injection, lateral movement, etc.) regardless of severity.
+2. **Probabilistic sampling** — `error=100%`, `warn=20%`, `info=3%`, `debug=0.5%` (configurable per tenant).
+3. **Rate cap** — Max 20 AI calls/second/tenant by default (configurable).
+
+### GPU vs CPU Routing
+
+The AI Load Balancer classifies models into a **GPU pool** (Ollama, vLLM, llamafile with local endpoints) and a **CPU pool** (OpenAI, Anthropic, custom endpoints). Heavy tasks — multi-log correlation, threat hunting, report generation — are routed to GPU models first. Lightweight tasks — single-log classification, scoring — go to CPU models first to preserve GPU capacity.
+
+---
+
+## Quickstart (Docker)
+
+```bash
+# 1. Clone the repo
+git clone https://github.com/your-org/exsiem.git
+cd exsiem
+
+# 2. Copy and edit the environment file
+cp .env.example .env
+# Set DATABASE_URL, SESSION_SECRET at minimum
+
+# 3. Build and run
+docker build -f deploy/Dockerfile -t exsiem:latest .
+docker run -d \
+  --name exsiem \
+  -p 5000:5000 \
+  -p 5514:5514/udp \
+  -p 5514:5514/tcp \
+  --env-file .env \
+  exsiem:latest
+
+# 4. Open http://localhost:5000
+# You will be prompted to create the first admin account
+```
+
+---
+
+## Quickstart (Ubuntu 22.04 / 24.04)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/your-org/exsiem/main/deploy/ubuntu-install.sh | sudo bash
+```
+
+The install script:
+- Installs Node.js 20, PostgreSQL, Nginx
+- Creates a `exsiem` system user and service
+- Configures systemd, opens firewall ports 80, 443, 5514
+- Creates daily backup cron job with 14-day retention
+- Prints the application URL when complete
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for full details.
+
+---
+
+## Log Ingestion Methods
+
+### 1. Syslog (UDP / TCP) — port 5514
+
+No agent required. Point any device directly at ExSIEM.
+
+```
+# rsyslog — TCP (recommended)
+*.* @@your-exsiem-host:5514
+
+# rsyslog — UDP
+*.* @your-exsiem-host:5514
+
+# Cisco IOS
+logging host <exsiem-ip>
+logging host transport udp port 5514
+
+# Juniper
+set system syslog host <exsiem-ip> any any
+set system syslog host <exsiem-ip> port 5514
+
+# syslog-ng
+destination d_exsiem { tcp("exsiem-host" port(5514)); };
+log { source(s_local); destination(d_exsiem); };
+
+# Fluent Bit
+[OUTPUT]
+    Name    syslog
+    Host    exsiem-host
+    Port    5514
+    Mode    tcp
+    Format  rfc3164
+```
+
+Supported formats: RFC 3164 (BSD syslog) and RFC 5424 (IETF syslog). Bare messages without a PRI header are also accepted.
+
+### 2. HTTP API — `POST /api/logs/ingest`
+
+For Fluent Bit, Filebeat, Vector, Logstash, rsyslog omelasticsearch, or any custom script.
+
+**Authentication:** Bearer token from Settings → Log Sources, or an API key.
+
+**Formats accepted:**
+- JSON array: `[{"message": "...", "level": "warn", ...}]`
+- NDJSON (one JSON object per line)
+- Plain syslog text (`Content-Type: text/plain`)
+- Elastic Common Schema (ECS) from Filebeat
+
+```bash
+# Test ingestion
+curl -X POST https://your-exsiem/api/logs/ingest \
+  -H "Authorization: Bearer <agent-token>" \
+  -H "Content-Type: application/json" \
+  -d '[{"message":"SSH login failed for root from 10.0.0.1","level":"warn","source":"ssh-server"}]'
+```
+
+**Fluent Bit config:**
+```ini
+[OUTPUT]
+    Name        http
+    Host        exsiem-host
+    Port        5000
+    URI         /api/logs/ingest
+    Format      json_lines
+    Header      Authorization Bearer <token>
+    tls         on
+    tls.verify  off
+```
+
+**Filebeat config:**
+```yaml
+output.elasticsearch:
+  hosts: ["https://exsiem-host:5000/api/logs/ingest"]
+  headers:
+    Authorization: "Bearer <token>"
+  index: "exsiem"
+```
+
+### 3. File Upload
+
+Upload log files directly through the ExSIEM web interface (Settings → Log Sources → Upload) or via the API:
+
+```bash
+curl -X POST https://your-exsiem/api/files/upload \
+  -H "Cookie: <session-cookie>" \
+  -F "file=@/var/log/auth.log"
+```
+
+Supported formats: CSV, TXT, JSON, NDJSON, syslog.
+
+---
+
+## AI Analysis Pipeline
+
+ExSIEM supports any AI model via a unified routing layer (`server/aiService.ts`):
+
+| Model Type | Example | Notes |
+|---|---|---|
+| `ollama` | `llama3.2`, `mistral`, `gemma2` | Local GPU/CPU — recommended for on-prem |
+| `vllm` | Any HuggingFace model | GPU-accelerated inference server |
+| `llamafile` | `mistral-7b-instruct` | Single-file local model |
+| `openai` | `gpt-4o`, `gpt-4o-mini` | Cloud — requires API key |
+| `anthropic` | `claude-sonnet-4-5` | Cloud — requires API key |
+| `google` | `gemini-1.5-pro` | Cloud — requires API key |
+| `azure` | Any Azure OpenAI deployment | Enterprise cloud |
+| `custom_api` | Any OpenAI-compatible endpoint | Self-hosted or third-party |
+
+**Ollama quickstart (local GPU/CPU):**
+```bash
+# Install Ollama
+curl https://ollama.ai/install.sh | sh
+
+# Pull a model
+ollama pull llama3.2
+
+# In ExSIEM: Settings → AI Models → Add Model
+# Type: ollama, Endpoint: http://localhost:11434, Model: llama3.2
+
+# Or use auto-discovery
+curl https://your-exsiem/api/ai/discover-local \
+  -H "Cookie: <session>"
+```
+
+**vLLM quickstart (GPU cluster):**
+```bash
+pip install vllm
+vllm serve meta-llama/Llama-3.2-8B-Instruct --port 8000
+
+# In ExSIEM: Settings → AI Models → Add Model
+# Type: vllm, Endpoint: http://your-gpu-server:8000
+# Model: meta-llama/Llama-3.2-8B-Instruct
+```
+
+---
+
+## Multi-Tenant Setup
+
+ExSIEM is designed for MSSP use with complete data isolation between tenants:
+
+1. **Create tenants:** Settings → Tenants → Add Tenant
+2. **Assign log sources to tenants:** Each log source (syslog IP range, HTTP agent token, API key) maps to a specific tenant.
+3. **Create tenant-specific users:** All user accounts are tenant-scoped with `admin` or `analyst` roles.
+4. **Per-tenant AI budgets:** Set token and cost limits per tenant in Settings → AI Models → Budget.
+5. **Per-tenant AI sampling rates:** Configure how aggressively each tenant's logs are AI-analyzed.
+
+All database queries, WebSocket channels, API responses, and AI calls are automatically scoped to the requesting user's tenant. The middleware (`enforceTenantIsolation`) rejects cross-tenant access attempts.
+
+---
+
+## Documentation Index
+
+| Document | Description |
+|---|---|
+| [API.md](API.md) | Complete REST API reference — all endpoints, request/response formats, authentication |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Ubuntu and Docker deployment guides, systemd configuration, Nginx setup |
+| [CONFIGURATION.md](CONFIGURATION.md) | All environment variables, database pool tuning, AI model configuration |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Deep-dive into the 500K+ EPS pipeline, batch writer design, GPU routing |

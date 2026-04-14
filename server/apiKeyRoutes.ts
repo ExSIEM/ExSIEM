@@ -1,0 +1,179 @@
+import { Router } from "express";
+import { createChildLogger } from "./logger";
+const apiKeyLog = createChildLogger("apiKey");
+import { storage } from "./storage";
+import { createHash, randomBytes } from "crypto";
+
+export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
+  // API Key Management
+  app.get("/api/api-keys", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const keys = await storage.getApiKeys(tenantId);
+      const safeKeys = keys.map(k => ({ ...k, keyHash: undefined }));
+      res.json(safeKeys);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/api-keys", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      const tenantId = req.tenantId;
+      const { name, scopes, expiresAt } = req.body;
+      if (!name) return res.status(400).json({ error: "Name is required" });
+      
+      const rawKey = `exsiem_${randomBytes(32).toString('hex')}`;
+      const keyHash = createHash('sha256').update(rawKey).digest('hex');
+      const keyPrefix = rawKey.substring(0, 12) + '...';
+      
+      const apiKey = await storage.createApiKey({
+        tenantId,
+        userId,
+        name,
+        keyHash,
+        keyPrefix,
+        scopes: scopes || [],
+        expiresAt: expiresAt ? new Date(expiresAt) : null,
+        isActive: true,
+        lastUsedAt: null,
+        revokedAt: null,
+        revokedBy: null,
+      });
+      
+      res.json({ ...apiKey, rawKey, keyHash: undefined });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      await storage.revokeApiKey(req.params.id, userId);
+      res.json({ message: "API key revoked" });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // IP Access Rules
+  app.get("/api/ip-access-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const rules = await storage.getIpAccessRules(tenantId);
+      res.json(rules);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/ip-access-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      const { ruleType, ipAddress, cidrRange, description, expiresAt } = req.body;
+      if (!ruleType || !ipAddress) return res.status(400).json({ error: "Rule type and IP address are required" });
+      
+      const rule = await storage.createIpAccessRule({
+        tenantId,
+        ruleType,
+        ipAddress,
+        cidrRange: cidrRange || null,
+        description: description || null,
+        isActive: true,
+        createdBy: userId,
+        expiresAt: expiresAt ? new Date(expiresAt) : null,
+      });
+      res.json(rule);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.patch("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const rule = await storage.updateIpAccessRule(req.params.id, req.body);
+      if (!rule) return res.status(404).json({ error: "Rule not found" });
+      res.json(rule);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.delete("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      await storage.deleteIpAccessRule(req.params.id);
+      res.json({ message: "Rule deleted" });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Compliance Framework and Report routes
+  app.get("/api/compliance/frameworks", apiLimiter, isAuthenticated, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const frameworks = await storage.getComplianceFrameworks(tenantId);
+      res.json(frameworks);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/compliance/frameworks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const framework = await storage.createComplianceFramework({ ...req.body, tenantId });
+      res.json(framework);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/compliance/reports", apiLimiter, isAuthenticated, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const reports = await storage.getComplianceReports(tenantId);
+      res.json(reports);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/compliance/reports/generate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      const { frameworkId, frameworkName } = req.body;
+      if (!frameworkName) return res.status(400).json({ error: "Framework name is required" });
+
+      const validFrameworks = ["pci_dss", "hipaa", "soc2", "iso27001", "nist_csf", "gdpr", "cis_controls", "custom"] as const;
+      const framework = validFrameworks.includes(frameworkId as any) ? frameworkId as typeof validFrameworks[number] : "custom";
+
+      const report = await storage.createComplianceReport({
+        tenantId,
+        name: frameworkName,
+        framework,
+        sections: [],
+        createdBy: userId || null,
+      } as any);
+
+      setTimeout(async () => {
+        try {
+          await storage.updateComplianceReport(report.id, {
+            updatedAt: new Date(),
+          } as any);
+          apiKeyLog.info(`Compliance report ${report.id} queued for processing`);
+        } catch (e) {
+          apiKeyLog.error("Error completing compliance report:", { error: (e as any)?.message });
+        }
+      }, 3000);
+
+      res.json(report);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+}

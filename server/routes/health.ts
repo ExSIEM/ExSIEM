@@ -1,0 +1,101 @@
+import { Request, Response } from 'express';
+import { createChildLogger } from "../logger";
+const healthLog = createChildLogger("health");
+import { db } from '../db';
+
+/**
+ * Health check endpoint for monitoring and load balancers
+ * Returns system status and basic metrics
+ */
+export async function healthCheck(req: Request, res: Response) {
+  try {
+    const startTime = Date.now();
+    
+    // Test database connection
+    let dbStatus = 'healthy';
+    let dbResponseTime = 0;
+    
+    try {
+      const dbStart = Date.now();
+      await db.execute('SELECT 1');
+      dbResponseTime = Date.now() - dbStart;
+    } catch (error) {
+      dbStatus = 'unhealthy';
+      healthLog.error('Health check - Database error:', { error: (error as any)?.message });
+    }
+
+    // Get basic system metrics
+    const memoryUsage = process.memoryUsage();
+    const uptime = process.uptime();
+    
+    const healthData = {
+      status: dbStatus === 'healthy' ? 'healthy' : 'degraded',
+      timestamp: new Date().toISOString(),
+      uptime: Math.floor(uptime),
+      version: (() => { try { return require('fs').readFileSync(require('path').join(__dirname, '..', 'VERSION'), 'utf8').trim(); } catch { return '0.2.0'; } })(),
+      environment: process.env.NODE_ENV || 'development',
+      database: {
+        status: dbStatus,
+        responseTime: dbResponseTime
+      },
+      memory: {
+        used: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB
+        total: Math.round(memoryUsage.heapTotal / 1024 / 1024), // MB
+        external: Math.round(memoryUsage.external / 1024 / 1024) // MB
+      },
+      responseTime: Date.now() - startTime
+    };
+
+    // Set appropriate status code
+    const statusCode = healthData.status === 'healthy' ? 200 : 503;
+    
+    res.status(statusCode).json(healthData);
+    
+  } catch (error) {
+    healthLog.error('Health check error:', { error: (error as any)?.message });
+    
+    res.status(503).json({
+      status: 'unhealthy',
+      timestamp: new Date().toISOString(),
+      error: 'Health check failed',
+      uptime: Math.floor(process.uptime())
+    });
+  }
+}
+
+/**
+ * Readiness check for Kubernetes/container orchestration
+ * Only returns 200 when the service is ready to serve traffic
+ */
+export async function readinessCheck(req: Request, res: Response) {
+  try {
+    // Test critical dependencies
+    await db.execute('SELECT 1');
+    
+    res.status(200).json({
+      status: 'ready',
+      timestamp: new Date().toISOString()
+    });
+    
+  } catch (error) {
+    healthLog.error('Readiness check failed:', { error: (error as any)?.message });
+    
+    res.status(503).json({
+      status: 'not_ready',
+      timestamp: new Date().toISOString(),
+      error: error instanceof Error ? error.message : 'Unknown error'
+    });
+  }
+}
+
+/**
+ * Liveness check for container orchestration
+ * Returns 200 if the process is alive (even if degraded)
+ */
+export async function livenessCheck(req: Request, res: Response) {
+  res.status(200).json({
+    status: 'alive',
+    timestamp: new Date().toISOString(),
+    uptime: Math.floor(process.uptime())
+  });
+}

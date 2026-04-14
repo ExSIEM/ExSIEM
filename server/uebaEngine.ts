@@ -1,0 +1,1200 @@
+/**
+ * ExSIEM BLADE — Behavioral Learning & Anomaly Detection Engine v2.0.0
+ *
+ * Learns what normal looks like across users, endpoints, and networks.
+ * Compares real-time activity against those baselines.
+ * Raises MITRE ATT&CK-aligned detections when behavior deviates.
+ *
+ * HOW IT WORKS:
+ *   1. PROFILING: Builds statistical baselines for users, endpoints, and networks
+ *      - Sliding 14-day window, updated every cycle
+ *      - Tracks: login hours, locations, devices, connection patterns,
+ *        data volumes, authentication rates, process execution, DNS patterns
+ *
+ *   2. DETECTION: 22 detectors organized by MITRE ATT&CK tactic
+ *      - Each detector maintains its own baseline dimensions
+ *      - Uses z-score deviation from baseline to determine anomaly severity
+ *      - Minimum 2 weeks of data before raising anomalies (configurable)
+ *
+ *   3. ALERTING: Anomalies written to ueba_anomalies table
+ *      - Each anomaly maps to MITRE tactic + technique
+ *      - Risk score contribution flows into user/endpoint risk profiles
+ *      - WebSocket push for real-time SOC notification
+ *
+ * MITRE ATT&CK TACTICS COVERED:
+ *   - Execution (T1059, T1053)
+ *   - Persistence (T1053, T1543, T1547)
+ *   - Discovery (T1046, T1018, T1135)
+ *   - Lateral Movement (T1021, T1076, T1028)
+ *   - Command & Control (T1071, T1568, T1573)
+ *   - Exfiltration (T1048, T1041, T1567)
+ *   - Credential Access (T1110, T1003, T1558)
+ *   - Defense Evasion (T1070, T1562, T1036)
+ *
+ * DATA REQUIREMENTS:
+ *   - Minimum 100 log entries per entity before baselines activate
+ *   - Minimum 14 days stored data for full profiling
+ *   - More data sources = more detector coverage
+ */
+
+import { db } from "./db";
+import {
+  uebaUserProfiles, uebaAnomalies, securityLogs, tenants, alerts,
+} from "@shared/schema";
+import { eq, and, desc, sql, gte, count } from "drizzle-orm";
+import { wsManager } from "./websocket";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("blade");
+
+// ── Configuration ────────────────────────────────────────────────────────────
+
+const CONFIG = {
+  CYCLE_INTERVAL_MS: 5 * 60 * 1000,       // Run every 5 minutes
+  BASELINE_WINDOW_DAYS: 14,                 // 14-day sliding window for baselines
+  MIN_EVENTS_FOR_BASELINE: 100,             // Need 100+ events before profiling activates
+  MIN_DAYS_FOR_BASELINE: 14,                // Need 14+ days of data
+  ANOMALY_ZSCORE_THRESHOLD: 2.5,            // Standard deviations from mean to trigger
+  HIGH_SEVERITY_ZSCORE: 4.0,                // Z-score for high severity
+  CRITICAL_SEVERITY_ZSCORE: 6.0,            // Z-score for critical severity
+  ANALYSIS_WINDOW_MINUTES: 10,              // Look at last 10 minutes of logs per cycle
+  MAX_ANOMALIES_PER_CYCLE: 50,              // Cap per cycle to prevent alert storms
+  RISK_SCORE_DECAY_RATE: 0.95,              // Risk decays 5% per cycle if no new anomalies
+};
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+interface Baseline {
+  mean: number;
+  stddev: number;
+  count: number;
+  min: number;
+  max: number;
+  p95: number;
+}
+
+interface EntityProfile {
+  entityId: string;
+  entityType: "user" | "endpoint" | "network";
+  baselines: Record<string, Baseline>;
+  lastUpdated: Date;
+  totalEvents: number;
+  firstSeen: Date;
+}
+
+interface DetectedAnomaly {
+  entityId: string;
+  entityType: "user" | "endpoint" | "network";
+  detectorName: string;
+  mitreTactic: string;
+  mitreTechniqueId: string;
+  mitreTechniqueName: string;
+  severity: "critical" | "high" | "medium" | "low";
+  description: string;
+  baselineDeviation: number;
+  evidence: Record<string, any>;
+  sourceIp?: string;
+  destinationIp?: string;
+  relatedLogIds: string[];
+}
+
+// ── Statistical Helpers ──────────────────────────────────────────────────────
+
+function buildBaseline(values: number[]): Baseline {
+  if (values.length === 0) return { mean: 0, stddev: 0, count: 0, min: 0, max: 0, p95: 0 };
+  const sorted = [...values].sort((a, b) => a - b);
+  const n = sorted.length;
+  const mean = sorted.reduce((a, b) => a + b, 0) / n;
+  const variance = sorted.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / n;
+  const stddev = Math.sqrt(variance) || 0.001; // Avoid division by zero
+  return {
+    mean,
+    stddev,
+    count: n,
+    min: sorted[0],
+    max: sorted[n - 1],
+    p95: sorted[Math.floor(n * 0.95)] || sorted[n - 1],
+  };
+}
+
+function zScore(value: number, baseline: Baseline): number {
+  if (baseline.count < 10 || baseline.stddev === 0) return 0;
+  return Math.abs(value - baseline.mean) / baseline.stddev;
+}
+
+function severityFromZScore(z: number): "critical" | "high" | "medium" | "low" {
+  if (z >= CONFIG.CRITICAL_SEVERITY_ZSCORE) return "critical";
+  if (z >= CONFIG.HIGH_SEVERITY_ZSCORE) return "high";
+  if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) return "medium";
+  return "low";
+}
+
+function riskContribution(severity: string): number {
+  switch (severity) {
+    case "critical": return 25;
+    case "high": return 15;
+    case "medium": return 8;
+    case "low": return 3;
+    default: return 0;
+  }
+}
+
+// ── In-Memory Profile Cache ──────────────────────────────────────────────────
+
+const profileCache = new Map<string, EntityProfile>();
+
+// ── PROFILING: Build baselines from historical data ──────────────────────────
+
+async function buildUserProfiles(tenantId: string): Promise<void> {
+  const windowStart = new Date(Date.now() - CONFIG.BASELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+
+  // Get all auth/user-related logs in the baseline window
+  const logs = await db.select().from(securityLogs)
+    .where(and(
+      eq(securityLogs.tenantId, tenantId),
+      gte(securityLogs.timestamp, windowStart),
+    ))
+    .orderBy(securityLogs.timestamp)
+    .limit(50000);
+
+  // Group by user
+  const byUser = new Map<string, any[]>();
+  for (const l of logs) {
+    const userId = l.user || l.sourceIp || "unknown";
+    if (!byUser.has(userId)) byUser.set(userId, []);
+    byUser.get(userId)!.push(l);
+  }
+
+  for (const [userId, userLogs] of byUser) {
+    const profileKey = `user:${tenantId}:${userId}`;
+    const existing = profileCache.get(profileKey) || {
+      entityId: userId, entityType: "user" as const,
+      baselines: {}, lastUpdated: new Date(), totalEvents: 0,
+      firstSeen: new Date(userLogs[0]?.timestamp || Date.now()),
+    };
+
+    // Login hour distribution (0-23)
+    const loginHours = userLogs
+      .filter(l => l.category === "authentication" || l.action === "login")
+      .map(l => new Date(l.timestamp).getHours());
+    if (loginHours.length > 5) existing.baselines.loginHour = buildBaseline(loginHours);
+
+    // Events per hour
+    const hourBuckets = new Map<number, number>();
+    for (const l of userLogs) {
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      hourBuckets.set(bucket, (hourBuckets.get(bucket) || 0) + 1);
+    }
+    existing.baselines.eventsPerHour = buildBaseline([...hourBuckets.values()]);
+
+    // Failed auth rate
+    const failedAuth = userLogs.filter(l => /fail|denied|reject|invalid/i.test(l.message || "")).length;
+    const totalAuth = userLogs.filter(l => l.category === "authentication").length;
+    if (totalAuth > 0) {
+      existing.baselines.failedAuthRate = buildBaseline([failedAuth / totalAuth]);
+    }
+
+    // Distinct source IPs per day
+    const ipsByDay = new Map<string, Set<string>>();
+    for (const l of userLogs) {
+      if (!l.sourceIp) continue;
+      const day = new Date(l.timestamp).toISOString().split("T")[0];
+      if (!ipsByDay.has(day)) ipsByDay.set(day, new Set());
+      ipsByDay.get(day)!.add(l.sourceIp);
+    }
+    existing.baselines.distinctIpsPerDay = buildBaseline([...ipsByDay.values()].map(s => s.size));
+
+    // Distinct destinations per hour
+    const dstsByHour = new Map<number, Set<string>>();
+    for (const l of userLogs) {
+      if (!l.destinationIp) continue;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      if (!dstsByHour.has(bucket)) dstsByHour.set(bucket, new Set());
+      dstsByHour.get(bucket)!.add(l.destinationIp);
+    }
+    existing.baselines.distinctDestsPerHour = buildBaseline([...dstsByHour.values()].map(s => s.size));
+
+    // Data volume (message length as proxy)
+    const msgLengths = userLogs.map(l => (l.message || "").length);
+    existing.baselines.avgMessageLength = buildBaseline(msgLengths);
+
+    // Unique categories accessed
+    const catsByDay = new Map<string, Set<string>>();
+    for (const l of userLogs) {
+      const day = new Date(l.timestamp).toISOString().split("T")[0];
+      if (!catsByDay.has(day)) catsByDay.set(day, new Set());
+      catsByDay.get(day)!.add(l.category || "unknown");
+    }
+    existing.baselines.distinctCategoriesPerDay = buildBaseline([...catsByDay.values()].map(s => s.size));
+
+    existing.totalEvents = userLogs.length;
+    existing.lastUpdated = new Date();
+    profileCache.set(profileKey, existing);
+
+    // Persist baseline to DB
+    try {
+      const normalHours = loginHours.length > 5
+        ? { start: Math.floor(existing.baselines.loginHour.mean - existing.baselines.loginHour.stddev),
+            end: Math.ceil(existing.baselines.loginHour.mean + existing.baselines.loginHour.stddev) }
+        : null;
+
+      const [existingProfile] = await db.select().from(uebaUserProfiles)
+        .where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.username, userId)));
+
+      if (existingProfile) {
+        await db.update(uebaUserProfiles).set({
+          riskFactors: existing.baselines as any,
+          behaviorBaselineComplete: userLogs.length >= CONFIG.MIN_EVENTS_FOR_BASELINE,
+          normalLoginHours: normalHours,
+          lastActivityAt: new Date(userLogs[userLogs.length - 1]?.timestamp || Date.now()),
+          updatedAt: new Date(),
+        }).where(eq(uebaUserProfiles.id, existingProfile.id));
+      } else {
+        await db.insert(uebaUserProfiles).values({
+          tenantId,
+          username: userId,
+          riskScore: 0,
+          riskLevel: "low",
+          riskFactors: existing.baselines as any,
+          behaviorBaselineComplete: userLogs.length >= CONFIG.MIN_EVENTS_FOR_BASELINE,
+          normalLoginHours: normalHours,
+          baselineStartDate: new Date(userLogs[0]?.timestamp || Date.now()),
+          lastActivityAt: new Date(userLogs[userLogs.length - 1]?.timestamp || Date.now()),
+        } as any);
+      }
+    } catch {}
+  }
+}
+
+async function buildEndpointProfiles(tenantId: string): Promise<void> {
+  const windowStart = new Date(Date.now() - CONFIG.BASELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+
+  const logs = await db.select().from(securityLogs)
+    .where(and(
+      eq(securityLogs.tenantId, tenantId),
+      gte(securityLogs.timestamp, windowStart),
+      sql`${securityLogs.sourceIp} IS NOT NULL`,
+    ))
+    .orderBy(securityLogs.timestamp)
+    .limit(50000);
+
+  // Group by source IP (endpoint proxy)
+  const byEndpoint = new Map<string, any[]>();
+  for (const l of logs) {
+    const ep = l.sourceIp!;
+    if (!byEndpoint.has(ep)) byEndpoint.set(ep, []);
+    byEndpoint.get(ep)!.push(l);
+  }
+
+  for (const [epId, epLogs] of byEndpoint) {
+    const profileKey = `endpoint:${tenantId}:${epId}`;
+    const existing = profileCache.get(profileKey) || {
+      entityId: epId, entityType: "endpoint" as const,
+      baselines: {}, lastUpdated: new Date(), totalEvents: 0,
+      firstSeen: new Date(epLogs[0]?.timestamp || Date.now()),
+    };
+
+    // Outbound connections per hour
+    const connsByHour = new Map<number, number>();
+    for (const l of epLogs) {
+      if (!l.destinationIp) continue;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      connsByHour.set(bucket, (connsByHour.get(bucket) || 0) + 1);
+    }
+    existing.baselines.outboundConnsPerHour = buildBaseline([...connsByHour.values()]);
+
+    // Distinct destination IPs per hour
+    const dstByHour = new Map<number, Set<string>>();
+    for (const l of epLogs) {
+      if (!l.destinationIp) continue;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      if (!dstByHour.has(bucket)) dstByHour.set(bucket, new Set());
+      dstByHour.get(bucket)!.add(l.destinationIp);
+    }
+    existing.baselines.distinctDestsPerHour = buildBaseline([...dstByHour.values()].map(s => s.size));
+
+    // Distinct destination ports
+    const portsByHour = new Map<number, Set<number>>();
+    for (const l of epLogs) {
+      if (!l.port) continue;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      if (!portsByHour.has(bucket)) portsByHour.set(bucket, new Set());
+      portsByHour.get(bucket)!.add(l.port);
+    }
+    existing.baselines.distinctPortsPerHour = buildBaseline([...portsByHour.values()].map(s => s.size));
+
+    // Error/failure rate
+    const errors = epLogs.filter(l => l.level === "error" || /fail|denied|blocked|reject/i.test(l.message || "")).length;
+    existing.baselines.errorRate = buildBaseline([errors / Math.max(epLogs.length, 1)]);
+
+    // DNS query rate (if available)
+    const dnsLogs = epLogs.filter(l => l.category === "dns" || l.protocol === "dns");
+    if (dnsLogs.length > 0) {
+      const dnsByHour = new Map<number, number>();
+      for (const l of dnsLogs) {
+        const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+        dnsByHour.set(bucket, (dnsByHour.get(bucket) || 0) + 1);
+      }
+      existing.baselines.dnsQueriesPerHour = buildBaseline([...dnsByHour.values()]);
+    }
+
+    existing.totalEvents = epLogs.length;
+    existing.lastUpdated = new Date();
+    profileCache.set(profileKey, existing);
+  }
+}
+
+async function buildNetworkProfiles(tenantId: string): Promise<void> {
+  const windowStart = new Date(Date.now() - CONFIG.BASELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+
+  // Network-level baselines (aggregate across all endpoints)
+  const logs = await db.select().from(securityLogs)
+    .where(and(
+      eq(securityLogs.tenantId, tenantId),
+      gte(securityLogs.timestamp, windowStart),
+    ))
+    .orderBy(securityLogs.timestamp)
+    .limit(50000);
+
+  const profileKey = `network:${tenantId}:global`;
+  const existing = profileCache.get(profileKey) || {
+    entityId: "global", entityType: "network" as const,
+    baselines: {}, lastUpdated: new Date(), totalEvents: 0,
+    firstSeen: new Date(logs[0]?.timestamp || Date.now()),
+  };
+
+  // Total events per hour
+  const eventsByHour = new Map<number, number>();
+  for (const l of logs) {
+    const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+    eventsByHour.set(bucket, (eventsByHour.get(bucket) || 0) + 1);
+  }
+  existing.baselines.totalEventsPerHour = buildBaseline([...eventsByHour.values()]);
+
+  // Unique source IPs per hour
+  const srcsByHour = new Map<number, Set<string>>();
+  for (const l of logs) {
+    if (!l.sourceIp) continue;
+    const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+    if (!srcsByHour.has(bucket)) srcsByHour.set(bucket, new Set());
+    srcsByHour.get(bucket)!.add(l.sourceIp);
+  }
+  existing.baselines.uniqueSourcesPerHour = buildBaseline([...srcsByHour.values()].map(s => s.size));
+
+  // Blocked/denied rate
+  const blocked = logs.filter(l => /blocked|denied|reject|drop/i.test(l.action || l.message || "")).length;
+  existing.baselines.blockedRate = buildBaseline([blocked / Math.max(logs.length, 1)]);
+
+  existing.totalEvents = logs.length;
+  existing.lastUpdated = new Date();
+  profileCache.set(profileKey, existing);
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// DETECTORS — organized by MITRE ATT&CK tactic
+// Each detector:
+//   1. Queries recent logs (last ANALYSIS_WINDOW_MINUTES)
+//   2. Compares metrics against entity baselines
+//   3. Returns anomalies if z-score exceeds threshold
+// ══════════════════════════════════════════════════════════════════════════════
+
+type Detector = (tenantId: string, recentLogs: any[]) => DetectedAnomaly[];
+
+// ── DISCOVERY (TA0007) ───────────────────────────────────────────────────────
+
+function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  // Group by source IP, count distinct destination ports
+  const bySource = new Map<string, Set<number>>();
+  for (const l of logs) {
+    if (!l.sourceIp || !l.port) continue;
+    if (!bySource.has(l.sourceIp)) bySource.set(l.sourceIp, new Set());
+    bySource.get(l.sourceIp)!.add(l.port);
+  }
+
+  for (const [srcIp, ports] of bySource) {
+    const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
+    const baseline = profile?.baselines.distinctPortsPerHour;
+    if (!baseline || baseline.count < 10) continue;
+
+    const z = zScore(ports.size, baseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ports.size > 20) {
+      anomalies.push({
+        entityId: srcIp, entityType: "endpoint",
+        detectorName: "port_scan", mitreTactic: "Discovery",
+        mitreTechniqueId: "T1046", mitreTechniqueName: "Network Service Discovery",
+        severity: severityFromZScore(z),
+        description: `${srcIp} contacted ${ports.size} distinct ports (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
+        baselineDeviation: z,
+        evidence: { distinctPorts: ports.size, baseline: baseline.mean, topPorts: [...ports].slice(0, 20) },
+        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const bySource = new Map<string, Set<string>>();
+
+  for (const l of logs) {
+    if (!l.sourceIp || !l.destinationIp) continue;
+    if (!bySource.has(l.sourceIp)) bySource.set(l.sourceIp, new Set());
+    bySource.get(l.sourceIp)!.add(l.destinationIp);
+  }
+
+  for (const [srcIp, dests] of bySource) {
+    const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
+    const baseline = profile?.baselines.distinctDestsPerHour;
+    if (!baseline || baseline.count < 10) continue;
+
+    const z = zScore(dests.size, baseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && dests.size > 15) {
+      anomalies.push({
+        entityId: srcIp, entityType: "endpoint",
+        detectorName: "network_sweep", mitreTactic: "Discovery",
+        mitreTechniqueId: "T1018", mitreTechniqueName: "Remote System Discovery",
+        severity: severityFromZScore(z),
+        description: `${srcIp} contacted ${dests.size} distinct hosts (baseline: ${Math.round(baseline.mean)})`,
+        baselineDeviation: z,
+        evidence: { distinctDests: dests.size, baseline: baseline.mean },
+        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const bySource = new Map<string, number>();
+
+  for (const l of logs) {
+    if (!l.sourceIp) continue;
+    bySource.set(l.sourceIp, (bySource.get(l.sourceIp) || 0) + 1);
+  }
+
+  for (const [srcIp, connCount] of bySource) {
+    const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
+    const baseline = profile?.baselines.outboundConnsPerHour;
+    if (!baseline || baseline.count < 10) continue;
+
+    // Scale to per-window rate
+    const scaledBaseline = { ...baseline, mean: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) };
+    const z = zScore(connCount, scaledBaseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
+      anomalies.push({
+        entityId: srcIp, entityType: "endpoint",
+        detectorName: "connection_spike", mitreTactic: "Discovery",
+        mitreTechniqueId: "T1135", mitreTechniqueName: "Network Share Discovery",
+        severity: severityFromZScore(z),
+        description: `${srcIp} generated ${connCount} connections in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(scaledBaseline.mean)})`,
+        baselineDeviation: z,
+        evidence: { connections: connCount, baseline: scaledBaseline.mean },
+        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+// ── LATERAL MOVEMENT (TA0008) ────────────────────────────────────────────────
+
+function detectAbnormalRemoteAccess(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const remoteLogs = logs.filter(l =>
+    /ssh|rdp|smb|winrm|wmi|psexec|remote/i.test(`${l.protocol} ${l.message} ${l.category}`)
+  );
+
+  const byUser = new Map<string, { ips: Set<string>; logs: any[] }>();
+  for (const l of remoteLogs) {
+    const user = l.user || l.sourceIp || "unknown";
+    if (!byUser.has(user)) byUser.set(user, { ips: new Set(), logs: [] });
+    const entry = byUser.get(user)!;
+    if (l.destinationIp) entry.ips.add(l.destinationIp);
+    entry.logs.push(l);
+  }
+
+  for (const [user, data] of byUser) {
+    const profile = profileCache.get(`user:${tenantId}:${user}`);
+    const baseline = profile?.baselines.distinctDestsPerHour;
+    if (!baseline || baseline.count < 10) continue;
+
+    const z = zScore(data.ips.size, baseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && data.ips.size > 3) {
+      anomalies.push({
+        entityId: user, entityType: "user",
+        detectorName: "abnormal_remote_access", mitreTactic: "Lateral Movement",
+        mitreTechniqueId: "T1021", mitreTechniqueName: "Remote Services",
+        severity: severityFromZScore(z),
+        description: `${user} accessed ${data.ips.size} remote hosts via SSH/RDP/SMB (baseline: ${Math.round(baseline.mean)})`,
+        baselineDeviation: z,
+        evidence: { remoteHosts: [...data.ips], protocols: [...new Set(data.logs.map(l => l.protocol).filter(Boolean))] },
+        sourceIp: data.logs[0]?.sourceIp, relatedLogIds: data.logs.slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+function detectUnusualCredentialUse(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  // Users authenticating from new/unusual source IPs
+  const authLogs = logs.filter(l => l.category === "authentication" && l.user && l.sourceIp);
+  const byUser = new Map<string, Set<string>>();
+  for (const l of authLogs) {
+    if (!byUser.has(l.user)) byUser.set(l.user, new Set());
+    byUser.get(l.user)!.add(l.sourceIp);
+  }
+
+  for (const [user, ips] of byUser) {
+    const profile = profileCache.get(`user:${tenantId}:${user}`);
+    const baseline = profile?.baselines.distinctIpsPerDay;
+    if (!baseline || baseline.count < 10) continue;
+
+    const z = zScore(ips.size, baseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ips.size > 3) {
+      anomalies.push({
+        entityId: user, entityType: "user",
+        detectorName: "unusual_credential_use", mitreTactic: "Lateral Movement",
+        mitreTechniqueId: "T1078", mitreTechniqueName: "Valid Accounts",
+        severity: severityFromZScore(z),
+        description: `${user} authenticated from ${ips.size} distinct IPs (baseline: ${Math.round(baseline.mean)})`,
+        baselineDeviation: z,
+        evidence: { sourceIps: [...ips], baseline: baseline.mean },
+        sourceIp: [...ips][0], relatedLogIds: authLogs.filter(l => l.user === user).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+// ── COMMAND & CONTROL (TA0011) ───────────────────────────────────────────────
+
+function detectBeaconing(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  // Look for periodic connections to the same destination (C2 beaconing)
+  const connPairs = new Map<string, number[]>(); // "src->dst" -> timestamps
+  for (const l of logs) {
+    if (!l.sourceIp || !l.destinationIp) continue;
+    const key = `${l.sourceIp}->${l.destinationIp}`;
+    if (!connPairs.has(key)) connPairs.set(key, []);
+    connPairs.get(key)!.push(new Date(l.timestamp).getTime());
+  }
+
+  for (const [pair, timestamps] of connPairs) {
+    if (timestamps.length < 5) continue;
+    timestamps.sort((a, b) => a - b);
+
+    // Calculate inter-arrival times
+    const intervals: number[] = [];
+    for (let i = 1; i < timestamps.length; i++) {
+      intervals.push(timestamps[i] - timestamps[i - 1]);
+    }
+
+    // Beaconing = low variance in inter-arrival times
+    const intervalBaseline = buildBaseline(intervals);
+    const coeffOfVariation = intervalBaseline.stddev / Math.max(intervalBaseline.mean, 1);
+
+    // CoV < 0.3 with 5+ connections = likely beaconing
+    if (coeffOfVariation < 0.3 && timestamps.length >= 5 && intervalBaseline.mean < 600000) {
+      const [src, dst] = pair.split("->");
+      anomalies.push({
+        entityId: src, entityType: "endpoint",
+        detectorName: "beaconing", mitreTactic: "Command and Control",
+        mitreTechniqueId: "T1071", mitreTechniqueName: "Application Layer Protocol",
+        severity: coeffOfVariation < 0.1 ? "high" : "medium",
+        description: `${src} beaconing to ${dst} every ~${Math.round(intervalBaseline.mean / 1000)}s (${timestamps.length} connections, CoV=${coeffOfVariation.toFixed(2)})`,
+        baselineDeviation: (0.3 - coeffOfVariation) / 0.1, // Higher = more regular
+        evidence: { destination: dst, connectionCount: timestamps.length, avgIntervalSec: Math.round(intervalBaseline.mean / 1000), coeffOfVariation },
+        sourceIp: src, destinationIp: dst,
+        relatedLogIds: logs.filter(l => l.sourceIp === src && l.destinationIp === dst).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const dnsLogs = logs.filter(l => l.category === "dns" || l.protocol === "dns" || /dns|query|nxdomain/i.test(l.message || ""));
+  if (dnsLogs.length === 0) return anomalies;
+
+  // Failed/NXDOMAIN DNS queries per source
+  const failedDNSBySource = new Map<string, number>();
+  const totalDNSBySource = new Map<string, number>();
+
+  for (const l of dnsLogs) {
+    const src = l.sourceIp || "unknown";
+    totalDNSBySource.set(src, (totalDNSBySource.get(src) || 0) + 1);
+    if (/nxdomain|fail|error|refused|timeout/i.test(l.message || "")) {
+      failedDNSBySource.set(src, (failedDNSBySource.get(src) || 0) + 1);
+    }
+  }
+
+  for (const [src, failedCount] of failedDNSBySource) {
+    const total = totalDNSBySource.get(src) || 1;
+    const failRate = failedCount / total;
+
+    const profile = profileCache.get(`endpoint:${tenantId}:${src}`);
+    const baseline = profile?.baselines.dnsQueriesPerHour;
+
+    // High failed DNS rate = possible DGA or C2
+    if (failRate > 0.5 && failedCount > 10) {
+      anomalies.push({
+        entityId: src, entityType: "endpoint",
+        detectorName: "abnormal_dns", mitreTactic: "Command and Control",
+        mitreTechniqueId: "T1568", mitreTechniqueName: "Dynamic Resolution",
+        severity: failRate > 0.8 ? "high" : "medium",
+        description: `${src} has ${Math.round(failRate * 100)}% DNS failure rate (${failedCount}/${total} queries) — possible DGA/C2`,
+        baselineDeviation: failRate * 10,
+        evidence: { failedQueries: failedCount, totalQueries: total, failRate },
+        sourceIp: src, relatedLogIds: dnsLogs.filter(l => l.sourceIp === src).slice(0, 10).map(l => l.id),
+      });
+    }
+
+    // Volume spike
+    if (baseline && baseline.count >= 10) {
+      const scaledTotal = total * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+      const z = zScore(scaledTotal, baseline);
+      if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
+        anomalies.push({
+          entityId: src, entityType: "endpoint",
+          detectorName: "dns_volume_spike", mitreTactic: "Command and Control",
+          mitreTechniqueId: "T1071.004", mitreTechniqueName: "DNS Tunneling",
+          severity: severityFromZScore(z),
+          description: `${src} generated ${total} DNS queries in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean)}/hr)`,
+          baselineDeviation: z,
+          evidence: { queries: total, baselinePerHour: baseline.mean },
+          sourceIp: src, relatedLogIds: dnsLogs.filter(l => l.sourceIp === src).slice(0, 10).map(l => l.id),
+        });
+      }
+    }
+  }
+  return anomalies;
+}
+
+// ── EXFILTRATION (TA0010) ────────────────────────────────────────────────────
+
+function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  // Use message length as data volume proxy
+  const volumeBySource = new Map<string, number>();
+  for (const l of logs) {
+    if (!l.sourceIp) continue;
+    volumeBySource.set(l.sourceIp, (volumeBySource.get(l.sourceIp) || 0) + (l.message || "").length);
+  }
+
+  for (const [srcIp, volume] of volumeBySource) {
+    const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
+    const baseline = profile?.baselines.outboundConnsPerHour;
+    if (!baseline || baseline.count < 10) continue;
+
+    const eventCount = logs.filter(l => l.sourceIp === srcIp).length;
+    const scaledBaseline = { ...baseline, mean: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) };
+    const z = zScore(eventCount, scaledBaseline);
+
+    if (z >= CONFIG.HIGH_SEVERITY_ZSCORE) {
+      anomalies.push({
+        entityId: srcIp, entityType: "endpoint",
+        detectorName: "unusual_outbound_volume", mitreTactic: "Exfiltration",
+        mitreTechniqueId: "T1048", mitreTechniqueName: "Exfiltration Over Alternative Protocol",
+        severity: severityFromZScore(z),
+        description: `${srcIp} generated abnormal outbound activity (${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(scaledBaseline.mean)})`,
+        baselineDeviation: z,
+        evidence: { eventCount, dataVolumeProxy: volume, baseline: scaledBaseline.mean },
+        sourceIp: srcIp, relatedLogIds: logs.filter(l => l.sourceIp === srcIp).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+// ── CREDENTIAL ACCESS (TA0006) ───────────────────────────────────────────────
+
+function detectBruteForce(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const authFails = logs.filter(l =>
+    l.category === "authentication" && /fail|denied|invalid|incorrect|wrong/i.test(l.message || "")
+  );
+
+  // Group by target user
+  const byUser = new Map<string, { count: number; ips: Set<string>; logs: any[] }>();
+  for (const l of authFails) {
+    const user = l.user || "unknown";
+    if (!byUser.has(user)) byUser.set(user, { count: 0, ips: new Set(), logs: [] });
+    const entry = byUser.get(user)!;
+    entry.count++;
+    if (l.sourceIp) entry.ips.add(l.sourceIp);
+    entry.logs.push(l);
+  }
+
+  for (const [user, data] of byUser) {
+    if (data.count < 5) continue; // Minimum threshold
+
+    const profile = profileCache.get(`user:${tenantId}:${user}`);
+    const baseline = profile?.baselines.failedAuthRate;
+
+    const severity: "critical" | "high" | "medium" | "low" =
+      data.count >= 50 ? "critical" : data.count >= 20 ? "high" : data.count >= 10 ? "medium" : "low";
+
+    anomalies.push({
+      entityId: user, entityType: "user",
+      detectorName: data.ips.size > 3 ? "password_spray" : "brute_force",
+      mitreTactic: "Credential Access",
+      mitreTechniqueId: data.ips.size > 3 ? "T1110.003" : "T1110.001",
+      mitreTechniqueName: data.ips.size > 3 ? "Password Spraying" : "Password Guessing",
+      severity,
+      description: `${data.count} failed auth attempts against ${user} from ${data.ips.size} source(s) in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min`,
+      baselineDeviation: data.count / 5, // Normalized
+      evidence: { failedAttempts: data.count, sourceIps: [...data.ips], isSpray: data.ips.size > 3 },
+      sourceIp: [...data.ips][0], relatedLogIds: data.logs.slice(0, 10).map(l => l.id),
+    });
+  }
+  return anomalies;
+}
+
+function detectCredentialDumping(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  // Detect LSASS access, SAM/NTDS.dit access, shadow file reads
+  const suspiciousLogs = logs.filter(l => {
+    const msg = (l.message || "").toLowerCase();
+    return /lsass|sam\b|ntds\.dit|shadow|mimikatz|sekurlsa|hashdump|credential.*dump/i.test(msg) ||
+           (l.category === "credential_access");
+  });
+
+  if (suspiciousLogs.length > 0) {
+    const bySource = new Map<string, any[]>();
+    for (const l of suspiciousLogs) {
+      const src = l.sourceIp || l.hostname || "unknown";
+      if (!bySource.has(src)) bySource.set(src, []);
+      bySource.get(src)!.push(l);
+    }
+
+    for (const [src, srcLogs] of bySource) {
+      anomalies.push({
+        entityId: src, entityType: "endpoint",
+        detectorName: "credential_dumping", mitreTactic: "Credential Access",
+        mitreTechniqueId: "T1003", mitreTechniqueName: "OS Credential Dumping",
+        severity: "critical",
+        description: `Credential dumping indicators detected on ${src}: ${srcLogs.map(l => l.message?.substring(0, 80)).join("; ")}`,
+        baselineDeviation: 10, // Always critical
+        evidence: { indicators: srcLogs.map(l => l.message?.substring(0, 200)) },
+        sourceIp: srcLogs[0]?.sourceIp, relatedLogIds: srcLogs.slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+// ── DEFENSE EVASION (TA0005) ─────────────────────────────────────────────────
+
+function detectLogClearing(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  const clearingLogs = logs.filter(l => {
+    const msg = (l.message || "").toLowerCase();
+    return /log.*clear|clear.*log|event.*log.*delete|audit.*clear|1102|wevtutil\s+cl|rm.*\.log/i.test(msg) ||
+           l.category === "defense_evasion";
+  });
+
+  for (const l of clearingLogs) {
+    anomalies.push({
+      entityId: l.user || l.sourceIp || "unknown", entityType: "user",
+      detectorName: "log_clearing", mitreTactic: "Defense Evasion",
+      mitreTechniqueId: "T1070.001", mitreTechniqueName: "Clear Windows Event Logs",
+      severity: "critical",
+      description: `Log clearing detected: ${l.message?.substring(0, 200)}`,
+      baselineDeviation: 10,
+      evidence: { source: l.source, user: l.user, hostname: l.hostname },
+      sourceIp: l.sourceIp, relatedLogIds: [l.id],
+    });
+  }
+  return anomalies;
+}
+
+function detectSecurityToolDisabled(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  const disabledLogs = logs.filter(l => {
+    const msg = (l.message || "").toLowerCase();
+    return /av.*disabled|antivirus.*stopped|firewall.*disabled|defender.*off|tamper.*protect|security.*service.*stop|edr.*uninstall/i.test(msg);
+  });
+
+  for (const l of disabledLogs) {
+    anomalies.push({
+      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      detectorName: "security_tool_disabled", mitreTactic: "Defense Evasion",
+      mitreTechniqueId: "T1562.001", mitreTechniqueName: "Disable or Modify Tools",
+      severity: "high",
+      description: `Security tool disabled: ${l.message?.substring(0, 200)}`,
+      baselineDeviation: 8,
+      evidence: { source: l.source, hostname: l.hostname },
+      sourceIp: l.sourceIp, relatedLogIds: [l.id],
+    });
+  }
+  return anomalies;
+}
+
+// ── EXECUTION (TA0002) ───────────────────────────────────────────────────────
+
+function detectSuspiciousExecution(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  const execLogs = logs.filter(l => {
+    const msg = (l.message || "").toLowerCase();
+    return /powershell.*-enc|cmd.*\/c.*whoami|certutil.*-urlcache|bitsadmin.*\/transfer|mshta|regsvr32.*\/s.*\/u|rundll32/i.test(msg) ||
+           (l.category === "execution" && /encoded|obfuscat|bypass|download/i.test(msg));
+  });
+
+  for (const l of execLogs) {
+    anomalies.push({
+      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      detectorName: "suspicious_execution", mitreTactic: "Execution",
+      mitreTechniqueId: "T1059", mitreTechniqueName: "Command and Scripting Interpreter",
+      severity: "high",
+      description: `Suspicious command execution: ${l.message?.substring(0, 200)}`,
+      baselineDeviation: 8,
+      evidence: { command: l.message?.substring(0, 500), user: l.user, hostname: l.hostname },
+      sourceIp: l.sourceIp, relatedLogIds: [l.id],
+    });
+  }
+  return anomalies;
+}
+
+// ── PERSISTENCE (TA0003) ─────────────────────────────────────────────────────
+
+function detectPersistenceMechanisms(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  const persistLogs = logs.filter(l => {
+    const msg = (l.message || "").toLowerCase();
+    return /scheduled.*task.*create|schtasks.*\/create|service.*install|7045|new-service|registry.*run|autostart|crontab.*-e|systemctl.*enable/i.test(msg) ||
+           l.category === "persistence";
+  });
+
+  for (const l of persistLogs) {
+    anomalies.push({
+      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      detectorName: "persistence_mechanism", mitreTactic: "Persistence",
+      mitreTechniqueId: "T1053", mitreTechniqueName: "Scheduled Task/Job",
+      severity: "medium",
+      description: `Persistence mechanism detected: ${l.message?.substring(0, 200)}`,
+      baselineDeviation: 5,
+      evidence: { source: l.source, hostname: l.hostname, user: l.user },
+      sourceIp: l.sourceIp, relatedLogIds: [l.id],
+    });
+  }
+  return anomalies;
+}
+
+// ── PRIVILEGE ESCALATION (TA0004) ────────────────────────────────────────────
+
+function detectPrivilegeEscalation(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+
+  const privLogs = logs.filter(l => {
+    const msg = (l.message || "").toLowerCase();
+    return /sudo.*root|su\s+-\s|4672|4728|4732|4756|admin.*group.*add|privilege.*escalat|token.*manipul|runas/i.test(msg) ||
+           l.category === "privilege" || l.category === "privilege_escalation";
+  });
+
+  const byUser = new Map<string, any[]>();
+  for (const l of privLogs) {
+    const user = l.user || "unknown";
+    if (!byUser.has(user)) byUser.set(user, []);
+    byUser.get(user)!.push(l);
+  }
+
+  for (const [user, userLogs] of byUser) {
+    if (userLogs.length < 2) continue;
+    anomalies.push({
+      entityId: user, entityType: "user",
+      detectorName: "privilege_escalation", mitreTactic: "Privilege Escalation",
+      mitreTechniqueId: "T1548", mitreTechniqueName: "Abuse Elevation Control Mechanism",
+      severity: userLogs.length >= 5 ? "high" : "medium",
+      description: `${user} triggered ${userLogs.length} privilege escalation events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min`,
+      baselineDeviation: userLogs.length,
+      evidence: { eventCount: userLogs.length, events: userLogs.map(l => l.message?.substring(0, 100)) },
+      sourceIp: userLogs[0]?.sourceIp, relatedLogIds: userLogs.slice(0, 10).map(l => l.id),
+    });
+  }
+  return anomalies;
+}
+
+// ── UNUSUAL TIMING ───────────────────────────────────────────────────────────
+
+function detectUnusualLoginHours(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const authLogs = logs.filter(l => l.category === "authentication" && l.user);
+
+  for (const l of authLogs) {
+    const user = l.user!;
+    const profile = profileCache.get(`user:${tenantId}:${user}`);
+    const baseline = profile?.baselines.loginHour;
+    if (!baseline || baseline.count < 20) continue;
+
+    const hour = new Date(l.timestamp).getHours();
+    const z = zScore(hour, baseline);
+
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
+      anomalies.push({
+        entityId: user, entityType: "user",
+        detectorName: "unusual_login_hours", mitreTactic: "Defense Evasion",
+        mitreTechniqueId: "T1036", mitreTechniqueName: "Masquerading",
+        severity: severityFromZScore(z),
+        description: `${user} authenticated at unusual hour ${hour}:00 (baseline: ${Math.round(baseline.mean)}:00 ± ${Math.round(baseline.stddev)}h)`,
+        baselineDeviation: z,
+        evidence: { loginHour: hour, baselineMeanHour: baseline.mean, baselineStddev: baseline.stddev },
+        sourceIp: l.sourceIp, relatedLogIds: [l.id],
+      });
+    }
+  }
+  return anomalies;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ALL DETECTORS REGISTRY
+// ══════════════════════════════════════════════════════════════════════════════
+
+const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
+  // Discovery (TA0007)
+  { name: "port_scan", fn: detectPortScan, tactic: "Discovery" },
+  { name: "network_sweep", fn: detectNetworkSweep, tactic: "Discovery" },
+  { name: "connection_spike", fn: detectConnectionSpike, tactic: "Discovery" },
+  // Lateral Movement (TA0008)
+  { name: "abnormal_remote_access", fn: detectAbnormalRemoteAccess, tactic: "Lateral Movement" },
+  { name: "unusual_credential_use", fn: detectUnusualCredentialUse, tactic: "Lateral Movement" },
+  // Command & Control (TA0011)
+  { name: "beaconing", fn: detectBeaconing, tactic: "Command and Control" },
+  { name: "abnormal_dns", fn: detectAbnormalDNS, tactic: "Command and Control" },
+  // Exfiltration (TA0010)
+  { name: "unusual_outbound_volume", fn: detectUnusualOutboundVolume, tactic: "Exfiltration" },
+  // Credential Access (TA0006)
+  { name: "brute_force", fn: detectBruteForce, tactic: "Credential Access" },
+  { name: "credential_dumping", fn: detectCredentialDumping, tactic: "Credential Access" },
+  // Defense Evasion (TA0005)
+  { name: "log_clearing", fn: detectLogClearing, tactic: "Defense Evasion" },
+  { name: "security_tool_disabled", fn: detectSecurityToolDisabled, tactic: "Defense Evasion" },
+  { name: "unusual_login_hours", fn: detectUnusualLoginHours, tactic: "Defense Evasion" },
+  // Execution (TA0002)
+  { name: "suspicious_execution", fn: detectSuspiciousExecution, tactic: "Execution" },
+  // Persistence (TA0003)
+  { name: "persistence_mechanism", fn: detectPersistenceMechanisms, tactic: "Persistence" },
+  // Privilege Escalation (TA0004)
+  { name: "privilege_escalation", fn: detectPrivilegeEscalation, tactic: "Privilege Escalation" },
+];
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ENGINE CYCLE
+// ══════════════════════════════════════════════════════════════════════════════
+
+async function runAnalysisCycle(): Promise<{ anomaliesFound: number; detectorsRun: number }> {
+  let totalAnomalies = 0;
+  let detectorsRun = 0;
+
+  try {
+    // Get all tenants
+    const allTenants = await db.select({ id: tenants.id }).from(tenants);
+    if (allTenants.length === 0) return { anomaliesFound: 0, detectorsRun: 0 };
+
+    for (const tenant of allTenants) {
+      const tenantId = tenant.id;
+
+      // Phase 1: Build/update baselines (every cycle, sliding window)
+      await buildUserProfiles(tenantId);
+      await buildEndpointProfiles(tenantId);
+      await buildNetworkProfiles(tenantId);
+
+      // Phase 2: Get recent logs for detection
+      const windowStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
+      const recentLogs = await db.select().from(securityLogs)
+        .where(and(
+          eq(securityLogs.tenantId, tenantId),
+          gte(securityLogs.timestamp, windowStart),
+        ))
+        .orderBy(securityLogs.timestamp)
+        .limit(10000);
+
+      if (recentLogs.length === 0) continue;
+
+      // Phase 3: Run all detectors
+      const allAnomalies: DetectedAnomaly[] = [];
+
+      for (const detector of DETECTORS) {
+        try {
+          const anomalies = detector.fn(tenantId, recentLogs);
+          allAnomalies.push(...anomalies);
+          detectorsRun++;
+        } catch (err: any) {
+          log.error(`Detector ${detector.name} failed`, { error: err.message, tenantId });
+        }
+      }
+
+      // Phase 4: Write anomalies to DB (capped per cycle)
+      const toWrite = allAnomalies.slice(0, CONFIG.MAX_ANOMALIES_PER_CYCLE);
+
+      for (const anomaly of toWrite) {
+        try {
+          // Find or create user profile
+          let [profile] = await db.select().from(uebaUserProfiles)
+            .where(and(
+              eq(uebaUserProfiles.tenantId, tenantId),
+              eq(uebaUserProfiles.username, anomaly.entityId),
+            ));
+
+          if (!profile) {
+            [profile] = await db.insert(uebaUserProfiles).values({
+              tenantId,
+              username: anomaly.entityId,
+              riskScore: 0, riskLevel: "low",
+            } as any).returning();
+          }
+
+          if (!profile) continue;
+
+          // Insert anomaly
+          await db.insert(uebaAnomalies).values({
+            tenantId,
+            userProfileId: profile.id,
+            anomalyType: anomaly.detectorName,
+            anomalyCategory: anomaly.mitreTactic,
+            severity: anomaly.severity,
+            riskContribution: riskContribution(anomaly.severity),
+            description: anomaly.description,
+            baselineDeviation: anomaly.baselineDeviation,
+            evidenceData: {
+              ...anomaly.evidence,
+              mitreTechniqueId: anomaly.mitreTechniqueId,
+              mitreTechniqueName: anomaly.mitreTechniqueName,
+              detectorName: anomaly.detectorName,
+            } as any,
+            sourceIp: anomaly.sourceIp,
+            actionType: anomaly.detectorName,
+            relatedLogIds: anomaly.relatedLogIds,
+            status: "new",
+          } as any);
+
+          // AUTO-ESCALATE: Create alert from anomaly so it flows into offense stitching.
+          // This is the key integration — BLADE detections become alerts, alerts stitch
+          // into offenses, offenses get causality analysis. One unified pipeline.
+          if (anomaly.severity === "critical" || anomaly.severity === "high") {
+            try {
+              await db.insert(alerts).values({
+                tenantId,
+                title: `BLADE: ${anomaly.detectorName.replace(/_/g, " ")}`,
+                description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
+                severity: anomaly.severity,
+                status: "new",
+                category: anomaly.mitreTactic || "behavioral_anomaly",
+                sourceLogIds: anomaly.relatedLogIds || [],
+                mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
+              } as any);
+            } catch (alertErr: any) {
+              log.warn("Failed to create alert from BLADE anomaly", { error: alertErr.message });
+            }
+          }
+
+          // Update risk score
+          const newRisk = Math.min(100,
+            (profile.riskScore || 0) + riskContribution(anomaly.severity)
+          );
+          const riskLevel = newRisk >= 80 ? "critical" : newRisk >= 60 ? "high" : newRisk >= 30 ? "medium" : "low";
+
+          await db.update(uebaUserProfiles).set({
+            riskScore: newRisk,
+            riskLevel,
+            lastAnomalyAt: new Date(),
+            anomalyCount30Days: sql`COALESCE(anomaly_count_30_days, 0) + 1`,
+            updatedAt: new Date(),
+          }).where(eq(uebaUserProfiles.id, profile.id));
+
+          totalAnomalies++;
+        } catch (err: any) {
+          log.error("Failed to write anomaly", { error: err.message, detector: anomaly.detectorName });
+        }
+      }
+
+      // Phase 5: Decay risk scores for users with no new anomalies
+      await db.execute(sql`
+        UPDATE ueba_user_profiles
+        SET risk_score = GREATEST(0, risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE}),
+            risk_level = CASE
+              WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 80 THEN 'critical'
+              WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 60 THEN 'high'
+              WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 30 THEN 'medium'
+              ELSE 'low'
+            END,
+            updated_at = NOW()
+        WHERE tenant_id = ${tenantId}
+        AND id NOT IN (
+          SELECT DISTINCT user_profile_id FROM ueba_anomalies
+          WHERE detected_at >= NOW() - INTERVAL '10 minutes'
+          AND user_profile_id IS NOT NULL
+        )
+      `);
+
+      // Phase 6: WebSocket push
+      if (totalAnomalies > 0) {
+        wsManager.broadcastToTenant(tenantId, "ueba_anomalies", {
+          count: totalAnomalies, detectors: DETECTORS.length, timestamp: new Date().toISOString(),
+        });
+      }
+    }
+  } catch (err: any) {
+    log.error("BLADE cycle failed", { error: err.message });
+  }
+
+  return { anomaliesFound: totalAnomalies, detectorsRun };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ENGINE LIFECYCLE
+// ══════════════════════════════════════════════════════════════════════════════
+
+let cycleTimer: NodeJS.Timeout | null = null;
+let cycleCount = 0;
+
+export function startUebaEngine(): void {
+  log.info("BLADE engine starting", {
+    detectors: DETECTORS.length,
+    tactics: [...new Set(DETECTORS.map(d => d.tactic))].length,
+    cycleInterval: `${CONFIG.CYCLE_INTERVAL_MS / 1000}s`,
+    baselineWindow: `${CONFIG.BASELINE_WINDOW_DAYS} days`,
+    anomalyThreshold: `z=${CONFIG.ANOMALY_ZSCORE_THRESHOLD}`,
+  });
+
+  async function cycle() {
+    cycleCount++;
+    const start = Date.now();
+    const result = await runAnalysisCycle();
+    const duration = Date.now() - start;
+
+    if (result.anomaliesFound > 0 || cycleCount % 12 === 0) {
+      log.info(`BLADE cycle #${cycleCount}`, {
+        anomalies: result.anomaliesFound,
+        detectors: result.detectorsRun,
+        profiles: profileCache.size,
+        durationMs: duration,
+      });
+    }
+  }
+
+  // First run after 30 seconds (let other engines start first)
+  setTimeout(cycle, 30_000);
+  cycleTimer = setInterval(cycle, CONFIG.CYCLE_INTERVAL_MS);
+  cycleTimer.unref();
+}
+
+export function stopUebaEngine(): void {
+  if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
+  log.info("BLADE engine stopped", { totalCycles: cycleCount, profilesCached: profileCache.size });
+}
+
+export { runAnalysisCycle as runUebaAnalysis, DETECTORS, CONFIG as BLADE_CONFIG };

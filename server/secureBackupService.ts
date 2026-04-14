@@ -1,0 +1,401 @@
+/**
+ * ExSIEM Secure Backup Service
+ *
+ * Creates encrypted backups of the database with special protection for
+ * sensitive authentication data (password hashes, MFA secrets, backup codes).
+ *
+ * Security model:
+ *   - Sensitive fields are encrypted with AES-256-GCM BEFORE being written
+ *   - Encryption key is derived from a separate "backup passphrase" via PBKDF2
+ *     (600,000 iterations, SHA-256, per OWASP 2024 recommendations)
+ *   - The passphrase is provided at backup time and is NEVER stored
+ *   - Restoring requires the exact passphrase — there is no recovery
+ *   - The backup itself can be stored anywhere (S3, local disk, USB) without
+ *     leaking credentials
+ *
+ * What's protected (sensitive fields):
+ *   - users.passwordHash    → AES-256-GCM encrypted
+ *   - users.mfaSecret       → AES-256-GCM encrypted
+ *   - users.backupCodes     → AES-256-GCM encrypted (array)
+ *   - apiKeys.keyHash       → AES-256-GCM encrypted
+ *   - integrationConnectors.credentials → AES-256-GCM encrypted
+ *
+ * What's NOT encrypted (operational data):
+ *   - Offenses, alerts, logs, rules, IOCs — backed up as-is
+ */
+
+import { db } from './db';
+import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHash } from "crypto";
+import { createChildLogger } from "./logger";
+const secureLog = createChildLogger("secure-backup");
+import {
+  users, tenants, offenses, alerts, correlationRules,
+  iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
+  apiKeys, ipAccessRules, integrationConnectors, roles,
+} from '@shared/schema';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+
+// Algorithm constants — DO NOT CHANGE without bumping backup format version
+const ALGORITHM = "aes-256-gcm";
+const KEY_LENGTH = 32;               // 256 bits
+const IV_LENGTH = 12;                // 96 bits (GCM standard)
+const AUTH_TAG_LENGTH = 16;          // 128 bits
+const PBKDF2_ITERATIONS = 600_000;   // OWASP 2024 minimum for SHA-256
+const SALT_LENGTH = 32;              // 256 bits
+const BACKUP_FORMAT_VERSION = "2.0"; // v2.0 introduces encryption
+
+/**
+ * Sensitive fields keyed by table name. During backup these are encrypted.
+ * During restore these are decrypted. Keep this list in sync with schema.
+ */
+const SENSITIVE_FIELDS: Record<string, string[]> = {
+  users: ["passwordHash", "mfaSecret", "backupCodes"],
+  apiKeys: ["keyHash"],
+  integrationConnectors: ["credentials", "apiKey", "apiSecret"],
+};
+
+export interface SecureBackupMetadata {
+  id: string;
+  timestamp: string;
+  formatVersion: string;
+  tables: string[];
+  totalRecords: number;
+  sensitiveRecords: number;
+  sizeBytes: number;
+  status: "running" | "completed" | "failed";
+  storagePath?: string;
+  error?: string;
+  createdBy?: string;
+  tenantId?: string;
+  // Cryptographic material (stored in metadata so restore can verify)
+  salt: string;              // hex — PBKDF2 salt
+  verificationHash: string;  // SHA-256(key) — for checking passphrase without decrypting
+}
+
+const secureBackupHistory: SecureBackupMetadata[] = [];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// KEY DERIVATION
+// ─────────────────────────────────────────────────────────────────────────────
+
+function deriveKey(passphrase: string, salt: Buffer): Buffer {
+  if (passphrase.length < 12) {
+    throw new Error("Backup passphrase must be at least 12 characters");
+  }
+  return pbkdf2Sync(passphrase, salt, PBKDF2_ITERATIONS, KEY_LENGTH, "sha256");
+}
+
+function verificationHashOf(key: Buffer): string {
+  return createHash("sha256").update(key).digest("hex");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FIELD-LEVEL ENCRYPTION
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Encrypt a single value to base64(iv || tag || ciphertext) */
+function encryptValue(plaintext: any, key: Buffer): string {
+  if (plaintext === null || plaintext === undefined) return "";
+  const json = JSON.stringify(plaintext);
+  const iv = randomBytes(IV_LENGTH);
+  const cipher = createCipheriv(ALGORITHM, key, iv);
+  const ciphertext = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, ciphertext]).toString("base64");
+}
+
+/** Decrypt a field value; throws on auth failure (wrong passphrase) */
+function decryptValue(encrypted: string, key: Buffer): any {
+  if (!encrypted) return null;
+  const buf = Buffer.from(encrypted, "base64");
+  const iv = buf.subarray(0, IV_LENGTH);
+  const tag = buf.subarray(IV_LENGTH, IV_LENGTH + AUTH_TAG_LENGTH);
+  const ciphertext = buf.subarray(IV_LENGTH + AUTH_TAG_LENGTH);
+  const decipher = createDecipheriv(ALGORITHM, key, iv);
+  decipher.setAuthTag(tag);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+  return JSON.parse(plaintext);
+}
+
+/** Walk a record and encrypt flagged fields in place */
+function encryptSensitiveFields(tableName: string, record: any, key: Buffer): any {
+  const sensitive = SENSITIVE_FIELDS[tableName];
+  if (!sensitive) return record;
+  const out: any = { ...record };
+  let encryptedCount = 0;
+  for (const field of sensitive) {
+    if (out[field] !== undefined && out[field] !== null) {
+      out[field] = `__ENCRYPTED__${encryptValue(out[field], key)}`;
+      encryptedCount++;
+    }
+  }
+  return { record: out, encryptedCount };
+}
+
+/** Walk a record and decrypt flagged fields in place */
+function decryptSensitiveFields(tableName: string, record: any, key: Buffer): any {
+  const sensitive = SENSITIVE_FIELDS[tableName];
+  if (!sensitive) return record;
+  const out: any = { ...record };
+  for (const field of sensitive) {
+    const val = out[field];
+    if (typeof val === "string" && val.startsWith("__ENCRYPTED__")) {
+      try {
+        out[field] = decryptValue(val.slice("__ENCRYPTED__".length), key);
+      } catch (err: any) {
+        throw new Error(`Failed to decrypt ${tableName}.${field}: ${err.message} (wrong passphrase?)`);
+      }
+    }
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BACKUP CREATION
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function createSecureBackup(
+  passphrase: string,
+  createdBy?: string,
+  tenantId?: string,
+): Promise<SecureBackupMetadata> {
+  const backupId = `secure-${Date.now()}-${randomBytes(4).toString("hex")}`;
+  const timestamp = new Date().toISOString();
+
+  // Derive encryption key from passphrase
+  const salt = randomBytes(SALT_LENGTH);
+  const key = deriveKey(passphrase, salt);
+  const verificationHash = verificationHashOf(key);
+
+  const metadata: SecureBackupMetadata = {
+    id: backupId,
+    timestamp,
+    formatVersion: BACKUP_FORMAT_VERSION,
+    tables: [],
+    totalRecords: 0,
+    sensitiveRecords: 0,
+    sizeBytes: 0,
+    status: "running",
+    createdBy,
+    tenantId,
+    salt: salt.toString("hex"),
+    verificationHash,
+  };
+
+  secureBackupHistory.push(metadata);
+
+  try {
+    const tableExports: Record<string, any[]> = {};
+
+    const tablesToExport = [
+      // Auth & tenancy (CONTAINS SENSITIVE DATA — encrypted)
+      { name: "users", table: users },
+      { name: "tenants", table: tenants },
+      { name: "roles", table: roles },
+      { name: "apiKeys", table: apiKeys },
+      { name: "integrationConnectors", table: integrationConnectors },
+      // Operational data (not sensitive)
+      { name: "offenses", table: offenses },
+      { name: "alerts", table: alerts },
+      { name: "correlationRules", table: correlationRules },
+      { name: "iocEntries", table: iocEntries },
+      { name: "soarPlaybooks", table: soarPlaybooks },
+      { name: "complianceReports", table: complianceReports },
+      { name: "loginEvents", table: loginEvents },
+      { name: "securityAuditEvents", table: securityAuditEvents },
+      { name: "ipAccessRules", table: ipAccessRules },
+    ];
+
+    for (const { name, table } of tablesToExport) {
+      try {
+        const records = await db.select().from(table).limit(10000);
+        const processed: any[] = [];
+
+        for (const record of records) {
+          if (SENSITIVE_FIELDS[name]) {
+            const { record: encRecord, encryptedCount } = encryptSensitiveFields(name, record, key) as any;
+            processed.push(encRecord);
+            metadata.sensitiveRecords += encryptedCount;
+          } else {
+            processed.push(record);
+          }
+        }
+
+        tableExports[name] = processed;
+        metadata.tables.push(name);
+        metadata.totalRecords += processed.length;
+      } catch (err: any) {
+        secureLog.error(`Failed to export ${name}`, { error: err.message });
+        metadata.tables.push(`${name} (error: ${err.message})`);
+      }
+    }
+
+    const backupData = {
+      metadata: {
+        backupId,
+        timestamp,
+        formatVersion: BACKUP_FORMAT_VERSION,
+        platform: "ExSIEM",
+        tables: metadata.tables,
+        totalRecords: metadata.totalRecords,
+        sensitiveRecords: metadata.sensitiveRecords,
+        encryption: {
+          algorithm: ALGORITHM,
+          keyDerivation: "PBKDF2-SHA256",
+          iterations: PBKDF2_ITERATIONS,
+          salt: salt.toString("hex"),
+          verificationHash,
+          protectedFields: SENSITIVE_FIELDS,
+        },
+      },
+      data: tableExports,
+    };
+
+    const jsonData = JSON.stringify(backupData, null, 2);
+    metadata.sizeBytes = Buffer.byteLength(jsonData, "utf8");
+
+    const storagePath = path.join(
+      process.env.BACKUP_DIR || "/opt/exsiem-backups",
+      `${backupId}.json`,
+    );
+    await fs.mkdir(path.dirname(storagePath), { recursive: true });
+    await fs.writeFile(storagePath, jsonData, "utf8");
+
+    // Set restrictive permissions on the backup file — it still contains
+    // encrypted secrets plus unencrypted operational data
+    try {
+      await fs.chmod(storagePath, 0o600);
+    } catch {}
+
+    metadata.storagePath = storagePath;
+    metadata.status = "completed";
+
+    secureLog.info(
+      `Secure backup ${backupId} completed: ${metadata.totalRecords} records ` +
+      `(${metadata.sensitiveRecords} sensitive fields encrypted), ` +
+      `${metadata.sizeBytes} bytes`
+    );
+
+    // Clear key from memory (best-effort; JS GC will handle it)
+    key.fill(0);
+
+    return metadata;
+  } catch (error: any) {
+    metadata.status = "failed";
+    metadata.error = error.message;
+    secureLog.error(`Secure backup ${backupId} failed`, { error: error.message });
+    key.fill(0);
+    return metadata;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BACKUP VERIFICATION (check passphrase without restoring)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function verifyBackupPassphrase(
+  backupPath: string,
+  passphrase: string,
+): Promise<{ valid: boolean; metadata?: any; error?: string }> {
+  try {
+    const content = await fs.readFile(backupPath, "utf8");
+    const parsed = JSON.parse(content);
+
+    if (!parsed.metadata?.encryption?.salt) {
+      return { valid: false, error: "Not an encrypted backup (pre-v2.0 format)" };
+    }
+
+    const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
+    const key = deriveKey(passphrase, salt);
+    const hash = verificationHashOf(key);
+    key.fill(0);
+
+    if (hash !== parsed.metadata.encryption.verificationHash) {
+      return { valid: false, error: "Incorrect passphrase" };
+    }
+
+    return {
+      valid: true,
+      metadata: {
+        backupId: parsed.metadata.backupId,
+        timestamp: parsed.metadata.timestamp,
+        tables: parsed.metadata.tables,
+        totalRecords: parsed.metadata.totalRecords,
+        sensitiveRecords: parsed.metadata.sensitiveRecords,
+      },
+    };
+  } catch (error: any) {
+    return { valid: false, error: error.message };
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BACKUP RESTORATION (decrypt + return records; caller must insert to DB)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function decryptBackup(
+  backupPath: string,
+  passphrase: string,
+): Promise<{
+  metadata: any;
+  tables: Record<string, any[]>;
+} | null> {
+  try {
+    const content = await fs.readFile(backupPath, "utf8");
+    const parsed = JSON.parse(content);
+
+    if (!parsed.metadata?.encryption?.salt) {
+      throw new Error("Not an encrypted backup");
+    }
+
+    const salt = Buffer.from(parsed.metadata.encryption.salt, "hex");
+    const key = deriveKey(passphrase, salt);
+
+    // Verify passphrase before doing work
+    if (verificationHashOf(key) !== parsed.metadata.encryption.verificationHash) {
+      key.fill(0);
+      throw new Error("Incorrect passphrase");
+    }
+
+    const decryptedTables: Record<string, any[]> = {};
+    for (const [tableName, records] of Object.entries(parsed.data) as any) {
+      decryptedTables[tableName] = (records as any[]).map((r) =>
+        decryptSensitiveFields(tableName, r, key)
+      );
+    }
+
+    key.fill(0);
+
+    return {
+      metadata: parsed.metadata,
+      tables: decryptedTables,
+    };
+  } catch (error: any) {
+    secureLog.error("Backup decryption failed", { error: error.message });
+    return null;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HISTORY & UTILITIES
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function getSecureBackupHistory(): Promise<SecureBackupMetadata[]> {
+  return [...secureBackupHistory].sort(
+    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+  );
+}
+
+export async function deleteSecureBackup(backupId: string): Promise<boolean> {
+  const idx = secureBackupHistory.findIndex((b) => b.id === backupId);
+  if (idx === -1) return false;
+  const backup = secureBackupHistory[idx];
+  if (backup.storagePath) {
+    try {
+      await fs.unlink(backup.storagePath);
+    } catch {}
+  }
+  secureBackupHistory.splice(idx, 1);
+  return true;
+}

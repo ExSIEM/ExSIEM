@@ -1,0 +1,236 @@
+# ExSIEM Configuration Reference
+
+All configuration is done via environment variables. For Docker, pass them with `-e` or `--env-file`. For systemd (Ubuntu install), edit `/opt/exsiem/.env`.
+
+---
+
+## Required Variables
+
+| Variable | Description | Example |
+|---|---|---|
+| `DATABASE_URL` | PostgreSQL connection string | `postgresql://exsiem:password@localhost/exsiem_db` |
+| `SESSION_SECRET` | Random string for session signing (min 32 chars) | `openssl rand -hex 32` |
+
+---
+
+## Database
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | — | Full PostgreSQL connection string. Use `postgresql://` for local, `postgres://...neon.tech/...` for Neon. |
+| `DB_POOL_MAX` | `50` | Maximum open DB connections. Increase for higher EPS. For 500K+ EPS on dedicated hardware, set to 100. |
+| `DB_POOL_MIN` | `5` | Minimum idle connections kept warm (standard pg driver only, not Neon). |
+| `DB_IDLE_TIMEOUT` | `30000` | Milliseconds before idle connections are closed (standard pg driver only). |
+
+**Driver selection:** ExSIEM auto-detects the driver from `DATABASE_URL`:
+- URLs containing `neon.tech` or `neon.database` → Neon serverless driver (WebSocket-based)
+- All other URLs → standard `pg` driver (TCP, supports all PostgreSQL instances)
+
+**PostgreSQL tuning for 500K+ EPS (edit `/etc/postgresql/*/main/postgresql.conf`):**
+```conf
+max_connections = 200          # Must be > DB_POOL_MAX
+shared_buffers = 4GB           # 25% of RAM
+wal_buffers = 256MB
+checkpoint_completion_target = 0.9
+synchronous_commit = off       # Safe for logs; increases write throughput 3-5x
+work_mem = 64MB
+effective_cache_size = 12GB    # 75% of RAM
+```
+
+---
+
+## Application Server
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `5000` | HTTP server port |
+| `NODE_ENV` | `development` | Set to `production` for deployment |
+| `SESSION_SECRET` | — | **Required.** Random string for cookie signing |
+| `OIDC_DOMAINS` | (none) | Comma-separated domains to enable OIDC SSO (e.g., `your-domain.com`) |
+
+---
+
+## Syslog Receiver
+
+| Variable | Default | Description |
+|---|---|---|
+| `SYSLOG_PORT` | `5514` | UDP and TCP port for syslog ingestion. Note: ports below 1024 require root. Default 5514 works without root. |
+
+To receive on the standard syslog port 514 on Ubuntu, either:
+1. Run ExSIEM as root (not recommended), or
+2. Use `iptables` to redirect port 514 → 5514:
+   ```bash
+   sudo iptables -t nat -A PREROUTING -p udp --dport 514 -j REDIRECT --to-port 5514
+   sudo iptables -t nat -A PREROUTING -p tcp --dport 514 -j REDIRECT --to-port 5514
+   ```
+
+---
+
+## Batch Log Writer
+
+| Variable | Default | Description |
+|---|---|---|
+| *(no env vars)* | See below | Configured in code at `server/batchLogWriter.ts` |
+
+**Lane configuration (hardcoded defaults, change in `batchLogWriter.ts` if needed):**
+
+| Lane | Max buffer size | Flush interval | Triggered by |
+|---|---|---|---|
+| `critical` (error logs) | 50,000 entries | 10 ms | Severity = error |
+| `high` (warn logs) | 100,000 entries | 25 ms | Severity = warn |
+| `medium` (info logs) | 250,000 entries | 50 ms | Severity = info |
+| `low` (debug logs) | 500,000 entries | 100 ms | Severity = debug |
+
+Eager flush triggers when any lane reaches **50% of max size**.
+
+**Scaling the batch writer for 500K+ EPS:**
+- Ensure `DB_POOL_MAX` is at least 20 (4 flush threads × 5 concurrent batches)
+- On multi-socket systems, run multiple ExSIEM instances behind a load balancer, each with its own connection pool
+- Monitor via `/api/enterprise/observability` → `batchWriter` section
+
+---
+
+## AI Models
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENAI_API_KEY` | — | OpenAI API key for GPT models |
+| `ANTHROPIC_API_KEY` | — | Anthropic API key for Claude models |
+| `GOOGLE_API_KEY` | — | Google API key for Gemini models |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Base URL for local Ollama instance |
+| `VLLM_BASE_URL` | — | Base URL for vLLM inference server |
+
+**AI models are also configurable via the UI** (Settings → AI Models). The UI config is stored in the database and takes precedence over environment variables for model-specific settings.
+
+### Ollama Configuration
+
+```bash
+# Install Ollama (Linux)
+curl https://ollama.ai/install.sh | sh
+
+# GPU models (recommended for analysis)
+ollama pull llama3.2              # General purpose, 3B params, fast on CPU
+ollama pull llama3.1:8b           # Better quality, requires ~8GB VRAM or 16GB RAM
+ollama pull mistral               # Good for log analysis
+ollama pull deepseek-r1:7b        # Strong reasoning for threat correlation
+
+# Verify Ollama is accessible
+curl http://localhost:11434/api/tags
+
+# Auto-discover in ExSIEM
+curl -H "Cookie: <session>" https://your-exsiem/api/ai/discover-local
+```
+
+### vLLM Configuration (GPU cluster)
+
+```bash
+pip install vllm
+
+# Single GPU
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --port 8000 \
+  --max-model-len 8192
+
+# Multi-GPU tensor parallel
+vllm serve meta-llama/Llama-3.1-70B-Instruct \
+  --tensor-parallel-size 4 \
+  --port 8000
+
+# In ExSIEM: Add AI Model
+# Type: vllm, Endpoint: http://gpu-server:8000
+# Model: meta-llama/Llama-3.1-8B-Instruct
+```
+
+### AI Sampling Rates (per tenant)
+
+Configure how aggressively logs are sent to AI analysis. At high EPS, sampling prevents AI from becoming the bottleneck:
+
+| Severity | Default sample rate | Recommended at 500K EPS |
+|---|---|---|
+| `error` | 100% (always) | 100% |
+| `warn` | 20% | 10% |
+| `info` | 3% | 1% |
+| `debug` | 0.5% | 0.1% |
+
+The AI rate cap (default 20 AI calls/second/tenant) prevents runaway costs regardless of EPS.
+
+---
+
+## Notifications
+
+| Variable | Description |
+|---|---|
+| `SENDGRID_API_KEY` | SendGrid API key for email alerts |
+| `SLACK_WEBHOOK_URL` | Slack incoming webhook URL |
+| `DISCORD_WEBHOOK_URL` | Discord webhook URL |
+| `TELEGRAM_BOT_TOKEN` | Telegram bot token |
+| `TELEGRAM_CHAT_ID` | Telegram chat/channel ID |
+| `PAGERDUTY_API_KEY` | PagerDuty Events API v2 key |
+| `OPSGENIE_API_KEY` | OpsGenie API key |
+
+---
+
+## Object Storage (Backups)
+
+| Variable | Default | Description |
+|---|---|---|
+| `OBJECT_STORAGE_ENDPOINT` | (none) | Object storage endpoint URL for cloud backups (local filesystem used if unset) |
+
+For self-hosted deployments, backups are written to the local filesystem. Cloud backup to GCS/S3 can be configured in Settings → Storage Backends.
+
+---
+
+## Security Headers
+
+| Variable | Default | Description |
+|---|---|---|
+| `CORS_ORIGINS` | same-origin | Comma-separated list of allowed CORS origins |
+| `CSP_NONCE` | auto-generated | Content Security Policy nonce |
+| `RATE_LIMIT_WINDOW_MS` | `900000` | Rate limit window in ms (15 minutes) |
+| `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per window per IP |
+| `AUTH_RATE_LIMIT_MAX` | `10` | Max auth attempts per 15-minute window |
+
+---
+
+## Performance Tuning Summary
+
+For a dedicated 500K+ EPS deployment:
+
+```bash
+# .env on Ubuntu
+DATABASE_URL=postgresql://exsiem:strongpass@localhost/exsiem_db
+SESSION_SECRET=<64-char random hex>
+NODE_ENV=production
+PORT=5000
+SYSLOG_PORT=5514
+
+# Database pool (4 batch lanes + API + AI = ~40 concurrent queries)
+DB_POOL_MAX=100
+DB_POOL_MIN=20
+DB_IDLE_TIMEOUT=60000
+
+# Local AI (GPU recommended)
+OLLAMA_BASE_URL=http://localhost:11434
+```
+
+**OS tuning for high UDP/TCP throughput:**
+```bash
+# /etc/sysctl.conf
+net.core.rmem_max=134217728
+net.core.wmem_max=134217728
+net.core.rmem_default=1048576
+net.core.netdev_max_backlog=65536
+net.ipv4.udp_mem=102400 873800 16777216
+
+# Apply
+sudo sysctl -p
+```
+
+**SystemD limits for ExSIEM service:**
+```ini
+# /etc/systemd/system/exsiem.service
+[Service]
+LimitNOFILE=1000000
+LimitNPROC=65536
+TasksMax=infinity
+```

@@ -1,0 +1,318 @@
+import { Router } from 'express';
+import { createChildLogger } from "./logger";
+const secLog = createChildLogger("security-routes");
+import { isAuthenticated } from './auth';
+import { enforceTenantIsolation } from './security';
+import { storage } from './storage';
+import { getSessionStore } from './auth';
+import { z } from 'zod';
+
+const router = Router();
+
+router.use(isAuthenticated);
+router.use(enforceTenantIsolation);
+
+router.get('/login-events', isAuthenticated, async (req: any, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const { userId, success, suspicious, limit, offset } = req.query;
+
+    const events = await storage.getLoginEvents(tenantId, {
+      userId: userId as string,
+      success: success !== undefined ? success === 'true' : undefined,
+      suspicious: suspicious !== undefined ? suspicious === 'true' : undefined,
+      limit: limit ? parseInt(limit as string) : 100,
+      offset: offset ? parseInt(offset as string) : 0,
+    });
+
+    res.json(events);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/login-events/count', isAuthenticated, async (req: any, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const { success, since } = req.query;
+
+    const count = await storage.getLoginEventCount(tenantId, {
+      success: success !== undefined ? success === 'true' : undefined,
+      since: since ? new Date(since as string) : undefined,
+    });
+
+    res.json({ count });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/login-events/my-history', isAuthenticated, async (req: any, res) => {
+  try {
+    const userId = req.user?.claims?.sub;
+    if (!userId) return res.status(401).json({ error: 'Not authenticated' });
+
+    const events = await storage.getRecentLoginsByUser(userId, 20);
+    res.json(events);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/audit-events', isAuthenticated, async (req: any, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const { eventType, severity, userId, limit, offset, startDate, endDate } = req.query;
+
+    const events = await storage.getSecurityAuditEvents(tenantId, {
+      eventType: eventType as string,
+      severity: severity as string,
+      userId: userId as string,
+      limit: limit ? parseInt(limit as string) : 100,
+      offset: offset ? parseInt(offset as string) : 0,
+      startDate: startDate ? new Date(startDate as string) : undefined,
+      endDate: endDate ? new Date(endDate as string) : undefined,
+    });
+
+    res.json(events);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/audit-events/count', isAuthenticated, async (req: any, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const { eventType, severity, since } = req.query;
+
+    const count = await storage.getSecurityAuditEventCount(tenantId, {
+      eventType: eventType as string,
+      severity: severity as string,
+      since: since ? new Date(since as string) : undefined,
+    });
+
+    res.json({ count });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/audit-events/summary', isAuthenticated, async (req: any, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const { since } = req.query;
+
+    const summary = await storage.getSecurityEventSummary(
+      tenantId,
+      since ? new Date(since as string) : new Date(Date.now() - 24 * 60 * 60 * 1000),
+    );
+
+    const totalEvents = summary.reduce((acc, s) => acc + s.count, 0);
+    const criticalCount = summary.filter(s => s.severity === 'critical').reduce((acc, s) => acc + s.count, 0);
+    const highCount = summary.filter(s => s.severity === 'high').reduce((acc, s) => acc + s.count, 0);
+    const mediumCount = summary.filter(s => s.severity === 'medium').reduce((acc, s) => acc + s.count, 0);
+    const lowCount = summary.filter(s => s.severity === 'low').reduce((acc, s) => acc + s.count, 0);
+
+    const loginSuccesses = summary.filter(s => s.eventType === 'login_success').reduce((acc, s) => acc + s.count, 0);
+    const loginFailures = summary.filter(s => s.eventType === 'login_failure').reduce((acc, s) => acc + s.count, 0);
+
+    res.json({
+      totalEvents,
+      bySeverity: { critical: criticalCount, high: highCount, medium: mediumCount, low: lowCount },
+      loginActivity: { successes: loginSuccesses, failures: loginFailures },
+      eventBreakdown: summary,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/sessions/active', isAuthenticated, async (req: any, res) => {
+  try {
+    const userId = req.user?.claims?.sub;
+    if (!userId) return res.status(401).json({ error: 'Not authenticated' });
+
+    const sessions = await storage.getActiveSessions(userId);
+    const currentSessionId = req.sessionID;
+
+    const enriched = sessions.map(s => ({
+      ...s,
+      isCurrent: s.sessionId === currentSessionId,
+    }));
+
+    res.json(enriched);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const currentUser = await storage.getUser(req.user?.claims?.sub);
+    if (currentUser?.role !== 'admin') {
+      return res.status(403).json({ error: 'Admin access required' });
+    }
+
+    const sessions = await storage.getSessionAuditByTenant(tenantId);
+    res.json(sessions);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post('/sessions/:sessionId/revoke', isAuthenticated, async (req: any, res) => {
+  try {
+    const userId = req.user?.claims?.sub;
+    const { sessionId } = req.params;
+    const { reason } = req.body;
+
+    if (sessionId === req.sessionID) {
+      return res.status(400).json({ error: 'Cannot revoke your current session. Use logout instead.' });
+    }
+
+    await storage.revokeSession(sessionId, userId, reason || 'Manual revocation');
+
+    const sessionStore = getSessionStore();
+    sessionStore.destroy(sessionId, (err: any) => {
+      if (err) secLog.error('Failed to destroy session from store:', { error: (err as any)?.message });
+    });
+
+    await storage.createSecurityAuditEvent({
+      eventType: 'session_revoked',
+      severity: 'medium',
+      source: 'session_management',
+      description: `Session ${sessionId.substring(0, 8)}... revoked by user`,
+      details: { revokedSessionId: sessionId, reason },
+      userId,
+      tenantId: req.tenantId,
+      ipAddress: req.ip,
+      userAgent: req.get?.('User-Agent'),
+      outcome: 'success',
+    });
+
+    res.json({ success: true, message: 'Session revoked successfully' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post('/sessions/revoke-all', isAuthenticated, async (req: any, res) => {
+  try {
+    const userId = req.user?.claims?.sub;
+    const currentSessionId = req.sessionID;
+
+    const count = await storage.revokeAllUserSessions(userId, userId, currentSessionId);
+
+    await storage.createSecurityAuditEvent({
+      eventType: 'all_sessions_revoked',
+      severity: 'high',
+      source: 'session_management',
+      description: `All sessions revoked by user (except current). ${count} sessions affected.`,
+      details: { revokedCount: count, excludedSession: currentSessionId },
+      userId,
+      tenantId: req.tenantId,
+      ipAddress: req.ip,
+      userAgent: req.get?.('User-Agent'),
+      outcome: 'success',
+    });
+
+    res.json({ success: true, revokedCount: count });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/lockouts', isAuthenticated, async (req: any, res) => {
+  try {
+    const currentUser = await storage.getUser(req.user?.claims?.sub);
+    if (currentUser?.role !== 'admin') {
+      return res.status(403).json({ error: 'Admin access required' });
+    }
+
+    const { userId } = req.query;
+    if (!userId) return res.status(400).json({ error: 'userId required' });
+
+    const lockout = await storage.getAccountLockout(userId as string);
+    res.json(lockout || null);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post('/lockouts/:userId/unlock', isAuthenticated, async (req: any, res) => {
+  try {
+    const currentUser = await storage.getUser(req.user?.claims?.sub);
+    if (currentUser?.role !== 'admin') {
+      return res.status(403).json({ error: 'Admin access required' });
+    }
+
+    const { userId } = req.params;
+    const result = await storage.unlockAccount(userId, req.user.claims.sub);
+
+    await storage.createSecurityAuditEvent({
+      eventType: 'account_unlocked',
+      severity: 'medium',
+      source: 'admin_action',
+      description: `Account ${userId} unlocked by admin`,
+      details: { targetUserId: userId },
+      userId: req.user.claims.sub,
+      tenantId: req.tenantId,
+      ipAddress: req.ip,
+      userAgent: req.get?.('User-Agent'),
+      outcome: 'success',
+    });
+
+    res.json({ success: true, lockout: result });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/dashboard-summary', isAuthenticated, async (req: any, res) => {
+  try {
+    const tenantId = req.tenantId;
+    const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const last7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+    const [
+      loginSuccess24h,
+      loginFailure24h,
+      totalEvents24h,
+      criticalEvents24h,
+      summary24h,
+    ] = await Promise.all([
+      storage.getLoginEventCount(tenantId, { success: true, since: last24h }),
+      storage.getLoginEventCount(tenantId, { success: false, since: last24h }),
+      storage.getSecurityAuditEventCount(tenantId, { since: last24h }),
+      storage.getSecurityAuditEventCount(tenantId, { severity: 'critical', since: last24h }),
+      storage.getSecurityEventSummary(tenantId, last24h),
+    ]);
+
+    const suspiciousLogins = await storage.getLoginEvents(tenantId, {
+      suspicious: true,
+      limit: 5,
+    });
+
+    const recentCritical = await storage.getSecurityAuditEvents(tenantId, {
+      severity: 'critical',
+      limit: 5,
+    });
+
+    res.json({
+      last24Hours: {
+        loginSuccesses: loginSuccess24h,
+        loginFailures: loginFailure24h,
+        totalSecurityEvents: totalEvents24h,
+        criticalEvents: criticalEvents24h,
+      },
+      suspiciousLogins: suspiciousLogins.slice(0, 5),
+      recentCriticalEvents: recentCritical,
+      eventSummary: summary24h,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+export default router;

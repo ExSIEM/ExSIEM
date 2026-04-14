@@ -1,0 +1,412 @@
+# ExSIEM - VM Deployment Guide
+
+This guide covers deploying ExSIEM on your own virtual machine for production use.
+
+## Pre-Deployment Checklist
+
+- [ ] VM with Ubuntu 20.04+ through 24.04.3 LTS (minimum 4GB RAM, 20GB storage) - Fully tested on Ubuntu 24.04.3 LTS
+- [ ] Domain name pointing to your VM
+- [ ] SSL certificate (Let's Encrypt recommended)
+- [ ] PostgreSQL database access
+- [ ] SendGrid account (optional, for email alerts)
+- [ ] OpenAI API key (optional, for AI features)
+
+## Step 1: Server Preparation
+
+### Update System
+```bash
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y curl wget git nginx certbot python3-certbot-nginx
+```
+
+### Install Node.js 20 LTS (Ubuntu 24.04 Compatible)
+```bash
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+### Install PostgreSQL
+```bash
+sudo apt install -y postgresql postgresql-contrib
+sudo systemctl start postgresql
+sudo systemctl enable postgresql
+```
+
+## Step 2: Database Setup
+
+### Create Database and User
+```bash
+sudo -u postgres psql
+```
+
+```sql
+CREATE DATABASE exsiem;
+CREATE USER exsiem_user WITH PASSWORD 'your_secure_password_here';
+GRANT ALL PRIVILEGES ON DATABASE exsiem TO exsiem_user;
+ALTER USER exsiem_user CREATEDB;
+\q
+```
+
+### Test Database Connection
+```bash
+psql -h localhost -U exsiem_user -d exsiem -W
+```
+
+## Step 3: Application Deployment
+
+### Clone Repository
+```bash
+cd /opt
+sudo git clone <your-repository-url> exsiem
+sudo chown -R $USER:$USER /opt/exsiem
+cd exsiem
+```
+
+### Install Dependencies
+```bash
+npm install
+```
+
+### Configure Environment
+```bash
+cp .env.example .env
+```
+
+Edit `.env` with your production values:
+```bash
+sudo nano .env
+```
+
+Essential production configuration:
+```env
+DATABASE_URL=postgresql://exsiem_user:your_secure_password_here@localhost:5432/exsiem
+SESSION_SECRET=generate_a_secure_random_string_here
+OIDC_CLIENT_ID=your-oidc-client-id
+OIDC_DOMAINS=yourdomain.com
+NODE_ENV=production
+```
+
+### Initialize Database
+```bash
+npm run db:push
+```
+
+### Build Application
+```bash
+npm run build
+```
+
+## Step 4: Process Management with PM2
+
+### Install PM2
+```bash
+sudo npm install -g pm2
+```
+
+### Start Application
+```bash
+pm2 start ecosystem.config.js
+pm2 save
+pm2 startup
+```
+
+Follow the instructions from `pm2 startup` to enable auto-start on boot.
+
+### Monitor Application
+```bash
+pm2 status
+pm2 logs exsiem
+pm2 monit
+```
+
+## Step 5: Nginx Configuration
+
+### Create Nginx Site Configuration
+```bash
+sudo nano /etc/nginx/sites-available/exsiem
+```
+
+```nginx
+server {
+    listen 80;
+    server_name yourdomain.com www.yourdomain.com;
+
+    location / {
+        proxy_pass http://localhost:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+        proxy_read_timeout 86400;
+    }
+
+    # Security headers
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer-when-downgrade" always;
+    add_header Content-Security-Policy "default-src 'self' http: https: data: blob: 'unsafe-inline'" always;
+}
+```
+
+### Enable Site
+```bash
+sudo ln -s /etc/nginx/sites-available/exsiem /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+## Step 6: SSL Certificate Setup
+
+### Install SSL Certificate with Let's Encrypt
+```bash
+sudo certbot --nginx -d yourdomain.com -d www.yourdomain.com
+```
+
+### Test SSL Renewal
+```bash
+sudo certbot renew --dry-run
+```
+
+## Step 7: Firewall Configuration
+
+### Configure UFW
+```bash
+sudo ufw allow ssh
+sudo ufw allow 'Nginx Full'
+sudo ufw --force enable
+sudo ufw status
+```
+
+## Step 8: Security Hardening
+
+### Create Logs Directory
+```bash
+mkdir -p /opt/exsiem/logs
+```
+
+### Set Up Log Rotation
+```bash
+sudo nano /etc/logrotate.d/exsiem
+```
+
+```
+/opt/exsiem/logs/*.log {
+    daily
+    missingok
+    rotate 52
+    compress
+    delaycompress
+    notifempty
+    create 644 $USER $USER
+    postrotate
+        pm2 reload exsiem
+    endscript
+}
+```
+
+### Database Security
+```bash
+sudo nano /etc/postgresql/12/main/postgresql.conf
+```
+
+Ensure these settings:
+```
+listen_addresses = 'localhost'
+ssl = on
+```
+
+```bash
+sudo systemctl restart postgresql
+```
+
+## Step 9: Monitoring Setup
+
+### System Monitoring Script
+```bash
+sudo nano /opt/exsiem/monitor.sh
+```
+
+```bash
+#!/bin/bash
+# Basic health check script
+
+LOG_FILE="/opt/exsiem/logs/health.log"
+DATE=$(date '+%Y-%m-%d %H:%M:%S')
+
+# Check if application is running
+if pm2 status exsiem | grep -q "online"; then
+    echo "[$DATE] Application: HEALTHY" >> $LOG_FILE
+else
+    echo "[$DATE] Application: DOWN - Restarting..." >> $LOG_FILE
+    pm2 restart exsiem
+fi
+
+# Check database connectivity
+if pg_isready -h localhost -p 5432 -U exsiem_user > /dev/null 2>&1; then
+    echo "[$DATE] Database: HEALTHY" >> $LOG_FILE
+else
+    echo "[$DATE] Database: CONNECTION FAILED" >> $LOG_FILE
+fi
+
+# Check disk space
+DISK_USAGE=$(df / | awk 'NR==2 {print $5}' | sed 's/%//')
+if [ $DISK_USAGE -gt 85 ]; then
+    echo "[$DATE] Disk: WARNING - Usage at ${DISK_USAGE}%" >> $LOG_FILE
+fi
+```
+
+```bash
+chmod +x /opt/exsiem/monitor.sh
+```
+
+### Add to Cron
+```bash
+crontab -e
+```
+
+Add:
+```
+*/5 * * * * /opt/exsiem/monitor.sh
+```
+
+## Step 10: Backup Strategy
+
+### Database Backup Script
+```bash
+sudo nano /opt/exsiem/backup.sh
+```
+
+```bash
+#!/bin/bash
+BACKUP_DIR="/opt/exsiem/backups"
+DATE=$(date +%Y%m%d_%H%M%S)
+mkdir -p $BACKUP_DIR
+
+# Database backup
+pg_dump -h localhost -U exsiem_user exsiem > $BACKUP_DIR/db_backup_$DATE.sql
+
+# Keep only last 7 days of backups
+find $BACKUP_DIR -name "db_backup_*.sql" -mtime +7 -delete
+
+echo "Backup completed: $DATE"
+```
+
+```bash
+chmod +x /opt/exsiem/backup.sh
+```
+
+### Schedule Daily Backups
+```bash
+crontab -e
+```
+
+Add:
+```
+0 2 * * * /opt/exsiem/backup.sh
+```
+
+## Step 11: Post-Deployment Verification
+
+### Test Application
+1. Visit `https://yourdomain.com`
+2. Verify login functionality
+3. Test file upload
+4. Check security dashboard at `/security`
+5. Verify all API endpoints respond correctly
+
+### Monitor Logs
+```bash
+# Application logs
+pm2 logs exsiem
+
+# Nginx access logs
+sudo tail -f /var/log/nginx/access.log
+
+# System logs
+sudo tail -f /var/log/syslog
+```
+
+### Performance Testing
+```bash
+# Test response time
+curl -w "@curl-format.txt" -o /dev/null -s "https://yourdomain.com"
+
+# Memory usage
+pm2 monit
+```
+
+## Troubleshooting
+
+### Common Issues
+
+1. **Application Won't Start**
+   ```bash
+   pm2 logs exsiem
+   npm run dev  # Test in development mode
+   ```
+
+2. **Database Connection Failed**
+   ```bash
+   psql -h localhost -U exsiem_user -d exsiem -W
+   sudo systemctl status postgresql
+   ```
+
+3. **SSL Certificate Issues**
+   ```bash
+   sudo certbot certificates
+   sudo nginx -t
+   ```
+
+4. **Performance Issues**
+   ```bash
+   pm2 monit
+   htop
+   df -h
+   ```
+
+### Emergency Procedures
+
+1. **Application Restart**
+   ```bash
+   pm2 restart exsiem
+   ```
+
+2. **Full System Restart**
+   ```bash
+   sudo systemctl restart nginx
+   sudo systemctl restart postgresql
+   pm2 resurrect
+   ```
+
+3. **Rollback Deployment**
+   ```bash
+   cd /opt/exsiem
+   git checkout previous-commit-hash
+   npm install
+   pm2 restart exsiem
+   ```
+
+## Maintenance
+
+### Regular Tasks
+- [ ] Weekly: Review security logs and metrics
+- [ ] Monthly: Update system packages
+- [ ] Monthly: Review and rotate log files
+- [ ] Quarterly: Security audit and penetration testing
+- [ ] Annually: SSL certificate renewal (auto with Let's Encrypt)
+
+### Updates
+```bash
+cd /opt/exsiem
+git pull origin main
+npm install
+npm run build
+pm2 restart exsiem
+```
+
+Your ExSIEM platform is now deployed and ready for production use!

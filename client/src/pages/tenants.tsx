@@ -1,0 +1,642 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
+import { Slider } from "@/components/ui/slider";
+import { useToast } from "@/hooks/use-toast";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { insertTenantSchema, type Tenant, type InsertTenant } from "@shared/schema";
+import { apiJson } from "@/lib/queryClient";
+import { Building2, Mail, Shield, AlertTriangle, Users, Settings, ArrowLeft, Target, Calendar, Clock, Database, FileText, Brain, Bell, Archive, Plus, ChevronDown, ChevronUp } from "lucide-react";
+import BindPlaneStatus from "@/components/BindPlaneStatus";
+import { Link } from "wouter";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import type { RetentionPolicy } from "@shared/schema";
+
+const formatDays = (days: number) => {
+  if (days >= 365) {
+    const years = Math.floor(days / 365);
+    const remainingDays = days % 365;
+    if (remainingDays === 0) return `${years}y`;
+    return `${years}y ${remainingDays}d`;
+  }
+  return `${days}d`;
+};
+
+function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [expanded, setExpanded] = useState(false);
+  const [showAssign, setShowAssign] = useState(false);
+
+  const { data: tenantPolicy } = useQuery<RetentionPolicy | null>({
+    queryKey: ['/api/retention-policies/tenant', tenant.id],
+  });
+
+  const { data: allPolicies = [] } = useQuery<RetentionPolicy[]>({
+    queryKey: ['/api/retention-policies'],
+    enabled: showAssign,
+  });
+
+  const assignMutation = useMutation({
+    mutationFn: async (policyData: any) => {
+      const { tenantId, ...data } = policyData;
+      return apiJson<RetentionPolicy>('/api/retention-policies', 'POST', data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/retention-policies/tenant', tenant.id] });
+      queryClient.invalidateQueries({ queryKey: ['/api/retention-policies'] });
+      toast({ title: "Success", description: `Retention policy assigned to ${tenant.name}` });
+      setShowAssign(false);
+    },
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const isInherited = tenantPolicy && !tenantPolicy.tenantId;
+
+  return (
+    <div className="space-y-2 pt-3 border-t">
+      <div
+        className="flex items-center justify-between cursor-pointer"
+        onClick={() => setExpanded(!expanded)}
+      >
+        <Label className="text-sm font-medium flex items-center gap-2 cursor-pointer">
+          <Calendar className="h-4 w-4" />
+          Data Retention
+        </Label>
+        <div className="flex items-center gap-2">
+          {tenantPolicy ? (
+            <Badge variant="outline" className={`text-xs ${isInherited ? 'border-gray-500 text-gray-400' : 'border-cyan-500 text-cyan-400'}`}>
+              {isInherited ? 'Global Default' : tenantPolicy.name}
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="text-xs border-yellow-500 text-yellow-400">
+              No Policy
+            </Badge>
+          )}
+          {expanded ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="space-y-3 pt-2">
+          {tenantPolicy ? (
+            <>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="flex items-center gap-1 text-gray-400">
+                  <Shield className="h-3 w-3" /> IOCs: <span className="text-white font-medium">{formatDays(tenantPolicy.iocRetentionDays || 90)}</span>
+                </div>
+                <div className="flex items-center gap-1 text-gray-400">
+                  <Database className="h-3 w-3" /> Logs: <span className="text-white font-medium">{formatDays(tenantPolicy.logRetentionDays || 90)}</span>
+                </div>
+                <div className="flex items-center gap-1 text-gray-400">
+                  <Bell className="h-3 w-3" /> Alerts: <span className="text-white font-medium">{formatDays(tenantPolicy.alertRetentionDays || 180)}</span>
+                </div>
+                <div className="flex items-center gap-1 text-gray-400">
+                  <AlertTriangle className="h-3 w-3" /> Offenses: <span className="text-white font-medium">{formatDays(tenantPolicy.offenseRetentionDays || 365)}</span>
+                </div>
+                <div className="flex items-center gap-1 text-gray-400">
+                  <FileText className="h-3 w-3" /> Reports: <span className="text-white font-medium">{formatDays(tenantPolicy.reportRetentionDays || 730)}</span>
+                </div>
+                <div className="flex items-center gap-1 text-gray-400">
+                  <Brain className="h-3 w-3" /> AI: <span className="text-white font-medium">{formatDays(tenantPolicy.aiInsightRetentionDays || 365)}</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                {tenantPolicy.complianceMode && (
+                  <Badge variant="outline" className="text-xs">
+                    {tenantPolicy.complianceMode}
+                  </Badge>
+                )}
+                {tenantPolicy.autoDeleteEnabled && (
+                  <Badge variant="outline" className="text-xs border-red-500/30 text-red-400">
+                    Auto-Delete
+                  </Badge>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-gray-500">No retention policy configured</p>
+          )}
+
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-xs h-7"
+              onClick={(e) => { e.stopPropagation(); setShowAssign(!showAssign); }}
+            >
+              <Settings className="h-3 w-3 mr-1" />
+              {tenantPolicy && !isInherited ? 'Change Policy' : 'Assign Policy'}
+            </Button>
+            <Link href="/retention-settings">
+              <Button size="sm" variant="ghost" className="text-xs h-7 text-cyan-400">
+                <Calendar className="h-3 w-3 mr-1" /> Manage All
+              </Button>
+            </Link>
+          </div>
+
+          {showAssign && (
+            <div className="p-3 bg-gray-800/50 rounded-lg space-y-3">
+              <p className="text-xs text-gray-400 font-medium">Quick Assign Retention Policy:</p>
+              <div className="space-y-2">
+                {[
+                  { name: 'HIPAA Compliant', mode: 'HIPAA', ioc: 730, offense: 2555, log: 2555, alert: 2555, report: 2555, ai: 2555 },
+                  { name: 'SOC 2 Standard', mode: 'SOC2', ioc: 365, offense: 365, log: 365, alert: 365, report: 730, ai: 365 },
+                  { name: 'PCI-DSS', mode: 'PCI-DSS', ioc: 365, offense: 365, log: 365, alert: 365, report: 365, ai: 365 },
+                  { name: 'GDPR Minimal', mode: 'GDPR', ioc: 90, offense: 180, log: 90, alert: 90, report: 365, ai: 180 },
+                  { name: 'Standard (90 days)', mode: '', ioc: 90, offense: 365, log: 90, alert: 180, report: 730, ai: 365 },
+                ].map((preset) => (
+                  <Button
+                    key={preset.name}
+                    size="sm"
+                    variant="ghost"
+                    className="w-full justify-start text-xs h-8 text-gray-300 hover:text-white"
+                    disabled={assignMutation.isPending}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      assignMutation.mutate({
+                        name: `${tenant.name} - ${preset.name}`,
+                        description: `Auto-assigned ${preset.mode || 'Standard'} policy for ${tenant.name}`,
+                        isDefault: false,
+                        iocRetentionDays: preset.ioc,
+                        offenseRetentionDays: preset.offense,
+                        logRetentionDays: preset.log,
+                        alertRetentionDays: preset.alert,
+                        reportRetentionDays: preset.report,
+                        aiInsightRetentionDays: preset.ai,
+                        autoDeleteEnabled: preset.mode === 'GDPR',
+                        complianceMode: preset.mode || null,
+                      });
+                    }}
+                  >
+                    <Archive className="h-3 w-3 mr-2" />
+                    {preset.name}
+                    {preset.mode && (
+                      <Badge variant="outline" className="ml-auto text-[10px] h-4 px-1">
+                        {preset.mode}
+                      </Badge>
+                    )}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function TenantsPage() {
+  const [open, setOpen] = useState(false);
+  const [localThresholds, setLocalThresholds] = useState<Record<string, number>>({});
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const { data: tenants, isLoading } = useQuery<Tenant[]>({
+    queryKey: ["/api/tenants"],
+  });
+
+  const form = useForm<InsertTenant>({
+    resolver: zodResolver(insertTenantSchema),
+    defaultValues: {
+      name: "",
+      bindplaneAgentId: "",
+      fluentbitAgentId: "",
+      contactEmail: "",
+      alertThreshold: "high",
+      emailEnabled: true,
+      autoOffenseThreshold: 8.0,
+    },
+  });
+
+  const createTenantMutation = useMutation({
+    mutationFn: async (data: InsertTenant) => {
+      return apiJson<Tenant>("/api/tenants", "POST", data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/tenants"] });
+      toast({
+        title: "Success",
+        description: "Tenant created successfully",
+      });
+      setOpen(false);
+      form.reset();
+    },
+    onError: (error) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to create tenant",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const updateTenantMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: Partial<Tenant> }) => {
+      return apiJson<Tenant>(`/api/tenants/${id}`, "PATCH", data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/tenants"] });
+      toast({
+        title: "Success",
+        description: "Tenant updated successfully",
+      });
+    },
+    onError: (error) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to update tenant",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const onSubmit = (data: InsertTenant) => {
+    createTenantMutation.mutate(data);
+  };
+
+  const toggleEmailNotifications = (tenantId: string, enabled: boolean) => {
+    updateTenantMutation.mutate({
+      id: tenantId,
+      data: { emailEnabled: enabled },
+    });
+  };
+
+  const updateAlertThreshold = (tenantId: string, threshold: string) => {
+    updateTenantMutation.mutate({
+      id: tenantId,
+      data: { alertThreshold: threshold },
+    });
+  };
+
+  const updateOffenseThreshold = (tenantId: string, threshold: number) => {
+    updateTenantMutation.mutate({
+      id: tenantId,
+      data: { autoOffenseThreshold: threshold },
+    });
+  };
+
+  const getSeverityColor = (severity: string) => {
+    switch (severity) {
+      case "critical": return "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200";
+      case "high": return "bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200";
+      case "medium": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200";
+      case "low": return "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200";
+      default: return "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200";
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="container mx-auto py-6 space-y-6">
+        <div className="flex items-center justify-between mb-6">
+          <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Tenant Management</h1>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {[...Array(3)].map((_, i) => (
+            <Card key={i} className="animate-pulse">
+              <CardHeader>
+                <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded w-3/4"></div>
+                <div className="h-3 bg-gray-200 dark:bg-gray-700 rounded w-1/2"></div>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-2">
+                  <div className="h-3 bg-gray-200 dark:bg-gray-700 rounded"></div>
+                  <div className="h-3 bg-gray-200 dark:bg-gray-700 rounded w-2/3"></div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation 
+        title="Tenant Management" 
+        icon={Building2}
+        backTo="/"
+      >
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogTrigger asChild>
+            <Button data-testid="button-add-tenant">
+              <Users className="h-4 w-4 mr-2" />
+              Add Tenant
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="sm:max-w-[525px]">
+            <DialogHeader>
+              <DialogTitle>Create New Tenant</DialogTitle>
+              <DialogDescription>
+                Add a new organization to the security monitoring platform
+              </DialogDescription>
+            </DialogHeader>
+            
+            <Form {...form}>
+              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+                <FormField
+                  control={form.control}
+                  name="name"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Organization Name</FormLabel>
+                      <FormControl>
+                        <Input placeholder="Acme Corporation" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                
+                <FormField
+                  control={form.control}
+                  name="bindplaneAgentId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>BindPlane Agent ID</FormLabel>
+                      <FormControl>
+                        <Input placeholder="agent-12345" {...field} value={field.value || ""} />
+                      </FormControl>
+                      <FormDescription>
+                        Unique identifier for the BindPlane agent uploading logs
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                
+                <FormField
+                  control={form.control}
+                  name="fluentbitAgentId"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Fluent Bit Agent ID</FormLabel>
+                      <FormControl>
+                        <Input placeholder="fluentbit-agent-456" {...field} value={field.value || ""} />
+                      </FormControl>
+                      <FormDescription>
+                        Unique identifier for the Fluent Bit agent sending logs
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                
+                <FormField
+                  control={form.control}
+                  name="contactEmail"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Contact Email</FormLabel>
+                      <FormControl>
+                        <Input type="email" placeholder="security@acme.com" {...field} />
+                      </FormControl>
+                      <FormDescription>
+                        Email address for security alerts and reports
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                
+                <FormField
+                  control={form.control}
+                  name="alertThreshold"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Alert Threshold</FormLabel>
+                      <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select alert threshold" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="critical">Critical Only</SelectItem>
+                          <SelectItem value="high">High & Above</SelectItem>
+                          <SelectItem value="medium">Medium & Above</SelectItem>
+                          <SelectItem value="low">All Alerts</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <FormDescription>
+                        Minimum severity level for email notifications
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                
+                <FormField
+                  control={form.control}
+                  name="autoOffenseThreshold"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Auto-Offense Threshold (1-10 Scale)</FormLabel>
+                      <FormControl>
+                        <div className="px-3 py-2">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-sm text-gray-600 dark:text-gray-400">Low (1)</span>
+                            <span className="text-lg font-semibold text-blue-600 dark:text-blue-400">
+                              {field.value?.toFixed(1)}
+                            </span>
+                            <span className="text-sm text-gray-600 dark:text-gray-400">High (10)</span>
+                          </div>
+                          <Slider
+                            min={1}
+                            max={10}
+                            step={0.5}
+                            value={[field.value || 8.0]}
+                            onValueChange={(values) => field.onChange(values[0])}
+                            className="w-full"
+                            data-testid="slider-auto-offense-threshold"
+                          />
+                        </div>
+                      </FormControl>
+                      <FormDescription>
+                        Automatically create offenses when threat scores reach this level
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                
+                <FormField
+                  control={form.control}
+                  name="emailEnabled"
+                  render={({ field }) => (
+                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <div className="space-y-0.5">
+                        <FormLabel className="text-base">Email Notifications</FormLabel>
+                        <FormDescription>
+                          Send automated threat alerts via email
+                        </FormDescription>
+                      </div>
+                      <FormControl>
+                        <Switch
+                          checked={Boolean(field.value)}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+                
+                <DialogFooter>
+                  <Button type="submit" disabled={createTenantMutation.isPending}>
+                    {createTenantMutation.isPending ? "Creating..." : "Create Tenant"}
+                  </Button>
+                </DialogFooter>
+              </form>
+            </Form>
+          </DialogContent>
+        </Dialog>
+      </SIEMNavigation>
+
+      <div className="container mx-auto py-6 space-y-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {tenants?.map((tenant) => (
+          <Card key={tenant.id} className="hover:shadow-lg transition-shadow">
+            <CardHeader>
+              <CardTitle className="flex items-center justify-between">
+                <span className="flex items-center gap-2">
+                  <Building2 className="h-5 w-5" />
+                  {tenant.name}
+                </span>
+                <Badge variant="outline" className="text-xs">
+                  {tenant.bindplaneAgentId}
+                </Badge>
+              </CardTitle>
+              <CardDescription className="flex items-center gap-2">
+                <Mail className="h-4 w-4" />
+                {tenant.contactEmail}
+              </CardDescription>
+            </CardHeader>
+            
+            <CardContent className="space-y-4">
+              {/* BindPlane Connection Status */}
+              <BindPlaneStatus tenant={tenant} />
+              
+              <div className="flex items-center justify-between">
+                <Label className="text-sm font-medium flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4" />
+                  Alert Threshold
+                </Label>
+                <Select 
+                  value={tenant.alertThreshold} 
+                  onValueChange={(value) => updateAlertThreshold(tenant.id, value)}
+                >
+                  <SelectTrigger className="w-32">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="critical">Critical</SelectItem>
+                    <SelectItem value="high">High</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="low">Low</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              
+              <div className="flex items-center justify-between">
+                <Label className="text-sm font-medium flex items-center gap-2">
+                  <Mail className="h-4 w-4" />
+                  Email Alerts
+                </Label>
+                <Switch 
+                  checked={Boolean(tenant.emailEnabled)}
+                  onCheckedChange={(checked) => toggleEmailNotifications(tenant.id, checked)}
+                />
+              </div>
+              
+              <div className="space-y-2">
+                <Label className="text-sm font-medium flex items-center gap-2">
+                  <Target className="h-4 w-4" />
+                  Auto-Offense Threshold
+                </Label>
+                <div className="px-3 py-2 border rounded-md">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs text-gray-600 dark:text-gray-400">Low (1)</span>
+                    <span className="text-sm font-semibold text-blue-600 dark:text-blue-400">
+                      {(localThresholds[tenant.id] ?? tenant.autoOffenseThreshold ?? 8.0).toFixed(1)}
+                    </span>
+                    <span className="text-xs text-gray-600 dark:text-gray-400">High (10)</span>
+                  </div>
+                  <Slider
+                    min={1}
+                    max={10}
+                    step={0.5}
+                    value={[localThresholds[tenant.id] ?? tenant.autoOffenseThreshold ?? 8.0]}
+                    onValueChange={(values) => setLocalThresholds(prev => ({ ...prev, [tenant.id]: values[0] }))}
+                    onValueCommit={(values) => {
+                      updateOffenseThreshold(tenant.id, values[0]);
+                      setLocalThresholds(prev => {
+                        const next = { ...prev };
+                        delete next[tenant.id];
+                        return next;
+                      });
+                    }}
+                    className="w-full"
+                    data-testid={`slider-offense-threshold-${tenant.id}`}
+                  />
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                    Automatically create offenses for threats ≥ {(localThresholds[tenant.id] ?? tenant.autoOffenseThreshold ?? 8.0).toFixed(1)}
+                  </p>
+                </div>
+              </div>
+              
+              <TenantRetentionSection tenant={tenant} />
+
+              <div className="pt-3 border-t">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-gray-600 dark:text-gray-400">Severity Level</span>
+                  <Badge className={getSeverityColor(tenant.alertThreshold)}>
+                    {tenant.alertThreshold.toUpperCase()}
+                  </Badge>
+                </div>
+                <div className="flex items-center justify-between text-sm mt-2">
+                  <span className="text-gray-600 dark:text-gray-400">Created</span>
+                  <span className="text-gray-900 dark:text-white">
+                    {new Date(tenant.createdAt!).toLocaleDateString()}
+                  </span>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          ))}
+        </div>
+
+        {tenants?.length === 0 && (
+          <Card className="text-center py-12">
+            <CardContent>
+              <Building2 className="h-12 w-12 mx-auto text-gray-400 mb-4" />
+              <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+                No tenants configured
+              </h3>
+              <p className="text-gray-600 dark:text-gray-400 mb-4">
+                Add your first organization to start monitoring security logs
+              </p>
+              <Button onClick={() => setOpen(true)}>
+                <Users className="h-4 w-4 mr-2" />
+                Add First Tenant
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}

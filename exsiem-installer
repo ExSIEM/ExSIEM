@@ -1,0 +1,1803 @@
+#!/bin/bash
+
+# ExSIEM - Single Universal Installer with Comprehensive Validation & Logging
+# Version: 0.8.2 (March 2026)
+# Complete installation for Ubuntu 20.04+ through 24.04.3 LTS
+# Supports development and production deployments with GPU optimization
+# Tested on Ubuntu 22.04 with GPU systems
+# Includes: Validation checks, error handling, rollback capabilities, detailed logging
+#
+# Release 0.2.0:
+# - AI Task Assignment System (BYOA - Bring Your Own AI)
+# - Task-based model routing with priority selection
+# - Threat score routing for severity-based model assignment
+# - Custom system prompts per task type
+# - Support for 14 task types across 6 categories
+
+set -e
+
+# Color codes for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+PURPLE='\033[0;35m'
+CYAN='\033[0;36m'
+NC='\033[0m' # No Color
+
+# Configuration
+INSTALL_DIR="/opt/exsiem"
+SERVICE_USER="exsiem"
+DB_NAME="exsiem_db"
+DB_USER="exsiem_user"
+DEPLOYMENT_MODE="production"
+DOMAIN=""
+EMAIL=""
+GPU_OPTIMIZE=false
+
+# Logging and state management
+LOG_DIR="/var/log/exsiem-installer"
+INSTALL_LOG="$LOG_DIR/install.log"
+ERROR_LOG="$LOG_DIR/error.log"
+STATE_FILE="$LOG_DIR/install.state"
+BACKUP_DIR="/opt/exsiem-backups"
+START_TIME=$(date +%s)
+ROLLBACK_ENABLED=true
+
+# Print functions
+print_banner() {
+    echo -e "${CYAN}"
+    echo "╔══════════════════════════════════════════════════════════════╗"
+    echo "║                                                              ║"
+    echo "║              ExSIEM  Universal Installer v0.8.2               ║"
+    echo "║          Open-Source MSSP Cybersecurity Platform            ║"
+    echo "║                                                              ║"
+    echo "╚══════════════════════════════════════════════════════════════╝"
+    echo -e "${NC}"
+}
+
+# ── Network helpers ───────────────────────────────────────────────────────────
+get_primary_ip() {
+    # Try the default-route interface first, then fall back to hostname -I
+    ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' \
+        || hostname -I 2>/dev/null | awk '{print $1}'
+}
+
+get_all_ips() {
+    ip -4 addr show 2>/dev/null \
+        | awk '/inet /{split($2,a,"/"); if(a[1]!="127.0.0.1") print a[1]}' \
+        | tr '\n' ' '
+}
+
+get_default_iface() {
+    ip route 2>/dev/null | awk '/^default/{print $5; exit}' || echo "eth0"
+}
+
+# ── Hardware tier detection ───────────────────────────────────────────────────
+detect_hardware_tier() {
+    local cpu_cores mem_gb
+    cpu_cores=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo)
+    mem_gb=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
+
+    if   [[ $cpu_cores -ge 16 && $mem_gb -ge 64 ]]; then
+        HARDWARE_TIER="Large MSSP / Enterprise (500K+ EPS capable)"
+        HARDWARE_TIER_EPS="500,000+"
+    elif [[ $cpu_cores -ge  8 && $mem_gb -ge 32 ]]; then
+        HARDWARE_TIER="Medium MSSP (~100K EPS)"
+        HARDWARE_TIER_EPS="~100,000"
+    elif [[ $cpu_cores -ge  4 && $mem_gb -ge  8 ]]; then
+        HARDWARE_TIER="Small MSSP (~10K EPS)"
+        HARDWARE_TIER_EPS="~10,000"
+    else
+        HARDWARE_TIER="Development / Demo (~1K EPS)"
+        HARDWARE_TIER_EPS="~1,000"
+    fi
+}
+
+# ── Hardware summary displayed before checks ─────────────────────────────────
+print_hardware_summary() {
+    local cpu_model cpu_cores cpu_threads mem_total mem_free mem_swap_total
+    local disk_root disk_opt iface speed gpu_info
+
+    cpu_model=$(grep -m1 "model name" /proc/cpuinfo | cut -d: -f2 | xargs)
+    cpu_cores=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo)
+    cpu_threads=$(grep -c ^processor /proc/cpuinfo)
+    mem_total=$(awk '/MemTotal/{printf "%.1f GB", $2/1024/1024}' /proc/meminfo)
+    mem_free=$(awk '/MemAvailable/{printf "%.1f GB", $2/1024/1024}' /proc/meminfo)
+    mem_swap_total=$(awk '/SwapTotal/{printf "%.1f GB", $2/1024/1024}' /proc/meminfo)
+    disk_root=$(df -h / | awk 'NR==2{print $2" total, "$4" free"}')
+    iface=$(get_default_iface)
+    speed=$(cat /sys/class/net/"$iface"/speed 2>/dev/null && echo " Mbps" || echo "unknown")
+
+    detect_hardware_tier
+
+    # GPU detection (always check, not just when --gpu is passed)
+    if command -v nvidia-smi &>/dev/null; then
+        gpu_info=$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | head -1 || echo "NVIDIA GPU (driver error)")
+    else
+        gpu_info="Not detected (CPU-only mode)"
+    fi
+
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                   Server Hardware Summary                   │${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "Hostname:"   "$(hostname)"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "OS:"         "$(lsb_release -ds 2>/dev/null || cat /etc/os-release | grep PRETTY_NAME | cut -d'"' -f2)"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "Kernel:"     "$(uname -r)"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "Architecture:" "$(uname -m)"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "CPU:"        "${cpu_model:0:40}"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "Cores/Threads:" "${cpu_cores} cores / ${cpu_threads} threads"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "RAM (total):" "$mem_total"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "RAM (free):"  "$mem_free"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "Swap:"        "$mem_swap_total"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "Disk (/):"    "$disk_root"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "Network:"     "$iface (${speed})"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "IP Addresses:" "$(get_all_ips)"
+    printf "${CYAN}│${NC}  %-18s %-40s ${CYAN}│${NC}\n" "GPU:"         "${gpu_info:0:40}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-18s ${YELLOW}%-40s${NC} ${CYAN}│${NC}\n" "ExSIEM Tier:"  "$HARDWARE_TIER"
+    printf "${CYAN}│${NC}  %-18s ${YELLOW}%-40s${NC} ${CYAN}│${NC}\n" "Max EPS:"      "$HARDWARE_TIER_EPS"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+    echo ""
+}
+
+# Enhanced logging functions with file output
+log_message() {
+    local level="$1"
+    local message="$2"
+    local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    echo "[$timestamp] [$level] $message" >> "$INSTALL_LOG"
+}
+
+log_error() {
+    local message="$1"
+    local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    echo "[$timestamp] [ERROR] $message" >> "$ERROR_LOG"
+    echo "[$timestamp] [ERROR] $message" >> "$INSTALL_LOG"
+}
+
+print_info() { 
+    echo -e "${BLUE}[INFO]${NC} $1"
+    log_message "INFO" "$1"
+}
+
+print_success() { 
+    echo -e "${GREEN}[SUCCESS]${NC} $1"
+    log_message "SUCCESS" "$1"
+}
+
+print_warning() { 
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+    log_message "WARNING" "$1"
+}
+
+print_error() { 
+    echo -e "${RED}[ERROR]${NC} $1"
+    log_error "$1"
+}
+
+print_step() { 
+    echo -e "${PURPLE}[STEP]${NC} $1"
+    log_message "STEP" "$1"
+}
+
+# Setup logging and state management
+setup_logging() {
+    mkdir -p "$LOG_DIR"
+    mkdir -p "$BACKUP_DIR"
+    
+    # Initialize log files
+    touch "$INSTALL_LOG"
+    touch "$ERROR_LOG"
+    touch "$STATE_FILE"
+    
+    # Set proper permissions
+    chmod 644 "$INSTALL_LOG" "$ERROR_LOG"
+    chmod 600 "$STATE_FILE"
+    
+    log_message "INIT" "ExSIEM installer started at $(date)"
+    log_message "INIT" "Installation directory: $INSTALL_DIR"
+    log_message "INIT" "Log directory: $LOG_DIR"
+    log_message "INIT" "Backup directory: $BACKUP_DIR"
+}
+
+# State management functions
+save_state() {
+    local step="$1"
+    echo "CURRENT_STEP=$step" > "$STATE_FILE"
+    echo "TIMESTAMP=$(date +%s)" >> "$STATE_FILE"
+    log_message "STATE" "Saved state: $step"
+}
+
+load_state() {
+    if [[ -f "$STATE_FILE" ]]; then
+        source "$STATE_FILE"
+        log_message "STATE" "Loaded previous state: $CURRENT_STEP"
+        return 0
+    fi
+    return 1
+}
+
+# Cleanup and rollback functions
+cleanup_on_failure() {
+    local exit_code=$?
+    if [[ $exit_code -ne 0 ]]; then
+        print_error "Installation failed with exit code $exit_code"
+        log_error "Installation failed at step: $(cat $STATE_FILE 2>/dev/null || echo 'unknown')"
+        
+        if [[ "$ROLLBACK_ENABLED" == true ]]; then
+            print_warning "Initiating automatic rollback..."
+            perform_rollback
+        fi
+    fi
+    exit $exit_code
+}
+
+perform_rollback() {
+    print_warning "Rolling back installation changes..."
+    log_message "ROLLBACK" "Starting rollback procedure"
+    
+    # Stop services if they exist
+    systemctl stop exsiem 2>/dev/null || true
+    systemctl disable exsiem 2>/dev/null || true
+    
+    # Remove systemd service
+    rm -f /etc/systemd/system/exsiem.service
+    systemctl daemon-reload
+    
+    # Remove Nginx configuration
+    rm -f /etc/nginx/sites-enabled/exsiem
+    rm -f /etc/nginx/sites-available/exsiem
+    nginx -t && systemctl reload nginx 2>/dev/null || true
+    
+    # Remove application directory
+    if [[ -d "$INSTALL_DIR" ]]; then
+        rm -rf "$INSTALL_DIR"
+    fi
+    
+    # Remove user
+    if id "$SERVICE_USER" &>/dev/null; then
+        userdel -r "$SERVICE_USER" 2>/dev/null || true
+    fi
+    
+    # Remove database (careful with this)
+    if [[ -n "$DB_NAME" ]] && [[ "$DB_NAME" != "postgres" ]]; then
+        sudo -u postgres dropdb "$DB_NAME" 2>/dev/null || true
+        sudo -u postgres dropuser "$DB_USER" 2>/dev/null || true
+    fi
+    
+    log_message "ROLLBACK" "Rollback completed"
+    print_success "Rollback completed. Check logs at $LOG_DIR"
+}
+
+# Trap for cleanup on failure
+trap cleanup_on_failure ERR
+
+# Validation and verification functions
+verify_command() {
+    local cmd="$1"
+    local description="$2"
+    
+    if command -v "$cmd" &> /dev/null; then
+        print_success "$description verification passed: $cmd found"
+        log_message "VERIFY" "$description verification passed"
+        return 0
+    else
+        print_error "$description verification failed: $cmd not found"
+        log_error "$description verification failed"
+        return 1
+    fi
+}
+
+verify_service() {
+    local service="$1"
+    local description="$2"
+    
+    if systemctl is-active --quiet "$service"; then
+        print_success "$description service verification passed: $service is running"
+        log_message "VERIFY" "$description service verification passed"
+        return 0
+    else
+        print_error "$description service verification failed: $service is not running"
+        log_error "$description service verification failed"
+        return 1
+    fi
+}
+
+verify_port() {
+    local port="$1"
+    local description="$2"
+    
+    if netstat -tuln | grep -q ":$port "; then
+        print_success "$description port verification passed: port $port is listening"
+        log_message "VERIFY" "$description port verification passed"
+        return 0
+    else
+        print_error "$description port verification failed: port $port is not listening"
+        log_error "$description port verification failed"
+        return 1
+    fi
+}
+
+verify_file() {
+    local file="$1"
+    local description="$2"
+    
+    if [[ -f "$file" ]]; then
+        print_success "$description file verification passed: $file exists"
+        log_message "VERIFY" "$description file verification passed"
+        return 0
+    else
+        print_error "$description file verification failed: $file does not exist"
+        log_error "$description file verification failed"
+        return 1
+    fi
+}
+
+verify_directory() {
+    local dir="$1"
+    local description="$2"
+    
+    if [[ -d "$dir" ]]; then
+        print_success "$description directory verification passed: $dir exists"
+        log_message "VERIFY" "$description directory verification passed"
+        return 0
+    else
+        print_error "$description directory verification failed: $dir does not exist"
+        log_error "$description directory verification failed"
+        return 1
+    fi
+}
+
+# ── Individual check helper ───────────────────────────────────────────────────
+# Usage: run_check "Label" "pass|warn|fail" "detail message"
+_CHK_PASS=0; _CHK_WARN=0; _CHK_FAIL=0
+
+run_check() {
+    local label="$1" result="$2" detail="$3"
+    local icon color
+    case "$result" in
+        pass) icon="${GREEN}[PASS]${NC}"; ((_CHK_PASS++)) ;;
+        warn) icon="${YELLOW}[WARN]${NC}"; ((_CHK_WARN++)) ;;
+        fail) icon="${RED}[FAIL]${NC}"; ((_CHK_FAIL++)) ;;
+    esac
+    printf "  %b  %-32s %s\n" "$icon" "$label" "$detail"
+    log_message "CHECK" "[$result] $label: $detail"
+}
+
+# Comprehensive system validation
+comprehensive_system_check() {
+    echo ""
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                   Pre-Installation Checks                   │${NC}"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+    log_message "VALIDATION" "Starting comprehensive system check"
+
+    _CHK_PASS=0; _CHK_WARN=0; _CHK_FAIL=0
+
+    # ── OS ────────────────────────────────────────────────────────────────────
+    if [[ -f /etc/os-release ]]; then
+        . /etc/os-release
+        if [[ "$ID" == "ubuntu" ]]; then
+            run_check "Operating System" "pass" "Ubuntu $VERSION_ID"
+        else
+            run_check "Operating System" "fail" "Non-Ubuntu detected: $ID (unsupported)"
+        fi
+    else
+        run_check "Operating System" "fail" "Cannot determine OS"
+    fi
+
+    # ── Architecture ──────────────────────────────────────────────────────────
+    ARCH=$(uname -m)
+    if [[ "$ARCH" == "x86_64" ]]; then
+        run_check "Architecture" "pass" "x86_64"
+    elif [[ "$ARCH" == "aarch64" ]]; then
+        run_check "Architecture" "warn" "ARM64 — supported but not fully tested"
+    else
+        run_check "Architecture" "warn" "$ARCH — may not be fully supported"
+    fi
+
+    # ── RAM ───────────────────────────────────────────────────────────────────
+    local mem_gb
+    mem_gb=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
+    if   [[ $mem_gb -ge 64 ]]; then run_check "RAM" "pass" "${mem_gb} GB — Large MSSP tier"
+    elif [[ $mem_gb -ge 32 ]]; then run_check "RAM" "pass" "${mem_gb} GB — Medium MSSP tier"
+    elif [[ $mem_gb -ge  8 ]]; then run_check "RAM" "pass" "${mem_gb} GB — Small MSSP tier"
+    elif [[ $mem_gb -ge  4 ]]; then run_check "RAM" "warn" "${mem_gb} GB — minimum (dev/demo only)"
+    else                            run_check "RAM" "fail" "${mem_gb} GB — below 4 GB minimum"; fi
+
+    # ── Disk ──────────────────────────────────────────────────────────────────
+    local disk_free
+    disk_free=$(df / | awk 'NR==2{print int($4/1024/1024)}')
+    if   [[ $disk_free -ge 100 ]]; then run_check "Disk Space (/)" "pass" "${disk_free} GB free"
+    elif [[ $disk_free -ge  20 ]]; then run_check "Disk Space (/)" "pass" "${disk_free} GB free"
+    elif [[ $disk_free -ge  15 ]]; then run_check "Disk Space (/)" "warn" "${disk_free} GB free — tight for production"
+    else                                run_check "Disk Space (/)" "fail" "${disk_free} GB free — 20 GB minimum required"; fi
+
+    if mountpoint -q /opt 2>/dev/null; then
+        local opt_free
+        opt_free=$(df /opt | awk 'NR==2{print int($4/1024/1024)}')
+        if [[ $opt_free -ge 10 ]]; then run_check "Disk Space (/opt)" "pass" "${opt_free} GB free"
+        else                            run_check "Disk Space (/opt)" "fail" "${opt_free} GB free — 10 GB minimum required"; fi
+    fi
+
+    # ── CPU ───────────────────────────────────────────────────────────────────
+    local cpu_cores
+    cpu_cores=$(nproc)
+    if   [[ $cpu_cores -ge 16 ]]; then run_check "CPU Cores" "pass" "$cpu_cores cores — Large MSSP tier"
+    elif [[ $cpu_cores -ge  8 ]]; then run_check "CPU Cores" "pass" "$cpu_cores cores — Medium MSSP tier"
+    elif [[ $cpu_cores -ge  4 ]]; then run_check "CPU Cores" "pass" "$cpu_cores cores — Small MSSP tier"
+    elif [[ $cpu_cores -ge  2 ]]; then run_check "CPU Cores" "warn" "$cpu_cores cores — development only"
+    else                               run_check "CPU Cores" "fail" "$cpu_cores core — too low"; fi
+
+    # ── Permissions ───────────────────────────────────────────────────────────
+    if [[ $EUID -eq 0 ]]; then
+        run_check "Root Access" "pass" "Running as root"
+    elif sudo -n true 2>/dev/null; then
+        run_check "Root Access" "pass" "Passwordless sudo available"
+    else
+        run_check "Root Access" "fail" "Neither root nor passwordless sudo"
+    fi
+
+    # ── Package manager ───────────────────────────────────────────────────────
+    if command -v apt &>/dev/null; then
+        run_check "Package Manager" "pass" "APT found"
+    else
+        run_check "Package Manager" "fail" "APT not found"
+    fi
+
+    # ── Internet connectivity ─────────────────────────────────────────────────
+    if ping -c 1 -W 3 8.8.8.8 &>/dev/null; then
+        run_check "Internet Connectivity" "pass" "Reachable (8.8.8.8)"
+    elif ping -c 1 -W 3 1.1.1.1 &>/dev/null; then
+        run_check "Internet Connectivity" "pass" "Reachable (1.1.1.1)"
+    else
+        run_check "Internet Connectivity" "fail" "No outbound connectivity"
+    fi
+
+    # ── DNS ───────────────────────────────────────────────────────────────────
+    if getent hosts github.com &>/dev/null || nslookup github.com &>/dev/null; then
+        run_check "DNS Resolution" "pass" "github.com resolves"
+    else
+        run_check "DNS Resolution" "fail" "DNS resolution failed"
+    fi
+
+    # ── Required ports ────────────────────────────────────────────────────────
+    for port in 80 443 5000 5514; do
+        if ss -tuln 2>/dev/null | grep -q ":$port " || \
+           netstat -tuln 2>/dev/null | grep -q ":$port "; then
+            run_check "Port $port" "warn" "Already in use — may conflict"
+        else
+            run_check "Port $port" "pass" "Available"
+        fi
+    done
+
+    # ── Conflicting services ──────────────────────────────────────────────────
+    for svc in apache2 lighttpd caddy; do
+        if systemctl is-active --quiet "$svc" 2>/dev/null; then
+            run_check "Service conflict ($svc)" "warn" "$svc is running on port 80/443"
+        fi
+    done
+
+    # ── System load ───────────────────────────────────────────────────────────
+    local load
+    load=$(awk '{print $1}' /proc/loadavg)
+    load_int=$(echo "$load" | cut -d. -f1)
+    if [[ $load_int -lt 5 ]]; then
+        run_check "System Load" "pass" "$load (acceptable)"
+    else
+        run_check "System Load" "warn" "$load (high — recommend waiting)"
+    fi
+
+    # ── Entropy ───────────────────────────────────────────────────────────────
+    if [[ -r /proc/sys/kernel/random/entropy_avail ]]; then
+        local entropy
+        entropy=$(cat /proc/sys/kernel/random/entropy_avail)
+        if [[ $entropy -gt 1000 ]]; then
+            run_check "Entropy (crypto)" "pass" "$entropy bits available"
+        else
+            run_check "Entropy (crypto)" "warn" "$entropy bits — low (may slow key generation)"
+        fi
+    fi
+
+    # ── GPU ───────────────────────────────────────────────────────────────────
+    if command -v nvidia-smi &>/dev/null; then
+        local gpu_name drv
+        gpu_name=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 || echo "detected")
+        drv=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || echo "?")
+        run_check "NVIDIA GPU" "pass" "$gpu_name  (driver $drv)"
+    else
+        if [[ $GPU_OPTIMIZE == true ]]; then
+            run_check "NVIDIA GPU" "warn" "Not found — install drivers before GPU optimization"
+        else
+            run_check "NVIDIA GPU" "pass" "Not required (CPU/cloud AI mode)"
+        fi
+    fi
+
+    # ── Summary line ──────────────────────────────────────────────────────────
+    echo ""
+    local total=$((_CHK_PASS + _CHK_WARN + _CHK_FAIL))
+    echo -e "  Results: ${GREEN}${_CHK_PASS} passed${NC}  ${YELLOW}${_CHK_WARN} warnings${NC}  ${RED}${_CHK_FAIL} failed${NC}  (${total} checks)"
+    echo ""
+
+    log_message "VALIDATION" "Checks: ${_CHK_PASS} pass / ${_CHK_WARN} warn / ${_CHK_FAIL} fail"
+
+    if [[ $_CHK_FAIL -gt 0 ]]; then
+        print_error "One or more pre-installation checks failed. Resolve the failures above before continuing."
+        return 1
+    fi
+    return 0
+}
+
+# Function to display usage
+usage() {
+    cat << EOF
+ExSIEM - Universal Installer
+
+Usage: $0 [OPTIONS]
+
+OPTIONS:
+    -d, --domain DOMAIN       Domain name for production HTTPS setup
+    -e, --email EMAIL         Email for SSL certificate (Let's Encrypt)
+    -g, --gpu                 Optimize for GPU systems (AI workloads)
+    --dev                     Install in development mode
+    -h, --help               Show this help message
+
+EXAMPLES:
+    # Quick installation (production mode)
+    sudo bash install.sh
+
+    # Production with domain and SSL
+    sudo bash install.sh -d securewatch.example.com -e admin@example.com
+
+    # GPU-optimized installation
+    sudo bash install.sh -g
+
+    # Development mode
+    sudo bash install.sh --dev
+
+REQUIREMENTS:
+    - Ubuntu 20.04+ through 24.04.3 LTS
+    - Root or sudo access
+    - Internet connection
+    - At least 4GB RAM, 20GB disk space
+
+EOF
+}
+
+# Parse command line arguments
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            -d|--domain)
+                DOMAIN="$2"
+                shift 2
+                ;;
+            -e|--email)
+                EMAIL="$2"
+                shift 2
+                ;;
+            -g|--gpu)
+                GPU_OPTIMIZE=true
+                shift
+                ;;
+            --dev)
+                DEPLOYMENT_MODE="development"
+                shift
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                print_error "Unknown option: $1"
+                usage
+                exit 1
+                ;;
+        esac
+    done
+}
+
+# Check if running as root
+check_root() {
+    if [[ $EUID -ne 0 ]]; then
+        print_error "This installer must be run as root"
+        echo "Usage: sudo bash install.sh"
+        exit 1
+    fi
+}
+
+# System requirements check — shows hardware summary then runs all validation checks
+check_system() {
+    save_state "SYSTEM_CHECK"
+
+    # Show full hardware inventory first
+    print_hardware_summary
+
+    # Run the structured validation checks
+    comprehensive_system_check
+
+    # Abort on hard failures
+    if [[ $_CHK_FAIL -gt 0 ]]; then
+        print_error "Installation cannot continue until the failed checks are resolved."
+        log_error "System check aborted due to $_CHK_FAIL failed check(s)"
+        exit 1
+    fi
+
+    print_success "System requirements validated — proceeding with installation"
+    log_message "SUCCESS" "System requirements validation completed"
+}
+
+# Update system packages
+update_system() {
+    print_step "Updating system packages..."
+    export DEBIAN_FRONTEND=noninteractive
+    apt update && apt upgrade -y
+    apt install -y curl wget git build-essential software-properties-common rsync net-tools
+    print_success "System packages updated"
+}
+
+# Install Node.js with validation
+install_nodejs() {
+    print_step "Installing Node.js 20 LTS with validation..."
+    save_state "NODEJS_INSTALL"
+    
+    # Remove existing installations
+    print_info "Removing existing Node.js installations..."
+    apt remove -y nodejs npm 2>/dev/null || true
+    rm -f /etc/apt/sources.list.d/nodesource.list 2>/dev/null || true
+    rm -f /etc/apt/keyrings/nodesource.gpg 2>/dev/null || true
+    log_message "INFO" "Existing Node.js installations removed"
+    
+    # Install Node.js 20 LTS via official Node.js binary distribution
+    # NodeSource is deprecated/paywalled — use the official method
+    print_info "Adding official Node.js repository..."
+    
+    local NODE_MAJOR=20
+    local KEYRING_DIR=/etc/apt/keyrings
+    mkdir -p "$KEYRING_DIR"
+    
+    if curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+        | gpg --dearmor -o "$KEYRING_DIR/nodesource.gpg" 2>/dev/null; then
+        echo "deb [signed-by=$KEYRING_DIR/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main" \
+            > /etc/apt/sources.list.d/nodesource.list
+        apt update
+        log_message "SUCCESS" "Node.js $NODE_MAJOR.x repository added"
+    else
+        # Fallback: install from Ubuntu universe (may be older version)
+        print_warning "NodeSource repo unavailable — trying Ubuntu default Node.js..."
+        apt update
+    fi
+    
+    print_info "Installing Node.js and npm..."
+    if apt install -y nodejs; then
+        log_message "SUCCESS" "Node.js installation completed"
+    else
+        print_error "Failed to install Node.js"
+        log_error "Node.js installation failed"
+        exit 1
+    fi
+    
+    # Ensure npm is available (some distros split it)
+    if ! command -v npm &>/dev/null; then
+        apt install -y npm 2>/dev/null || true
+    fi
+    
+    # Verify installation
+    if verify_command "node" "Node.js" && verify_command "npm" "npm"; then
+        NODE_VERSION=$(node --version)
+        NPM_VERSION=$(npm --version)
+        print_success "Node.js $NODE_VERSION and npm $NPM_VERSION installed"
+        log_message "SUCCESS" "Node.js validation completed: $NODE_VERSION, npm: $NPM_VERSION"
+        
+        # Additional validation
+        if node -e "console.log('Node.js is working')" &>/dev/null; then
+            print_success "Node.js runtime validation passed"
+        else
+            print_error "Node.js runtime validation failed"
+            log_error "Node.js runtime test failed"
+            exit 1
+        fi
+        
+        # Check npm registry connectivity
+        if npm ping &>/dev/null; then
+            print_success "npm registry connectivity validated"
+        else
+            print_warning "npm registry connectivity test failed — offline install may still work"
+            log_message "WARNING" "npm registry connectivity issue"
+        fi
+    else
+        print_error "Node.js verification failed"
+        log_error "Node.js post-installation verification failed"
+        exit 1
+    fi
+}
+
+# Install PostgreSQL
+install_postgresql() {
+    print_step "Installing PostgreSQL..."
+    
+    apt install -y postgresql postgresql-contrib
+    systemctl start postgresql
+    systemctl enable postgresql
+    
+    print_success "PostgreSQL installed and started"
+}
+
+# Install Docker (for AI services)
+install_docker() {
+    print_step "Installing Docker for AI services..."
+    
+    # Remove old versions
+    apt remove -y docker docker-engine docker.io containerd runc 2>/dev/null || true
+    
+    # Install Docker
+    curl -fsSL https://get.docker.com -o get-docker.sh
+    sh get-docker.sh
+    rm get-docker.sh
+    
+    # Install Docker Compose
+    curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
+    chmod +x /usr/local/bin/docker-compose
+    
+    systemctl start docker
+    systemctl enable docker
+    
+    print_success "Docker and Docker Compose installed"
+}
+
+# Install Nginx
+install_nginx() {
+    print_step "Installing Nginx..."
+    
+    apt install -y nginx
+    systemctl start nginx
+    systemctl enable nginx
+    
+    print_success "Nginx installed and started"
+}
+
+# Create system user with security hardening
+create_system_user() {
+    print_step "Creating dedicated security-hardened system user..."
+    
+    if ! id "$SERVICE_USER" &>/dev/null; then
+        # Create system user with restricted permissions
+        useradd --system \
+                --shell /bin/bash \
+                --home-dir $INSTALL_DIR \
+                --create-home \
+                --comment "ExSIEM Security Service Account" \
+                $SERVICE_USER
+        
+        # Add to docker group if Docker is installed
+        if getent group docker &>/dev/null; then
+            usermod -a -G docker $SERVICE_USER
+        fi
+        
+        # Security hardening: disable password login
+        passwd -l $SERVICE_USER
+        
+        print_success "Security-hardened system user '$SERVICE_USER' created"
+        print_info "✅ User password disabled for security"
+        print_info "✅ User restricted to system operations only"
+        log_message "SECURITY" "Dedicated service user created with security hardening"
+    else
+        print_info "System user '$SERVICE_USER' already exists"
+        # Ensure existing user is properly secured
+        passwd -l $SERVICE_USER 2>/dev/null || true
+        usermod -a -G docker $SERVICE_USER 2>/dev/null || true
+    fi
+}
+
+# Setup database
+setup_database() {
+    print_step "Setting up PostgreSQL database..."
+    
+    # Generate random password
+    DB_PASSWORD=$(openssl rand -hex 24)
+    
+    # Create database and user
+    sudo -u postgres psql << EOF
+CREATE DATABASE $DB_NAME;
+CREATE USER $DB_USER WITH PASSWORD '$DB_PASSWORD';
+GRANT ALL PRIVILEGES ON DATABASE $DB_NAME TO $DB_USER;
+ALTER USER $DB_USER CREATEDB;
+\q
+EOF
+
+    print_success "Database '$DB_NAME' and user '$DB_USER' created"
+    
+    # Store password securely
+    echo "DB_PASSWORD=$DB_PASSWORD" > /root/.exsiem_db_password
+    chmod 600 /root/.exsiem_db_password
+}
+
+# Setup application
+setup_application() {
+    print_step "Setting up ExSIEM application..."
+    save_state "APP_SETUP"
+    
+    # Create installation directory
+    mkdir -p $INSTALL_DIR
+
+    # Determine source: if running from within the ExSIEM source tree, copy it;
+    # otherwise clone from GitHub.
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    
+    if [[ -f "$SCRIPT_DIR/package.json" ]] && grep -q '"exsiem"' "$SCRIPT_DIR/package.json" 2>/dev/null; then
+        # Running from inside the source tree — copy files
+        print_info "Copying application files from source tree..."
+        rsync -a --exclude='node_modules' --exclude='.git' --exclude='logs/*.gz' \
+              "$SCRIPT_DIR/" "$INSTALL_DIR/"
+        print_success "Application files copied from local source"
+    elif [[ -n "${EXSIEM_REPO_URL:-}" ]]; then
+        # Custom repo URL provided via environment
+        print_info "Cloning ExSIEM from $EXSIEM_REPO_URL..."
+        git clone --depth 1 "$EXSIEM_REPO_URL" "$INSTALL_DIR"
+        print_success "Application cloned from $EXSIEM_REPO_URL"
+    elif [[ -f "$SCRIPT_DIR/package.json" ]]; then
+        # Fallback: copy whatever is in the script's directory
+        print_info "Copying application files from installer directory..."
+        rsync -a --exclude='node_modules' --exclude='.git' --exclude='logs/*.gz' \
+              "$SCRIPT_DIR/" "$INSTALL_DIR/"
+        print_success "Application files copied"
+    else
+        print_error "No ExSIEM source found. Either:"
+        print_error "  1. Run this installer from inside the ExSIEM source directory, or"
+        print_error "  2. Set EXSIEM_REPO_URL=https://github.com/yourorg/exsiem.git"
+        exit 1
+    fi
+
+    cd $INSTALL_DIR
+    
+    # Install Node.js dependencies (including devDependencies needed for build)
+    print_info "Installing Node.js dependencies (this may take a few minutes)..."
+    if npm ci 2>/dev/null || npm install; then
+        log_message "SUCCESS" "npm dependencies installed"
+    else
+        print_error "npm install failed"
+        log_error "npm install failed"
+        exit 1
+    fi
+    
+    # Build production assets
+    print_info "Building production assets..."
+    if npm run build; then
+        log_message "SUCCESS" "Production build completed"
+    else
+        print_error "Build failed"
+        log_error "npm run build failed"
+        exit 1
+    fi
+    
+    # Push database schema (best-effort — will retry in create_env_config if .env doesn't exist yet)
+    print_info "Initializing database schema..."
+    # Load the .env if it exists already (create_env_config may run before or after)
+    if [[ -f "$INSTALL_DIR/.env" ]]; then
+        set -a; source "$INSTALL_DIR/.env"; set +a
+    fi
+    npm run db:push 2>/dev/null || print_warning "db:push skipped — will run after .env is created"
+    
+    # NOTE: Do NOT prune devDependencies here — drizzle-kit is needed for db:push in create_env_config
+    # Pruning will happen in finalize_installation after all schema work is done
+    
+    print_success "Application setup completed"
+}
+
+# Create environment configuration
+create_env_config() {
+    print_step "Creating environment configuration..."
+    
+    # Load database password
+    source /root/.exsiem_db_password
+    
+    # Generate session secret
+    SESSION_SECRET=$(openssl rand -hex 32)
+    
+    cat > $INSTALL_DIR/.env << EOF
+# ExSIEM Environment Configuration
+NODE_ENV=$DEPLOYMENT_MODE
+PORT=5000
+
+# Database Configuration
+DATABASE_URL=postgresql://$DB_USER:$DB_PASSWORD@localhost:5432/$DB_NAME
+PGHOST=localhost
+PGPORT=5432
+PGDATABASE=$DB_NAME
+PGUSER=$DB_USER
+PGPASSWORD=$DB_PASSWORD
+
+# Session Configuration
+SESSION_SECRET=$SESSION_SECRET
+
+# Domain Configuration
+${DOMAIN:+OIDC_DOMAINS=$DOMAIN}
+
+# AI Configuration
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+
+# Email Configuration (optional)
+SENDGRID_API_KEY=
+EMAIL_FROM=
+
+# Security
+BCRYPT_ROUNDS=12
+RATE_LIMIT_WINDOW_MS=900000
+RATE_LIMIT_MAX_REQUESTS=100
+
+# Logging
+LOG_LEVEL=info
+LOG_FILE=/var/log/exsiem/app.log
+
+# Cluster & Performance
+CLUSTER_WORKERS=auto
+DB_POOL_MAX=50
+
+# Storage Tiering (Splunk-style hot/warm/cold/frozen)
+COLD_STORAGE_PATH=/opt/exsiem/cold-storage
+FROZEN_STORAGE_PATH=/opt/exsiem/frozen-storage
+EOF
+
+    # chown $SERVICE_USER:$SERVICE_USER $INSTALL_DIR/.env (will be set later)
+    chmod 600 $INSTALL_DIR/.env
+    
+    # Now that .env exists, initialize the database schema
+    print_info "Pushing database schema..."
+    cd $INSTALL_DIR
+    set -a; source $INSTALL_DIR/.env; set +a
+    if npm run db:push; then
+        print_success "Database schema initialized"
+    else
+        print_warning "db:push failed — you may need to run 'npm run db:push' manually"
+    fi
+    
+    # Apply performance indexes
+    print_info "Applying database performance indexes..."
+    if [[ -f "$INSTALL_DIR/migrations/0001_performance.sql" ]]; then
+        sudo -u postgres psql -d "$DB_NAME" -f "$INSTALL_DIR/migrations/0001_performance.sql" 2>/dev/null && \
+            print_success "Performance indexes applied" || \
+            print_warning "Some indexes may already exist (safe to ignore)"
+    fi
+    
+    # Tune PostgreSQL for SIEM workloads
+    print_info "Tuning PostgreSQL for SIEM performance..."
+    if [[ -f "$INSTALL_DIR/scripts/pg-tune.sh" ]]; then
+        bash "$INSTALL_DIR/scripts/pg-tune.sh" && \
+            print_success "PostgreSQL tuned for SIEM workloads" || \
+            print_warning "PostgreSQL tuning failed — using defaults"
+    fi
+    
+    print_success "Environment configuration created"
+}
+
+# Configure systemd service
+create_systemd_service() {
+    print_step "Creating systemd service..."
+    
+    cat > /etc/systemd/system/exsiem.service << EOF
+[Unit]
+Description=ExSIEM - Open Source MSSP Platform
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=$SERVICE_USER
+Group=$SERVICE_USER
+WorkingDirectory=$INSTALL_DIR
+Environment=NODE_ENV=$DEPLOYMENT_MODE
+EnvironmentFile=$INSTALL_DIR/.env
+ExecStart=$(which node) $INSTALL_DIR/dist/index.js
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=exsiem
+
+# Enhanced security settings for cybersecurity platform
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+RemoveIPC=true
+ReadWritePaths=$INSTALL_DIR /var/log/exsiem /opt/exsiem-backups /opt/exsiem/cold-storage /opt/exsiem/frozen-storage
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    systemctl daemon-reload
+    systemctl enable exsiem
+    
+    print_success "Systemd service created and enabled"
+}
+
+# Configure Nginx
+configure_nginx() {
+    print_step "Configuring Nginx reverse proxy..."
+    
+    # Remove default site
+    rm -f /etc/nginx/sites-enabled/default
+    
+    cat > /etc/nginx/sites-available/exsiem << EOF
+server {
+    listen 80;
+    server_name ${DOMAIN:-localhost};
+    
+    # Security headers
+    add_header X-Frame-Options DENY;
+    add_header X-Content-Type-Options nosniff;
+    add_header X-XSS-Protection "1; mode=block";
+    add_header Referrer-Policy strict-origin-when-cross-origin;
+    
+    # Proxy to Node.js application
+    location / {
+        proxy_pass http://localhost:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_cache_bypass \$http_upgrade;
+        proxy_read_timeout 86400;
+    }
+    
+    # Static file handling
+    location /static/ {
+        alias $INSTALL_DIR/dist/;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+}
+EOF
+
+    ln -sf /etc/nginx/sites-available/exsiem /etc/nginx/sites-enabled/
+    nginx -t && systemctl reload nginx
+    
+    print_success "Nginx configured"
+}
+
+# Setup SSL with Let's Encrypt
+setup_ssl() {
+    if [[ -n "$DOMAIN" && -n "$EMAIL" ]]; then
+        print_step "Setting up SSL certificate with Let's Encrypt..."
+        
+        apt install -y certbot python3-certbot-nginx
+        
+        certbot --nginx -d "$DOMAIN" --email "$EMAIL" --agree-tos --non-interactive --redirect
+        
+        # Setup auto-renewal
+        systemctl enable certbot.timer
+        
+        print_success "SSL certificate installed and auto-renewal configured"
+    fi
+}
+
+# Configure firewall
+configure_firewall() {
+    print_step "Configuring UFW firewall..."
+    
+    apt install -y ufw fail2ban
+    
+    # Add ExSIEM rules WITHOUT resetting existing rules
+    # (ufw --force reset would wipe customer firewall rules — NEVER do this)
+    ufw default deny incoming 2>/dev/null || true
+    ufw default allow outgoing 2>/dev/null || true
+    
+    # Allow essential services (idempotent — safe to re-run)
+    ufw allow ssh
+    ufw allow 80/tcp comment "ExSIEM HTTP"
+    ufw allow 443/tcp comment "ExSIEM HTTPS"
+    ufw allow 5514/tcp comment "ExSIEM Syslog TCP"
+    ufw allow 5514/udp comment "ExSIEM Syslog UDP"
+    
+    # Enable firewall
+    ufw --force enable
+    
+    # Configure fail2ban
+    cat > /etc/fail2ban/jail.local << 'EOF'
+[DEFAULT]
+bantime = 3600
+findtime = 600
+maxretry = 5
+
+[sshd]
+enabled = true
+maxretry = 3
+
+[nginx-http-auth]
+enabled = true
+port = http,https
+logpath = /var/log/nginx/error.log
+EOF
+
+    systemctl enable fail2ban
+    systemctl start fail2ban
+    
+    print_success "Firewall and intrusion detection configured"
+}
+
+# GPU optimization
+optimize_gpu() {
+    if [[ $GPU_OPTIMIZE == true ]]; then
+        print_step "Optimizing system for GPU workloads..."
+        
+        # Install NVIDIA Container Toolkit if NVIDIA GPU detected
+        if command -v nvidia-smi &> /dev/null; then
+            curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+            curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | \
+                sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | \
+                tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+            
+            apt update
+            apt install -y nvidia-container-toolkit
+            nvidia-ctk runtime configure --runtime=docker
+            systemctl restart docker
+            
+            print_success "NVIDIA Container Toolkit installed"
+        fi
+        
+        # Optimize system settings for AI workloads (idempotent — skip if already applied)
+        if ! grep -q "GPU/AI workload optimizations" /etc/sysctl.conf 2>/dev/null; then
+            cat >> /etc/sysctl.conf << 'EOF'
+
+# GPU/AI workload optimizations (added by ExSIEM installer)
+vm.swappiness=10
+net.core.rmem_max=134217728
+net.core.wmem_max=134217728
+net.ipv4.tcp_rmem=4096 87380 134217728
+net.ipv4.tcp_wmem=4096 65536 134217728
+EOF
+            print_info "sysctl GPU tuning entries added"
+        else
+            print_info "sysctl GPU tuning entries already present — skipping"
+        fi
+
+        sysctl -p
+        
+        print_success "GPU optimizations applied"
+    fi
+}
+
+# Setup application logging (logrotate for the running app)
+setup_app_logging() {
+    print_step "Setting up logging..."
+    
+    # ExSIEM writes directly to /var/log/ExSIEM.log and /var/log/ExSIEM.error
+    # Ensure the service user can write there
+    touch /var/log/ExSIEM.log /var/log/ExSIEM.error 2>/dev/null || true
+    chown $SERVICE_USER:$SERVICE_USER /var/log/ExSIEM* 2>/dev/null || true
+    
+    # Configure log rotation (safety net — Winston DailyRotateFile handles primary rotation)
+    cat > /etc/logrotate.d/exsiem << 'EOF'
+/var/log/ExSIEM-*.log {
+    daily
+    missingok
+    rotate 30
+    compress
+    delaycompress
+    notifempty
+    copytruncate
+    create 644 exsiem exsiem
+    maxsize 100M
+}
+
+/var/log/ExSIEM-error-*.log {
+    daily
+    missingok
+    rotate 90
+    compress
+    delaycompress
+    notifempty
+    copytruncate
+    create 644 exsiem exsiem
+    maxsize 50M
+}
+
+/var/log/ExSIEM-audit-*.log
+/var/log/ExSIEM-security-*.log {
+    daily
+    missingok
+    rotate 365
+    compress
+    delaycompress
+    notifempty
+    copytruncate
+    create 644 exsiem exsiem
+    maxsize 50M
+}
+EOF
+
+    print_success "Logging configured → /var/log/ExSIEM.log + /var/log/ExSIEM.error"
+}
+
+# Create maintenance scripts
+create_maintenance_scripts() {
+    print_step "Creating maintenance scripts..."
+    
+    mkdir -p $INSTALL_DIR/scripts
+    
+    # Update script
+    cat > $INSTALL_DIR/scripts/update.sh << 'EOF'
+#!/bin/bash
+# ExSIEM Update Script
+
+set -e
+cd /opt/exsiem
+
+echo "Stopping ExSIEM service..."
+systemctl stop exsiem
+
+echo "Backing up current installation..."
+mkdir -p /opt/exsiem-backups
+tar -czf "/opt/exsiem-backups/exsiem-backup-$(date +%Y%m%d-%H%M%S).tar.gz" \
+    --exclude=node_modules \
+    --exclude=.git \
+    .
+
+echo "Updating application..."
+git pull origin main
+npm install
+npm run build
+
+echo "Running database migrations..."
+npm run db:migrate
+
+echo "Starting ExSIEM service..."
+systemctl start exsiem
+
+echo "Update completed successfully!"
+EOF
+
+    # Backup script
+    cat > $INSTALL_DIR/scripts/backup.sh << 'EOF'
+#!/bin/bash
+# ExSIEM Backup Script
+
+BACKUP_DIR="/opt/exsiem-backups"
+DATE=$(date +%Y%m%d-%H%M%S)
+
+mkdir -p $BACKUP_DIR
+
+echo "Creating database backup..."
+sudo -u postgres pg_dump exsiem_db > "$BACKUP_DIR/database-$DATE.sql"
+
+echo "Creating application backup..."
+tar -czf "$BACKUP_DIR/application-$DATE.tar.gz" \
+    --exclude=node_modules \
+    --exclude=.git \
+    /opt/exsiem
+
+echo "Backup completed: $BACKUP_DIR"
+EOF
+
+    chmod +x $INSTALL_DIR/scripts/*.sh
+    # chown -R $SERVICE_USER:$SERVICE_USER $INSTALL_DIR/scripts (will be set later)
+    
+    # Setup automated backups
+    mkdir -p /opt/exsiem-backups
+    # chown $SERVICE_USER:$SERVICE_USER /opt/exsiem-backups (will be set later)
+    
+    # Add to crontab for daily backups
+    echo "0 2 * * * $SERVICE_USER $INSTALL_DIR/scripts/backup.sh" >> /etc/crontab
+    
+    print_success "Maintenance scripts created"
+}
+
+# Final system checks and start services
+finalize_installation() {
+    print_step "Finalizing installation..."
+    
+    # Prune devDependencies now that all schema work is done
+    print_info "Pruning development dependencies..."
+    cd $INSTALL_DIR
+    npm prune --omit=dev 2>/dev/null || true
+    
+    # Create storage directories for tiering engine
+    mkdir -p /opt/exsiem/cold-storage
+    mkdir -p /opt/exsiem/frozen-storage
+    mkdir -p /opt/exsiem-backups
+    
+    # Set proper security-hardened file ownership and permissions
+    print_info "Configuring security-hardened file permissions..."
+    
+    # Set ownership
+    chown -R $SERVICE_USER:$SERVICE_USER $INSTALL_DIR
+    chown -R $SERVICE_USER:$SERVICE_USER /var/log/exsiem
+    chown -R $SERVICE_USER:$SERVICE_USER /opt/exsiem-backups
+    chown -R $SERVICE_USER:$SERVICE_USER /opt/exsiem/cold-storage
+    chown -R $SERVICE_USER:$SERVICE_USER /opt/exsiem/frozen-storage
+    
+    # Harden directory permissions
+    chmod 750 $INSTALL_DIR
+    chmod 750 /var/log/exsiem
+    chmod 750 /opt/exsiem-backups
+    
+    # Secure sensitive files
+    chmod 600 $INSTALL_DIR/.env
+    chmod 700 $INSTALL_DIR/scripts/*.sh 2>/dev/null || true
+    
+    print_success "Security-hardened file permissions configured"
+    log_message "SECURITY" "Enhanced file permissions applied for cybersecurity platform"
+    
+    # Create initial admin user script
+    cat > $INSTALL_DIR/scripts/create-admin.sh << 'CREATEADMIN'
+#!/bin/bash
+# ExSIEM - Create Initial Admin Account
+set -e
+
+cd /opt/exsiem
+source .env 2>/dev/null || true
+
+PORT="${PORT:-5000}"
+BASE_URL="http://localhost:$PORT"
+
+echo "================================================"
+echo "   ExSIEM — Create Initial Admin Account"
+echo "================================================"
+echo ""
+
+# Check if the service is running
+if ! curl -sf "$BASE_URL/api/health" >/dev/null 2>&1; then
+    echo "ERROR: ExSIEM service is not running on port $PORT."
+    echo "Start it first:  systemctl start exsiem"
+    exit 1
+fi
+
+# Check if setup is still available (first install)
+SETUP_STATUS=$(curl -sf "$BASE_URL/api/auth/setup-status" 2>/dev/null || echo '{}')
+FIRST_INSTALL=$(echo "$SETUP_STATUS" | grep -o '"firstInstall":[a-z]*' | cut -d: -f2)
+
+if [[ "$FIRST_INSTALL" != "true" ]]; then
+    echo "An admin account already exists."
+    echo "To manage users, log in to the web interface."
+    exit 0
+fi
+
+read -rp "Admin email: " ADMIN_EMAIL
+read -rsp "Admin password (min 8 chars): " ADMIN_PASS
+echo ""
+read -rp "First name (optional): " ADMIN_FIRST
+read -rp "Last name (optional): " ADMIN_LAST
+
+RESPONSE=$(curl -sf -X POST "$BASE_URL/api/auth/register" \
+    -H "Content-Type: application/json" \
+    -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASS\",\"firstName\":\"$ADMIN_FIRST\",\"lastName\":\"$ADMIN_LAST\"}" 2>&1) || true
+
+if echo "$RESPONSE" | grep -q '"success":true'; then
+    echo ""
+    echo "✅ Admin account created successfully!"
+    echo "   Log in at the web interface with your credentials."
+else
+    echo ""
+    echo "❌ Failed to create admin account:"
+    echo "   $RESPONSE"
+    exit 1
+fi
+CREATEADMIN
+    chmod +x $INSTALL_DIR/scripts/create-admin.sh
+    chown $SERVICE_USER:$SERVICE_USER $INSTALL_DIR/scripts/create-admin.sh
+    
+    # Start services
+    systemctl start exsiem
+    
+    # Wait for service to start
+    sleep 5
+    
+    # Check service status
+    if systemctl is-active --quiet exsiem; then
+        print_success "ExSIEM service started successfully"
+    else
+        print_warning "Service may not have started properly. Check: systemctl status exsiem"
+    fi
+    
+    print_success "Installation finalized"
+}
+
+# Display final instructions — production-quality completion screen
+display_completion() {
+    local PRIMARY_IP WEB_URL API_URL SYSLOG_PORT_DISPLAY
+    PRIMARY_IP=$(get_primary_ip)
+    SYSLOG_PORT_DISPLAY="5514"
+
+    if [[ -n "$DOMAIN" ]]; then
+        WEB_URL="https://$DOMAIN"
+        API_URL="https://$DOMAIN/api"
+    else
+        WEB_URL="http://$PRIMARY_IP"
+        API_URL="http://$PRIMARY_IP/api"
+    fi
+
+    # Collect live service statuses
+    local svc_exsiem svc_nginx svc_pg svc_docker
+    systemctl is-active --quiet exsiem   2>/dev/null && svc_exsiem="${GREEN}running${NC}"  || svc_exsiem="${RED}stopped${NC}"
+    systemctl is-active --quiet nginx    2>/dev/null && svc_nginx="${GREEN}running${NC}"   || svc_nginx="${YELLOW}stopped${NC}"
+    systemctl is-active --quiet postgresql 2>/dev/null && svc_pg="${GREEN}running${NC}"   || svc_pg="${RED}stopped${NC}"
+    systemctl is-active --quiet docker   2>/dev/null && svc_docker="${GREEN}running${NC}" || svc_docker="${YELLOW}stopped${NC}"
+
+    # Installed versions
+    local node_ver pg_ver nginx_ver
+    node_ver=$(node --version 2>/dev/null || echo "not found")
+    pg_ver=$(psql --version 2>/dev/null | awk '{print $3}' || echo "not found")
+    nginx_ver=$(nginx -v 2>&1 | awk -F/ '{print $2}' || echo "not found")
+
+    # Installation duration
+    local END_TIME DURATION dur_min dur_sec
+    END_TIME=$(date +%s)
+    DURATION=$((END_TIME - START_TIME))
+    dur_min=$((DURATION / 60))
+    dur_sec=$((DURATION % 60))
+
+    echo ""
+    echo -e "${GREEN}"
+    echo "╔══════════════════════════════════════════════════════════════╗"
+    echo "║                                                              ║"
+    echo "║           ExSIEM Installation Complete                      ║"
+    echo "║                                                              ║"
+    echo "╚══════════════════════════════════════════════════════════════╝"
+    echo -e "${NC}"
+
+    # ── Access URLs ───────────────────────────────────────────────────────────
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                      Access ExSIEM                          │${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-20s ${GREEN}%-38s${NC} ${CYAN}│${NC}\n" "Web Interface:"  "$WEB_URL"
+    printf "${CYAN}│${NC}  %-20s ${GREEN}%-38s${NC} ${CYAN}│${NC}\n" "REST API:"       "$API_URL"
+    printf "${CYAN}│${NC}  %-20s ${GREEN}%-38s${NC} ${CYAN}│${NC}\n" "Syslog UDP/TCP:" "$PRIMARY_IP:$SYSLOG_PORT_DISPLAY"
+    printf "${CYAN}│${NC}  %-20s %-38s ${CYAN}│${NC}\n"              "All IPs:"        "$(get_all_ips)"
+    if [[ -n "$DOMAIN" ]]; then
+    printf "${CYAN}│${NC}  %-20s %-38s ${CYAN}│${NC}\n"              "Domain (HTTPS):" "$DOMAIN"
+    fi
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+
+    echo ""
+
+    # ── Port reference ────────────────────────────────────────────────────────
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                      Port Reference                         │${NC}"
+    echo -e "${CYAN}├──────────┬────────┬─────────────────────────────────────────┤${NC}"
+    echo -e "${CYAN}│${NC} Port     ${CYAN}│${NC} Proto  ${CYAN}│${NC} Purpose                                 ${CYAN}│${NC}"
+    echo -e "${CYAN}├──────────┼────────┼─────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC} %-8s ${CYAN}│${NC} %-6s ${CYAN}│${NC} %-39s ${CYAN}│${NC}\n" "80"   "TCP"      "HTTP (redirects to HTTPS if domain set)"
+    printf "${CYAN}│${NC} %-8s ${CYAN}│${NC} %-6s ${CYAN}│${NC} %-39s ${CYAN}│${NC}\n" "443"  "TCP"      "HTTPS — Web UI, REST API, WebSocket"
+    printf "${CYAN}│${NC} %-8s ${CYAN}│${NC} %-6s ${CYAN}│${NC} %-39s ${CYAN}│${NC}\n" "5000" "TCP"      "ExSIEM app (internal, proxied by Nginx)"
+    printf "${CYAN}│${NC} %-8s ${CYAN}│${NC} %-6s ${CYAN}│${NC} %-39s ${CYAN}│${NC}\n" "5432" "TCP"      "PostgreSQL (localhost only)"
+    printf "${CYAN}│${NC} %-8s ${CYAN}│${NC} %-6s ${CYAN}│${NC} %-39s ${CYAN}│${NC}\n" "5514" "UDP+TCP"  "Syslog ingest (RFC 3164 / RFC 5424)"
+    echo -e "${CYAN}└──────────┴────────┴─────────────────────────────────────────┘${NC}"
+
+    echo ""
+
+    # ── Service status ────────────────────────────────────────────────────────
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                     Service Status                          │${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-14s %b%-14s${NC}  %-28s ${CYAN}│${NC}\n" "exsiem"     "" "$svc_exsiem"   "Main application service"
+    printf "${CYAN}│${NC}  %-14s %b%-14s${NC}  %-28s ${CYAN}│${NC}\n" "nginx"      "" "$svc_nginx"    "Reverse proxy / TLS termination"
+    printf "${CYAN}│${NC}  %-14s %b%-14s${NC}  %-28s ${CYAN}│${NC}\n" "postgresql" "" "$svc_pg"       "Database"
+    printf "${CYAN}│${NC}  %-14s %b%-14s${NC}  %-28s ${CYAN}│${NC}\n" "docker"     "" "$svc_docker"   "Container runtime (for Ollama/vLLM)"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+
+    echo ""
+
+    # ── Installation summary ──────────────────────────────────────────────────
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                   Installation Summary                      │${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "Install directory:"  "$INSTALL_DIR"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "Service user:"       "$SERVICE_USER"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "Database:"           "$DB_NAME"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "Deployment mode:"    "$DEPLOYMENT_MODE"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "GPU optimization:"   "$( [[ $GPU_OPTIMIZE == true ]] && echo "enabled" || echo "disabled (CPU/cloud mode)")"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "Hardware tier:"      "$HARDWARE_TIER"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "Node.js:"            "$node_ver"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "PostgreSQL:"         "$pg_ver"
+    printf "${CYAN}│${NC}  %-22s %-36s ${CYAN}│${NC}\n" "Nginx:"              "$nginx_ver"
+    printf "${CYAN}│${NC}  %-22s ${GREEN}%-36s${NC} ${CYAN}│${NC}\n" "Install duration:"   "${dur_min}m ${dur_sec}s"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+
+    echo ""
+
+    # ── First login steps ─────────────────────────────────────────────────────
+    echo -e "${YELLOW}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${YELLOW}│                  First Login — Quick Start                  │${NC}"
+    echo -e "${YELLOW}└─────────────────────────────────────────────────────────────┘${NC}"
+    echo ""
+    echo -e "  ${GREEN}Step 1${NC}  Create your admin account:"
+    echo -e "          ${CYAN}$INSTALL_DIR/scripts/create-admin.sh${NC}"
+    echo ""
+    echo -e "  ${GREEN}Step 2${NC}  Open the web interface in your browser:"
+    echo -e "          ${CYAN}$WEB_URL${NC}"
+    echo ""
+    echo -e "  ${GREEN}Step 3${NC}  Log in with the admin credentials you just created."
+    echo ""
+    echo -e "  ${GREEN}Step 4${NC}  Add AI models:"
+    echo -e "          Settings → AI Models → Add Model"
+    echo -e "          • For local GPU AI: install Ollama, then auto-discover"
+    echo -e "            ${CYAN}curl https://ollama.ai/install.sh | sh${NC}"
+    echo -e "            ${CYAN}ollama pull llama3.2${NC}"
+    echo -e "          • For cloud AI: add your OpenAI / Anthropic API key"
+    echo ""
+    echo -e "  ${GREEN}Step 5${NC}  Point your devices at the syslog listener:"
+    echo -e "          rsyslog:  ${CYAN}*.* @@$PRIMARY_IP:5514${NC}  (TCP)"
+    echo -e "          rsyslog:  ${CYAN}*.* @$PRIMARY_IP:5514${NC}   (UDP)"
+    echo -e "          Cisco:    ${CYAN}logging host $PRIMARY_IP transport udp port 5514${NC}"
+
+    echo ""
+
+    # ── Service management commands ───────────────────────────────────────────
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                  Management Commands                        │${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    echo -e "${CYAN}│${NC}  Check status    ${YELLOW}systemctl status exsiem${NC}"
+    echo -e "${CYAN}│${NC}  Start           ${YELLOW}systemctl start exsiem${NC}"
+    echo -e "${CYAN}│${NC}  Stop            ${YELLOW}systemctl stop exsiem${NC}"
+    echo -e "${CYAN}│${NC}  Restart         ${YELLOW}systemctl restart exsiem${NC}"
+    echo -e "${CYAN}│${NC}"
+    echo -e "${CYAN}│${NC}  Live app logs   ${YELLOW}journalctl -u exsiem -f${NC}"
+    echo -e "${CYAN}│${NC}  Last 100 lines  ${YELLOW}journalctl -u exsiem -n 100 --no-pager${NC}"
+    echo -e "${CYAN}│${NC}  Nginx logs      ${YELLOW}tail -f /var/log/nginx/access.log${NC}"
+    echo -e "${CYAN}│${NC}  Installer log   ${YELLOW}cat $INSTALL_LOG${NC}"
+    echo -e "${CYAN}│${NC}"
+    echo -e "${CYAN}│${NC}  Update ExSIEM   ${YELLOW}$INSTALL_DIR/scripts/update.sh${NC}"
+    echo -e "${CYAN}│${NC}  Manual backup   ${YELLOW}$INSTALL_DIR/scripts/backup.sh${NC}"
+    echo -e "${CYAN}│${NC}  (Auto-backup runs daily at 02:00 — 14-day retention)${NC}"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+
+    echo ""
+
+    # ── Important file locations ──────────────────────────────────────────────
+    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${CYAN}│                   Important File Locations                  │${NC}"
+    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    printf "${CYAN}│${NC}  %-24s %s\n" "Environment config:"   "$INSTALL_DIR/.env"
+    printf "${CYAN}│${NC}  %-24s %s\n" "Nginx site config:"    "/etc/nginx/sites-available/exsiem"
+    printf "${CYAN}│${NC}  %-24s %s\n" "Systemd service:"      "/etc/systemd/system/exsiem.service"
+    printf "${CYAN}│${NC}  %-24s %s\n" "App logs:" "/var/log/ExSIEM.log + ExSIEM.error"
+    printf "${CYAN}│${NC}  %-24s %s\n" "Backups:"              "/opt/exsiem-backups/"
+    printf "${CYAN}│${NC}  %-24s %s\n" "Installer log:"        "$INSTALL_LOG"
+    printf "${CYAN}│${NC}  %-24s %s\n" "Error log:"            "$ERROR_LOG"
+    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+
+    echo ""
+
+    # ── Security reminders ────────────────────────────────────────────────────
+    echo -e "${RED}┌─────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${RED}│                   Security Reminders                        │${NC}"
+    echo -e "${RED}└─────────────────────────────────────────────────────────────┘${NC}"
+    echo ""
+    echo -e "  ${YELLOW}!${NC}  Store your .env file securely — it contains DB credentials"
+    echo -e "  ${YELLOW}!${NC}  Use a strong, unique password for the admin account"
+    echo -e "  ${YELLOW}!${NC}  Restrict SSH access (key-only, no root login)"
+    echo -e "  ${YELLOW}!${NC}  Review UFW rules: ${CYAN}ufw status verbose${NC}"
+    echo -e "  ${YELLOW}!${NC}  Rotate API keys regularly in Settings → API Keys"
+    echo ""
+
+    echo -e "${GREEN}================================================================${NC}"
+    echo -e "${GREEN}  ExSIEM is running at: ${CYAN}$WEB_URL${NC}"
+    echo -e "${GREEN}  Syslog listener:       ${CYAN}$PRIMARY_IP:5514 (UDP + TCP)${NC}"
+    echo -e "${GREEN}================================================================${NC}"
+    echo ""
+}
+
+# Comprehensive installation verification
+verify_installation() {
+    print_step "Running comprehensive installation verification..."
+    save_state "VERIFICATION"
+    
+    local verification_failed=false
+    
+    # Verify core system components
+    print_info "Verifying system components..."
+    verify_command "node" "Node.js" || verification_failed=true
+    verify_command "npm" "npm" || verification_failed=true
+    verify_command "psql" "PostgreSQL client" || verification_failed=true
+    verify_command "docker" "Docker" || verification_failed=true
+    verify_command "nginx" "Nginx" || verification_failed=true
+    
+    # Verify services
+    print_info "Verifying services..."
+    verify_service "postgresql" "PostgreSQL" || verification_failed=true
+    verify_service "nginx" "Nginx" || verification_failed=true
+    verify_service "docker" "Docker" || verification_failed=true
+    
+    # Verify ports
+    print_info "Verifying network ports..."
+    verify_port "80" "HTTP" || verification_failed=true
+    verify_port "5432" "PostgreSQL" || verification_failed=true
+    
+    # Verify files and directories
+    print_info "Verifying installation files..."
+    verify_directory "$INSTALL_DIR" "Installation directory" || verification_failed=true
+    verify_file "/etc/systemd/system/exsiem.service" "ExSIEM service" || verification_failed=true
+    verify_file "/etc/nginx/sites-available/exsiem" "Nginx configuration" || verification_failed=true
+    verify_file "$INSTALL_DIR/.env" "Environment configuration" || verification_failed=true
+    
+    # Test database connection
+    print_info "Testing database connection..."
+    if sudo -u postgres psql -d "$DB_NAME" -c "SELECT 1;" &>/dev/null; then
+        print_success "Database connection test passed"
+    else
+        print_error "Database connection test failed"
+        verification_failed=true
+    fi
+    
+    # Test ExSIEM service if running
+    if systemctl is-active --quiet exsiem; then
+        print_info "Testing ExSIEM service health..."
+        sleep 5  # Give service time to start
+        
+        if curl -s http://localhost:5000/api/health &>/dev/null; then
+            print_success "ExSIEM health check passed"
+        else
+            print_warning "ExSIEM health check failed - service may still be starting"
+        fi
+    fi
+    
+    if [[ "$verification_failed" == true ]]; then
+        print_error "Installation verification failed"
+        log_error "Installation verification failed - some components are not working"
+        return 1
+    else
+        print_success "Installation verification completed successfully"
+        log_message "SUCCESS" "Installation verification passed all checks"
+        return 0
+    fi
+}
+
+# Main installation function with comprehensive error handling
+main() {
+    # Check for help flag before doing anything else (allows --help without root)
+    for arg in "$@"; do
+        if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
+            usage
+            exit 0
+        fi
+    done
+    
+    # Setup logging first
+    setup_logging
+    
+    print_banner
+    log_message "INIT" "ExSIEM installer started with PID $$"
+    
+    # Parse arguments and validate
+    parse_args "$@"
+    log_message "INIT" "Arguments parsed - Mode: $DEPLOYMENT_MODE, GPU: $GPU_OPTIMIZE"
+    
+    # Check if we're resuming an installation
+    if load_state; then
+        print_warning "Previous installation state detected: $CURRENT_STEP"
+        read -p "Resume from previous state? (y/n): " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Starting fresh installation..."
+            rm -f "$STATE_FILE"
+        else
+            print_info "Resuming installation from: $CURRENT_STEP"
+        fi
+    fi
+    
+    # Core installation steps with error handling
+    check_root
+    check_system
+    
+    print_info "Starting ExSIEM installation in $DEPLOYMENT_MODE mode..."
+    log_message "INIT" "Installation mode: $DEPLOYMENT_MODE"
+    
+    if [[ $GPU_OPTIMIZE == true ]]; then
+        print_info "GPU optimization enabled"
+        log_message "INIT" "GPU optimization enabled"
+    fi
+    
+    echo -e "${CYAN}Installation mode:${NC} $DEPLOYMENT_MODE"
+    [[ $GPU_OPTIMIZE == true ]] && echo -e "${CYAN}GPU optimization:${NC}  enabled"
+    echo ""
+    echo -e "${GREEN}  Security-first hardening is applied throughout:${NC}"
+    echo -e "    - Dedicated system user with minimal privileges"
+    echo -e "    - systemd security sandbox (NoNewPrivileges, ProtectSystem)"
+    echo -e "    - UFW firewall + fail2ban intrusion detection"
+    echo -e "    - Nginx reverse proxy with security headers"
+    echo ""
+    log_message "SECURITY" "Security-first installation mode enabled"
+
+    # ── Step progress display ─────────────────────────────────────────────────
+    TOTAL_STEPS=14
+    [[ $GPU_OPTIMIZE == true ]] && TOTAL_STEPS=15
+    CURRENT_INSTALL_STEP=0
+
+    step_banner() {
+        ((CURRENT_INSTALL_STEP++))
+        echo ""
+        echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${PURPLE} Step ${CURRENT_INSTALL_STEP}/${TOTAL_STEPS}: $1${NC}"
+        echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        log_message "STEP" "[$CURRENT_INSTALL_STEP/$TOTAL_STEPS] $1"
+    }
+
+    # Execute installation steps with state tracking and progress display
+    if [[ -z "$CURRENT_STEP" || "$CURRENT_STEP" == "SYSTEM_CHECK" ]]; then
+        step_banner "Updating system packages"
+        update_system
+    fi
+
+    if [[ -z "$CURRENT_STEP" || "$CURRENT_STEP" =~ ^(SYSTEM_CHECK|UPDATE_SYSTEM)$ ]]; then
+        step_banner "Installing Node.js 20 LTS"
+        install_nodejs
+    fi
+
+    if [[ -z "$CURRENT_STEP" || "$CURRENT_STEP" =~ ^(SYSTEM_CHECK|UPDATE_SYSTEM|NODEJS_INSTALL)$ ]]; then
+        step_banner "Installing PostgreSQL"
+        install_postgresql
+
+        step_banner "Installing Docker (for Ollama / vLLM GPU AI)"
+        install_docker
+
+        step_banner "Installing Nginx reverse proxy"
+        install_nginx
+
+        step_banner "Creating dedicated service user"
+        create_system_user
+
+        step_banner "Setting up database schema"
+        setup_database
+
+        step_banner "Installing ExSIEM application"
+        setup_application
+
+        step_banner "Writing environment configuration"
+        create_env_config
+
+        step_banner "Configuring systemd service"
+        create_systemd_service
+
+        step_banner "Configuring Nginx reverse proxy"
+        configure_nginx
+
+        step_banner "Setting up TLS / SSL certificate"
+        setup_ssl
+
+        step_banner "Configuring UFW firewall rules"
+        configure_firewall
+
+        [[ $GPU_OPTIMIZE == true ]] && { step_banner "Applying GPU optimizations"; optimize_gpu; }
+
+        step_banner "Setting up log rotation and maintenance scripts"
+        setup_app_logging
+        create_maintenance_scripts
+
+        step_banner "Finalizing installation (permissions, service start)"
+        finalize_installation
+    fi
+
+    echo ""
+    echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${PURPLE} Post-install verification${NC}"
+    echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+
+    # Comprehensive verification
+    verify_installation
+
+    log_message "COMPLETE" "Installation completed"
+    display_completion
+
+    # Clean up state file on successful completion
+    rm -f "$STATE_FILE"
+}
+
+# Run main function
+main "$@"

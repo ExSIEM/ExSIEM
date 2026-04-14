@@ -1,0 +1,276 @@
+import { useEffect, useRef, useState, useCallback, createContext, useContext } from "react";
+import type { ReactNode } from "react";
+
+type MessageHandler = (data: any) => void;
+
+interface WebSocketMessage {
+  type: string;
+  payload: any;
+  tenantId?: string;
+  timestamp: string;
+}
+
+interface WebSocketContextValue {
+  isConnected: boolean;
+  lastMessage: WebSocketMessage | null;
+  connectionError: string | null;
+  subscribe: (messageType: string, handler: MessageHandler) => () => void;
+  subscribeToChannel: (channel: string) => void;
+  unsubscribeFromChannel: (channel: string) => void;
+  send: (type: string, payload: any) => void;
+}
+
+const WebSocketContext = createContext<WebSocketContextValue | null>(null);
+
+let globalWs: WebSocket | null = null;
+let globalHandlers: Map<string, Set<MessageHandler>> = new Map();
+let connectionState = { isConnected: false, error: null as string | null };
+let stateListeners: Set<() => void> = new Set();
+let pendingSubscriptions: Set<string> = new Set();
+let activeSubscriptions: Set<string> = new Set();
+
+function notifyStateChange() {
+  stateListeners.forEach(listener => listener());
+}
+
+export function WebSocketProvider({ children, userId, tenantId }: { 
+  children: ReactNode; 
+  userId?: string;
+  tenantId?: string;
+}) {
+  const [isConnected, setIsConnected] = useState(connectionState.isConnected);
+  const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(connectionState.error);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const maxReconnectAttempts = 10;
+  const reconnectInterval = 5000;
+
+  const connect = useCallback(() => {
+    if (globalWs?.readyState === WebSocket.OPEN || globalWs?.readyState === WebSocket.CONNECTING) {
+      return;
+    }
+
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
+
+    try {
+      const ws = new WebSocket(wsUrl);
+      globalWs = ws;
+
+      ws.onopen = () => {
+        connectionState.error = null;
+        setConnectionError(null);
+        reconnectAttemptsRef.current = 0;
+        notifyStateChange();
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const message: WebSocketMessage = JSON.parse(event.data);
+          setLastMessage(message);
+
+          if (message.type === "authenticated") {
+            connectionState.isConnected = true;
+            connectionState.error = null;
+            setIsConnected(true);
+            setConnectionError(null);
+            
+            const allChannelsToSubscribe = new Set([...Array.from(pendingSubscriptions), ...Array.from(activeSubscriptions)]);
+            allChannelsToSubscribe.forEach((channel) => {
+              if (globalWs?.readyState === WebSocket.OPEN) {
+                globalWs.send(JSON.stringify({
+                  type: "subscribe",
+                  channel,
+                }));
+              }
+            });
+            pendingSubscriptions.clear();
+          }
+
+          if (message.type === "auth_required") {
+            connectionState.isConnected = false;
+            connectionState.error = "Authentication required";
+            setIsConnected(false);
+            setConnectionError("Authentication required");
+          }
+
+          const handlers = globalHandlers.get(message.type);
+          if (handlers) {
+            handlers.forEach((handler) => handler(message.payload));
+          }
+
+          const allHandlers = globalHandlers.get("*");
+          if (allHandlers) {
+            allHandlers.forEach((handler) => handler(message));
+          }
+        } catch (error) {
+          console.error("WebSocket message parse error:", error);
+        }
+      };
+
+      ws.onclose = () => {
+        connectionState.isConnected = false;
+        setIsConnected(false);
+        globalWs = null;
+        
+        activeSubscriptions.forEach((channel) => {
+          pendingSubscriptions.add(channel);
+        });
+        
+        notifyStateChange();
+
+        if (reconnectAttemptsRef.current < maxReconnectAttempts) {
+          reconnectTimeoutRef.current = setTimeout(() => {
+            reconnectAttemptsRef.current++;
+            connect();
+          }, reconnectInterval);
+        }
+      };
+
+      ws.onerror = () => {
+        connectionState.error = "Connection error occurred";
+        setConnectionError("Connection error occurred");
+        notifyStateChange();
+      };
+    } catch (error) {
+      console.error("WebSocket connection failed:", error);
+      connectionState.error = "Failed to connect";
+      setConnectionError("Failed to connect");
+      notifyStateChange();
+    }
+  }, [userId, tenantId]);
+
+  useEffect(() => {
+    if (userId) {
+      connect();
+    }
+
+    return () => {
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+    };
+  }, [userId, connect]);
+
+  const subscribe = useCallback((messageType: string, handler: MessageHandler) => {
+    if (!globalHandlers.has(messageType)) {
+      globalHandlers.set(messageType, new Set());
+    }
+    globalHandlers.get(messageType)!.add(handler);
+
+    return () => {
+      globalHandlers.get(messageType)?.delete(handler);
+    };
+  }, []);
+
+  const subscribeToChannel = useCallback((channel: string) => {
+    activeSubscriptions.add(channel);
+    if (globalWs?.readyState === WebSocket.OPEN && connectionState.isConnected) {
+      globalWs.send(JSON.stringify({
+        type: "subscribe",
+        channel,
+      }));
+    } else {
+      pendingSubscriptions.add(channel);
+    }
+  }, []);
+
+  const unsubscribeFromChannel = useCallback((channel: string) => {
+    activeSubscriptions.delete(channel);
+    pendingSubscriptions.delete(channel);
+    if (globalWs?.readyState === WebSocket.OPEN) {
+      globalWs.send(JSON.stringify({
+        type: "unsubscribe",
+        channel,
+      }));
+    }
+  }, []);
+
+  const send = useCallback((type: string, payload: any) => {
+    if (globalWs?.readyState === WebSocket.OPEN) {
+      globalWs.send(JSON.stringify({ type, ...payload }));
+    }
+  }, []);
+
+  const value: WebSocketContextValue = {
+    isConnected,
+    lastMessage,
+    connectionError,
+    subscribe,
+    subscribeToChannel,
+    unsubscribeFromChannel,
+    send,
+  };
+
+  return (
+    <WebSocketContext.Provider value={value}>
+      {children}
+    </WebSocketContext.Provider>
+  );
+}
+
+export function useWebSocket() {
+  const context = useContext(WebSocketContext);
+  
+  if (!context) {
+    return {
+      isConnected: false,
+      lastMessage: null,
+      connectionError: null,
+      subscribe: () => () => {},
+      subscribeToChannel: () => {},
+      unsubscribeFromChannel: () => {},
+      send: () => {},
+    };
+  }
+  
+  return context;
+}
+
+export function useRealtimeUpdates(channels: string[] = []) {
+  const ws = useWebSocket();
+  const [updates, setUpdates] = useState<WebSocketMessage[]>([]);
+
+  useEffect(() => {
+    channels.forEach((channel) => {
+      ws.subscribeToChannel(channel);
+    });
+
+    return () => {
+      channels.forEach((channel) => {
+        ws.unsubscribeFromChannel(channel);
+      });
+    };
+  }, [channels, ws]);
+
+  useEffect(() => {
+    const unsubscribers = [
+      ws.subscribe("threat:new", (payload) => {
+        setUpdates((prev) => [...prev.slice(-49), { type: "threat:new", payload, timestamp: new Date().toISOString() }]);
+      }),
+      ws.subscribe("offense:created", (payload) => {
+        setUpdates((prev) => [...prev.slice(-49), { type: "offense:created", payload, timestamp: new Date().toISOString() }]);
+      }),
+      ws.subscribe("offense:updated", (payload) => {
+        setUpdates((prev) => [...prev.slice(-49), { type: "offense:updated", payload, timestamp: new Date().toISOString() }]);
+      }),
+      ws.subscribe("alert:new", (payload) => {
+        setUpdates((prev) => [...prev.slice(-49), { type: "alert:new", payload, timestamp: new Date().toISOString() }]);
+      }),
+      ws.subscribe("playbook:executed", (payload) => {
+        setUpdates((prev) => [...prev.slice(-49), { type: "playbook:executed", payload, timestamp: new Date().toISOString() }]);
+      }),
+    ];
+
+    return () => {
+      unsubscribers.forEach((unsub) => unsub());
+    };
+  }, [ws]);
+
+  return {
+    ...ws,
+    updates,
+    clearUpdates: () => setUpdates([]),
+  };
+}

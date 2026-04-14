@@ -1,0 +1,47 @@
+# ExSIEM Log Rotation Configuration
+# Install to: /etc/logrotate.d/exsiem
+#
+# Log files:
+#   /var/log/ExSIEM.log       — all application logs (symlink to daily rotated file)
+#   /var/log/ExSIEM.error     — error-level logs only (symlink to daily rotated file)
+#   /var/log/ExSIEM-audit.log — audit trail (compliance, 1-year retention)
+#   /var/log/ExSIEM-security.log — security events (1-year retention)
+#   /var/log/ExSIEM-performance.log — performance metrics
+#
+# Note: Winston's DailyRotateFile already handles rotation and compression.
+#       This logrotate config is a safety net for edge cases and ensures
+#       the symlinks don't grow unbounded if winston rotation fails.
+
+/var/log/ExSIEM-*.log {
+    daily
+    rotate 30
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    maxsize 100M
+}
+
+/var/log/ExSIEM-error-*.log {
+    daily
+    rotate 90
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    maxsize 50M
+}
+
+/var/log/ExSIEM-audit-*.log
+/var/log/ExSIEM-security-*.log {
+    daily
+    rotate 365
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    maxsize 50M
+}

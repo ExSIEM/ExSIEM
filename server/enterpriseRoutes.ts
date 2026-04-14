@@ -1,0 +1,393 @@
+/**
+ * Enterprise API Routes
+ * High-performance monitoring and management endpoints
+ */
+
+import { Router } from 'express';
+import { isAuthenticated } from './auth';
+import { enforceTenantIsolation } from './security';
+import { eventQueue, EventQueueService } from './eventQueueService';
+import { aiLoadBalancer } from './aiLoadBalancer';
+import { cache, invalidateTenantCache } from './cacheService';
+import { batchLogWriter } from './batchLogWriter';
+import { aiResourceManager } from './aiResourceManager';
+import { storage } from './storage';
+import { z } from 'zod';
+
+const router = Router();
+
+// Apply authentication to all routes
+router.use(isAuthenticated);
+router.use(enforceTenantIsolation);
+
+/**
+ * Event Queue Stats
+ */
+router.get('/queue/stats', isAuthenticated, async (req, res) => {
+  try {
+    const stats = eventQueue.getStats();
+    return res.json(stats);
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Enqueue events (for testing/manual ingestion)
+ */
+router.post('/queue/enqueue', isAuthenticated, async (req, res) => {
+  try {
+    const schema = z.object({
+      events: z.array(z.object({
+        type: z.enum(['log', 'alert', 'threat', 'ioc', 'offense']),
+        priority: z.enum(['critical', 'high', 'medium', 'low']).optional(),
+        payload: z.any()
+      }))
+    });
+    
+    const { events } = schema.parse(req.body);
+    const tenantId = (req as any).tenantId;
+    
+    const queuedEvents = events.map(event => ({
+      tenantId,
+      type: event.type as any,
+      priority: event.priority || EventQueueService.determinePriority(event.payload),
+      payload: event.payload,
+      maxRetries: 3
+    }));
+    
+    const result = eventQueue.enqueueBatch(queuedEvents);
+    
+    return res.json({
+      success: true,
+      queued: result.success,
+      failed: result.failed,
+      backPressure: result.backPressure
+    });
+  } catch (error: any) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+/**
+ * Dead letter queue
+ */
+router.get('/queue/dead-letter', isAuthenticated, async (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit as string) || 100;
+    const events = eventQueue.getDeadLetterQueue(limit);
+    return res.json({ events, count: events.length });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Retry dead letter events
+ */
+router.post('/queue/dead-letter/retry', isAuthenticated, async (req, res) => {
+  try {
+    const { eventIds } = req.body;
+    const retried = eventQueue.retryDeadLetter(eventIds);
+    return res.json({ success: true, retried });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * AI Load Balancer Stats
+ */
+router.get('/ai/stats', isAuthenticated, async (req, res) => {
+  try {
+    const stats = aiLoadBalancer.getStats();
+    return res.json(stats);
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * AI Model Health
+ */
+router.get('/ai/health', isAuthenticated, async (req, res) => {
+  try {
+    const health = aiLoadBalancer.getModelHealth();
+    return res.json({ models: health });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Tenant Token Budget
+ */
+router.get('/ai/budget', isAuthenticated, async (req, res) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const budget = aiLoadBalancer.getTenantBudget(tenantId);
+    return res.json(budget || { message: 'No budget configured' });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Set Tenant Token Budget
+ */
+router.post('/ai/budget', isAuthenticated, async (req, res) => {
+  try {
+    const schema = z.object({
+      tokenLimit: z.number().positive(),
+      costLimit: z.number().positive(),
+      warningThreshold: z.number().min(0).max(1).optional()
+    });
+    
+    const config = schema.parse(req.body);
+    const tenantId = (req as any).tenantId;
+    
+    aiLoadBalancer.setTenantBudget(tenantId, config);
+    
+    return res.json({ success: true, message: 'Budget configured' });
+  } catch (error: any) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+/**
+ * All budgets (admin only)
+ */
+router.get('/ai/budgets', isAuthenticated, async (req, res) => {
+  try {
+    const budgets = aiLoadBalancer.getAllBudgets();
+    return res.json({ budgets });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * System observability dashboard data
+ */
+router.get('/observability', isAuthenticated, async (req, res) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    
+    // Gather all metrics
+    const queueStats = eventQueue.getStats();
+    const batchStats = batchLogWriter.getStats();
+    const aiStats = aiLoadBalancer.getStats();
+    const modelHealth = aiLoadBalancer.getModelHealth();
+    const budget = aiLoadBalancer.getTenantBudget(tenantId);
+    
+    // System metrics
+    const systemMetrics = {
+      uptime: process.uptime(),
+      memoryUsage: process.memoryUsage(),
+      cpuUsage: process.cpuUsage ? process.cpuUsage() : null
+    };
+    
+    // Calculate health score
+    const healthScore = calculateHealthScore(queueStats, aiStats, modelHealth);
+    
+    return res.json({
+      timestamp: new Date().toISOString(),
+      healthScore,
+      eventQueue: {
+        eventsPerSecond: queueStats.eventsPerSecond,
+        totalEnqueued: queueStats.totalEnqueued,
+        totalProcessed: queueStats.totalProcessed,
+        totalFailed: queueStats.totalFailed,
+        queueDepth: {
+          critical: queueStats.criticalQueueSize,
+          high: queueStats.highQueueSize,
+          medium: queueStats.mediumQueueSize,
+          low: queueStats.lowQueueSize
+        },
+        backPressure: queueStats.backPressureActive,
+        avgProcessingTime: queueStats.avgProcessingTime,
+        deadLetterSize: queueStats.deadLetterQueueSize,
+        circuitBreakerOpen: queueStats.circuitBreakerOpen
+      },
+      aiModels: {
+        totalRequests: aiStats.totalRequests,
+        successRate: aiStats.totalRequests > 0 
+          ? (aiStats.successfulRequests / aiStats.totalRequests * 100).toFixed(1) 
+          : '100',
+        avgLatency: Math.round(aiStats.avgLatency),
+        queueDepth: aiStats.queueDepth,
+        totalTokens: aiStats.totalTokens,
+        activeModels: aiStats.activeModels,
+        healthyModels: aiStats.healthyModels,
+        circuitBreakersOpen: aiStats.circuitBreakersOpen,
+        models: modelHealth.map(m => ({
+          id: m.modelId,
+          healthy: m.isHealthy,
+          circuitOpen: m.circuitOpen,
+          avgLatency: Math.round(m.avgLatency),
+          errorRate: (m.errorRate * 100).toFixed(1),
+          requestsPerMinute: m.requestsPerMinute
+        }))
+      },
+      batchWriter: {
+        eventsPerSecond: batchStats.eventsPerSecond,
+        peakEps: batchStats.peakEps,
+        totalEnqueued: batchStats.totalEnqueued,
+        totalWritten: batchStats.totalWritten,
+        totalDropped: batchStats.totalDropped,
+        totalBatches: batchStats.totalBatches,
+        avgBatchSize: Math.round(batchStats.avgBatchSize),
+        lastFlushMs: batchStats.lastFlushMs,
+        queueDepths: batchStats.queueDepths,
+      },
+      budget: budget ? {
+        tokensUsed: budget.tokensUsed,
+        tokenLimit: budget.tokenLimit,
+        usagePercent: ((budget.tokensUsed / budget.tokenLimit) * 100).toFixed(1),
+        costUsed: budget.costUsed.toFixed(4),
+        costLimit: budget.costLimit,
+        alerts: budget.alerts.filter(a => !a.acknowledged)
+      } : null,
+      system: {
+        uptime: Math.round(systemMetrics.uptime),
+        memoryMB: Math.round(systemMetrics.memoryUsage.heapUsed / 1024 / 1024),
+        memoryMaxMB: Math.round(systemMetrics.memoryUsage.heapTotal / 1024 / 1024)
+      }
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Calculate overall health score (0-100)
+ */
+/**
+ * Cache Statistics
+ */
+router.get('/cache/stats', isAuthenticated, async (req, res) => {
+  try {
+    const stats = cache.getStats();
+    return res.json(stats);
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Clear cache for tenant
+ */
+router.post('/cache/clear', isAuthenticated, async (req, res) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const cleared = invalidateTenantCache(tenantId);
+    return res.json({ success: true, cleared });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Database optimization info
+ */
+router.get('/database/status', isAuthenticated, async (req, res) => {
+  try {
+    return res.json({
+      partitioning: {
+        enabled: false,
+        strategy: 'time-based',
+        description: 'Partition security logs by month for faster queries',
+        recommendation: 'Enable for tables with >10M rows'
+      },
+      connectionPool: {
+        maxConnections: 20,
+        idleTimeout: 30000,
+        description: 'Connection pooling via Neon serverless driver'
+      },
+      readReplicas: {
+        enabled: false,
+        count: 0,
+        description: 'Configure read replicas for query scaling'
+      },
+      indexes: {
+        recommendations: [
+          { table: 'security_logs', columns: ['tenant_id', 'timestamp'], type: 'btree' },
+          { table: 'offenses', columns: ['tenant_id', 'created_at'], type: 'btree' },
+          { table: 'ioc_entries', columns: ['tenant_id', 'value'], type: 'hash' },
+          { table: 'alerts', columns: ['tenant_id', 'severity', 'created_at'], type: 'btree' }
+        ]
+      }
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+function calculateHealthScore(
+  queueStats: ReturnType<typeof eventQueue.getStats>,
+  aiStats: ReturnType<typeof aiLoadBalancer.getStats>,
+  modelHealth: ReturnType<typeof aiLoadBalancer.getModelHealth>
+): number {
+  let score = 100;
+  
+  // Queue health
+  if (queueStats.backPressureActive) score -= 20;
+  if (queueStats.circuitBreakerOpen) score -= 15;
+  if (queueStats.deadLetterQueueSize > 100) score -= 10;
+  if (queueStats.deadLetterQueueSize > 1000) score -= 10;
+  
+  // AI health
+  if (aiStats.circuitBreakersOpen > 0) score -= aiStats.circuitBreakersOpen * 10;
+  if (aiStats.healthyModels === 0) score -= 30;
+  const successRate = aiStats.totalRequests > 0 
+    ? aiStats.successfulRequests / aiStats.totalRequests 
+    : 1;
+  if (successRate < 0.95) score -= 15;
+  if (successRate < 0.80) score -= 15;
+  
+  // Latency
+  if (aiStats.avgLatency > 5000) score -= 10;
+  if (aiStats.avgLatency > 10000) score -= 10;
+  
+  // Model health
+  const unhealthyModels = modelHealth.filter(m => !m.isHealthy || m.circuitOpen).length;
+  score -= unhealthyModels * 5;
+  
+  return Math.max(0, Math.min(100, score));
+}
+
+
+// ── AI Resource Manager routes ────────────────────────────────────────────
+
+/** GET /api/enterprise/ai-resource — current tier, mode, model counts, active alerts */
+router.get('/ai-resource', isAuthenticated, async (req, res) => {
+  try {
+    const state = aiResourceManager.getState();
+    const alerts = aiResourceManager.getAlerts();
+    res.json({ state, alerts });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to get AI resource state' });
+  }
+});
+
+/** POST /api/enterprise/ai-resource/mode — set override mode */
+router.post('/ai-resource/mode', isAuthenticated, async (req, res) => {
+  const { mode } = req.body;
+  const valid = ['auto', 'cpu_only', 'gpu_always', 'rule_based'];
+  if (!valid.includes(mode)) {
+    return res.status(400).json({ error: 'Invalid mode. Must be: auto | cpu_only | gpu_always | rule_based' });
+  }
+  aiResourceManager.setMode(mode);
+  res.json({ success: true, mode, activeTier: aiResourceManager.getActiveTier() });
+});
+
+/** GET /api/enterprise/ai-resource/alerts — all alerts (including resolved) */
+router.get('/ai-resource/alerts', isAuthenticated, async (req, res) => {
+  try {
+    res.json({ alerts: aiResourceManager.getAllAlerts() });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to get alerts' });
+  }
+});
+
+export default router;

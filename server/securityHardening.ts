@@ -1,0 +1,322 @@
+/**
+ * ExSIEM Security Hardening Middleware v1.0
+ *
+ * Applies defense-in-depth to every request:
+ *   1. Security headers (HSTS, CSP, X-Frame-Options, etc.)
+ *   2. Request body sanitization (strip __proto__, constructor, prototype)
+ *   3. Request size limits
+ *   4. Parameter pollution prevention
+ *   5. Sensitive field redaction in logs
+ */
+
+import { Request, Response, NextFunction } from "express";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("security-middleware");
+
+// ── Security Headers ─────────────────────────────────────────────────────────
+
+export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+  // Prevent clickjacking
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+
+  // Prevent MIME type sniffing
+  res.setHeader("X-Content-Type-Options", "nosniff");
+
+  // XSS protection (legacy browsers)
+  res.setHeader("X-XSS-Protection", "1; mode=block");
+
+  // Referrer policy
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+
+  // Permissions policy
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+
+  // HSTS (only in production over HTTPS)
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  }
+
+  // Hide server identity
+  res.removeHeader("X-Powered-By");
+
+  next();
+}
+
+// ── Prototype Pollution Prevention ───────────────────────────────────────────
+
+function sanitizeObject(obj: any, depth = 0): any {
+  if (depth > 10) return obj; // Prevent infinite recursion
+  if (obj === null || obj === undefined) return obj;
+  if (typeof obj !== "object") return obj;
+  if (Array.isArray(obj)) return obj.map(item => sanitizeObject(item, depth + 1));
+
+  const cleaned: any = {};
+  for (const key of Object.keys(obj)) {
+    // Block prototype pollution vectors
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      log.warn("Blocked prototype pollution attempt", { key, path: "req.body" });
+      continue;
+    }
+
+    // Block common injection patterns in keys
+    if (key.includes("$") && key.startsWith("$")) {
+      log.warn("Blocked NoSQL injection pattern in key", { key });
+      continue;
+    }
+
+    cleaned[key] = sanitizeObject(obj[key], depth + 1);
+  }
+  return cleaned;
+}
+
+export function sanitizeBody(req: Request, res: Response, next: NextFunction): void {
+  if (req.body && typeof req.body === "object") {
+    req.body = sanitizeObject(req.body);
+  }
+  next();
+}
+
+// ── Whitelist Body Fields (for specific sensitive endpoints) ─────────────────
+
+export function whitelistFields(...allowed: string[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+      const cleaned: any = {};
+      for (const key of allowed) {
+        if (req.body[key] !== undefined) {
+          cleaned[key] = req.body[key];
+        }
+      }
+      req.body = cleaned;
+    }
+    next();
+  };
+}
+
+// ── SQL Injection Pattern Detection ──────────────────────────────────────────
+
+const SQL_INJECTION_PATTERNS = [
+  /('\s*(OR|AND)\s*'?\s*\d+\s*=\s*\d+)/i,
+  /(UNION\s+SELECT)/i,
+  /(;\s*(DROP|DELETE|UPDATE|INSERT|ALTER|CREATE)\s)/i,
+  /(\/\*.*\*\/)/,
+  /(xp_cmdshell|EXEC\s*\()/i,
+  /(LOAD_FILE|INTO\s+OUTFILE)/i,
+];
+
+export function detectSQLInjection(req: Request, res: Response, next: NextFunction): void {
+  const checkValue = (val: any, location: string): boolean => {
+    if (typeof val !== "string") return false;
+    for (const pattern of SQL_INJECTION_PATTERNS) {
+      if (pattern.test(val)) {
+        log.warn("SQL injection pattern detected", {
+          pattern: pattern.source,
+          location,
+          ip: req.ip,
+          path: req.path,
+          value: val.substring(0, 100),
+        });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Check query parameters
+  for (const [key, val] of Object.entries(req.query)) {
+    if (checkValue(val, `query.${key}`)) {
+      return res.status(400).json({ error: "Potentially malicious input detected" }) as any;
+    }
+  }
+
+  // Check body string values (top level only, deep scan too expensive)
+  if (req.body && typeof req.body === "object") {
+    for (const [key, val] of Object.entries(req.body)) {
+      if (checkValue(val, `body.${key}`)) {
+        return res.status(400).json({ error: "Potentially malicious input detected" }) as any;
+      }
+    }
+  }
+
+  next();
+}
+
+// ── Path Traversal Prevention ────────────────────────────────────────────────
+
+export function preventPathTraversal(req: Request, res: Response, next: NextFunction): void {
+  const suspicious = /\.\.\//g;
+  const fullUrl = req.originalUrl || req.url;
+
+  if (suspicious.test(fullUrl) || suspicious.test(decodeURIComponent(fullUrl))) {
+    log.warn("Path traversal attempt blocked", { url: fullUrl, ip: req.ip });
+    return res.status(400).json({ error: "Invalid path" }) as any;
+  }
+
+  // Check params
+  for (const [key, val] of Object.entries(req.params)) {
+    if (typeof val === "string" && (val.includes("../") || val.includes("..\\") || val.includes("%2e%2e"))) {
+      log.warn("Path traversal in param blocked", { param: key, value: val, ip: req.ip });
+      return res.status(400).json({ error: "Invalid parameter" }) as any;
+    }
+  }
+
+  next();
+}
+
+// ── Request ID (for log correlation) ─────────────────────────────────────────
+
+let requestCounter = 0;
+
+export function requestId(req: Request, res: Response, next: NextFunction): void {
+  const id = req.headers["x-request-id"] as string || `exsiem-${Date.now()}-${++requestCounter}`;
+  (req as any).requestId = id;
+  res.setHeader("X-Request-Id", id);
+  next();
+}
+
+// ── Sensitive Field Redaction ────────────────────────────────────────────────
+
+const SENSITIVE_FIELDS = new Set([
+  "password", "apiKey", "api_key", "apikey", "secret", "token",
+  "authorization", "cookie", "session", "credit_card", "ssn",
+  "gcpServiceAccountKey", "privateKey", "private_key",
+]);
+
+export function redactSensitiveFields(obj: any): any {
+  if (!obj || typeof obj !== "object") return obj;
+  const redacted = { ...obj };
+  for (const key of Object.keys(redacted)) {
+    if (SENSITIVE_FIELDS.has(key.toLowerCase())) {
+      redacted[key] = "***REDACTED***";
+    }
+  }
+  return redacted;
+}
+
+// ── Apply All Security Middleware ─────────────────────────────────────────────
+
+export function applySecurityMiddleware(app: any): void {
+  // These run on EVERY request, before any route handler
+  app.use(requestId);
+  app.use(securityHeaders);
+  app.use(sanitizeBody);
+  app.use(preventPathTraversal);
+  app.use(detectSQLInjection);
+
+  // Error sanitization — never leak internal errors to clients in production
+  app.use(errorSanitizer);
+
+  log.info("Security middleware applied", {
+    headers: true,
+    sanitizeBody: true,
+    pathTraversal: true,
+    sqlInjection: true,
+    requestId: true,
+    errorSanitizer: true,
+  });
+}
+
+// ── Error Response Sanitization ──────────────────────────────────────────────
+// In production, strip internal error details from API responses.
+// Clients get a generic message; full details go to /var/log/ExSIEM.error.
+
+export function errorSanitizer(req: Request, res: Response, next: NextFunction): void {
+  const originalJson = res.json.bind(res);
+
+  (res as any).json = function (body: any) {
+    // Only sanitize error responses in production
+    if (process.env.NODE_ENV === "production" && res.statusCode >= 500 && body) {
+      if (body.error && typeof body.error === "string") {
+        // Log the real error
+        log.error("API error (sanitized for client)", {
+          path: req.path,
+          method: req.method,
+          statusCode: res.statusCode,
+          originalError: body.error,
+          ip: req.ip,
+          requestId: (req as any).requestId,
+        });
+        // Return generic message to client
+        body = { error: "Internal server error", requestId: (req as any).requestId };
+      }
+      if (body.message && typeof body.message === "string" && body.message.includes("Error:")) {
+        log.error("API error (sanitized for client)", {
+          path: req.path,
+          originalMessage: body.message,
+          requestId: (req as any).requestId,
+        });
+        body = { error: "Internal server error", requestId: (req as any).requestId };
+      }
+    }
+    return originalJson(body);
+  };
+
+  next();
+}
+
+// ── Startup Security Checks ──────────────────────────────────────────────────
+
+export function enforceStartupSecurity(): void {
+  const issues: string[] = [];
+
+  // SESSION_SECRET must be set and not the default
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 32) {
+    issues.push("SESSION_SECRET is missing or too short (min 32 chars). Set a secure random string.");
+  }
+  if (secret === "change-this-to-a-secure-random-string-in-production" ||
+      secret === "YOUR_SUPER_SECURE_SESSION_SECRET_HERE") {
+    issues.push("SESSION_SECRET is still the default placeholder. Generate a secure random value: openssl rand -hex 32");
+  }
+
+  // DATABASE_URL must be set
+  if (!process.env.DATABASE_URL) {
+    issues.push("DATABASE_URL not set. Cannot start without database.");
+  }
+
+  // Warn about missing HTTPS in production
+  if (process.env.NODE_ENV === "production" && !process.env.SSL_CERT_PATH && !process.env.HTTPS_ENABLED) {
+    log.warn("Running in production without HTTPS. Configure SSL/TLS for security.");
+  }
+
+  if (issues.length > 0) {
+    for (const issue of issues) {
+      log.error(`SECURITY: ${issue}`);
+    }
+    if (process.env.NODE_ENV === "production") {
+      log.error("Refusing to start with security issues in production mode");
+      process.exit(1);
+    } else {
+      log.warn(`${issues.length} security warnings (non-fatal in development mode)`);
+    }
+  } else {
+    log.info("Startup security checks passed");
+  }
+}
+
+// ── Auth Rate Limiter (strict — prevents brute force) ────────────────────────
+
+import rateLimit from "express-rate-limit";
+
+export const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,  // 15 minutes
+  max: 15,                     // 15 attempts per window
+  message: { error: "Too many authentication attempts. Try again in 15 minutes." },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    // Rate limit by IP + username combination
+    const username = req.body?.username || req.body?.email || "";
+    return `${req.ip}:${username}`;
+  },
+  handler: (req, res) => {
+    log.warn("Auth rate limit exceeded", {
+      ip: req.ip,
+      username: req.body?.username || req.body?.email,
+      path: req.path,
+    });
+    res.status(429).json({ error: "Too many authentication attempts. Try again in 15 minutes." });
+  },
+});

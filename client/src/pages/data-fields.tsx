@@ -1,0 +1,812 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import { 
+  Plus,
+  Search,
+  Database,
+  Tag,
+  Trash2,
+  Edit,
+  RefreshCw,
+  Loader2,
+  Filter,
+  FileJson,
+  Globe,
+  Clock,
+  User,
+  Server,
+  Shield,
+  Network,
+  Lock,
+  FileText,
+  Mail,
+  AlertTriangle,
+  Settings,
+  Code,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  Cpu,
+  HardDrive
+} from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import SIEMNavigation from "@/components/SIEMNavigation";
+
+interface DataField {
+  id: string;
+  tenantId: string | null;
+  fieldName: string;
+  displayName: string;
+  description: string | null;
+  category: string;
+  dataType: string;
+  format: string | null;
+  schemaStandard: string;
+  ecsFieldPath: string | null;
+  cimFieldName: string | null;
+  isBuiltIn: boolean;
+  isEnabled: boolean;
+  usageCount: number;
+  lastSeenAt: string | null;
+  detectedBy: string;
+  detectedFromSource: string | null;
+  sampleValues: any;
+  validationPattern: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const categoryIcons: Record<string, any> = {
+  timestamp: Clock,
+  network: Network,
+  authentication: Lock,
+  host: Server,
+  user: User,
+  process: Cpu,
+  file: FileText,
+  http: Globe,
+  dns: Globe,
+  email: Mail,
+  threat: AlertTriangle,
+  system: Settings,
+  custom: Code
+};
+
+const categoryColors: Record<string, string> = {
+  timestamp: "bg-purple-500/10 text-purple-500 border-purple-500/20",
+  network: "bg-blue-500/10 text-blue-500 border-blue-500/20",
+  authentication: "bg-green-500/10 text-green-500 border-green-500/20",
+  host: "bg-orange-500/10 text-orange-500 border-orange-500/20",
+  user: "bg-cyan-500/10 text-cyan-500 border-cyan-500/20",
+  process: "bg-yellow-500/10 text-yellow-500 border-yellow-500/20",
+  file: "bg-pink-500/10 text-pink-500 border-pink-500/20",
+  http: "bg-indigo-500/10 text-indigo-500 border-indigo-500/20",
+  dns: "bg-teal-500/10 text-teal-500 border-teal-500/20",
+  email: "bg-red-500/10 text-red-500 border-red-500/20",
+  threat: "bg-red-600/10 text-red-600 border-red-600/20",
+  system: "bg-gray-500/10 text-gray-500 border-gray-500/20",
+  custom: "bg-violet-500/10 text-violet-500 border-violet-500/20"
+};
+
+const dataTypeColors: Record<string, string> = {
+  string: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300",
+  integer: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300",
+  float: "bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300",
+  boolean: "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300",
+  array: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300",
+  object: "bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300",
+  ip: "bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300",
+  datetime: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-300",
+  duration: "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+};
+
+const CATEGORIES = [
+  { value: "timestamp", label: "Timestamp" },
+  { value: "network", label: "Network" },
+  { value: "authentication", label: "Authentication" },
+  { value: "host", label: "Host/Device" },
+  { value: "user", label: "User" },
+  { value: "process", label: "Process" },
+  { value: "file", label: "File" },
+  { value: "http", label: "HTTP/Web" },
+  { value: "dns", label: "DNS" },
+  { value: "email", label: "Email" },
+  { value: "threat", label: "Threat Intelligence" },
+  { value: "system", label: "System" },
+  { value: "custom", label: "Custom" }
+];
+
+const DATA_TYPES = [
+  { value: "string", label: "String" },
+  { value: "integer", label: "Integer" },
+  { value: "float", label: "Float" },
+  { value: "boolean", label: "Boolean" },
+  { value: "array", label: "Array" },
+  { value: "object", label: "Object" },
+  { value: "ip", label: "IP Address" },
+  { value: "datetime", label: "Date/Time" },
+  { value: "duration", label: "Duration" }
+];
+
+const SCHEMA_STANDARDS = [
+  { value: "ecs", label: "ECS (Elastic)" },
+  { value: "cim", label: "CIM (Splunk)" },
+  { value: "cef", label: "CEF (ArcSight)" },
+  { value: "leef", label: "LEEF (QRadar)" },
+  { value: "custom", label: "Custom" }
+];
+
+export default function DataFields() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const [selectedDataType, setSelectedDataType] = useState<string>("all");
+  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [editingField, setEditingField] = useState<DataField | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  
+  const [formData, setFormData] = useState({
+    fieldName: "",
+    displayName: "",
+    description: "",
+    category: "custom",
+    dataType: "string",
+    format: "",
+    schemaStandard: "custom",
+    ecsFieldPath: "",
+    cimFieldName: "",
+    isEnabled: true,
+    validationPattern: "",
+    sampleValues: ""
+  });
+
+  const { data: fields = [], isLoading, refetch } = useQuery<DataField[]>({
+    queryKey: ["/api/siem/data-fields"]
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async (data: any) => {
+      return apiJson("/api/siem/data-fields", "POST", data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      toast({ title: "Success", description: "Data field created successfully" });
+      setIsCreateDialogOpen(false);
+      resetForm();
+    },
+    onError: (error: any) => {
+      toast({ 
+        title: "Error", 
+        description: error.message || "Failed to create data field",
+        variant: "destructive" 
+      });
+    }
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      return apiJson(`/api/siem/data-fields/${id}`, "PATCH", data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      toast({ title: "Success", description: "Data field updated successfully" });
+      setEditingField(null);
+      resetForm();
+    },
+    onError: (error: any) => {
+      toast({ 
+        title: "Error", 
+        description: error.message || "Failed to update data field",
+        variant: "destructive" 
+      });
+    }
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (id: string) => {
+      return apiJson(`/api/siem/data-fields/${id}`, "DELETE");
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      toast({ title: "Success", description: "Data field deleted successfully" });
+    },
+    onError: (error: any) => {
+      toast({ 
+        title: "Error", 
+        description: error.message || "Failed to delete data field",
+        variant: "destructive" 
+      });
+    }
+  });
+
+  const seedMutation = useMutation({
+    mutationFn: async () => {
+      return apiJson("/api/siem/data-fields/seed", "POST", {});
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/data-fields"] });
+      toast({ 
+        title: "Success", 
+        description: data.message || `Seeded ${data.count} data fields` 
+      });
+    },
+    onError: (error: any) => {
+      toast({ 
+        title: "Error", 
+        description: error.message || "Failed to seed data fields",
+        variant: "destructive" 
+      });
+    }
+  });
+
+  const resetForm = () => {
+    setFormData({
+      fieldName: "",
+      displayName: "",
+      description: "",
+      category: "custom",
+      dataType: "string",
+      format: "",
+      schemaStandard: "custom",
+      ecsFieldPath: "",
+      cimFieldName: "",
+      isEnabled: true,
+      validationPattern: "",
+      sampleValues: ""
+    });
+  };
+
+  const handleSubmit = () => {
+    const data = {
+      ...formData,
+      sampleValues: formData.sampleValues ? 
+        formData.sampleValues.split(",").map(v => v.trim()).filter(v => v) : 
+        undefined
+    };
+    
+    if (editingField) {
+      updateMutation.mutate({ id: editingField.id, data });
+    } else {
+      createMutation.mutate(data);
+    }
+  };
+
+  const openEditDialog = (field: DataField) => {
+    setEditingField(field);
+    setFormData({
+      fieldName: field.fieldName,
+      displayName: field.displayName,
+      description: field.description || "",
+      category: field.category,
+      dataType: field.dataType,
+      format: field.format || "",
+      schemaStandard: field.schemaStandard || "custom",
+      ecsFieldPath: field.ecsFieldPath || "",
+      cimFieldName: field.cimFieldName || "",
+      isEnabled: field.isEnabled,
+      validationPattern: field.validationPattern || "",
+      sampleValues: Array.isArray(field.sampleValues) ? field.sampleValues.join(", ") : ""
+    });
+  };
+
+  const copyFieldName = (fieldName: string) => {
+    navigator.clipboard.writeText(fieldName);
+    setCopiedField(fieldName);
+    setTimeout(() => setCopiedField(null), 2000);
+  };
+
+  const filteredFields = fields.filter(field => {
+    const matchesSearch = field.fieldName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         field.displayName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         (field.description?.toLowerCase().includes(searchQuery.toLowerCase()));
+    const matchesCategory = selectedCategory === "all" || field.category === selectedCategory;
+    const matchesDataType = selectedDataType === "all" || field.dataType === selectedDataType;
+    return matchesSearch && matchesCategory && matchesDataType;
+  });
+
+  const groupedFields = filteredFields.reduce((acc, field) => {
+    if (!acc[field.category]) {
+      acc[field.category] = [];
+    }
+    acc[field.category].push(field);
+    return acc;
+  }, {} as Record<string, DataField[]>);
+
+  const CategoryIcon = ({ category }: { category: string }) => {
+    const Icon = categoryIcons[category] || Database;
+    return <Icon className="h-4 w-4" />;
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950">
+      <SIEMNavigation title="Data Fields" />
+      
+      <div className="container mx-auto p-6">
+        <div className="flex items-center justify-between mb-6">
+          <div>
+            <h1 className="text-3xl font-bold text-white flex items-center gap-3">
+              <Database className="h-8 w-8 text-blue-400" />
+              Data Fields
+            </h1>
+            <p className="text-slate-400 mt-1">
+              Manage log field definitions for correlation rules and event analysis
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              onClick={() => refetch()}
+              disabled={isLoading}
+              className="border-slate-700"
+              data-testid="btn-refresh-fields"
+            >
+              <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+            {fields.filter(f => f.isBuiltIn).length === 0 && (
+              <Button 
+                variant="outline"
+                onClick={() => seedMutation.mutate()}
+                disabled={seedMutation.isPending}
+                className="border-green-700 text-green-400 hover:bg-green-900/20"
+                data-testid="btn-seed-fields"
+              >
+                {seedMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <HardDrive className="h-4 w-4 mr-2" />
+                )}
+                Seed Standard Fields
+              </Button>
+            )}
+            <Button 
+              onClick={() => setIsCreateDialogOpen(true)}
+              className="bg-blue-600 hover:bg-blue-700"
+              data-testid="btn-create-field"
+            >
+              <Plus className="h-4 w-4 mr-2" />
+              Add Field
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+          <Card className="bg-slate-900 border-slate-800">
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-slate-400 text-sm">Total Fields</p>
+                  <p className="text-2xl font-bold text-white">{fields.length}</p>
+                </div>
+                <Database className="h-8 w-8 text-blue-400" />
+              </div>
+            </CardContent>
+          </Card>
+          <Card className="bg-slate-900 border-slate-800">
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-slate-400 text-sm">Categories</p>
+                  <p className="text-2xl font-bold text-white">{Object.keys(groupedFields).length}</p>
+                </div>
+                <Tag className="h-8 w-8 text-green-400" />
+              </div>
+            </CardContent>
+          </Card>
+          <Card className="bg-slate-900 border-slate-800">
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-slate-400 text-sm">Built-in Fields</p>
+                  <p className="text-2xl font-bold text-white">
+                    {fields.filter(f => f.isBuiltIn).length}
+                  </p>
+                </div>
+                <Shield className="h-8 w-8 text-purple-400" />
+              </div>
+            </CardContent>
+          </Card>
+          <Card className="bg-slate-900 border-slate-800">
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-slate-400 text-sm">AI Detected</p>
+                  <p className="text-2xl font-bold text-white">
+                    {fields.filter(f => f.detectedBy === 'ai').length}
+                  </p>
+                </div>
+                <Cpu className="h-8 w-8 text-orange-400" />
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <Card className="bg-slate-900 border-slate-800 mb-6">
+          <CardContent className="p-4">
+            <div className="flex flex-wrap gap-4">
+              <div className="flex-1 min-w-[200px]">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <Input
+                    placeholder="Search fields..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="pl-10 bg-slate-800 border-slate-700 text-white"
+                    data-testid="input-search-fields"
+                  />
+                </div>
+              </div>
+              <Select value={selectedCategory} onValueChange={setSelectedCategory}>
+                <SelectTrigger className="w-[180px] bg-slate-800 border-slate-700 text-white">
+                  <Filter className="h-4 w-4 mr-2" />
+                  <SelectValue placeholder="Category" />
+                </SelectTrigger>
+                <SelectContent className="bg-slate-800 border-slate-700">
+                  <SelectItem value="all">All Categories</SelectItem>
+                  {CATEGORIES.map(cat => (
+                    <SelectItem key={cat.value} value={cat.value}>{cat.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={selectedDataType} onValueChange={setSelectedDataType}>
+                <SelectTrigger className="w-[150px] bg-slate-800 border-slate-700 text-white">
+                  <SelectValue placeholder="Data Type" />
+                </SelectTrigger>
+                <SelectContent className="bg-slate-800 border-slate-700">
+                  <SelectItem value="all">All Types</SelectItem>
+                  {DATA_TYPES.map(dt => (
+                    <SelectItem key={dt.value} value={dt.value}>{dt.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </CardContent>
+        </Card>
+
+        {isLoading ? (
+          <div className="flex items-center justify-center py-12">
+            <Loader2 className="h-8 w-8 animate-spin text-blue-400" />
+          </div>
+        ) : filteredFields.length === 0 ? (
+          <Card className="bg-slate-900 border-slate-800">
+            <CardContent className="p-12 text-center">
+              <Database className="h-12 w-12 text-slate-600 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-white mb-2">No Data Fields Found</h3>
+              <p className="text-slate-400 mb-4">
+                {searchQuery || selectedCategory !== "all" || selectedDataType !== "all"
+                  ? "Try adjusting your filters or search query"
+                  : "Get started by adding your first data field"
+                }
+              </p>
+              <Button 
+                onClick={() => setIsCreateDialogOpen(true)}
+                className="bg-blue-600 hover:bg-blue-700"
+              >
+                <Plus className="h-4 w-4 mr-2" />
+                Add Field
+              </Button>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-6">
+            {Object.entries(groupedFields).sort(([a], [b]) => a.localeCompare(b)).map(([category, categoryFields]) => (
+              <Card key={category} className="bg-slate-900 border-slate-800">
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-white">
+                    <span className={`p-2 rounded-lg border ${categoryColors[category] || categoryColors.custom}`}>
+                      <CategoryIcon category={category} />
+                    </span>
+                    {CATEGORIES.find(c => c.value === category)?.label || category}
+                    <Badge variant="secondary" className="ml-2">{categoryFields.length}</Badge>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid gap-3">
+                    {categoryFields.map((field) => (
+                      <div 
+                        key={field.id} 
+                        className="flex items-center justify-between p-4 rounded-lg bg-slate-800/50 border border-slate-700 hover:border-slate-600 transition-colors"
+                        data-testid={`field-row-${field.id}`}
+                      >
+                        <div className="flex-1">
+                          <div className="flex items-center gap-3 mb-1">
+                            <code className="text-blue-400 font-mono text-sm bg-slate-800 px-2 py-1 rounded">
+                              {field.fieldName}
+                            </code>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 w-6 p-0 text-slate-400 hover:text-white"
+                              onClick={() => copyFieldName(field.fieldName)}
+                            >
+                              {copiedField === field.fieldName ? (
+                                <Check className="h-3 w-3 text-green-400" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </Button>
+                            <span className="text-slate-300">{field.displayName}</span>
+                            {field.isBuiltIn && (
+                              <Badge variant="outline" className="text-xs border-purple-500/30 text-purple-400">
+                                Built-in
+                              </Badge>
+                            )}
+                            {field.detectedBy === 'ai' && (
+                              <Badge variant="outline" className="text-xs border-orange-500/30 text-orange-400">
+                                AI Detected
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-sm text-slate-400">{field.description}</p>
+                          <div className="flex items-center gap-2 mt-2">
+                            <Badge className={`text-xs ${dataTypeColors[field.dataType] || 'bg-slate-700'}`}>
+                              {field.dataType}
+                            </Badge>
+                            {field.schemaStandard !== 'custom' && (
+                              <Badge variant="outline" className="text-xs border-slate-600 text-slate-400">
+                                {field.schemaStandard.toUpperCase()}
+                              </Badge>
+                            )}
+                            {field.format && (
+                              <span className="text-xs text-slate-500">Format: {field.format}</span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={field.isEnabled}
+                            onCheckedChange={(checked) => updateMutation.mutate({ 
+                              id: field.id, 
+                              data: { isEnabled: checked } 
+                            })}
+                            disabled={field.isBuiltIn}
+                          />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openEditDialog(field)}
+                            disabled={field.isBuiltIn}
+                            className="text-slate-400 hover:text-white"
+                            data-testid={`btn-edit-field-${field.id}`}
+                          >
+                            <Edit className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => deleteMutation.mutate(field.id)}
+                            disabled={field.isBuiltIn}
+                            className="text-slate-400 hover:text-red-400"
+                            data-testid={`btn-delete-field-${field.id}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <Dialog open={isCreateDialogOpen || !!editingField} onOpenChange={(open) => {
+        if (!open) {
+          setIsCreateDialogOpen(false);
+          setEditingField(null);
+          resetForm();
+        }
+      }}>
+        <DialogContent className="bg-slate-900 border-slate-700 text-white max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Database className="h-5 w-5 text-blue-400" />
+              {editingField ? "Edit Data Field" : "Add New Data Field"}
+            </DialogTitle>
+            <DialogDescription className="text-slate-400">
+              Define a new log field for use in correlation rules and event filtering
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="fieldName">Field Name *</Label>
+                <Input
+                  id="fieldName"
+                  value={formData.fieldName}
+                  onChange={(e) => setFormData({ ...formData, fieldName: e.target.value })}
+                  placeholder="e.g., source.ip or user.name"
+                  className="bg-slate-800 border-slate-700 font-mono"
+                  data-testid="input-field-name"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="displayName">Display Name *</Label>
+                <Input
+                  id="displayName"
+                  value={formData.displayName}
+                  onChange={(e) => setFormData({ ...formData, displayName: e.target.value })}
+                  placeholder="e.g., Source IP Address"
+                  className="bg-slate-800 border-slate-700"
+                  data-testid="input-display-name"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="description">Description</Label>
+              <Textarea
+                id="description"
+                value={formData.description}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                placeholder="Describe what this field represents..."
+                className="bg-slate-800 border-slate-700"
+                rows={2}
+                data-testid="input-description"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>Category *</Label>
+                <Select 
+                  value={formData.category} 
+                  onValueChange={(v) => setFormData({ ...formData, category: v })}
+                >
+                  <SelectTrigger className="bg-slate-800 border-slate-700">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-slate-800 border-slate-700">
+                    {CATEGORIES.map(cat => (
+                      <SelectItem key={cat.value} value={cat.value}>{cat.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Data Type *</Label>
+                <Select 
+                  value={formData.dataType} 
+                  onValueChange={(v) => setFormData({ ...formData, dataType: v })}
+                >
+                  <SelectTrigger className="bg-slate-800 border-slate-700">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-slate-800 border-slate-700">
+                    {DATA_TYPES.map(dt => (
+                      <SelectItem key={dt.value} value={dt.value}>{dt.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>Schema Standard</Label>
+                <Select 
+                  value={formData.schemaStandard} 
+                  onValueChange={(v) => setFormData({ ...formData, schemaStandard: v })}
+                >
+                  <SelectTrigger className="bg-slate-800 border-slate-700">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-slate-800 border-slate-700">
+                    {SCHEMA_STANDARDS.map(ss => (
+                      <SelectItem key={ss.value} value={ss.value}>{ss.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="format">Format</Label>
+                <Input
+                  id="format"
+                  value={formData.format}
+                  onChange={(e) => setFormData({ ...formData, format: e.target.value })}
+                  placeholder="e.g., ipv4, email, uuid"
+                  className="bg-slate-800 border-slate-700"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="ecsFieldPath">ECS Field Path</Label>
+                <Input
+                  id="ecsFieldPath"
+                  value={formData.ecsFieldPath}
+                  onChange={(e) => setFormData({ ...formData, ecsFieldPath: e.target.value })}
+                  placeholder="e.g., source.ip"
+                  className="bg-slate-800 border-slate-700 font-mono text-sm"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="cimFieldName">CIM Field Name</Label>
+                <Input
+                  id="cimFieldName"
+                  value={formData.cimFieldName}
+                  onChange={(e) => setFormData({ ...formData, cimFieldName: e.target.value })}
+                  placeholder="e.g., src_ip"
+                  className="bg-slate-800 border-slate-700 font-mono text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="sampleValues">Sample Values (comma-separated)</Label>
+              <Input
+                id="sampleValues"
+                value={formData.sampleValues}
+                onChange={(e) => setFormData({ ...formData, sampleValues: e.target.value })}
+                placeholder="e.g., 192.168.1.1, 10.0.0.1, 172.16.0.1"
+                className="bg-slate-800 border-slate-700"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="validationPattern">Validation Pattern (Regex)</Label>
+              <Input
+                id="validationPattern"
+                value={formData.validationPattern}
+                onChange={(e) => setFormData({ ...formData, validationPattern: e.target.value })}
+                placeholder="e.g., ^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$"
+                className="bg-slate-800 border-slate-700 font-mono text-sm"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Switch
+                id="isEnabled"
+                checked={formData.isEnabled}
+                onCheckedChange={(checked) => setFormData({ ...formData, isEnabled: checked })}
+              />
+              <Label htmlFor="isEnabled">Field is enabled</Label>
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button 
+              variant="outline" 
+              onClick={() => {
+                setIsCreateDialogOpen(false);
+                setEditingField(null);
+                resetForm();
+              }}
+              className="border-slate-700"
+            >
+              Cancel
+            </Button>
+            <Button 
+              onClick={handleSubmit}
+              disabled={!formData.fieldName || !formData.displayName || createMutation.isPending || updateMutation.isPending}
+              className="bg-blue-600 hover:bg-blue-700"
+              data-testid="btn-submit-field"
+            >
+              {(createMutation.isPending || updateMutation.isPending) && (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              )}
+              {editingField ? "Update Field" : "Create Field"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

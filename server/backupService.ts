@@ -1,0 +1,225 @@
+import { db } from './db';
+import { randomBytes } from "crypto";
+import { createChildLogger } from "./logger";
+const backupLog = createChildLogger("backup");
+import { storage } from './storage';
+import { 
+  users, tenants, uploadedFiles, offenses, alerts, correlationRules, 
+  iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
+  apiKeys, ipAccessRules, integrationConnectors
+} from '@shared/schema';
+import { desc } from 'drizzle-orm';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+// Object storage client — uses local filesystem when no cloud storage configured
+let _objectStorageAvailable = false;
+let _objectStorageClient: any = null;
+
+async function initObjectStorage() {
+  if (process.env.OBJECT_STORAGE_ENDPOINT) {
+    try {
+      const { Client } = await import('@google-cloud/storage');
+      _objectStorageClient = new Client();
+      _objectStorageAvailable = true;
+    } catch {
+      _objectStorageAvailable = false;
+    }
+  }
+}
+initObjectStorage().catch(() => {});
+
+export interface BackupMetadata {
+  id: string;
+  timestamp: string;
+  tables: string[];
+  totalRecords: number;
+  sizeBytes: number;
+  status: 'running' | 'completed' | 'failed';
+  storagePath?: string;
+  error?: string;
+  createdBy?: string;
+  tenantId?: string;
+}
+
+const backupHistory: BackupMetadata[] = [];
+
+export async function getBackupHistory(): Promise<BackupMetadata[]> {
+  return backupHistory.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+}
+
+export async function createDatabaseBackup(createdBy?: string, tenantId?: string): Promise<BackupMetadata> {
+  const backupId = `backup-${Date.now()}-${randomBytes(4).toString("hex")}`;
+  const timestamp = new Date().toISOString();
+  
+  const metadata: BackupMetadata = {
+    id: backupId,
+    timestamp,
+    tables: [],
+    totalRecords: 0,
+    sizeBytes: 0,
+    status: 'running',
+    createdBy,
+    tenantId,
+  };
+  
+  backupHistory.push(metadata);
+  
+  try {
+    const tableExports: Record<string, any[]> = {};
+    
+    const tablesToExport = [
+      { name: 'users', table: users },
+      { name: 'offenses', table: offenses },
+      { name: 'alerts', table: alerts },
+      { name: 'correlation_rules', table: correlationRules },
+      { name: 'ioc_entries', table: iocEntries },
+      { name: 'soar_playbooks', table: soarPlaybooks },
+      { name: 'compliance_reports', table: complianceReports },
+      { name: 'login_events', table: loginEvents },
+      { name: 'security_audit_events', table: securityAuditEvents },
+      { name: 'integration_connectors', table: integrationConnectors },
+    ];
+    
+    for (const { name, table } of tablesToExport) {
+      try {
+        const records = await db.select().from(table).limit(10000);
+
+        // SECURITY: Redact sensitive authentication fields from the legacy
+        // unencrypted backup. For full fidelity (including hashes for restore),
+        // use createSecureBackup() which encrypts them with a passphrase.
+        const REDACTED_FIELDS: Record<string, string[]> = {
+          users: ["passwordHash", "mfaSecret", "backupCodes"],
+          api_keys: ["keyHash"],
+          integration_connectors: ["credentials", "apiKey", "apiSecret"],
+        };
+        const redactList = REDACTED_FIELDS[name];
+        const sanitized = redactList
+          ? records.map((r: any) => {
+              const copy = { ...r };
+              for (const field of redactList) {
+                if (copy[field] !== undefined && copy[field] !== null) {
+                  copy[field] = "[REDACTED — use secure backup for full export]";
+                }
+              }
+              return copy;
+            })
+          : records;
+
+        tableExports[name] = sanitized;
+        metadata.tables.push(name);
+        metadata.totalRecords += sanitized.length;
+      } catch (err) {
+        backupLog.error(`Error exporting table ${name}:`, { error: (err as any)?.message });
+        tableExports[name] = [];
+        metadata.tables.push(`${name} (error)`);
+      }
+    }
+    
+    const backupData = {
+      metadata: {
+        backupId,
+        timestamp,
+        version: '1.0',
+        platform: 'ExSIEM',
+        tables: metadata.tables,
+        totalRecords: metadata.totalRecords,
+      },
+      data: tableExports,
+    };
+    
+    const jsonData = JSON.stringify(backupData, null, 2);
+    metadata.sizeBytes = Buffer.byteLength(jsonData, 'utf8');
+    
+    const storagePath = path.join(process.env.BACKUP_DIR || '/opt/exsiem-backups', `${backupId}.json`);
+    await fs.mkdir(path.dirname(storagePath), { recursive: true });
+    await fs.writeFile(storagePath, jsonData, 'utf8');
+    metadata.storagePath = storagePath;
+    metadata.status = 'completed';
+    
+    backupLog.info(`Backup ${backupId} completed: ${metadata.totalRecords} records, ${metadata.sizeBytes} bytes`);
+    
+    return metadata;
+  } catch (error: any) {
+    metadata.status = 'failed';
+    metadata.error = error.message;
+    backupLog.error(`Backup ${backupId} failed:`, { error: (error as any)?.message });
+    return metadata;
+  }
+}
+
+export async function downloadBackup(backupId: string): Promise<{ data: string; filename: string } | null> {
+  const backup = backupHistory.find(b => b.id === backupId);
+  if (!backup || !backup.storagePath) return null;
+  
+  try {
+    const data = await fs.readFile(backup.storagePath, 'utf8');
+    return {
+      data,
+      filename: `exsiem-backup-${backup.timestamp.replace(/[:.]/g, '-')}.json`,
+    };
+  } catch (error) {
+    backupLog.error(`Error downloading backup ${backupId}:`, { error: (error as any)?.message });
+    return null;
+  }
+}
+
+export async function exportTableData(tableName: string, format: 'json' | 'csv' = 'json'): Promise<{ data: string; filename: string } | null> {
+  const tableMap: Record<string, any> = {
+    users, offenses, alerts, correlation_rules: correlationRules,
+    ioc_entries: iocEntries, soar_playbooks: soarPlaybooks, 
+    compliance_reports: complianceReports, login_events: loginEvents,
+    security_audit_events: securityAuditEvents, integration_connectors: integrationConnectors,
+  };
+  
+  const table = tableMap[tableName];
+  if (!table) return null;
+  
+  try {
+    const records = await db.select().from(table).limit(50000);
+    
+    if (format === 'csv' && records.length > 0) {
+      const headers = Object.keys(records[0]);
+      const csvRows = [headers.join(',')];
+      for (const record of records) {
+        const values = headers.map(h => {
+          const val = (record as any)[h];
+          if (val === null || val === undefined) return '';
+          const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
+          return str.includes(',') || str.includes('"') || str.includes('\n') 
+            ? `"${str.replace(/"/g, '""')}"` : str;
+        });
+        csvRows.push(values.join(','));
+      }
+      return { data: csvRows.join('\n'), filename: `exsiem-${tableName}-${Date.now()}.csv` };
+    }
+    
+    return { 
+      data: JSON.stringify(records, null, 2), 
+      filename: `exsiem-${tableName}-${Date.now()}.json` 
+    };
+  } catch (error) {
+    backupLog.error(`Error exporting table ${tableName}:`, { error: (error as any)?.message });
+    return null;
+  }
+}
+
+export async function getStorageInfo(): Promise<{
+  storageBackend: string;
+  backupDir: string;
+  backupCount: number;
+  totalBackupSize: number;
+  lastBackup?: BackupMetadata;
+  publicDir: string;
+  privateDir: string;
+}> {
+  const completedBackups = backupHistory.filter(b => b.status === 'completed');
+  return {
+    storageBackend: process.env.OBJECT_STORAGE_ENDPOINT ? 'cloud' : 'local',
+    backupDir: process.env.BACKUP_DIR || '/opt/exsiem-backups',
+    backupCount: completedBackups.length,
+    totalBackupSize: completedBackups.reduce((sum, b) => sum + b.sizeBytes, 0),
+    lastBackup: completedBackups[0],
+    publicDir: process.env.PUBLIC_OBJECT_SEARCH_PATHS || '',
+    privateDir: process.env.PRIVATE_OBJECT_DIR || '',
+  };
+}

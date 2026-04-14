@@ -1,0 +1,1044 @@
+import { useState, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
+
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Switch } from "@/components/ui/switch";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import { insertRoleSchema, insertUserSchema, type Role, type User } from "@shared/schema";
+import { 
+  Shield, 
+  Users, 
+  Plus, 
+  Edit, 
+  Trash2, 
+  Settings, 
+  Key, 
+  Clock, 
+  FileText, 
+  Smartphone,
+  UserPlus,
+  Search,
+  Mail,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle,
+  XCircle,
+  LogOut,
+  History
+} from "lucide-react";
+import { useAuth } from "@/hooks/useAuth";
+import { isUnauthorizedError } from "@/lib/authUtils";
+import { useLocation } from "wouter";
+import SIEMNavigation from "@/components/SIEMNavigation";
+
+// Available permissions
+const AVAILABLE_PERMISSIONS = [
+  { id: "all", label: "All Permissions", description: "Full system access (Admin only)" },
+  { id: "read_logs", label: "Read Logs", description: "View security logs and search functionality" },
+  { id: "create_reports", label: "Create Reports", description: "Generate and export security reports" },
+  { id: "view_insights", label: "View Insights", description: "Access AI-generated security insights" },
+  { id: "manage_users", label: "Manage Users", description: "Create, edit, and delete user accounts" },
+  { id: "manage_tenants", label: "Manage Tenants", description: "Manage tenant configurations" },
+  { id: "manage_ai_models", label: "Manage AI Models", description: "Configure and test AI models" },
+  { id: "manage_assets", label: "Manage Assets", description: "Manage network assets and inventory" },
+  { id: "manage_notifications", label: "Manage Notifications", description: "Configure alert channels and rules" },
+  { id: "view_audit_logs", label: "View Audit Logs", description: "Access security audit logs" },
+  { id: "system_settings", label: "System Settings", description: "Modify system-wide configurations" },
+];
+
+const createRoleSchema = insertRoleSchema.extend({
+  permissions: z.array(z.string()).min(1, "At least one permission is required"),
+});
+
+const createUserSchema = insertUserSchema.extend({
+  email: z.string().email("Valid email is required"),
+  firstName: z.string().min(1, "First name is required"),
+  lastName: z.string().min(1, "Last name is required"),
+  role: z.enum(["admin", "analyst"])
+});
+
+type CreateRoleForm = z.infer<typeof createRoleSchema>;
+type CreateUserForm = z.infer<typeof createUserSchema>;
+
+export default function RolesPage() {
+  const [activeTab, setActiveTab] = useState("roles");
+  const [roleDialogOpen, setRoleDialogOpen] = useState(false);
+  const [userDialogOpen, setUserDialogOpen] = useState(false);
+  const [editingRole, setEditingRole] = useState<Role | null>(null);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState<User | null>(null);
+  const [searchTerm, setSearchTerm] = useState("");
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { user: currentUser } = useAuth();
+  const [, setLocation] = useLocation();
+
+  // Check for URL params to set initial tab
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const tab = urlParams.get('tab');
+    if (tab && ['roles', 'users', 'mfa', 'sessions', 'audit'].includes(tab)) {
+      setActiveTab(tab);
+    }
+  }, []);
+
+  // Update URL when tab changes
+  const handleTabChange = (tab: string) => {
+    setActiveTab(tab);
+    const urlParams = new URLSearchParams(window.location.search);
+    urlParams.set('tab', tab);
+    window.history.replaceState(null, '', `${window.location.pathname}?${urlParams.toString()}`);
+  };
+
+  // Roles data
+  const { data: roles = [], isLoading: rolesLoading } = useQuery<Role[]>({
+    queryKey: ["/api/roles"],
+  });
+
+  // Users data
+  const { data: users = [], isLoading: usersLoading } = useQuery<User[]>({
+    queryKey: ["/api/users"],
+  });
+
+  // Security logs for audit tab
+  const { data: securityLogs = [], isLoading: logsLoading } = useQuery<any[]>({
+    queryKey: ["/api/security-logs"],
+  });
+
+  // MFA status
+  const { data: mfaConfig } = useQuery<any>({
+    queryKey: ["/api/auth/mfa-config"],
+    retry: false,
+  });
+
+  // Role form
+  const roleForm = useForm<CreateRoleForm>({
+    resolver: zodResolver(createRoleSchema),
+    defaultValues: {
+      name: "",
+      displayName: "",
+      description: "",
+      permissions: [],
+      isSystemRole: false,
+    },
+  });
+
+  // User form
+  const userForm = useForm<CreateUserForm>({
+    resolver: zodResolver(createUserSchema),
+    defaultValues: {
+      email: "",
+      firstName: "",
+      lastName: "",
+      role: "analyst",
+    },
+  });
+
+  // Role mutations
+  const createRoleMutation = useMutation({
+    mutationFn: async (data: CreateRoleForm) => apiJson<Role>("/api/roles", "POST", data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/roles"] });
+      toast({ title: "Success", description: "Role created successfully" });
+      setRoleDialogOpen(false);
+      roleForm.reset();
+    },
+    onError: (error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const updateRoleMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: Partial<Role> }) =>
+      apiJson<Role>(`/api/roles/${id}`, "PATCH", data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/roles"] });
+      setEditingRole(null);
+      toast({ title: "Success", description: "Role updated successfully" });
+    },
+    onError: (error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const deleteRoleMutation = useMutation({
+    mutationFn: async (roleId: string) => apiJson(`/api/roles/${roleId}`, "DELETE"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/roles"] });
+      toast({ title: "Success", description: "Role deleted successfully" });
+    },
+    onError: (error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  // User mutations
+  const createUserMutation = useMutation({
+    mutationFn: async (data: CreateUserForm) => apiJson("/api/users", "POST", data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      toast({ title: "Success", description: "User created successfully" });
+      setUserDialogOpen(false);
+      userForm.reset();
+    },
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        toast({ title: "Unauthorized", description: "You are logged out", variant: "destructive" });
+        setTimeout(() => { window.location.href = "/api/login"; }, 500);
+        return;
+      }
+      toast({ title: "Error", description: "Failed to create user", variant: "destructive" });
+    },
+  });
+
+  const updateUserMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: Partial<User> }) =>
+      apiJson(`/api/users/${id}`, "PATCH", data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      setEditingUser(null);
+      toast({ title: "Success", description: "User updated successfully" });
+    },
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        toast({ title: "Unauthorized", description: "You are logged out", variant: "destructive" });
+        setTimeout(() => { window.location.href = "/api/login"; }, 500);
+        return;
+      }
+      toast({ title: "Error", description: "Failed to update user", variant: "destructive" });
+    },
+  });
+
+  const deleteUserMutation = useMutation({
+    mutationFn: async (userId: string) => apiJson(`/api/users/${userId}`, "DELETE"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      setDeletingUser(null);
+      toast({ title: "Success", description: "User deleted successfully" });
+    },
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        toast({ title: "Unauthorized", description: "You are logged out", variant: "destructive" });
+        setTimeout(() => { window.location.href = "/api/login"; }, 500);
+        return;
+      }
+      toast({ title: "Error", description: "Failed to delete user", variant: "destructive" });
+    },
+  });
+
+  const onSubmitRole = (data: CreateRoleForm) => {
+    if (editingRole) {
+      updateRoleMutation.mutate({ id: editingRole.id, data });
+    } else {
+      createRoleMutation.mutate(data);
+    }
+  };
+
+  const handleEditRole = (role: Role) => {
+    setEditingRole(role);
+    roleForm.reset({
+      name: role.name,
+      displayName: role.displayName,
+      description: role.description || "",
+      permissions: Array.isArray(role.permissions) ? role.permissions : [],
+      isSystemRole: role.isSystemRole,
+    });
+    setRoleDialogOpen(true);
+  };
+
+  const handleDeleteRole = (roleId: string) => {
+    if (confirm("Are you sure you want to delete this role?")) {
+      deleteRoleMutation.mutate(roleId);
+    }
+  };
+
+  const onSubmitUser = (data: CreateUserForm) => {
+    if (editingUser) {
+      updateUserMutation.mutate({ id: editingUser.id, data });
+    } else {
+      createUserMutation.mutate(data);
+    }
+  };
+
+  const handleEditUser = (user: User) => {
+    setEditingUser(user);
+    userForm.reset({
+      email: user.email || "",
+      firstName: user.firstName || "",
+      lastName: user.lastName || "",
+      role: ((user as any).role as "admin" | "analyst") || "analyst",
+    });
+    setUserDialogOpen(true);
+  };
+
+  const getPermissionLabel = (permission: string) => {
+    const perm = AVAILABLE_PERMISSIONS.find(p => p.id === permission);
+    return perm ? perm.label : permission;
+  };
+
+  const filteredUsers = users.filter((user: User) => {
+    if (!searchTerm) return true;
+    const searchLower = searchTerm.toLowerCase();
+    return (
+      user.email?.toLowerCase().includes(searchLower) ||
+      user.firstName?.toLowerCase().includes(searchLower) ||
+      user.lastName?.toLowerCase().includes(searchLower)
+    );
+  });
+
+  // Check admin access
+  if (currentUser && (currentUser as any).role !== 'admin') {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+        <Card className="max-w-md w-full">
+          <CardHeader>
+            <CardTitle className="text-red-600">Access Denied</CardTitle>
+            <CardDescription>You need administrator privileges to access this page.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button onClick={() => setLocation("/")} className="w-full">Return Home</Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation 
+        title="Access Control" 
+        icon={Shield}
+        backTo="/"
+      />
+
+      <div className="container mx-auto py-6 px-4">
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
+          <TabsList className="grid w-full grid-cols-5 lg:w-auto lg:inline-flex">
+            <TabsTrigger value="roles" className="flex items-center gap-2" data-testid="tab-roles">
+              <Shield className="h-4 w-4" />
+              <span className="hidden sm:inline">Roles</span>
+            </TabsTrigger>
+            <TabsTrigger value="users" className="flex items-center gap-2" data-testid="tab-users">
+              <Users className="h-4 w-4" />
+              <span className="hidden sm:inline">Users</span>
+            </TabsTrigger>
+            <TabsTrigger value="mfa" className="flex items-center gap-2" data-testid="tab-mfa">
+              <Smartphone className="h-4 w-4" />
+              <span className="hidden sm:inline">MFA</span>
+            </TabsTrigger>
+            <TabsTrigger value="sessions" className="flex items-center gap-2" data-testid="tab-sessions">
+              <Clock className="h-4 w-4" />
+              <span className="hidden sm:inline">Sessions</span>
+            </TabsTrigger>
+            <TabsTrigger value="audit" className="flex items-center gap-2" data-testid="tab-audit">
+              <FileText className="h-4 w-4" />
+              <span className="hidden sm:inline">Audit</span>
+            </TabsTrigger>
+          </TabsList>
+
+          {/* Roles Tab */}
+          <TabsContent value="roles" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-bold">Role Management</h2>
+                <p className="text-muted-foreground">Define custom roles with specific permissions</p>
+              </div>
+              <Dialog open={roleDialogOpen} onOpenChange={setRoleDialogOpen}>
+                <DialogTrigger asChild>
+                  <Button data-testid="button-create-role">
+                    <Plus className="h-4 w-4 mr-2" />
+                    Create Role
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+                  <DialogHeader>
+                    <DialogTitle>{editingRole ? "Edit Role" : "Create New Role"}</DialogTitle>
+                    <DialogDescription>Define role permissions for your security team.</DialogDescription>
+                  </DialogHeader>
+                  <Form {...roleForm}>
+                    <form onSubmit={roleForm.handleSubmit(onSubmitRole)} className="space-y-6">
+                      <div className="grid grid-cols-2 gap-4">
+                        <FormField
+                          control={roleForm.control}
+                          name="name"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Role Name</FormLabel>
+                              <FormControl>
+                                <Input placeholder="security_admin" {...field} disabled={editingRole?.isSystemRole ?? false} data-testid="input-role-name" />
+                              </FormControl>
+                              <FormDescription>Unique identifier (lowercase, no spaces)</FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={roleForm.control}
+                          name="displayName"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Display Name</FormLabel>
+                              <FormControl>
+                                <Input placeholder="Security Administrator" {...field} data-testid="input-role-display-name" />
+                              </FormControl>
+                              <FormDescription>Human-readable name</FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </div>
+                      <FormField
+                        control={roleForm.control}
+                        name="description"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Description</FormLabel>
+                            <FormControl>
+                              <Textarea placeholder="Describe the role..." className="resize-none" {...field} value={field.value ?? ""} data-testid="input-role-description" />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={roleForm.control}
+                        name="permissions"
+                        render={() => (
+                          <FormItem>
+                            <div className="mb-4">
+                              <FormLabel className="text-base">Permissions</FormLabel>
+                              <FormDescription>Select permissions for this role.</FormDescription>
+                            </div>
+                            <div className="grid grid-cols-1 gap-3">
+                              {AVAILABLE_PERMISSIONS.map((permission) => (
+                                <FormField
+                                  key={permission.id}
+                                  control={roleForm.control}
+                                  name="permissions"
+                                  render={({ field }) => (
+                                    <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-md border p-3">
+                                      <FormControl>
+                                        <Checkbox
+                                          checked={field.value?.includes(permission.id)}
+                                          onCheckedChange={(checked) => {
+                                            return checked
+                                              ? field.onChange([...field.value, permission.id])
+                                              : field.onChange(field.value?.filter((v) => v !== permission.id));
+                                          }}
+                                          disabled={(editingRole?.isSystemRole ?? false) && permission.id === "all"}
+                                          data-testid={`checkbox-permission-${permission.id}`}
+                                        />
+                                      </FormControl>
+                                      <div className="space-y-1 leading-none">
+                                        <FormLabel className="font-medium">{permission.label}</FormLabel>
+                                        <FormDescription className="text-xs">{permission.description}</FormDescription>
+                                      </div>
+                                    </FormItem>
+                                  )}
+                                />
+                              ))}
+                            </div>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <div className="flex justify-end space-x-2">
+                        <Button type="button" variant="outline" onClick={() => { setRoleDialogOpen(false); setEditingRole(null); roleForm.reset(); }}>
+                          Cancel
+                        </Button>
+                        <Button type="submit" disabled={createRoleMutation.isPending || updateRoleMutation.isPending} data-testid="button-submit-role">
+                          {editingRole ? "Update Role" : "Create Role"}
+                        </Button>
+                      </div>
+                    </form>
+                  </Form>
+                </DialogContent>
+              </Dialog>
+            </div>
+
+            {rolesLoading ? (
+              <div className="grid gap-4">
+                {[...Array(3)].map((_, i) => (
+                  <Card key={i} className="animate-pulse">
+                    <CardHeader className="h-24 bg-muted"></CardHeader>
+                  </Card>
+                ))}
+              </div>
+            ) : (
+              <div className="grid gap-4">
+                {roles.map((role) => (
+                  <Card key={role.id} data-testid={`card-role-${role.id}`}>
+                    <CardHeader>
+                      <div className="flex items-center justify-between">
+                        <div className="space-y-1">
+                          <div className="flex items-center space-x-2">
+                            <CardTitle className="flex items-center space-x-2">
+                              <Shield className="h-5 w-5" />
+                              <span>{role.displayName}</span>
+                            </CardTitle>
+                            {role.isSystemRole && <Badge variant="secondary">System Role</Badge>}
+                          </div>
+                          <CardDescription>{role.description}</CardDescription>
+                        </div>
+                        <div className="flex space-x-2">
+                          <Button variant="outline" size="sm" onClick={() => handleEditRole(role)} data-testid={`button-edit-role-${role.id}`}>
+                            <Edit className="h-4 w-4" />
+                          </Button>
+                          {!role.isSystemRole && (
+                            <Button variant="outline" size="sm" onClick={() => handleDeleteRole(role.id)} disabled={deleteRoleMutation.isPending} data-testid={`button-delete-role-${role.id}`}>
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="flex flex-wrap gap-2">
+                        {Array.isArray(role.permissions) && role.permissions.map((permission) => (
+                          <Badge key={permission} variant="outline">{getPermissionLabel(permission)}</Badge>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+                {roles.length === 0 && (
+                  <Card>
+                    <CardContent className="flex flex-col items-center justify-center py-16">
+                      <Settings className="h-12 w-12 text-muted-foreground mb-4" />
+                      <h3 className="text-lg font-semibold mb-2">No Custom Roles</h3>
+                      <p className="text-muted-foreground text-center mb-4">Create custom roles to define specific permissions.</p>
+                      <Button onClick={() => setRoleDialogOpen(true)}>
+                        <Plus className="h-4 w-4 mr-2" />
+                        Create Your First Role
+                      </Button>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+            )}
+          </TabsContent>
+
+          {/* Users Tab */}
+          <TabsContent value="users" className="space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-4">
+              <div>
+                <h2 className="text-2xl font-bold">User Management</h2>
+                <p className="text-muted-foreground">Manage user accounts and access</p>
+              </div>
+              <div className="flex items-center gap-4">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    placeholder="Search users..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="pl-9 w-64"
+                    data-testid="input-search-users"
+                  />
+                </div>
+                <Dialog open={userDialogOpen} onOpenChange={setUserDialogOpen}>
+                  <DialogTrigger asChild>
+                    <Button data-testid="button-create-user">
+                      <UserPlus className="h-4 w-4 mr-2" />
+                      Add User
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>{editingUser ? "Edit User" : "Create New User"}</DialogTitle>
+                      <DialogDescription>Configure user account details and permissions.</DialogDescription>
+                    </DialogHeader>
+                    <Form {...userForm}>
+                      <form onSubmit={userForm.handleSubmit(onSubmitUser)} className="space-y-4">
+                        <FormField
+                          control={userForm.control}
+                          name="email"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Email</FormLabel>
+                              <FormControl>
+                                <Input placeholder="user@example.com" {...field} data-testid="input-user-email" />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <div className="grid grid-cols-2 gap-4">
+                          <FormField
+                            control={userForm.control}
+                            name="firstName"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>First Name</FormLabel>
+                                <FormControl>
+                                  <Input placeholder="John" {...field} data-testid="input-user-first-name" />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={userForm.control}
+                            name="lastName"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>Last Name</FormLabel>
+                                <FormControl>
+                                  <Input placeholder="Doe" {...field} data-testid="input-user-last-name" />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </div>
+                        <FormField
+                          control={userForm.control}
+                          name="role"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>Role</FormLabel>
+                              <Select onValueChange={field.onChange} value={field.value}>
+                                <FormControl>
+                                  <SelectTrigger data-testid="select-user-role">
+                                    <SelectValue placeholder="Select role" />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  <SelectItem value="admin">Administrator</SelectItem>
+                                  <SelectItem value="analyst">Security Analyst</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <div className="flex justify-end space-x-2">
+                          <Button type="button" variant="outline" onClick={() => { setUserDialogOpen(false); setEditingUser(null); userForm.reset(); }}>
+                            Cancel
+                          </Button>
+                          <Button type="submit" disabled={createUserMutation.isPending || updateUserMutation.isPending} data-testid="button-submit-user">
+                            {editingUser ? "Update User" : "Create User"}
+                          </Button>
+                        </div>
+                      </form>
+                    </Form>
+                  </DialogContent>
+                </Dialog>
+              </div>
+            </div>
+
+            {usersLoading ? (
+              <Card className="animate-pulse">
+                <CardContent className="h-64 bg-muted"></CardContent>
+              </Card>
+            ) : (
+              <Card>
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>User</TableHead>
+                        <TableHead>Email</TableHead>
+                        <TableHead>Role</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredUsers.map((user: User) => (
+                        <TableRow key={user.id} data-testid={`row-user-${user.id}`}>
+                          <TableCell className="font-medium">
+                            <div className="flex items-center gap-2">
+                              <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center">
+                                <Users className="h-4 w-4 text-primary" />
+                              </div>
+                              {user.firstName} {user.lastName}
+                            </div>
+                          </TableCell>
+                          <TableCell>{user.email}</TableCell>
+                          <TableCell>
+                            <Badge variant={(user as any).role === 'admin' ? 'default' : 'secondary'}>
+                              {(user as any).role === 'admin' ? 'Administrator' : 'Analyst'}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-green-600">
+                              <CheckCircle className="h-3 w-3 mr-1" />
+                              Active
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex justify-end gap-2">
+                              <Button variant="ghost" size="sm" onClick={() => handleEditUser(user)} data-testid={`button-edit-user-${user.id}`}>
+                                <Edit className="h-4 w-4" />
+                              </Button>
+                              {user.id !== (currentUser as any)?.id && (
+                                <Button variant="ghost" size="sm" onClick={() => setDeletingUser(user)} data-testid={`button-delete-user-${user.id}`}>
+                                  <Trash2 className="h-4 w-4 text-destructive" />
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {filteredUsers.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                            No users found
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            )}
+
+            <AlertDialog open={!!deletingUser} onOpenChange={() => setDeletingUser(null)}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete User</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Are you sure you want to delete {deletingUser?.firstName} {deletingUser?.lastName}? This action cannot be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={() => deletingUser && deleteUserMutation.mutate(deletingUser.id)}
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    data-testid="button-confirm-delete-user"
+                  >
+                    Delete
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </TabsContent>
+
+          {/* MFA Tab */}
+          <TabsContent value="mfa" className="space-y-4">
+            <div>
+              <h2 className="text-2xl font-bold">Multi-Factor Authentication</h2>
+              <p className="text-muted-foreground">Configure enterprise MFA settings for your organization</p>
+            </div>
+
+            <div className="grid gap-6 md:grid-cols-2">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Smartphone className="h-5 w-5" />
+                    TOTP Authenticator
+                  </CardTitle>
+                  <CardDescription>Time-based one-time passwords via authenticator apps</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span>Enabled for all users</span>
+                    <Switch defaultChecked data-testid="switch-totp-enabled" />
+                  </div>
+                  <Button variant="outline" className="w-full" onClick={() => setLocation('/mfa-setup')} data-testid="button-configure-totp">
+                    <Settings className="h-4 w-4 mr-2" />
+                    Configure TOTP Settings
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Key className="h-5 w-5" />
+                    Okta Integration
+                  </CardTitle>
+                  <CardDescription>Enterprise SSO with Okta MFA</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span>Status</span>
+                    <Badge variant="outline" className="text-amber-600">
+                      <AlertTriangle className="h-3 w-3 mr-1" />
+                      Not Configured
+                    </Badge>
+                  </div>
+                  <Button variant="outline" className="w-full" data-testid="button-configure-okta">
+                    <Settings className="h-4 w-4 mr-2" />
+                    Configure Okta
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Shield className="h-5 w-5" />
+                    Cisco Duo
+                  </CardTitle>
+                  <CardDescription>Duo Security push notifications and codes</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span>Status</span>
+                    <Badge variant="outline" className="text-amber-600">
+                      <AlertTriangle className="h-3 w-3 mr-1" />
+                      Not Configured
+                    </Badge>
+                  </div>
+                  <Button variant="outline" className="w-full" data-testid="button-configure-duo">
+                    <Settings className="h-4 w-4 mr-2" />
+                    Configure Duo
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Key className="h-5 w-5" />
+                    Microsoft Azure AD
+                  </CardTitle>
+                  <CardDescription>Azure Active Directory with conditional access</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span>Status</span>
+                    <Badge variant="outline" className="text-amber-600">
+                      <AlertTriangle className="h-3 w-3 mr-1" />
+                      Not Configured
+                    </Badge>
+                  </div>
+                  <Button variant="outline" className="w-full" data-testid="button-configure-azure">
+                    <Settings className="h-4 w-4 mr-2" />
+                    Configure Azure AD
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>MFA Policy Settings</CardTitle>
+                <CardDescription>Configure organization-wide MFA requirements</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex items-center justify-between py-2 border-b">
+                  <div>
+                    <p className="font-medium">Require MFA for all administrators</p>
+                    <p className="text-sm text-muted-foreground">Admins must use MFA to access the platform</p>
+                  </div>
+                  <Switch defaultChecked data-testid="switch-mfa-admins" />
+                </div>
+                <div className="flex items-center justify-between py-2 border-b">
+                  <div>
+                    <p className="font-medium">Require MFA for all users</p>
+                    <p className="text-sm text-muted-foreground">All users must enable MFA on their accounts</p>
+                  </div>
+                  <Switch data-testid="switch-mfa-all-users" />
+                </div>
+                <div className="flex items-center justify-between py-2">
+                  <div>
+                    <p className="font-medium">Allow backup codes</p>
+                    <p className="text-sm text-muted-foreground">Users can generate one-time backup codes</p>
+                  </div>
+                  <Switch defaultChecked data-testid="switch-backup-codes" />
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* Sessions Tab */}
+          <TabsContent value="sessions" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-bold">Session Management</h2>
+                <p className="text-muted-foreground">Monitor and manage active user sessions</p>
+              </div>
+              <Button variant="outline" data-testid="button-refresh-sessions">
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Refresh
+              </Button>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-3">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium text-muted-foreground">Active Sessions</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-3xl font-bold">{users.length}</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium text-muted-foreground">Session Timeout</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-3xl font-bold">30 min</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-medium text-muted-foreground">Max Sessions per User</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="text-3xl font-bold">5</div>
+                </CardContent>
+              </Card>
+            </div>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Active Sessions</CardTitle>
+                <CardDescription>Currently active user sessions across the platform</CardDescription>
+              </CardHeader>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>User</TableHead>
+                      <TableHead>IP Address</TableHead>
+                      <TableHead>Started</TableHead>
+                      <TableHead>Last Activity</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {users.slice(0, 5).map((user: User, index) => (
+                      <TableRow key={user.id} data-testid={`row-session-${user.id}`}>
+                        <TableCell className="font-medium">
+                          <div className="flex items-center gap-2">
+                            <div className="h-8 w-8 rounded-full bg-green-100 dark:bg-green-900/20 flex items-center justify-center">
+                              <CheckCircle className="h-4 w-4 text-green-600" />
+                            </div>
+                            {user.firstName} {user.lastName}
+                          </div>
+                        </TableCell>
+                        <TableCell>{(user as any).lastIpAddress || "—"}</TableCell>
+                        <TableCell>{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "N/A"}</TableCell>
+                        <TableCell>{user.lastLoginAt ? `${Math.floor((Date.now() - new Date(user.lastLoginAt).getTime()) / 60000)} min ago` : "N/A"}</TableCell>
+                        <TableCell className="text-right">
+                          <Button variant="ghost" size="sm" className="text-destructive" data-testid={`button-terminate-session-${user.id}`}>
+                            <LogOut className="h-4 w-4 mr-1" />
+                            Terminate
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Session Settings</CardTitle>
+                <CardDescription>Configure session security policies</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <Label>Session Timeout (minutes)</Label>
+                    <Input type="number" defaultValue={30} className="mt-1" data-testid="input-session-timeout" />
+                  </div>
+                  <div>
+                    <Label>Max Concurrent Sessions</Label>
+                    <Input type="number" defaultValue={5} className="mt-1" data-testid="input-max-sessions" />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between py-2 border-t">
+                  <div>
+                    <p className="font-medium">Enforce session IP binding</p>
+                    <p className="text-sm text-muted-foreground">Sessions are locked to the originating IP</p>
+                  </div>
+                  <Switch data-testid="switch-ip-binding" />
+                </div>
+                <Button className="w-full" data-testid="button-save-session-settings">Save Session Settings</Button>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* Audit Tab */}
+          <TabsContent value="audit" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-bold">Security Audit Log</h2>
+                <p className="text-muted-foreground">Review security-related events and user activities</p>
+              </div>
+              <Button variant="outline" data-testid="button-export-audit">
+                <FileText className="h-4 w-4 mr-2" />
+                Export Log
+              </Button>
+            </div>
+
+            <Card>
+              <CardContent className="p-0">
+                {logsLoading ? (
+                  <div className="p-8 text-center text-muted-foreground">Loading audit logs...</div>
+                ) : (
+                  <ScrollArea className="h-[500px]">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Timestamp</TableHead>
+                          <TableHead>Event</TableHead>
+                          <TableHead>User</TableHead>
+                          <TableHead>Details</TableHead>
+                          <TableHead>Severity</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {securityLogs.length > 0 ? (
+                          securityLogs.slice(0, 50).map((log: any, index) => (
+                            <TableRow key={log.id || index} data-testid={`row-audit-${log.id || index}`}>
+                              <TableCell className="font-mono text-xs">
+                                {new Date(log.timestamp || Date.now()).toLocaleString()}
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant="outline">{log.action || log.category || 'Event'}</Badge>
+                              </TableCell>
+                              <TableCell>{log.user || log.userId || 'System'}</TableCell>
+                              <TableCell className="max-w-xs truncate">{log.message || log.details || '-'}</TableCell>
+                              <TableCell>
+                                <Badge variant={log.level === 'error' ? 'destructive' : log.level === 'warn' ? 'secondary' : 'outline'}>
+                                  {log.level || 'info'}
+                                </Badge>
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        ) : (
+                          <TableRow>
+                            <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                              <History className="h-10 w-10 mx-auto mb-2 opacity-50" />
+                              <p>No audit logs available</p>
+                              <p className="text-xs mt-1">Security events will appear here as they occur</p>
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </ScrollArea>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
+  );
+}

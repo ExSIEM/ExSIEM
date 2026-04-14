@@ -1,0 +1,204 @@
+import { Express, Request, Response } from 'express';
+import { createChildLogger } from "./logger";
+const authLog = createChildLogger("local-auth");
+import bcrypt from 'bcrypt';
+import * as OTPAuth from 'otpauth';
+import { storage } from './storage';
+import { db } from './db';
+import { users } from '../shared/schema';
+import { eq, count } from 'drizzle-orm';
+import { authRateLimiter } from './securityHardening';
+
+const SALT_ROUNDS = 12;
+
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, SALT_ROUNDS);
+}
+
+export async function verifyPassword(password: string, hash: string): Promise<boolean> {
+  return bcrypt.compare(password, hash);
+}
+
+export async function isFirstInstall(): Promise<boolean> {
+  try {
+    const [result] = await db.select({ total: count() }).from(users);
+    return Number(result?.total || 0) === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function setupLocalAuth(app: Express) {
+  app.get('/api/auth/setup-status', async (_req: Request, res: Response) => {
+    try {
+      const firstInstall = await isFirstInstall();
+      res.json({ firstInstall });
+    } catch (error: any) {
+      res.status(500).json({ message: 'Failed to check setup status' });
+    }
+  });
+
+  app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const firstInstall = await isFirstInstall();
+      if (!firstInstall) {
+        return res.status(403).json({ message: 'Registration is closed. Contact your administrator.' });
+      }
+
+      const { email, password, firstName, lastName } = req.body;
+      if (!email || !password) {
+        return res.status(400).json({ message: 'Email and password are required' });
+      }
+      if (password.length < 8) {
+        return res.status(400).json({ message: 'Password must be at least 8 characters' });
+      }
+
+      const passwordHash = await hashPassword(password);
+      const userId = crypto.randomUUID();
+
+      const user = await storage.upsertUser({
+        id: userId,
+        email,
+        firstName: firstName || null,
+        lastName: lastName || null,
+        passwordHash,
+        role: 'admin',
+      } as any);
+
+      (req.session as any).nativeUserId = user.id;
+      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+
+      res.json({
+        success: true,
+        user: { id: user.id, email: user.email, role: (user as any).role || 'admin' },
+      });
+    } catch (error: any) {
+      authLog.error("Registration error:", { error: (error as any)?.message || error });
+      res.status(500).json({ message: error.message || 'Registration failed' });
+    }
+  });
+
+  app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const { email, password } = req.body;
+      if (!email || !password) {
+        return res.status(400).json({ message: 'Email and password are required' });
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      if (!user) {
+        return res.status(401).json({ message: 'Invalid email or password' });
+      }
+
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
+      }
+
+      const passwordHash = (user as any).passwordHash;
+      if (!passwordHash) {
+        return res.status(401).json({ message: 'This account uses SSO. Use the SSO login option.' });
+      }
+
+      const valid = await verifyPassword(password, passwordHash);
+      if (!valid) {
+        const attempts = (user.loginAttempts || 0) + 1;
+        const updateData: any = { loginAttempts: attempts, updatedAt: new Date() };
+        if (attempts >= 5) {
+          updateData.lockedUntil = new Date(Date.now() + 30 * 60 * 1000);
+        }
+        await storage.updateUser(user.id, updateData);
+        return res.status(401).json({ message: 'Invalid email or password' });
+      }
+
+      await storage.updateUser(user.id, { loginAttempts: 0, lockedUntil: null as any, updatedAt: new Date() });
+
+      if (user.mfaEnabled && user.mfaSecret) {
+        (req.session as any).pendingMfaUserId = user.id;
+        (req.session as any).nativeUserId = undefined;
+        await new Promise<void>((resolve) => req.session.save(() => resolve()));
+        return res.json({ mfaRequired: true });
+      }
+
+      (req.session as any).nativeUserId = user.id;
+      (req.session as any).pendingMfaUserId = undefined;
+      await storage.updateUser(user.id, { lastLoginAt: new Date() });
+      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+
+      res.json({
+        success: true,
+        user: { id: user.id, email: user.email, role: (user as any).role || 'analyst' },
+      });
+    } catch (error: any) {
+      authLog.error("Login error:", { error: (error as any)?.message || error });
+      res.status(500).json({ message: 'Login failed' });
+    }
+  });
+
+  app.post('/api/auth/mfa-login-verify', authRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const pendingUserId = (req.session as any).pendingMfaUserId;
+      if (!pendingUserId) {
+        return res.status(401).json({ message: 'No pending authentication. Please log in first.' });
+      }
+
+      const { code } = req.body;
+      if (!code) {
+        return res.status(400).json({ message: 'Verification code is required' });
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, pendingUserId)).limit(1);
+      if (!user || !user.mfaSecret) {
+        return res.status(401).json({ message: 'Invalid session. Please log in again.' });
+      }
+
+      const totp = new OTPAuth.TOTP({
+        issuer: 'ExSIEM',
+        label: user.email || '',
+        algorithm: 'SHA1',
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+      });
+
+      const delta = totp.validate({ token: code.replace(/\s/g, ''), window: 1 });
+
+      let backupCodeUsed = false;
+      if (delta === null) {
+        const backupCodes: string[] = (user.backupCodes as string[]) || [];
+        const idx = backupCodes.indexOf(code.trim());
+        if (idx !== -1) {
+          backupCodeUsed = true;
+          const newCodes = [...backupCodes];
+          newCodes.splice(idx, 1);
+          await storage.updateUser(user.id, { backupCodes: newCodes });
+        } else {
+          return res.status(401).json({ message: 'Invalid verification code' });
+        }
+      }
+
+      (req.session as any).nativeUserId = user.id;
+      (req.session as any).pendingMfaUserId = undefined;
+      await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0 });
+      await new Promise<void>((resolve) => req.session.save(() => resolve()));
+
+      res.json({
+        success: true,
+        backupCodeUsed,
+        user: { id: user.id, email: user.email, role: (user as any).role || 'analyst' },
+      });
+    } catch (error: any) {
+      authLog.error("MFA login verify error:", { error: (error as any)?.message || error });
+      res.status(500).json({ message: 'MFA verification failed' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    (req.session as any).nativeUserId = undefined;
+    req.session.destroy((err) => {
+      if (err) authLog.error("Session destroy error:", { error: (err as any)?.message || err });
+      res.clearCookie('connect.sid');
+      res.json({ success: true });
+    });
+  });
+}

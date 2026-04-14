@@ -1,0 +1,441 @@
+import { isAuthenticated } from "./auth";
+import { Router, Request, Response } from 'express';
+import { createChildLogger } from "./logger";
+const intRouteLog = createChildLogger("intRoute");
+import { db } from './db';
+import { integrationConnectors, insertIntegrationConnectorSchema } from '@shared/schema';
+import { eq, and, desc } from 'drizzle-orm';
+import { z } from 'zod';
+import { testIntegrationConnection, sendNotificationToAllIntegrations } from './integrationService';
+
+const router = Router();
+
+const getTenantId = (req: Request): string => {
+  return (req as any).tenantId || (req.user as any)?.tenantId || (req.user as any)?.id || '';
+};
+
+router.get('/', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    
+    const connectors = await db.select()
+      .from(integrationConnectors)
+      .where(eq(integrationConnectors.tenantId, tenantId))
+      .orderBy(desc(integrationConnectors.createdAt));
+
+    const sanitizedConnectors = connectors.map(c => ({
+      ...c,
+      config: sanitizeConfig(c.config as Record<string, any>, c.provider),
+    }));
+
+    return res.json(sanitizedConnectors);
+  } catch (error) {
+    intRouteLog.error('Error fetching integrations:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch integrations' });
+  }
+});
+
+router.get('/:id', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const [connector] = await db.select()
+      .from(integrationConnectors)
+      .where(and(
+        eq(integrationConnectors.id, id),
+        eq(integrationConnectors.tenantId, tenantId)
+      ))
+      .limit(1);
+
+    if (!connector) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    return res.json({
+      ...connector,
+      config: sanitizeConfig(connector.config as Record<string, any>, connector.provider),
+    });
+  } catch (error) {
+    intRouteLog.error('Error fetching integration:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch integration' });
+  }
+});
+
+const createIntegrationSchema = z.object({
+  name: z.string().min(1).max(100),
+  description: z.string().optional(),
+  connectorType: z.enum(['ticketing', 'notification', 'threat_intel', 'siem_export', 'soar', 'email', 'sms', 'chat']),
+  provider: z.enum(['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio', 'stix_taxii']),
+  isEnabled: z.boolean().default(true),
+  apiEndpoint: z.string().url().optional(),
+  config: z.record(z.any()),
+});
+
+router.post('/', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    
+    const validation = createIntegrationSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+    }
+
+    const data = validation.data;
+
+    const [connector] = await db.insert(integrationConnectors)
+      .values({
+        tenantId,
+        name: data.name,
+        description: data.description,
+        connectorType: data.connectorType,
+        provider: data.provider,
+        isEnabled: data.isEnabled,
+        apiEndpoint: data.apiEndpoint,
+        config: data.config,
+        status: 'configuring',
+      })
+      .returning();
+
+    return res.status(201).json(connector);
+  } catch (error) {
+    intRouteLog.error('Error creating integration:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to create integration' });
+  }
+});
+
+router.patch('/:id', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const updateSchema = createIntegrationSchema.partial();
+    const validation = updateSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+    }
+
+    const [existing] = await db.select()
+      .from(integrationConnectors)
+      .where(and(
+        eq(integrationConnectors.id, id),
+        eq(integrationConnectors.tenantId, tenantId)
+      ))
+      .limit(1);
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    const [updated] = await db.update(integrationConnectors)
+      .set({
+        ...validation.data,
+        updatedAt: new Date(),
+      })
+      .where(eq(integrationConnectors.id, id))
+      .returning();
+
+    return res.json(updated);
+  } catch (error) {
+    intRouteLog.error('Error updating integration:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to update integration' });
+  }
+});
+
+router.delete('/:id', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const [deleted] = await db.delete(integrationConnectors)
+      .where(and(
+        eq(integrationConnectors.id, id),
+        eq(integrationConnectors.tenantId, tenantId)
+      ))
+      .returning({ id: integrationConnectors.id });
+
+    if (!deleted) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    return res.json({ success: true, id: deleted.id });
+  } catch (error) {
+    intRouteLog.error('Error deleting integration:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to delete integration' });
+  }
+});
+
+router.post('/:id/test', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const [connector] = await db.select()
+      .from(integrationConnectors)
+      .where(and(
+        eq(integrationConnectors.id, id),
+        eq(integrationConnectors.tenantId, tenantId)
+      ))
+      .limit(1);
+
+    if (!connector) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    const result = await testIntegrationConnection({
+      provider: connector.provider,
+      apiEndpoint: connector.apiEndpoint,
+      config: connector.config as Record<string, any>,
+    });
+
+    if (result.success) {
+      await db.update(integrationConnectors)
+        .set({ 
+          status: 'active',
+          lastSyncAt: new Date(),
+          lastError: null,
+        })
+        .where(eq(integrationConnectors.id, id));
+    } else {
+      await db.update(integrationConnectors)
+        .set({ 
+          status: 'error',
+          lastError: result.error,
+        })
+        .where(eq(integrationConnectors.id, id));
+    }
+
+    return res.json(result);
+  } catch (error) {
+    intRouteLog.error('Error testing integration:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to test integration' });
+  }
+});
+
+router.post('/:id/toggle', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const [connector] = await db.select()
+      .from(integrationConnectors)
+      .where(and(
+        eq(integrationConnectors.id, id),
+        eq(integrationConnectors.tenantId, tenantId)
+      ))
+      .limit(1);
+
+    if (!connector) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    const [updated] = await db.update(integrationConnectors)
+      .set({ 
+        isEnabled: !connector.isEnabled,
+        updatedAt: new Date(),
+      })
+      .where(eq(integrationConnectors.id, id))
+      .returning();
+
+    return res.json(updated);
+  } catch (error) {
+    intRouteLog.error('Error toggling integration:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to toggle integration' });
+  }
+});
+
+router.post('/broadcast', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = getTenantId(req);
+    
+    const broadcastSchema = z.object({
+      title: z.string().min(1),
+      message: z.string().min(1),
+      severity: z.enum(['critical', 'high', 'medium', 'low', 'info']),
+      source: z.string().default('Manual Broadcast'),
+      providers: z.array(z.string()).optional(),
+    });
+
+    const validation = broadcastSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+    }
+
+    const data = validation.data;
+    
+    const results = await sendNotificationToAllIntegrations(
+      tenantId,
+      {
+        title: data.title,
+        message: data.message,
+        severity: data.severity,
+        source: data.source,
+        timestamp: new Date().toISOString(),
+      },
+      data.providers
+    );
+
+    return res.json({
+      success: results.some(r => r.success),
+      results,
+      sent: results.filter(r => r.success).length,
+      failed: results.filter(r => !r.success).length,
+    });
+  } catch (error) {
+    intRouteLog.error('Error broadcasting notification:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to broadcast notification' });
+  }
+});
+
+router.get('/providers/available', isAuthenticated, async (req: Request, res: Response) => {
+  const providers = [
+    {
+      id: 'slack',
+      name: 'Slack',
+      description: 'Send alerts to Slack channels via incoming webhooks',
+      type: 'chat',
+      icon: 'slack',
+      configFields: [
+        { key: 'webhookUrl', label: 'Webhook URL', type: 'url', required: true, placeholder: 'https://hooks.slack.com/services/...' },
+        { key: 'channel', label: 'Channel (optional)', type: 'text', required: false, placeholder: '#security-alerts' },
+      ],
+    },
+    {
+      id: 'discord',
+      name: 'Discord',
+      description: 'Send alerts to Discord channels via webhooks',
+      type: 'chat',
+      icon: 'discord',
+      configFields: [
+        { key: 'webhookUrl', label: 'Webhook URL', type: 'url', required: true, placeholder: 'https://discord.com/api/webhooks/...' },
+      ],
+    },
+    {
+      id: 'teams',
+      name: 'Microsoft Teams',
+      description: 'Send alerts to Microsoft Teams channels',
+      type: 'chat',
+      icon: 'teams',
+      configFields: [
+        { key: 'webhookUrl', label: 'Incoming Webhook URL', type: 'url', required: true, placeholder: 'https://outlook.office.com/webhook/...' },
+      ],
+    },
+    {
+      id: 'telegram',
+      name: 'Telegram',
+      description: 'Send alerts via Telegram bot',
+      type: 'chat',
+      icon: 'telegram',
+      configFields: [
+        { key: 'botToken', label: 'Bot Token', type: 'password', required: true, placeholder: '123456:ABC-DEF...' },
+        { key: 'chatId', label: 'Chat ID', type: 'text', required: true, placeholder: '-1001234567890' },
+      ],
+    },
+    {
+      id: 'mattermost',
+      name: 'Mattermost',
+      description: 'Send alerts to Mattermost (open-source Slack alternative)',
+      type: 'chat',
+      icon: 'mattermost',
+      configFields: [
+        { key: 'webhookUrl', label: 'Incoming Webhook URL', type: 'url', required: true, placeholder: 'https://your-mattermost.com/hooks/...' },
+      ],
+    },
+    {
+      id: 'email_smtp',
+      name: 'Email (SendGrid)',
+      description: 'Send email alerts via SendGrid (uses platform SENDGRID_API_KEY)',
+      type: 'email',
+      icon: 'mail',
+      configFields: [
+        { key: 'from', label: 'From Address', type: 'email', required: true, placeholder: 'alerts@yourdomain.com' },
+        { key: 'to', label: 'To Addresses (comma-separated)', type: 'text', required: true, placeholder: 'admin@example.com, soc@example.com' },
+      ],
+    },
+    {
+      id: 'custom_webhook',
+      name: 'Custom Webhook',
+      description: 'Send alerts to any HTTP endpoint',
+      type: 'notification',
+      icon: 'webhook',
+      configFields: [
+        { key: 'webhookUrl', label: 'Webhook URL', type: 'url', required: true, placeholder: 'https://your-api.com/webhook' },
+        { key: 'method', label: 'HTTP Method', type: 'select', required: false, options: ['POST', 'PUT'], defaultValue: 'POST' },
+        { key: 'authHeader', label: 'Authorization Header', type: 'password', required: false, placeholder: 'Bearer token...' },
+      ],
+    },
+    {
+      id: 'pagerduty',
+      name: 'PagerDuty',
+      description: 'Create incidents in PagerDuty for on-call alerting',
+      type: 'notification',
+      icon: 'pagerduty',
+      configFields: [
+        { key: 'routingKey', label: 'Integration/Routing Key', type: 'password', required: true, placeholder: 'Your Events API v2 routing key' },
+      ],
+    },
+    {
+      id: 'opsgenie',
+      name: 'OpsGenie',
+      description: 'Create alerts in Atlassian OpsGenie',
+      type: 'notification',
+      icon: 'opsgenie',
+      configFields: [
+        { key: 'apiKey', label: 'API Key', type: 'password', required: true, placeholder: 'Your OpsGenie API key' },
+      ],
+    },
+    {
+      id: 'servicenow',
+      name: 'ServiceNow',
+      description: 'Create incidents in ServiceNow ITSM',
+      type: 'ticketing',
+      icon: 'servicenow',
+      configFields: [
+        { key: 'instanceUrl', label: 'Instance URL', type: 'url', required: true, placeholder: 'https://your-instance.service-now.com' },
+        { key: 'username', label: 'Username', type: 'text', required: true },
+        { key: 'password', label: 'Password', type: 'password', required: true },
+      ],
+    },
+    {
+      id: 'jira',
+      name: 'Jira',
+      description: 'Create issues in Atlassian Jira',
+      type: 'ticketing',
+      icon: 'jira',
+      configFields: [
+        { key: 'instanceUrl', label: 'Jira Cloud URL', type: 'url', required: true, placeholder: 'https://your-org.atlassian.net' },
+        { key: 'email', label: 'Email', type: 'email', required: true },
+        { key: 'apiToken', label: 'API Token', type: 'password', required: true },
+        { key: 'projectKey', label: 'Project Key', type: 'text', required: true, placeholder: 'SEC' },
+      ],
+    },
+    {
+      id: 'ntfy',
+      name: 'ntfy.sh',
+      description: 'Send push notifications via ntfy (open-source)',
+      type: 'notification',
+      icon: 'bell',
+      configFields: [
+        { key: 'topic', label: 'Topic', type: 'text', required: true, placeholder: 'your-exsiem-alerts' },
+        { key: 'serverUrl', label: 'Server URL (optional)', type: 'url', required: false, placeholder: 'https://ntfy.sh (default)' },
+      ],
+    },
+  ];
+
+  return res.json(providers);
+});
+
+function sanitizeConfig(config: Record<string, any>, provider: string): Record<string, any> {
+  const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret'];
+  const sanitized = { ...config };
+  
+  for (const field of sensitiveFields) {
+    if (sanitized[field]) {
+      sanitized[field] = '••••••••';
+    }
+  }
+  
+  return sanitized;
+}
+
+export default router;

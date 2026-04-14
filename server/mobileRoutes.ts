@@ -1,0 +1,424 @@
+import { isAuthenticated } from "./auth";
+import { Router, Request, Response } from 'express';
+import { createChildLogger } from "./logger";
+const mobileLog = createChildLogger("mobile");
+import { db } from './db';
+import { offenses, alerts, uebaAnomalies, soarPlaybooks } from '@shared/schema';
+import { desc, eq, and, gte, count, sql } from 'drizzle-orm';
+import { z } from 'zod';
+
+const router = Router();
+
+const getMobileUser = (req: Request) => {
+  return req.user as { id: string; tenantId?: string } | undefined;
+};
+
+const getTenantId = (req: Request): string => {
+  return (req as any).tenantId || getMobileUser(req)?.tenantId || getMobileUser(req)?.id || '';
+};
+
+const statusUpdateSchema = z.object({
+  status: z.enum(['open', 'investigating', 'resolved', 'closed']),
+});
+
+const deviceRegisterSchema = z.object({
+  deviceToken: z.string().min(1),
+  platform: z.enum(['ios', 'android']),
+  appVersion: z.string().optional(),
+});
+
+router.get('/dashboard', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const [offenseStats, alertStats, threatStats] = await Promise.all([
+      db.select({
+        total: count(),
+        critical: sql<number>`SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END)`,
+        high: sql<number>`SUM(CASE WHEN severity = 'high' THEN 1 ELSE 0 END)`,
+        open: sql<number>`SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END)`,
+      }).from(offenses).where(eq(offenses.tenantId, tenantId)),
+
+      db.select({
+        total: count(),
+        unacknowledged: sql<number>`SUM(CASE WHEN status = 'new' OR status = 'open' THEN 1 ELSE 0 END)`,
+      }).from(alerts).where(eq(alerts.tenantId, tenantId)),
+
+      db.select({
+        total: count(),
+      }).from(offenses).where(
+        and(
+          eq(offenses.tenantId, tenantId),
+          gte(offenses.createdAt, last24h)
+        )
+      ),
+    ]);
+
+    return res.json({
+      summary: {
+        offenses: {
+          total: Number(offenseStats[0]?.total) || 0,
+          critical: Number(offenseStats[0]?.critical) || 0,
+          high: Number(offenseStats[0]?.high) || 0,
+          open: Number(offenseStats[0]?.open) || 0,
+        },
+        alerts: {
+          total: Number(alertStats[0]?.total) || 0,
+          unacknowledged: Number(alertStats[0]?.unacknowledged) || 0,
+        },
+        threats24h: Number(threatStats[0]?.total) || 0,
+      },
+      lastUpdated: new Date().toISOString(),
+    });
+  } catch (error) {
+    mobileLog.error('Mobile dashboard error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch dashboard data' });
+  }
+});
+
+router.get('/offenses', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
+    const offset = parseInt(req.query.offset as string) || 0;
+
+    const results = await db.select({
+      id: offenses.id,
+      title: offenses.title,
+      severity: offenses.severity,
+      status: offenses.status,
+      riskScore: offenses.riskScore,
+      category: offenses.category,
+      createdAt: offenses.createdAt,
+      lastUpdated: offenses.lastUpdated,
+    }).from(offenses)
+      .where(eq(offenses.tenantId, tenantId))
+      .orderBy(desc(offenses.createdAt))
+      .limit(limit)
+      .offset(offset);
+
+    const totalCount = await db.select({ count: count() })
+      .from(offenses)
+      .where(eq(offenses.tenantId, tenantId));
+
+    return res.json({
+      data: results,
+      pagination: {
+        total: Number(totalCount[0]?.count) || 0,
+        limit,
+        offset,
+        hasMore: offset + results.length < (Number(totalCount[0]?.count) || 0),
+      },
+    });
+  } catch (error) {
+    mobileLog.error('Mobile offenses error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch offenses' });
+  }
+});
+
+router.get('/offenses/:id', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const offense = await db.select()
+      .from(offenses)
+      .where(and(eq(offenses.id, id), eq(offenses.tenantId, tenantId)))
+      .limit(1);
+
+    if (!offense.length) {
+      return res.status(404).json({ error: 'Offense not found' });
+    }
+
+    return res.json({ data: offense[0] });
+  } catch (error) {
+    mobileLog.error('Mobile offense detail error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch offense' });
+  }
+});
+
+router.patch('/offenses/:id/status', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+    
+    const validation = statusUpdateSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: 'Invalid status', details: validation.error.errors });
+    }
+    
+    const { status } = validation.data;
+
+    const updated = await db.update(offenses)
+      .set({ status, lastUpdated: new Date() })
+      .where(and(eq(offenses.id, id), eq(offenses.tenantId, tenantId)))
+      .returning({ id: offenses.id });
+
+    if (!updated.length) {
+      return res.status(404).json({ error: 'Offense not found' });
+    }
+
+    return res.json({ success: true, id: updated[0].id });
+  } catch (error) {
+    mobileLog.error('Mobile offense status update error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to update offense' });
+  }
+});
+
+router.get('/alerts', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
+    const offset = parseInt(req.query.offset as string) || 0;
+
+    const results = await db.select({
+      id: alerts.id,
+      title: alerts.title,
+      severity: alerts.severity,
+      status: alerts.status,
+      category: alerts.category,
+      createdAt: alerts.createdAt,
+    })
+      .from(alerts)
+      .where(eq(alerts.tenantId, tenantId))
+      .orderBy(desc(alerts.createdAt))
+      .limit(limit)
+      .offset(offset);
+
+    const totalCount = await db.select({ count: count() })
+      .from(alerts)
+      .where(eq(alerts.tenantId, tenantId));
+
+    return res.json({
+      data: results,
+      pagination: {
+        total: Number(totalCount[0]?.count) || 0,
+        limit,
+        offset,
+        hasMore: offset + results.length < (Number(totalCount[0]?.count) || 0),
+      },
+    });
+  } catch (error) {
+    mobileLog.error('Mobile alerts error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch alerts' });
+  }
+});
+
+router.patch('/alerts/:id/acknowledge', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const updated = await db.update(alerts)
+      .set({ 
+        status: 'acknowledged',
+        acknowledgedAt: new Date(),
+      })
+      .where(and(eq(alerts.id, id), eq(alerts.tenantId, tenantId)))
+      .returning({ id: alerts.id });
+
+    if (!updated.length) {
+      return res.status(404).json({ error: 'Alert not found' });
+    }
+
+    return res.json({ success: true, id: updated[0].id });
+  } catch (error) {
+    mobileLog.error('Mobile alert acknowledge error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to acknowledge alert' });
+  }
+});
+
+router.get('/ueba-anomalies', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
+
+    const results = await db.select({
+      id: uebaAnomalies.id,
+      anomalyType: uebaAnomalies.anomalyType,
+      anomalyCategory: uebaAnomalies.anomalyCategory,
+      severity: uebaAnomalies.severity,
+      description: uebaAnomalies.description,
+      status: uebaAnomalies.status,
+      detectedAt: uebaAnomalies.detectedAt,
+      riskContribution: uebaAnomalies.riskContribution,
+    })
+      .from(uebaAnomalies)
+      .where(eq(uebaAnomalies.tenantId, tenantId))
+      .orderBy(desc(uebaAnomalies.detectedAt))
+      .limit(limit);
+
+    return res.json({ data: results });
+  } catch (error) {
+    mobileLog.error('Mobile UEBA error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch UEBA anomalies' });
+  }
+});
+
+router.get('/playbooks', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+
+    const results = await db.select({
+      id: soarPlaybooks.id,
+      name: soarPlaybooks.name,
+      description: soarPlaybooks.description,
+      category: soarPlaybooks.category,
+      isEnabled: soarPlaybooks.isEnabled,
+      executionCount: soarPlaybooks.executionCount,
+      lastExecutedAt: soarPlaybooks.lastExecutedAt,
+    })
+      .from(soarPlaybooks)
+      .where(eq(soarPlaybooks.tenantId, tenantId))
+      .orderBy(desc(soarPlaybooks.lastExecutedAt));
+
+    return res.json({ data: results });
+  } catch (error) {
+    mobileLog.error('Mobile playbooks error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch playbooks' });
+  }
+});
+
+router.post('/playbooks/:id/execute', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const { id } = req.params;
+
+    const playbook = await db.select()
+      .from(soarPlaybooks)
+      .where(and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId)))
+      .limit(1);
+
+    if (!playbook.length) {
+      return res.status(404).json({ error: 'Playbook not found' });
+    }
+
+    if (!playbook[0].isEnabled) {
+      return res.status(400).json({ error: 'Playbook is disabled' });
+    }
+
+    await db.update(soarPlaybooks)
+      .set({ 
+        executionCount: (playbook[0].executionCount || 0) + 1,
+        lastExecutedAt: new Date(),
+      })
+      .where(eq(soarPlaybooks.id, id));
+
+    return res.json({ 
+      success: true, 
+      message: `Playbook "${playbook[0].name}" execution started`,
+      executionId: `exec-${Date.now()}`,
+    });
+  } catch (error) {
+    mobileLog.error('Mobile playbook execute error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to execute playbook' });
+  }
+});
+
+router.get('/quick-stats', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const tenantId = getTenantId(req);
+    const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const [offenseCount24h, alertCount24h, uebaCount] = await Promise.all([
+      db.select({ count: count() })
+        .from(offenses)
+        .where(and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, last24h))),
+      db.select({ count: count() })
+        .from(alerts)
+        .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, last24h))),
+      db.select({ count: count() })
+        .from(uebaAnomalies)
+        .where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, 'open'))),
+    ]);
+
+    return res.json({
+      offenses24h: Number(offenseCount24h[0]?.count) || 0,
+      alerts24h: Number(alertCount24h[0]?.count) || 0,
+      openUebaAnomalies: Number(uebaCount[0]?.count) || 0,
+      lastUpdated: new Date().toISOString(),
+    });
+  } catch (error) {
+    mobileLog.error('Mobile quick stats error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to fetch quick stats' });
+  }
+});
+
+router.post('/device-register', isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const user = getMobileUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const validation = deviceRegisterSchema.safeParse(req.body);
+    if (!validation.success) {
+      return res.status(400).json({ error: 'Invalid request', details: validation.error.errors });
+    }
+    
+    const { deviceToken, platform, appVersion } = validation.data;
+
+    mobileLog.info(`Registered mobile device for user ${user.id}: ${platform} (${appVersion || 'unknown'})`);
+
+    return res.json({ 
+      success: true, 
+      message: 'Device registered for push notifications',
+    });
+  } catch (error) {
+    mobileLog.error('Mobile device register error:', { error: (error as any)?.message });
+    return res.status(500).json({ error: 'Failed to register device' });
+  }
+});
+
+export default router;

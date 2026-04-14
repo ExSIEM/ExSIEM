@@ -1,0 +1,70 @@
+{
+    "keep": {
+        "days": true,
+        "amount": 30
+    },
+    "auditLog": "/home/runner/workspace/logs/.932e3e64bc64d2e1582a8a4b0208c0293a58451c-audit.json",
+    "files": [
+        {
+            "date": 1770740240392,
+            "name": "/home/runner/workspace/logs/performance-2026-02-10.log",
+            "hash": "dd82abd0e037c690d4d7f2cce34cde35fb049b592b4065427b9096b56cebd63e"
+        },
+        {
+            "date": 1770772186667,
+            "name": "/home/runner/workspace/logs/performance-2026-02-11.log",
+            "hash": "837a4cb46b3e799128c7ae7f1e080f8bc62206d65b7208644ccde58b6e1f784d"
+        },
+        {
+            "date": 1770858511428,
+            "name": "/home/runner/workspace/logs/performance-2026-02-12.log",
+            "hash": "e04fdfca3018cb22c05c02c30c725aec3b3c29bcc83ff9ad21478c154a271f08"
+        },
+        {
+            "date": 1770942426746,
+            "name": "/home/runner/workspace/logs/performance-2026-02-13.log",
+            "hash": "920f4edb433d5ab779af76457f895e7491182c2e10f6cc22e054cd3d41785d54"
+        },
+        {
+            "date": 1771351914744,
+            "name": "/home/runner/workspace/logs/performance-2026-02-17.log",
+            "hash": "693c3f1a25f1725a491e598208b8e6e59cd6ac8a99b649caf3fffa68ca15ca6d"
+        },
+        {
+            "date": 1771372854535,
+            "name": "/home/runner/workspace/logs/performance-2026-02-18.log",
+            "hash": "6551f90668d35604ff27bcc2680bbd2cb77ec4b4f8a7223cff800340092a04b4"
+        },
+        {
+            "date": 1772265439824,
+            "name": "/home/runner/workspace/logs/performance-2026-02-28.log",
+            "hash": "4d5ceb622b417e37c988ebe143520f6f20b6b270cc6d3b35d7a7b696da1ad66f"
+        },
+        {
+            "date": 1772477346462,
+            "name": "/home/runner/workspace/logs/performance-2026-03-02.log",
+            "hash": "36c3aa2e2c8a1abe7891e85d11a473257b3146e8d8f304d90830bbb822d40fd1"
+        },
+        {
+            "date": 1772496036140,
+            "name": "/home/runner/workspace/logs/performance-2026-03-03.log",
+            "hash": "047cf1cf0eab220d0908a281444c637786ddbb0b631eba4d0e654a56ef58d40b"
+        },
+        {
+            "date": 1772583365279,
+            "name": "/home/runner/workspace/logs/performance-2026-03-04.log",
+            "hash": "3fda450a3ac6da95ceebed72cb7dba717f39ab2f3b10c49139596d8e5efba5d3"
+        },
+        {
+            "date": 1772832995621,
+            "name": "/home/runner/workspace/logs/performance-2026-03-06.log",
+            "hash": "6029d2c6df936ea6b16dfd59bf0c4e994b893cd6efd0156a22b3a5883f910672"
+        },
+        {
+            "date": 1772848003281,
+            "name": "/home/runner/workspace/logs/performance-2026-03-07.log",
+            "hash": "92eca3bccafd275ecad46828a4ac54c629f6a3c2bcd079bba0bec7d2f970e76c"
+        }
+    ],
+    "hashType": "sha256"
+}

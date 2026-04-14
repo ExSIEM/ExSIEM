@@ -1,0 +1,65 @@
+{
+    "keep": {
+        "days": true,
+        "amount": 30
+    },
+    "auditLog": "/home/runner/workspace/logs/.07fea99ef41871363abe6e2a3f8dc1d9b8c0b5a8-audit.json",
+    "files": [
+        {
+            "date": 1770740240379,
+            "name": "/home/runner/workspace/logs/application-2026-02-10.log",
+            "hash": "e996bf7ba34dcb42e51446aea608e414a0798ea5f3d48c8a3d9630bab5ce9787"
+        },
+        {
+            "date": 1770772186660,
+            "name": "/home/runner/workspace/logs/application-2026-02-11.log",
+            "hash": "4a7df58f8a5abda218a738d6e80a88539ce63324f9db7a75aa0d78d16831b171"
+        },
+        {
+            "date": 1770858511419,
+            "name": "/home/runner/workspace/logs/application-2026-02-12.log",
+            "hash": "234e579734da4a17a48cc20e01e8be53c0fce353ef1747f095831701b482c395"
+        },
+        {
+            "date": 1770942426735,
+            "name": "/home/runner/workspace/logs/application-2026-02-13.log",
+            "hash": "edec338d092c3206c31313e6ce0639180346fc7eef143ecbf58ed000c0f4c53e"
+        },
+        {
+            "date": 1771351914722,
+            "name": "/home/runner/workspace/logs/application-2026-02-17.log",
+            "hash": "c92ba351bd826d13a736950362c5770f8f18da73abe7d106022a711bac41a02c"
+        },
+        {
+            "date": 1772265439727,
+            "name": "/home/runner/workspace/logs/application-2026-02-28.log",
+            "hash": "0f9d0e09d36123e3b2b301643a5a1966cea695e02d0feb62b1b000f84bf78f94"
+        },
+        {
+            "date": 1772477346454,
+            "name": "/home/runner/workspace/logs/application-2026-03-02.log",
+            "hash": "f5416ad4856c66132b70e3e6a0b9e5d0909c173b45ea95996c36c09cdf3315a7"
+        },
+        {
+            "date": 1772496289128,
+            "name": "/home/runner/workspace/logs/application-2026-03-03.log",
+            "hash": "81f5f6d7ce31ec4c810e22936d8356b319d4166563f6e84ee0ed35a77f1945ca"
+        },
+        {
+            "date": 1772583365272,
+            "name": "/home/runner/workspace/logs/application-2026-03-04.log",
+            "hash": "f7c479cd1e1a01c8ae17d408b598800cda95ae78a78b787c7f42b0d3a17e1095"
+        },
+        {
+            "date": 1772832995606,
+            "name": "/home/runner/workspace/logs/application-2026-03-06.log",
+            "hash": "0e7c6cf528a94154b62f17b1719171a01c823cd69ea9b996b8755ae45fa57708"
+        },
+        {
+            "date": 1772848003201,
+            "name": "/home/runner/workspace/logs/application-2026-03-07.log",
+            "hash": "9084f6f6bf523f2046b7c53c8b16b5068195ad977f57e266e7f08e4d8c59620a"
+        }
+    ],
+    "hashType": "sha256"
+}

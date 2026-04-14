@@ -1,0 +1,3877 @@
+import { createChildLogger } from "./logger";
+const dbLog = createChildLogger("db");
+
+import { 
+  type User, 
+  type UserWithRole,
+  type InsertUser,
+  type UpsertUser,
+  type UploadedFile, 
+  type InsertUploadedFile,
+  type AiInsight,
+  type InsertAiInsight,
+  type Report,
+  type InsertReport,
+  type SystemMetrics,
+  type InsertSystemMetrics,
+  type AiModelStatus,
+  type InsertAiModelStatus,
+  type AiModel,
+  type InsertAiModel,
+  type ModelConfiguration,
+  type InsertModelConfiguration,
+  type AiTaskAssignment,
+  type InsertAiTaskAssignment,
+  aiTaskAssignments,
+  type Tenant,
+  type InsertTenant,
+  type Role,
+  type InsertRole,
+  type SystemSecurity,
+  type InsertSystemSecurity,
+  type NotificationChannel,
+  type InsertNotificationChannel,
+  type AlertRule,
+  type InsertAlertRule,
+  type NetworkAsset,
+  type InsertNetworkAsset,
+  type NetworkSegment,
+  type InsertNetworkSegment,
+  type MobileDevice,
+  type InsertMobileDevice,
+  type SecurityLog,
+  type InsertSecurityLog,
+  type Offense,
+  type InsertOffense,
+  type OffenseArtifact,
+  type InsertOffenseArtifact,
+  type LogOffenseMapping,
+  type InsertLogOffenseMapping,
+  type OffenseActivity,
+  type InsertOffenseActivity,
+  type OffenseNote,
+  type InsertOffenseNote,
+  type NoteAttachment,
+  type InsertNoteAttachment,
+  noteAttachments,
+  type OnboardingProgress,
+  type InsertOnboardingProgress,
+  type MispConfiguration,
+  type InsertMispConfiguration,
+  type IocEntry,
+  type InsertIocEntry,
+  type ReferenceSet,
+  type InsertReferenceSet,
+  type IocReferenceSetMapping,
+  type InsertIocReferenceSetMapping,
+  type Agent,
+  type InsertAgent,
+  type AgentActivity,
+  type InsertAgentActivity,
+  users,
+  tenants,
+  uploadedFiles,
+  aiInsights,
+  reports,
+  systemMetrics,
+  aiModelStatus,
+  aiModels,
+  modelConfigurations,
+  roles,
+  systemSecurity,
+  notificationChannels,
+  alertRules,
+  alertRuleChannels,
+  networkAssets,
+  networkSegments,
+  assetSegmentMapping,
+  mobileDevices,
+  securityLogs,
+  offenses,
+  offenseArtifacts,
+  logOffenseMapping,
+  offenseActivities,
+  offenseNotes,
+  onboardingProgress,
+  agents,
+  agentActivity,
+  customDashboards,
+  dashboardWidgets,
+  dashboardSharedAccess,
+  type AiQueryCache, type InsertAiQueryCache, aiQueryCache,
+  type CustomDashboard, type InsertCustomDashboard,
+  type DashboardWidget, type InsertDashboardWidget,
+  type DashboardSharedAccess, type InsertDashboardSharedAccess,
+  mispConfigurations,
+  iocEntries,
+  referencesets,
+  iocReferenceSetMapping,
+  type BrandingConfiguration, type InsertBrandingConfiguration, brandingConfigurations,
+  type CustomTheme, type InsertCustomTheme, customThemes,
+  type DetectionRule, type InsertDetectionRule, detectionRules,
+  type ReportTemplate, type InsertReportTemplate, reportTemplates,
+  type AutomationPlaybook, type InsertAutomationPlaybook, automationPlaybooks,
+  type PlaybookExecution, type InsertPlaybookExecution, playbookExecutions,
+  type IntegrationWebhook, type InsertIntegrationWebhook, integrationWebhooks,
+  type WebhookLog, type InsertWebhookLog, webhookLogs,
+  type LogStorageConfig, type InsertLogStorageConfig, logStorageConfigs,
+  type LogStorageBucket, type InsertLogStorageBucket, logStorageBuckets,
+  type LogEncryptionKey, type InsertLogEncryptionKey, logEncryptionKeys,
+  type LogAgentConfig, type InsertLogAgentConfig, logAgentConfigs,
+  type LogObjectReference, type InsertLogObjectReference, logObjectReferences,
+  type AiLogTriageConfig, type InsertAiLogTriageConfig, aiLogTriageConfigs,
+  type LogIngestionSource, type InsertLogIngestionSource, logIngestionSources,
+  type Alert, type InsertAlert, alerts,
+  type AlertNote, type InsertAlertNote, alertNotes,
+  type CorrelationRule, type InsertCorrelationRule, correlationRules,
+  type MitreAttackTechnique, mitreAttackTechniques,
+  type ComplianceReport, type InsertComplianceReport, complianceReports,
+  type ComplianceReportRun, type InsertComplianceReportRun, complianceReportRuns,
+  type IntegrationConnector, type InsertIntegrationConnector, integrationConnectors,
+  type SystemHealthMetric, type InsertSystemHealthMetric, systemHealthMetrics,
+  type SlaConfiguration, type InsertSlaConfiguration, slaConfigurations,
+  type RetentionPolicy, type InsertRetentionPolicy, retentionPolicies,
+  type SoarPlaybook, type InsertSoarPlaybook, soarPlaybooks,
+  type SoarPlaybookStep, type InsertSoarPlaybookStep, soarPlaybookSteps,
+  type SoarPlaybookExecution, type InsertSoarPlaybookExecution, soarPlaybookExecutions,
+  type AttackPath, type InsertAttackPath, attackPaths,
+  type AttackPathNode, type InsertAttackPathNode, attackPathNodes,
+  type AttackPathEdge, type InsertAttackPathEdge, attackPathEdges,
+  type CostMetric, type InsertCostMetric, costMetrics,
+  type ThreatValueEstimate, type InsertThreatValueEstimate, threatValueEstimates,
+  type CredentialMonitoringDomain, type InsertCredentialMonitoringDomain, credentialMonitoringDomains,
+  type CredentialBreach, type InsertCredentialBreach, credentialBreaches,
+  type DarkWebMention, type InsertDarkWebMention, darkWebMentions,
+  type UebaUserProfile, type InsertUebaUserProfile, uebaUserProfiles,
+  type UebaAnomaly, type InsertUebaAnomaly, uebaAnomalies,
+  type UebaRiskRule, type InsertUebaRiskRule, uebaRiskRules,
+  type LoginEvent, type InsertLoginEvent, loginEvents,
+  type AccountLockout, type InsertAccountLockout, accountLockouts,
+  type SecurityAuditEvent, type InsertSecurityAuditEvent, securityAuditEvents,
+  type SessionAuditRecord, type InsertSessionAudit, sessionAudit,
+  type ApiKey, type InsertApiKey, apiKeys,
+  type IpAccessRule, type InsertIpAccessRule, ipAccessRules,
+  type ComplianceFramework, type InsertComplianceFramework, complianceFrameworks,
+  type EntityProfile, type InsertEntityProfile, entityProfiles,
+  type EntitySighting, type InsertEntitySighting, entitySightings,
+  type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
+} from "@shared/schema";
+import { db } from "./db";
+import { eq, desc, and, sql, gte, lte, count, isNull } from "drizzle-orm";
+import { randomUUID, createHash, randomBytes } from "crypto";
+
+export interface IStorage {
+  // Tenant operations
+  createTenant(tenant: InsertTenant): Promise<Tenant>;
+  getTenants(): Promise<Tenant[]>;
+  getTenantById(id: string): Promise<Tenant | undefined>;
+  getTenantByBindplaneAgentId(agentId: string): Promise<Tenant | undefined>;
+  getTenantByFluentbitAgentId(agentId: string): Promise<Tenant | undefined>;
+  updateTenant(id: string, tenant: Partial<Tenant>): Promise<Tenant>;
+  ensureTenantForUser(userId: string, name: string, email: string): Promise<Tenant>;
+
+  // User operations (authentication required)
+  getUser(id: string): Promise<UserWithRole | undefined>;
+  upsertUser(user: UpsertUser): Promise<User>;
+  getAllUsers(tenantId?: string): Promise<User[]>;
+  createUser(user: InsertUser): Promise<User>;
+  updateUser(id: string, user: Partial<User>): Promise<User>;
+  deleteUser(id: string): Promise<void>;
+  
+  // File operations (tenant-aware)
+  createUploadedFile(file: InsertUploadedFile): Promise<UploadedFile>;
+  getUploadedFiles(tenantId?: string): Promise<UploadedFile[]>;
+  updateFileStatus(id: string, status: string): Promise<UploadedFile | undefined>;
+  
+  // AI Insights operations (tenant-aware)
+  createAiInsight(insight: InsertAiInsight): Promise<AiInsight>;
+  getAiInsights(tenantId?: string, limit?: number): Promise<AiInsight[]>;
+  getRecentInsights(limit?: number, tenantId?: string): Promise<AiInsight[]>;
+  getHighSeverityInsights(tenantId: string, threshold: string): Promise<AiInsight[]>;
+  
+  // Reports operations (tenant-aware)
+  createReport(report: InsertReport): Promise<Report>;
+  getReports(tenantId?: string): Promise<Report[]>;
+  getRecentReports(limit?: number, tenantId?: string): Promise<Report[]>;
+  
+  // System metrics operations (tenant-aware)
+  getLatestSystemMetrics(tenantId?: string): Promise<SystemMetrics | undefined>;
+  updateSystemMetrics(metrics: InsertSystemMetrics): Promise<SystemMetrics>;
+  
+  // AI Model status operations
+  getAiModelStatuses(): Promise<AiModelStatus[]>;
+  updateAiModelStatus(modelName: string, status: InsertAiModelStatus): Promise<AiModelStatus>;
+
+  // System security and lockdown operations
+  getSystemSecurity(tenantId?: string): Promise<SystemSecurity | undefined>;
+  createSystemSecurity(security: InsertSystemSecurity): Promise<SystemSecurity>;
+  updateSystemSecurity(id: string, security: Partial<SystemSecurity>): Promise<SystemSecurity>;
+  enableSystemLockdown(tenantId: string, userId: string, allowSelfDeletion?: boolean): Promise<SystemSecurity>;
+  disableSystemLockdown(tenantId: string, emergencyCode?: string): Promise<SystemSecurity>;
+
+  // Role management operations
+  createRole(role: InsertRole): Promise<Role>;
+  getRoles(tenantId?: string): Promise<Role[]>;
+  getRole(id: string): Promise<Role | undefined>;
+  updateRole(id: string, role: Partial<Role>): Promise<Role>;
+  deleteRole(id: string): Promise<void>;
+
+  // Notification channel operations
+  createNotificationChannel(channel: InsertNotificationChannel): Promise<NotificationChannel>;
+  getNotificationChannels(tenantId?: string): Promise<NotificationChannel[]>;
+  getNotificationChannel(id: string): Promise<NotificationChannel | undefined>;
+  updateNotificationChannel(id: string, channel: Partial<NotificationChannel>): Promise<NotificationChannel>;
+  deleteNotificationChannel(id: string): Promise<void>;
+
+  // Alert rule operations
+  createAlertRule(rule: InsertAlertRule): Promise<AlertRule>;
+  getAlertRules(tenantId?: string): Promise<AlertRule[]>;
+  getAlertRule(id: string): Promise<AlertRule | undefined>;
+  updateAlertRule(id: string, rule: Partial<AlertRule>): Promise<AlertRule>;
+  deleteAlertRule(id: string): Promise<void>;
+
+  // Network asset operations
+  createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset>;
+  getNetworkAssets(tenantId?: string): Promise<NetworkAsset[]>;
+  getNetworkAsset(id: string): Promise<NetworkAsset | undefined>;
+  updateNetworkAsset(id: string, asset: Partial<NetworkAsset>): Promise<NetworkAsset>;
+  deleteNetworkAsset(id: string): Promise<void>;
+  getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
+
+  // Network segment operations
+  createNetworkSegment(segment: InsertNetworkSegment): Promise<NetworkSegment>;
+  getNetworkSegments(tenantId?: string): Promise<NetworkSegment[]>;
+  getNetworkSegment(id: string): Promise<NetworkSegment | undefined>;
+  updateNetworkSegment(id: string, segment: Partial<NetworkSegment>): Promise<NetworkSegment>;
+  deleteNetworkSegment(id: string): Promise<void>;
+
+  // Mobile device operations
+  registerMobileDevice(device: InsertMobileDevice): Promise<MobileDevice>;
+  getMobileDevices(userId: string): Promise<MobileDevice[]>;
+  updateMobileDevice(id: string, device: Partial<MobileDevice>): Promise<MobileDevice>;
+  deleteMobileDevice(id: string): Promise<void>;
+
+  // Offense operations
+  createOffense(offense: InsertOffense): Promise<Offense>;
+  getOffenses(tenantId?: string, limit?: number): Promise<Offense[]>;
+  getOffense(id: string): Promise<Offense | undefined>;
+  updateOffense(id: string, offense: Partial<Offense>): Promise<Offense>;
+  deleteOffense(id: string): Promise<void>;
+  getOffensesByThreatId(threatId: string): Promise<Offense[]>;
+  linkLogToOffense(logId: string, offenseId: string): Promise<void>;
+  getLogsByOffense(offenseId: string): Promise<SecurityLog[]>;
+  
+  // Offense Notes operations (for case management)
+  createOffenseNote(note: InsertOffenseNote): Promise<OffenseNote>;
+  getOffenseNotes(offenseId: string, tenantId?: string): Promise<OffenseNote[]>;
+  getOffenseNote(id: string): Promise<OffenseNote | undefined>;
+  updateOffenseNote(id: string, note: Partial<OffenseNote>): Promise<OffenseNote>;
+  deleteOffenseNote(id: string): Promise<void>;
+  getAiAccessibleNotes(tenantId?: string): Promise<OffenseNote[]>; // For AI learning
+
+  // Note Attachment operations (file uploads for case management notes)
+  createNoteAttachment(attachment: InsertNoteAttachment): Promise<NoteAttachment>;
+  getNoteAttachments(noteId: string): Promise<NoteAttachment[]>;
+  getNoteAttachment(id: string): Promise<NoteAttachment | undefined>;
+  deleteNoteAttachment(id: string): Promise<void>;
+  getAttachmentsByOffense(offenseId: string): Promise<NoteAttachment[]>;
+
+  // Offense Artifact operations
+  createOffenseArtifact(artifact: InsertOffenseArtifact): Promise<OffenseArtifact>;
+  getOffenseArtifacts(offenseId: string): Promise<OffenseArtifact[]>;
+  getAllArtifacts(tenantId?: string): Promise<OffenseArtifact[]>;
+  getOffenseArtifact(id: string): Promise<OffenseArtifact | undefined>;
+  updateOffenseArtifact(id: string, artifact: Partial<OffenseArtifact>): Promise<OffenseArtifact>;
+  deleteOffenseArtifact(id: string): Promise<void>;
+
+  // Retention Policy operations
+  createRetentionPolicy(policy: InsertRetentionPolicy): Promise<RetentionPolicy>;
+  getRetentionPolicies(tenantId?: string): Promise<RetentionPolicy[]>;
+  getRetentionPolicyForTenant(tenantId: string): Promise<RetentionPolicy | undefined>;
+  getDefaultRetentionPolicy(): Promise<RetentionPolicy | undefined>;
+  getRetentionPolicy(id: string): Promise<RetentionPolicy | undefined>;
+  updateRetentionPolicy(id: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy>;
+  deleteRetentionPolicy(id: string): Promise<void>;
+  updateRetentionPolicyWithTenantCheck(id: string, tenantId: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy | undefined>;
+  deleteRetentionPolicyWithTenantCheck(id: string, tenantId: string): Promise<RetentionPolicy | undefined>;
+
+  // Security Log operations
+  createSecurityLog(log: InsertSecurityLog): Promise<SecurityLog>;
+  createSecurityLogBatch(logs: InsertSecurityLog[]): Promise<SecurityLog[]>;
+  getSecurityLogs(tenantId?: string, limit?: number): Promise<SecurityLog[]>;
+  getSecurityLogsPaginated(options: {
+    tenantId?: string;
+    page?: number;
+    limit?: number;
+    level?: string;
+    search?: string;
+    startDate?: Date;
+    endDate?: Date;
+    component?: string;
+  }): Promise<{ logs: SecurityLog[]; total: number; page: number; totalPages: number }>;
+  getSecurityLog(id: string): Promise<SecurityLog | undefined>;
+  updateSecurityLog(id: string, log: Partial<SecurityLog>): Promise<SecurityLog>;
+  deleteSecurityLog(id: string): Promise<void>;
+
+  // Onboarding operations
+  createOnboardingProgress(progress: InsertOnboardingProgress): Promise<OnboardingProgress>;
+  getOnboardingProgress(userId: string): Promise<OnboardingProgress | undefined>;
+  updateOnboardingProgress(userId: string, updates: Partial<OnboardingProgress>): Promise<OnboardingProgress>;
+  completeOnboardingStep(userId: string, stepNumber: number, stepData?: any): Promise<OnboardingProgress>;
+  resetOnboardingProgress(userId: string): Promise<OnboardingProgress>;
+
+  // Agent Management operations
+  createAgent(agent: InsertAgent): Promise<Agent>;
+  getAgents(tenantId?: string): Promise<Agent[]>;
+  getAgentById(id: string): Promise<Agent | undefined>;
+  getAgentByApiKey(apiKey: string): Promise<Agent | undefined>;
+  updateAgent(id: string, agent: Partial<Agent>): Promise<Agent>;
+  revokeAgent(id: string, revokedBy: string): Promise<Agent>;
+  deleteAgent(id: string): Promise<void>;
+
+  // Agent Activity operations
+  recordAgentActivity(activity: InsertAgentActivity): Promise<AgentActivity>;
+  getAgentActivity(agentId: string, limit?: number): Promise<AgentActivity[]>;
+  updateAgentLastSeen(agentId: string, ipAddress?: string): Promise<void>;
+
+  // AI Model operations
+  createAiModel(model: InsertAiModel): Promise<AiModel>;
+  getAiModels(tenantId?: string): Promise<AiModel[]>;
+  getAiModel(id: string): Promise<AiModel | undefined>;
+  updateAiModel(id: string, model: Partial<AiModel>): Promise<AiModel>;
+  deleteAiModel(id: string): Promise<void>;
+
+  // AI Task Assignment operations
+  createAiTaskAssignment(assignment: InsertAiTaskAssignment): Promise<AiTaskAssignment>;
+  getAiTaskAssignments(tenantId: string, taskType?: string): Promise<AiTaskAssignment[]>;
+  getAiTaskAssignment(id: string): Promise<AiTaskAssignment | undefined>;
+  updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>): Promise<AiTaskAssignment>;
+  deleteAiTaskAssignment(id: string): Promise<void>;
+
+  // Ori.co GPU hosting operations
+  getOriConfiguration(tenantId: string): Promise<any>;
+  upsertOriConfiguration(tenantId: string, config: any): Promise<void>;
+  createOriInstance(instance: any): Promise<string>;
+  getOriInstance(instanceId: string): Promise<any>;
+  updateOriInstance(instanceId: string, updates: any): Promise<void>;
+  getOriInstancesByTenant(tenantId: string): Promise<any[]>;
+
+  // AI Query Cache operations
+  getCachedAiQuery(queryHash: string, tenantId?: string): Promise<AiQueryCache | null>;
+  createCachedAiQuery(cache: InsertAiQueryCache): Promise<AiQueryCache>;
+  updateCacheHit(cacheId: string): Promise<void>;
+  deleteCachedAiQuery(cacheId: string): Promise<void>;
+  clearExpiredAiCache(tenantId?: string): Promise<number>;
+  getCacheStats(tenantId: string, days: number): Promise<{
+    totalQueries: number;
+    cacheHits: number;
+    cacheMisses: number;
+    hitRate: number;
+    estimatedSavings: number;
+    topQueries: Array<{
+      query: string;
+      hitCount: number;
+      contextType: string;
+      lastAccessed: Date;
+    }>;
+  }>;
+  invalidateContextCache(contextType: string, contextId: string, tenantId: string): Promise<void>;
+
+  // Custom Dashboard operations
+  createCustomDashboard(dashboard: InsertCustomDashboard): Promise<CustomDashboard>;
+  getCustomDashboards(tenantId?: string, userId?: string): Promise<CustomDashboard[]>;
+  getCustomDashboard(id: string): Promise<CustomDashboard | undefined>;
+  updateCustomDashboard(id: string, dashboard: Partial<CustomDashboard>): Promise<CustomDashboard>;
+  deleteCustomDashboard(id: string): Promise<void>;
+  
+  // Dashboard Widget operations
+  createDashboardWidget(widget: InsertDashboardWidget): Promise<DashboardWidget>;
+  getDashboardWidgets(dashboardId: string): Promise<DashboardWidget[]>;
+  getDashboardWidget(id: string): Promise<DashboardWidget | undefined>;
+  updateDashboardWidget(id: string, widget: Partial<DashboardWidget>): Promise<DashboardWidget>;
+  deleteDashboardWidget(id: string): Promise<void>;
+  deleteDashboardWidgets(dashboardId: string): Promise<void>;
+  
+  // Dashboard Sharing operations
+  shareDashboard(access: InsertDashboardSharedAccess): Promise<DashboardSharedAccess>;
+  getDashboardShares(dashboardId: string): Promise<DashboardSharedAccess[]>;
+  getUserDashboardAccess(userId: string, tenantId?: string): Promise<DashboardSharedAccess[]>;
+  revokeDashboardShare(id: string): Promise<void>;
+  updateDashboardShare(id: string, access: Partial<DashboardSharedAccess>): Promise<DashboardSharedAccess>;
+
+  // Platform Branding operations
+  getBrandingConfiguration(tenantId: string): Promise<BrandingConfiguration | undefined>;
+  createBrandingConfiguration(config: InsertBrandingConfiguration): Promise<BrandingConfiguration>;
+  updateBrandingConfiguration(tenantId: string, config: Partial<BrandingConfiguration>): Promise<BrandingConfiguration>;
+  
+  // Custom Theme operations
+  createCustomTheme(theme: InsertCustomTheme): Promise<CustomTheme>;
+  getCustomThemes(tenantId?: string): Promise<CustomTheme[]>;
+  getCustomTheme(id: string): Promise<CustomTheme | undefined>;
+  updateCustomTheme(id: string, theme: Partial<CustomTheme>): Promise<CustomTheme>;
+  deleteCustomTheme(id: string): Promise<void>;
+  
+  // Detection Rule operations
+  createDetectionRule(rule: InsertDetectionRule): Promise<DetectionRule>;
+  getDetectionRules(tenantId?: string): Promise<DetectionRule[]>;
+  getDetectionRule(id: string): Promise<DetectionRule | undefined>;
+  updateDetectionRule(id: string, rule: Partial<DetectionRule>): Promise<DetectionRule>;
+  deleteDetectionRule(id: string): Promise<void>;
+  
+  // Report Template operations
+  createReportTemplate(template: InsertReportTemplate): Promise<ReportTemplate>;
+  getReportTemplates(tenantId?: string): Promise<ReportTemplate[]>;
+  getReportTemplate(id: string): Promise<ReportTemplate | undefined>;
+  updateReportTemplate(id: string, template: Partial<ReportTemplate>): Promise<ReportTemplate>;
+  deleteReportTemplate(id: string): Promise<void>;
+  
+  // DEPRECATED: Automation Playbook operations - Use SOAR Playbook operations instead
+  // createAutomationPlaybook(playbook: InsertAutomationPlaybook): Promise<AutomationPlaybook>;
+  // getAutomationPlaybooks(tenantId?: string): Promise<AutomationPlaybook[]>;
+  // getAutomationPlaybook(id: string): Promise<AutomationPlaybook | undefined>;
+  // updateAutomationPlaybook(id: string, playbook: Partial<AutomationPlaybook>): Promise<AutomationPlaybook>;
+  // deleteAutomationPlaybook(id: string): Promise<void>;
+  // executePlaybook(playbookId: string, triggeredBy?: string, triggerEvent?: any): Promise<PlaybookExecution>;
+  // getPlaybookExecutions(playbookId: string): Promise<PlaybookExecution[]>;
+  
+  // Integration Webhook operations
+  createIntegrationWebhook(webhook: InsertIntegrationWebhook): Promise<IntegrationWebhook>;
+  getIntegrationWebhooks(tenantId?: string): Promise<IntegrationWebhook[]>;
+  getIntegrationWebhook(id: string): Promise<IntegrationWebhook | undefined>;
+  updateIntegrationWebhook(id: string, webhook: Partial<IntegrationWebhook>): Promise<IntegrationWebhook>;
+  deleteIntegrationWebhook(id: string): Promise<void>;
+  logWebhookExecution(log: InsertWebhookLog): Promise<WebhookLog>;
+  getWebhookLogs(webhookId: string): Promise<WebhookLog[]>;
+  
+  // Log Storage Config operations
+  createLogStorageConfig(config: InsertLogStorageConfig): Promise<LogStorageConfig>;
+  getLogStorageConfig(tenantId: string): Promise<LogStorageConfig | undefined>;
+  updateLogStorageConfig(tenantId: string, config: Partial<LogStorageConfig>): Promise<LogStorageConfig>;
+  
+  // Log Storage Bucket operations (multi-bucket per tenant)
+  createLogStorageBucket(bucket: InsertLogStorageBucket): Promise<LogStorageBucket>;
+  getLogStorageBuckets(tenantId: string): Promise<LogStorageBucket[]>;
+  getLogStorageBucket(id: string): Promise<LogStorageBucket | undefined>;
+  getLogStorageBucketByRole(tenantId: string, role: string, isPrimary?: boolean): Promise<LogStorageBucket | undefined>;
+  updateLogStorageBucket(id: string, bucket: Partial<LogStorageBucket>): Promise<LogStorageBucket>;
+  deleteLogStorageBucket(id: string): Promise<void>;
+  setPrimaryBucketForRole(bucketId: string, tenantId: string, role: string): Promise<void>;
+  
+  // Log Encryption Key operations
+  createLogEncryptionKey(key: InsertLogEncryptionKey): Promise<LogEncryptionKey>;
+  getLogEncryptionKeys(tenantId: string): Promise<LogEncryptionKey[]>;
+  getLogEncryptionKeyById(keyId: string): Promise<LogEncryptionKey | undefined>;
+  updateLogEncryptionKeyStatus(keyId: string, status: string): Promise<void>;
+  updateLogEncryptionKeyRotation(keyId: string, previousKeyId: string): Promise<void>;
+  
+  // Log Agent Config operations
+  createLogAgentConfig(config: InsertLogAgentConfig): Promise<LogAgentConfig>;
+  getLogAgentConfigs(tenantId: string): Promise<LogAgentConfig[]>;
+  getLogAgentConfig(id: string): Promise<LogAgentConfig | undefined>;
+  getAgentByTokenHash(tokenHash: string): Promise<LogAgentConfig | undefined>;
+  updateLogAgentConfig(id: string, config: Partial<LogAgentConfig>): Promise<LogAgentConfig>;
+  deleteLogAgentConfig(id: string): Promise<void>;
+  
+  // Log Object Reference operations
+  createLogObjectReference(ref: InsertLogObjectReference): Promise<LogObjectReference>;
+  getLogObjectsByTier(tenantId: string, tier: string): Promise<LogObjectReference[]>;
+  getLogObjectsByDateRange(tenantId: string, startDate: Date, endDate: Date): Promise<LogObjectReference[]>;
+  updateLogObjectTier(id: string, tier: string): Promise<void>;
+  deleteLogObjectReference(id: string): Promise<void>;
+  getAllLogObjects(tenantId: string): Promise<LogObjectReference[]>;
+  
+  // AI Log Triage Config operations
+  createAiLogTriageConfig(config: InsertAiLogTriageConfig): Promise<AiLogTriageConfig>;
+  getAiLogTriageConfig(tenantId: string): Promise<AiLogTriageConfig | undefined>;
+  updateAiLogTriageConfig(tenantId: string, config: Partial<AiLogTriageConfig>): Promise<AiLogTriageConfig>;
+
+  // SOAR Playbook operations
+  createSoarPlaybook(playbook: InsertSoarPlaybook): Promise<SoarPlaybook>;
+  getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]>;
+  getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined>;
+  updateSoarPlaybook(id: string, playbook: Partial<SoarPlaybook>): Promise<SoarPlaybook>;
+  deleteSoarPlaybook(id: string): Promise<void>;
+  
+  // SOAR Playbook Step operations
+  createSoarPlaybookStep(step: InsertSoarPlaybookStep): Promise<SoarPlaybookStep>;
+  getSoarPlaybookSteps(playbookId: string): Promise<SoarPlaybookStep[]>;
+  updateSoarPlaybookStep(id: string, step: Partial<SoarPlaybookStep>): Promise<SoarPlaybookStep>;
+  deleteSoarPlaybookStep(id: string): Promise<void>;
+  
+  // SOAR Playbook Execution operations
+  createSoarPlaybookExecution(execution: InsertSoarPlaybookExecution): Promise<SoarPlaybookExecution>;
+  getSoarPlaybookExecutions(playbookId?: string, tenantId?: string): Promise<SoarPlaybookExecution[]>;
+  updateSoarPlaybookExecution(id: string, execution: Partial<SoarPlaybookExecution>): Promise<SoarPlaybookExecution>;
+
+  // Attack Path operations
+  createAttackPath(path: InsertAttackPath): Promise<AttackPath>;
+  getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]>;
+  getAttackPath(id: string): Promise<AttackPath | undefined>;
+  updateAttackPath(id: string, path: Partial<AttackPath>): Promise<AttackPath>;
+  deleteAttackPath(id: string): Promise<void>;
+  
+  // Attack Path Node operations
+  createAttackPathNode(node: InsertAttackPathNode): Promise<AttackPathNode>;
+  getAttackPathNodes(attackPathId: string): Promise<AttackPathNode[]>;
+  updateAttackPathNode(id: string, node: Partial<AttackPathNode>): Promise<AttackPathNode>;
+  deleteAttackPathNode(id: string): Promise<void>;
+  
+  // Attack Path Edge operations
+  createAttackPathEdge(edge: InsertAttackPathEdge): Promise<AttackPathEdge>;
+  getAttackPathEdges(attackPathId: string): Promise<AttackPathEdge[]>;
+  deleteAttackPathEdge(id: string): Promise<void>;
+
+  // Cost Metrics operations (ROI Dashboard)
+  createCostMetric(metric: InsertCostMetric): Promise<CostMetric>;
+  getCostMetrics(tenantId?: string, periodType?: string): Promise<CostMetric[]>;
+  
+  // Threat Value Estimates operations
+  getThreatValueEstimates(): Promise<ThreatValueEstimate[]>;
+  upsertThreatValueEstimate(estimate: InsertThreatValueEstimate): Promise<ThreatValueEstimate>;
+
+  // Credential Monitoring operations (Dark Web)
+  createCredentialMonitoringDomain(domain: InsertCredentialMonitoringDomain): Promise<CredentialMonitoringDomain>;
+  getCredentialMonitoringDomains(tenantId?: string): Promise<CredentialMonitoringDomain[]>;
+  updateCredentialMonitoringDomain(id: string, domain: Partial<CredentialMonitoringDomain>): Promise<CredentialMonitoringDomain>;
+  
+  // Credential Breach operations
+  createCredentialBreach(breach: InsertCredentialBreach): Promise<CredentialBreach>;
+  getCredentialBreaches(tenantId?: string, status?: string): Promise<CredentialBreach[]>;
+  updateCredentialBreach(id: string, breach: Partial<CredentialBreach>): Promise<CredentialBreach>;
+  
+  // Dark Web Mention operations
+  createDarkWebMention(mention: InsertDarkWebMention): Promise<DarkWebMention>;
+  getDarkWebMentions(tenantId?: string, status?: string): Promise<DarkWebMention[]>;
+
+  // UEBA User Profile operations
+  createUebaUserProfile(profile: InsertUebaUserProfile): Promise<UebaUserProfile>;
+  getUebaUserProfiles(tenantId?: string, riskLevel?: string): Promise<UebaUserProfile[]>;
+  getUebaUserProfile(id: string): Promise<UebaUserProfile | undefined>;
+  updateUebaUserProfile(id: string, profile: Partial<UebaUserProfile>): Promise<UebaUserProfile>;
+  
+  // UEBA Anomaly operations
+  createUebaAnomaly(anomaly: InsertUebaAnomaly): Promise<UebaAnomaly>;
+  getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string): Promise<UebaAnomaly[]>;
+  updateUebaAnomaly(id: string, anomaly: Partial<UebaAnomaly>): Promise<UebaAnomaly>;
+  
+  // UEBA Risk Rule operations
+  createUebaRiskRule(rule: InsertUebaRiskRule): Promise<UebaRiskRule>;
+  getUebaRiskRules(tenantId?: string): Promise<UebaRiskRule[]>;
+  updateUebaRiskRule(id: string, rule: Partial<UebaRiskRule>): Promise<UebaRiskRule>;
+
+  // Security Hardening - Login Events
+  createLoginEvent(event: InsertLoginEvent): Promise<LoginEvent>;
+  getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; limit?: number; offset?: number }): Promise<LoginEvent[]>;
+  getLoginEventCount(tenantId?: string, filters?: { success?: boolean; since?: Date }): Promise<number>;
+  getRecentLoginsByUser(userId: string, limit?: number): Promise<LoginEvent[]>;
+
+  // Security Hardening - Account Lockouts
+  getAccountLockout(userId: string): Promise<AccountLockout | undefined>;
+  incrementFailedLogin(userId: string, tenantId?: string): Promise<AccountLockout>;
+  lockAccount(userId: string, reason: string, durationMinutes?: number, tenantId?: string): Promise<AccountLockout>;
+  unlockAccount(userId: string, unlockedBy: string): Promise<AccountLockout | undefined>;
+  resetFailedAttempts(userId: string): Promise<void>;
+  isAccountLocked(userId: string): Promise<boolean>;
+
+  // Security Hardening - Security Audit Events (DB-backed)
+  createSecurityAuditEvent(event: InsertSecurityAuditEvent): Promise<SecurityAuditEvent>;
+  getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]>;
+  getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number>;
+  getSecurityEventSummary(tenantId?: string, since?: Date): Promise<{ eventType: string; count: number; severity: string }[]>;
+
+  // Security Hardening - Session Audit
+  createSessionAudit(session: InsertSessionAudit): Promise<SessionAuditRecord>;
+  getActiveSessions(userId: string): Promise<SessionAuditRecord[]>;
+  getSessionAuditByTenant(tenantId: string): Promise<SessionAuditRecord[]>;
+  updateSessionLastSeen(sessionId: string): Promise<void>;
+  revokeSession(sessionId: string, revokedBy: string, reason?: string): Promise<void>;
+  revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number>;
+
+  // API Key Management
+  createApiKey(key: InsertApiKey): Promise<ApiKey>;
+  getApiKeys(tenantId: string): Promise<ApiKey[]>;
+  getApiKeyByHash(keyHash: string): Promise<ApiKey | undefined>;
+  revokeApiKey(id: string, revokedBy: string): Promise<void>;
+  updateApiKeyLastUsed(id: string): Promise<void>;
+
+  // IP Access Rules
+  createIpAccessRule(rule: InsertIpAccessRule): Promise<IpAccessRule>;
+  getIpAccessRules(tenantId: string): Promise<IpAccessRule[]>;
+  updateIpAccessRule(id: string, rule: Partial<IpAccessRule>): Promise<IpAccessRule | undefined>;
+  deleteIpAccessRule(id: string): Promise<void>;
+  checkIpAccess(tenantId: string, ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }>;
+
+  // Compliance Frameworks
+  getComplianceFrameworks(tenantId?: string): Promise<ComplianceFramework[]>;
+  createComplianceFramework(framework: InsertComplianceFramework): Promise<ComplianceFramework>;
+  getComplianceReports(tenantId?: string): Promise<ComplianceReport[]>;
+  createComplianceReport(report: InsertComplianceReport): Promise<ComplianceReport>;
+  updateComplianceReport(id: string, data: Partial<ComplianceReport>): Promise<ComplianceReport | undefined>;
+
+  // Entity Profiling
+  getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<EntityProfile[]>;
+  getEntityProfile(id: string): Promise<EntityProfile | undefined>;
+  getEntityProfileByValue(tenantId: string, entityType: string, normalizedValue: string): Promise<EntityProfile | undefined>;
+  createEntityProfile(profile: InsertEntityProfile): Promise<EntityProfile>;
+  updateEntityProfile(id: string, data: Partial<EntityProfile>): Promise<EntityProfile>;
+  deleteEntityProfile(id: string): Promise<void>;
+  getEntitySightings(entityProfileId: string): Promise<EntitySighting[]>;
+  createEntitySighting(sighting: InsertEntitySighting): Promise<EntitySighting>;
+  getEntityProfilingConfigs(tenantId: string): Promise<EntityProfilingConfig[]>;
+  getEntityProfilingConfig(id: string): Promise<EntityProfilingConfig | undefined>;
+  createEntityProfilingConfig(config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig>;
+  updateEntityProfilingConfig(id: string, data: Partial<EntityProfilingConfig>): Promise<EntityProfilingConfig>;
+  deleteEntityProfilingConfig(id: string): Promise<void>;
+}
+
+export class DatabaseStorage implements IStorage {
+  // Tenant operations
+  async createTenant(tenant: InsertTenant): Promise<Tenant> {
+    const [result] = await db.insert(tenants).values(tenant).returning();
+    return result;
+  }
+
+  async getTenants(): Promise<Tenant[]> {
+    return await db.select().from(tenants).orderBy(desc(tenants.createdAt));
+  }
+
+  async getTenantById(id: string): Promise<Tenant | undefined> {
+    const [result] = await db.select().from(tenants).where(eq(tenants.id, id));
+    return result;
+  }
+
+  async getTenantByBindplaneAgentId(agentId: string): Promise<Tenant | undefined> {
+    const [result] = await db.select().from(tenants).where(eq(tenants.bindplaneAgentId, agentId));
+    return result;
+  }
+
+  async getTenantByFluentbitAgentId(agentId: string): Promise<Tenant | undefined> {
+    const [result] = await db.select().from(tenants).where(eq(tenants.fluentbitAgentId, agentId));
+    return result;
+  }
+
+  async updateTenant(id: string, tenant: Partial<Tenant>): Promise<Tenant> {
+    const [result] = await db.update(tenants).set(tenant).where(eq(tenants.id, id)).returning();
+    return result;
+  }
+
+  async ensureTenantForUser(userId: string, name: string, email: string): Promise<Tenant> {
+    // Check if tenant with this ID already exists
+    const existing = await this.getTenantById(userId);
+    if (existing) {
+      return existing;
+    }
+    
+    // Create a new tenant with the user's ID as the tenant ID
+    // This ensures the user can be linked to their tenant
+    const [result] = await db.insert(tenants).values({
+      id: userId,
+      name: name,
+      contactEmail: email,
+    } as any).onConflictDoNothing().returning();
+    
+    // If insert didn't return (conflict), get the existing tenant
+    if (!result) {
+      const [existingTenant] = await db.select().from(tenants).where(eq(tenants.id, userId));
+      return existingTenant;
+    }
+    
+    return result;
+  }
+
+  // User operations (authentication required)
+  async getUser(id: string): Promise<UserWithRole | undefined> {
+    const [result] = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        firstName: users.firstName,
+        lastName: users.lastName,
+        profileImageUrl: users.profileImageUrl,
+        roleId: users.roleId,
+        mfaEnabled: users.mfaEnabled,
+        mfaSecret: users.mfaSecret,
+        backupCodes: users.backupCodes,
+        lastLoginAt: users.lastLoginAt,
+        loginAttempts: users.loginAttempts,
+        lockedUntil: users.lockedUntil,
+        tenantId: users.tenantId,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
+        // Include role information
+        role: roles.name,
+        roleDisplayName: roles.displayName,
+        rolePermissions: roles.permissions,
+      })
+      .from(users)
+      .leftJoin(roles, eq(users.roleId, roles.id))
+      .where(eq(users.id, id));
+    
+    return result;
+  }
+
+  async upsertUser(userData: UpsertUser): Promise<User> {
+    const dataWithTenant = {
+      ...userData,
+      tenantId: userData.id,
+    };
+
+    // First try upsert by id
+    try {
+      const [user] = await db
+        .insert(users)
+        .values(dataWithTenant as any)
+        .onConflictDoUpdate({
+          target: users.id,
+          set: {
+            ...userData,
+            tenantId: userData.id,
+            updatedAt: new Date(),
+          } as any,
+        })
+        .returning();
+      return user;
+    } catch (err: any) {
+      // If email unique constraint violated, find existing user by email and update
+      if (err?.code === '23505' && err?.constraint === 'users_email_unique') {
+        const existing = await db.select().from(users)
+          .where(eq(users.email, userData.email as string))
+          .limit(1);
+        if (existing.length > 0) {
+          const [updated] = await db.update(users)
+            .set({ ...userData, updatedAt: new Date() } as any)
+            .where(eq(users.email, userData.email as string))
+            .returning();
+          return updated;
+        }
+      }
+      throw err;
+    }
+  }
+
+  async getAllUsers(tenantId?: string): Promise<User[]> {
+    if (tenantId) {
+      return await db.select().from(users)
+        .where(eq(users.tenantId, tenantId))
+        .orderBy(desc(users.createdAt));
+    }
+    return await db.select().from(users).orderBy(desc(users.createdAt));
+  }
+
+  async createUser(userData: InsertUser): Promise<User> {
+    const [user] = await db.insert(users).values(userData).returning();
+    return user;
+  }
+
+  async updateUser(id: string, userData: Partial<User>): Promise<User> {
+    const [user] = await db
+      .update(users)
+      .set({ ...userData, updatedAt: new Date() })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async deleteUser(id: string): Promise<void> {
+    await db.delete(users).where(eq(users.id, id));
+  }
+
+  // File operations (tenant-aware)
+  async createUploadedFile(file: InsertUploadedFile): Promise<UploadedFile> {
+    const [result] = await db.insert(uploadedFiles).values(file).returning();
+    return result;
+  }
+
+  async getUploadedFiles(tenantId?: string): Promise<UploadedFile[]> {
+    if (tenantId) {
+      return await db.select().from(uploadedFiles)
+        .where(eq(uploadedFiles.tenantId, tenantId))
+        .orderBy(desc(uploadedFiles.uploadedAt));
+    }
+    return await db.select().from(uploadedFiles).orderBy(desc(uploadedFiles.uploadedAt));
+  }
+
+  async updateFileStatus(id: string, status: string): Promise<UploadedFile | undefined> {
+    const [result] = await db.update(uploadedFiles).set({ status }).where(eq(uploadedFiles.id, id)).returning();
+    return result;
+  }
+
+  // AI Insights operations (tenant-aware)
+  async createAiInsight(insight: InsertAiInsight): Promise<AiInsight> {
+    const [result] = await db.insert(aiInsights).values(insight).returning();
+    return result;
+  }
+
+  async getAiInsights(tenantId?: string, limit: number = 500): Promise<AiInsight[]> {
+    if (tenantId) {
+      return await db.select().from(aiInsights)
+        .where(eq(aiInsights.tenantId, tenantId))
+        .orderBy(desc(aiInsights.createdAt))
+        .limit(limit);
+    }
+    return await db.select().from(aiInsights).orderBy(desc(aiInsights.createdAt)).limit(limit);
+  }
+
+  async getRecentInsights(limit: number = 10, tenantId?: string): Promise<AiInsight[]> {
+    if (tenantId) {
+      return await db.select().from(aiInsights)
+        .where(eq(aiInsights.tenantId, tenantId))
+        .orderBy(desc(aiInsights.createdAt))
+        .limit(limit);
+    }
+    return await db.select().from(aiInsights)
+      .orderBy(desc(aiInsights.createdAt))
+      .limit(limit);
+  }
+
+  async getHighSeverityInsights(tenantId: string, threshold: string): Promise<AiInsight[]> {
+    const severityOrder = { critical: 4, high: 3, medium: 2, low: 1 };
+    const minSeverity = severityOrder[threshold as keyof typeof severityOrder] || 1;
+    
+    return await db.select().from(aiInsights)
+      .where(and(
+        eq(aiInsights.tenantId, tenantId),
+        eq(aiInsights.emailSent, false)
+      ))
+      .orderBy(desc(aiInsights.createdAt));
+  }
+
+  // Reports operations (tenant-aware)
+  async createReport(report: InsertReport): Promise<Report> {
+    const [result] = await db.insert(reports).values(report).returning();
+    return result;
+  }
+
+  async getReports(tenantId?: string): Promise<Report[]> {
+    if (tenantId) {
+      return await db.select().from(reports)
+        .where(eq(reports.tenantId, tenantId))
+        .orderBy(desc(reports.generatedAt));
+    }
+    return await db.select().from(reports).orderBy(desc(reports.generatedAt));
+  }
+
+  async getRecentReports(limit: number = 10, tenantId?: string): Promise<Report[]> {
+    if (tenantId) {
+      return await db.select().from(reports)
+        .where(eq(reports.tenantId, tenantId))
+        .orderBy(desc(reports.generatedAt))
+        .limit(limit);
+    }
+    return await db.select().from(reports)
+      .orderBy(desc(reports.generatedAt))
+      .limit(limit);
+  }
+
+  // System metrics operations (tenant-aware)
+  async getLatestSystemMetrics(tenantId?: string): Promise<SystemMetrics | undefined> {
+    if (tenantId) {
+      const [result] = await db.select().from(systemMetrics)
+        .where(eq(systemMetrics.tenantId, tenantId))
+        .orderBy(desc(systemMetrics.recordedAt))
+        .limit(1);
+      return result;
+    }
+    const [result] = await db.select().from(systemMetrics)
+      .orderBy(desc(systemMetrics.recordedAt))
+      .limit(1);
+    return result;
+  }
+
+  async updateSystemMetrics(metrics: InsertSystemMetrics): Promise<SystemMetrics> {
+    const [result] = await db.insert(systemMetrics).values(metrics).returning();
+    return result;
+  }
+
+  // AI Model status operations
+  async getAiModelStatuses(): Promise<AiModelStatus[]> {
+    return await db.select().from(aiModelStatus).orderBy(desc(aiModelStatus.updatedAt));
+  }
+
+  async updateAiModelStatus(modelName: string, status: InsertAiModelStatus): Promise<AiModelStatus> {
+    const [existingModel] = await db.select().from(aiModelStatus).where(eq(aiModelStatus.modelName, modelName));
+    
+    if (existingModel) {
+      const [result] = await db.update(aiModelStatus)
+        .set({ ...status, updatedAt: new Date() })
+        .where(eq(aiModelStatus.modelName, modelName))
+        .returning();
+      return result;
+    } else {
+      const [result] = await db.insert(aiModelStatus).values({ modelName, ...status }).returning();
+      return result;
+    }
+  }
+
+  // System security and lockdown operations
+  async getSystemSecurity(tenantId?: string): Promise<SystemSecurity | undefined> {
+    if (tenantId) {
+      const [result] = await db.select().from(systemSecurity)
+        .where(eq(systemSecurity.tenantId, tenantId))
+        .orderBy(desc(systemSecurity.createdAt))
+        .limit(1);
+      return result;
+    }
+    const [result] = await db.select().from(systemSecurity)
+      .orderBy(desc(systemSecurity.createdAt))
+      .limit(1);
+    return result;
+  }
+
+  async createSystemSecurity(security: InsertSystemSecurity): Promise<SystemSecurity> {
+    const [result] = await db.insert(systemSecurity).values(security).returning();
+    return result;
+  }
+
+  async updateSystemSecurity(id: string, security: Partial<SystemSecurity>): Promise<SystemSecurity> {
+    const [result] = await db.update(systemSecurity)
+      .set({ ...security, updatedAt: new Date() })
+      .where(eq(systemSecurity.id, id))
+      .returning();
+    return result;
+  }
+
+  async enableSystemLockdown(tenantId: string, userId: string, allowSelfDeletion = false): Promise<SystemSecurity> {
+    // Check if system security record exists for tenant
+    const existing = await this.getSystemSecurity(tenantId);
+    
+    const lockdownData = {
+      isLocked: true,
+      lockdownEnabledAt: new Date(),
+      lockdownEnabledBy: userId,
+      allowSelfDeletion,
+      maintenanceMode: false,
+      tenantId,
+      updatedAt: new Date(),
+    };
+
+    if (existing) {
+      return await this.updateSystemSecurity(existing.id, lockdownData);
+    } else {
+      return await this.createSystemSecurity(lockdownData);
+    }
+  }
+
+  async disableSystemLockdown(tenantId: string, emergencyCode?: string): Promise<SystemSecurity> {
+    const existing = await this.getSystemSecurity(tenantId);
+    if (!existing) {
+      throw new Error("No system security configuration found");
+    }
+
+    const unlockData = {
+      isLocked: false,
+      lockdownEnabledAt: null,
+      lockdownEnabledBy: null,
+      allowSelfDeletion: false,
+      maintenanceMode: false,
+      failedUnlockAttempts: 0,
+      updatedAt: new Date(),
+    };
+
+    return await this.updateSystemSecurity(existing.id, unlockData);
+  }
+
+  // Notification Channels operations
+  async getNotificationChannels(tenantId?: string): Promise<NotificationChannel[]> {
+    if (tenantId) {
+      return await db.select().from(notificationChannels)
+        .where(eq(notificationChannels.tenantId, tenantId))
+        .orderBy(desc(notificationChannels.createdAt));
+    }
+    return await db.select().from(notificationChannels).orderBy(desc(notificationChannels.createdAt));
+  }
+
+  async getNotificationChannel(id: string): Promise<NotificationChannel | undefined> {
+    const [result] = await db.select().from(notificationChannels).where(eq(notificationChannels.id, id));
+    return result;
+  }
+
+  async createNotificationChannel(channel: InsertNotificationChannel): Promise<NotificationChannel> {
+    const [result] = await db.insert(notificationChannels).values(channel).returning();
+    return result;
+  }
+
+  async updateNotificationChannel(id: string, channel: Partial<NotificationChannel>): Promise<NotificationChannel> {
+    const [result] = await db.update(notificationChannels)
+      .set({ ...channel, updatedAt: new Date() })
+      .where(eq(notificationChannels.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteNotificationChannel(id: string): Promise<void> {
+    await db.delete(notificationChannels).where(eq(notificationChannels.id, id));
+  }
+
+  async createAlertRule(rule: InsertAlertRule): Promise<AlertRule> {
+    const [result] = await db.insert(alertRules).values(rule).returning();
+    return result;
+  }
+
+  async getAlertRules(tenantId?: string): Promise<AlertRule[]> {
+    if (tenantId) {
+      return await db.select().from(alertRules)
+        .where(eq(alertRules.tenantId, tenantId))
+        .orderBy(desc(alertRules.createdAt));
+    }
+    return await db.select().from(alertRules).orderBy(desc(alertRules.createdAt));
+  }
+
+  async getAlertRule(id: string): Promise<AlertRule | undefined> {
+    const [result] = await db.select().from(alertRules).where(eq(alertRules.id, id));
+    return result;
+  }
+
+  async updateAlertRule(id: string, rule: Partial<AlertRule>): Promise<AlertRule> {
+    const [result] = await db.update(alertRules)
+      .set({ ...rule, updatedAt: new Date() })
+      .where(eq(alertRules.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteAlertRule(id: string): Promise<void> {
+    await db.delete(alertRules).where(eq(alertRules.id, id));
+  }
+
+  async createRole(role: InsertRole): Promise<Role> {
+    const [result] = await db.insert(roles).values(role).returning();
+    return result;
+  }
+
+  async getRoles(tenantId?: string): Promise<Role[]> {
+    if (tenantId) {
+      return await db.select().from(roles)
+        .where(eq(roles.tenantId, tenantId))
+        .orderBy(desc(roles.createdAt));
+    }
+    return await db.select().from(roles).orderBy(desc(roles.createdAt));
+  }
+
+  async getRole(id: string): Promise<Role | undefined> {
+    const [result] = await db.select().from(roles).where(eq(roles.id, id));
+    return result;
+  }
+
+  async updateRole(id: string, role: Partial<Role>): Promise<Role> {
+    const [result] = await db.update(roles)
+      .set({ ...role, updatedAt: new Date() })
+      .where(eq(roles.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteRole(id: string): Promise<void> {
+    await db.delete(roles).where(eq(roles.id, id));
+  }
+
+  async registerMobileDevice(device: InsertMobileDevice): Promise<MobileDevice> {
+    const [result] = await db.insert(mobileDevices).values(device).returning();
+    return result;
+  }
+
+  async getMobileDevices(userId: string): Promise<MobileDevice[]> {
+    return await db.select().from(mobileDevices)
+      .where(eq(mobileDevices.userId, userId))
+      .orderBy(desc(mobileDevices.registeredAt));
+  }
+
+  async updateMobileDevice(id: string, device: Partial<MobileDevice>): Promise<MobileDevice> {
+    const [result] = await db.update(mobileDevices)
+      .set({ ...device, updatedAt: new Date() })
+      .where(eq(mobileDevices.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteMobileDevice(id: string): Promise<void> {
+    await db.delete(mobileDevices).where(eq(mobileDevices.id, id));
+  }
+
+  // Security Log operations
+  async createSecurityLog(log: InsertSecurityLog): Promise<SecurityLog> {
+    const [result] = await db.insert(securityLogs).values(log).returning();
+    return result;
+  }
+
+  async createSecurityLogBatch(logs: InsertSecurityLog[]): Promise<SecurityLog[]> {
+    if (logs.length === 0) return [];
+    
+    // PostgreSQL has a 65535 parameter limit per query.
+    // securityLogs has ~31 columns, so max ~2100 rows per INSERT.
+    // Use 1500 as a safe chunk size to leave headroom.
+    const CHUNK_SIZE = 1500;
+    
+    if (logs.length <= CHUNK_SIZE) {
+      // Small batch — single INSERT, no .returning() for performance
+      await db.insert(securityLogs).values(logs);
+      return []; // Callers don't use the return value
+    }
+    
+    // Large batch — chunk to avoid parameter limit overflow
+    for (let i = 0; i < logs.length; i += CHUNK_SIZE) {
+      const chunk = logs.slice(i, i + CHUNK_SIZE);
+      await db.insert(securityLogs).values(chunk);
+    }
+    return []; // Callers don't use the return value
+  }
+
+  async getSecurityLogs(tenantId?: string, limit: number = 500): Promise<SecurityLog[]> {
+    if (tenantId) {
+      return await db.select().from(securityLogs)
+        .where(eq(securityLogs.tenantId, tenantId))
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(limit);
+    }
+    return await db.select().from(securityLogs).orderBy(desc(securityLogs.timestamp)).limit(limit);
+  }
+
+  async getSecurityLog(id: string): Promise<SecurityLog | undefined> {
+    const [result] = await db.select().from(securityLogs).where(eq(securityLogs.id, id));
+    return result;
+  }
+
+  async updateSecurityLog(id: string, log: Partial<SecurityLog>): Promise<SecurityLog> {
+    const [result] = await db.update(securityLogs)
+      .set({ ...log })
+      .where(eq(securityLogs.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteSecurityLog(id: string): Promise<void> {
+    await db.delete(securityLogs).where(eq(securityLogs.id, id));
+  }
+
+  async getSecurityLogsPaginated(options: {
+    tenantId?: string;
+    page?: number;
+    limit?: number;
+    level?: string;
+    search?: string;
+    startDate?: Date;
+    endDate?: Date;
+    component?: string;
+  }): Promise<{ logs: SecurityLog[]; total: number; page: number; totalPages: number }> {
+    const page = options.page || 1;
+    const limit = Math.min(options.limit || 50, 500);
+    const offset = (page - 1) * limit;
+
+    const conditions: any[] = [];
+    
+    if (options.tenantId) {
+      conditions.push(eq(securityLogs.tenantId, options.tenantId));
+    }
+    if (options.level && options.level !== 'all') {
+      conditions.push(eq(securityLogs.level, options.level));
+    }
+    if (options.search) {
+      conditions.push(
+        sql`(${securityLogs.message} ILIKE ${'%' + options.search + '%'} OR ${securityLogs.category} ILIKE ${'%' + options.search + '%'} OR ${securityLogs.source} ILIKE ${'%' + options.search + '%'})`
+      );
+    }
+    if (options.startDate) {
+      conditions.push(sql`${securityLogs.timestamp} >= ${options.startDate}`);
+    }
+    if (options.endDate) {
+      conditions.push(sql`${securityLogs.timestamp} <= ${options.endDate}`);
+    }
+    if (options.component) {
+      conditions.push(sql`${securityLogs.source} ILIKE ${'%' + options.component + '%'}`);
+    }
+
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const [countResult] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(securityLogs)
+      .where(whereClause);
+    
+    const total = countResult?.count || 0;
+    const totalPages = Math.ceil(total / limit);
+
+    const logs = await db.select()
+      .from(securityLogs)
+      .where(whereClause)
+      .orderBy(desc(securityLogs.timestamp))
+      .limit(limit)
+      .offset(offset);
+
+    return { logs, total, page, totalPages };
+  }
+
+  // Offense operations
+  async createOffense(offense: InsertOffense): Promise<Offense> {
+    const [result] = await db.insert(offenses).values(offense).returning();
+    return result;
+  }
+
+  async getOffenses(tenantId?: string, limit: number = 500): Promise<Offense[]> {
+    if (tenantId) {
+      return await db.select().from(offenses)
+        .where(eq(offenses.tenantId, tenantId))
+        .orderBy(desc(offenses.lastUpdated))
+        .limit(limit);
+    }
+    return await db.select().from(offenses).orderBy(desc(offenses.lastUpdated)).limit(limit);
+  }
+
+  async getOffense(id: string): Promise<Offense | undefined> {
+    const [result] = await db.select().from(offenses).where(eq(offenses.id, id));
+    return result;
+  }
+
+  async updateOffense(id: string, offense: Partial<Offense>): Promise<Offense> {
+    const [result] = await db.update(offenses)
+      .set({ ...offense, lastUpdated: new Date() })
+      .where(eq(offenses.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteOffense(id: string): Promise<void> {
+    await db.delete(offenses).where(eq(offenses.id, id));
+  }
+
+  async getOffensesByThreatId(threatId: string): Promise<Offense[]> {
+    // For now, search by related_offenses array containing the threat ID
+    return await db.select().from(offenses)
+      .where(sql`${offenses.relatedOffenses} @> ARRAY[${threatId}]::text[]`);
+  }
+
+  async linkLogToOffense(logId: string, offenseId: string): Promise<void> {
+    await db.insert(logOffenseMapping).values({
+      logId,
+      offenseId,
+      relevance: "related",
+      confidence: 75
+    });
+    // Increment the offense's log count
+    await db.execute(
+      sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${offenseId}`
+    );
+  }
+
+  async getLogsByOffense(offenseId: string): Promise<SecurityLog[]> {
+    const mappings = await db.select({
+      log: securityLogs
+    })
+    .from(logOffenseMapping)
+    .leftJoin(securityLogs, eq(logOffenseMapping.logId, securityLogs.id))
+    .where(eq(logOffenseMapping.offenseId, offenseId));
+    
+    return mappings.map(m => m.log).filter(Boolean) as SecurityLog[];
+  }
+
+  // Offense Notes operations (for case management)
+  async createOffenseNote(note: InsertOffenseNote): Promise<OffenseNote> {
+    const [result] = await db.insert(offenseNotes).values(note).returning();
+    
+    // Create activity log for note creation
+    await db.insert(offenseActivities).values({
+      offenseId: note.offenseId,
+      activityType: "note_added",
+      description: `Note added: ${note.title}`,
+      userId: note.authorId,
+      metadata: { noteId: result.id, noteType: note.noteType }
+    });
+    
+    return result;
+  }
+
+  async getOffenseNotes(offenseId: string, tenantId?: string): Promise<OffenseNote[]> {
+    let query = db.select().from(offenseNotes)
+      .where(eq(offenseNotes.offenseId, offenseId));
+    
+    if (tenantId) {
+      query = query.where(and(
+        eq(offenseNotes.offenseId, offenseId),
+        eq(offenseNotes.tenantId, tenantId)
+      ));
+    }
+    
+    return await query.orderBy(desc(offenseNotes.createdAt));
+  }
+
+  async getOffenseNote(id: string): Promise<OffenseNote | undefined> {
+    const [result] = await db.select().from(offenseNotes).where(eq(offenseNotes.id, id));
+    return result;
+  }
+
+  async updateOffenseNote(id: string, note: Partial<OffenseNote>): Promise<OffenseNote> {
+    const [result] = await db.update(offenseNotes)
+      .set({ ...note, updatedAt: new Date() })
+      .where(eq(offenseNotes.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteOffenseNote(id: string): Promise<void> {
+    await db.delete(offenseNotes).where(eq(offenseNotes.id, id));
+  }
+
+  async getAiAccessibleNotes(tenantId?: string): Promise<OffenseNote[]> {
+    let query = db.select().from(offenseNotes)
+      .where(eq(offenseNotes.aiAccessible, true));
+    
+    if (tenantId) {
+      query = query.where(and(
+        eq(offenseNotes.aiAccessible, true),
+        eq(offenseNotes.tenantId, tenantId)
+      ));
+    }
+    
+    return await query.orderBy(desc(offenseNotes.createdAt));
+  }
+
+  // Note Attachments operations (file uploads for case management notes)
+  async createNoteAttachment(attachment: InsertNoteAttachment): Promise<NoteAttachment> {
+    const [result] = await db.insert(noteAttachments).values(attachment).returning();
+    return result;
+  }
+
+  async getNoteAttachments(noteId: string): Promise<NoteAttachment[]> {
+    return await db.select().from(noteAttachments)
+      .where(eq(noteAttachments.noteId, noteId))
+      .orderBy(desc(noteAttachments.createdAt));
+  }
+
+  async getNoteAttachment(id: string): Promise<NoteAttachment | undefined> {
+    const [result] = await db.select().from(noteAttachments).where(eq(noteAttachments.id, id));
+    return result;
+  }
+
+  async deleteNoteAttachment(id: string): Promise<void> {
+    await db.delete(noteAttachments).where(eq(noteAttachments.id, id));
+  }
+
+  async getAttachmentsByOffense(offenseId: string): Promise<NoteAttachment[]> {
+    return await db.select().from(noteAttachments)
+      .where(eq(noteAttachments.offenseId, offenseId))
+      .orderBy(desc(noteAttachments.createdAt));
+  }
+
+  // Offense Artifact operations
+  async createOffenseArtifact(artifact: InsertOffenseArtifact): Promise<OffenseArtifact> {
+    const [result] = await db.insert(offenseArtifacts).values(artifact).returning();
+    // Update artifact count on offense
+    if (artifact.offenseId) {
+      const artifacts = await this.getOffenseArtifacts(artifact.offenseId);
+      await db.update(offenses)
+        .set({ artifactCount: artifacts.length })
+        .where(eq(offenses.id, artifact.offenseId));
+    }
+    return result;
+  }
+
+  async getOffenseArtifacts(offenseId: string): Promise<OffenseArtifact[]> {
+    return await db.select().from(offenseArtifacts)
+      .where(eq(offenseArtifacts.offenseId, offenseId))
+      .orderBy(desc(offenseArtifacts.createdAt));
+  }
+
+  async getAllArtifacts(tenantId?: string): Promise<OffenseArtifact[]> {
+    if (tenantId) {
+      return await db.select().from(offenseArtifacts)
+        .where(eq(offenseArtifacts.tenantId, tenantId))
+        .orderBy(desc(offenseArtifacts.createdAt));
+    }
+    return await db.select().from(offenseArtifacts).orderBy(desc(offenseArtifacts.createdAt));
+  }
+
+  async getOffenseArtifact(id: string): Promise<OffenseArtifact | undefined> {
+    const [result] = await db.select().from(offenseArtifacts).where(eq(offenseArtifacts.id, id));
+    return result;
+  }
+
+  async updateOffenseArtifact(id: string, artifact: Partial<OffenseArtifact>): Promise<OffenseArtifact> {
+    const [result] = await db.update(offenseArtifacts)
+      .set({ ...artifact, lastSeen: new Date() })
+      .where(eq(offenseArtifacts.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteOffenseArtifact(id: string): Promise<void> {
+    const artifact = await this.getOffenseArtifact(id);
+    await db.delete(offenseArtifacts).where(eq(offenseArtifacts.id, id));
+    // Update artifact count on offense
+    if (artifact?.offenseId) {
+      const artifacts = await this.getOffenseArtifacts(artifact.offenseId);
+      await db.update(offenses)
+        .set({ artifactCount: artifacts.length })
+        .where(eq(offenses.id, artifact.offenseId));
+    }
+  }
+
+  // Retention Policy operations
+  async createRetentionPolicy(policy: InsertRetentionPolicy): Promise<RetentionPolicy> {
+    const [result] = await db.insert(retentionPolicies).values(policy).returning();
+    return result;
+  }
+
+  async getRetentionPolicies(tenantId?: string): Promise<RetentionPolicy[]> {
+    if (tenantId) {
+      return await db.select().from(retentionPolicies)
+        .where(sql`${retentionPolicies.tenantId} = ${tenantId} OR ${retentionPolicies.tenantId} IS NULL`)
+        .orderBy(desc(retentionPolicies.createdAt));
+    }
+    return await db.select().from(retentionPolicies).orderBy(desc(retentionPolicies.createdAt));
+  }
+
+  async getRetentionPolicyForTenant(tenantId: string): Promise<RetentionPolicy | undefined> {
+    const [result] = await db.select().from(retentionPolicies)
+      .where(eq(retentionPolicies.tenantId, tenantId))
+      .orderBy(desc(retentionPolicies.createdAt))
+      .limit(1);
+    if (result) return result;
+    return this.getDefaultRetentionPolicy();
+  }
+
+  async getDefaultRetentionPolicy(): Promise<RetentionPolicy | undefined> {
+    const [result] = await db.select().from(retentionPolicies)
+      .where(eq(retentionPolicies.isDefault, true))
+      .limit(1);
+    return result;
+  }
+
+  async getRetentionPolicy(id: string): Promise<RetentionPolicy | undefined> {
+    const [result] = await db.select().from(retentionPolicies)
+      .where(eq(retentionPolicies.id, id));
+    return result;
+  }
+
+  async updateRetentionPolicy(id: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy> {
+    const [result] = await db.update(retentionPolicies)
+      .set({ ...policy, updatedAt: new Date() })
+      .where(eq(retentionPolicies.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteRetentionPolicy(id: string): Promise<void> {
+    await db.delete(retentionPolicies).where(eq(retentionPolicies.id, id));
+  }
+
+  // Atomic update with tenant check - prevents TOCTOU race conditions
+  async updateRetentionPolicyWithTenantCheck(id: string, tenantId: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy | undefined> {
+    // Atomic update with tenant predicate in WHERE clause
+    const [result] = await db.update(retentionPolicies)
+      .set({ ...policy, updatedAt: new Date() })
+      .where(sql`${retentionPolicies.id} = ${id} AND (${retentionPolicies.tenantId} = ${tenantId} OR ${retentionPolicies.tenantId} IS NULL)`)
+      .returning();
+    return result;
+  }
+
+  // Atomic delete with tenant check - prevents TOCTOU race conditions and blocks default policy deletion
+  async deleteRetentionPolicyWithTenantCheck(id: string, tenantId: string): Promise<RetentionPolicy | undefined> {
+    // First get the policy to return it on success
+    const [existing] = await db.select().from(retentionPolicies).where(eq(retentionPolicies.id, id));
+    if (!existing || existing.isDefault) {
+      return undefined; // Cannot delete default or non-existent policy
+    }
+    // Only delete if tenant owns it or it's a platform-wide policy
+    if (existing.tenantId && existing.tenantId !== tenantId) {
+      return undefined; // Access denied
+    }
+    await db.delete(retentionPolicies).where(eq(retentionPolicies.id, id));
+    return existing;
+  }
+
+  // Network Segments operations
+  async getNetworkSegments(tenantId?: string): Promise<NetworkSegment[]> {
+    if (tenantId) {
+      return await db.select().from(networkSegments)
+        .where(eq(networkSegments.tenantId, tenantId))
+        .orderBy(desc(networkSegments.createdAt));
+    }
+    return await db.select().from(networkSegments).orderBy(desc(networkSegments.createdAt));
+  }
+
+  async createNetworkSegment(segment: InsertNetworkSegment): Promise<NetworkSegment> {
+    const [result] = await db.insert(networkSegments).values(segment).returning();
+    return result;
+  }
+
+  async updateNetworkSegment(id: string, segment: Partial<NetworkSegment>): Promise<NetworkSegment> {
+    const [result] = await db.update(networkSegments)
+      .set({ ...segment, updatedAt: new Date() })
+      .where(eq(networkSegments.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteNetworkSegment(id: string): Promise<void> {
+    await db.delete(networkSegments).where(eq(networkSegments.id, id));
+  }
+
+  async getNetworkSegment(id: string): Promise<NetworkSegment | undefined> {
+    const [result] = await db.select().from(networkSegments).where(eq(networkSegments.id, id));
+    return result;
+  }
+
+  // Network Assets operations
+  async getNetworkAssets(tenantId?: string): Promise<NetworkAsset[]> {
+    if (tenantId) {
+      return await db.select().from(networkAssets)
+        .where(eq(networkAssets.tenantId, tenantId))
+        .orderBy(desc(networkAssets.createdAt));
+    }
+    return await db.select().from(networkAssets).orderBy(desc(networkAssets.createdAt));
+  }
+
+  async createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset> {
+    const [result] = await db.insert(networkAssets).values(asset).returning();
+    return result;
+  }
+
+  async updateNetworkAsset(id: string, asset: Partial<NetworkAsset>): Promise<NetworkAsset> {
+    const [result] = await db.update(networkAssets)
+      .set({ ...asset, updatedAt: new Date() })
+      .where(eq(networkAssets.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteNetworkAsset(id: string): Promise<void> {
+    await db.delete(networkAssets).where(eq(networkAssets.id, id));
+  }
+
+  async getNetworkAsset(id: string): Promise<NetworkAsset | undefined> {
+    const [result] = await db.select().from(networkAssets).where(eq(networkAssets.id, id));
+    return result;
+  }
+
+  async getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]> {
+    return await db.select().from(networkAssets)
+      .where(eq(networkAssets.segmentId, segmentId))
+      .orderBy(desc(networkAssets.createdAt));
+  }
+
+  // MISP configuration operations
+  async createMispConfiguration(config: InsertMispConfiguration): Promise<MispConfiguration> {
+    const [result] = await db.insert(mispConfigurations).values(config).returning();
+    return result;
+  }
+
+  async getMispConfigurations(tenantId?: string): Promise<MispConfiguration[]> {
+    if (tenantId) {
+      return await db.select().from(mispConfigurations)
+        .where(eq(mispConfigurations.tenantId, tenantId))
+        .orderBy(desc(mispConfigurations.createdAt));
+    }
+    return await db.select().from(mispConfigurations).orderBy(desc(mispConfigurations.createdAt));
+  }
+
+  async getMispConfiguration(id: string): Promise<MispConfiguration | undefined> {
+    const [result] = await db.select().from(mispConfigurations).where(eq(mispConfigurations.id, id));
+    return result;
+  }
+
+  async updateMispConfiguration(id: string, config: Partial<MispConfiguration>): Promise<MispConfiguration> {
+    const [result] = await db.update(mispConfigurations)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(mispConfigurations.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteMispConfiguration(id: string): Promise<void> {
+    await db.delete(mispConfigurations).where(eq(mispConfigurations.id, id));
+  }
+
+  // IOC management operations
+  async createIocEntry(ioc: InsertIocEntry): Promise<IocEntry> {
+    const [result] = await db.insert(iocEntries).values(ioc).returning();
+    return result;
+  }
+
+  async getIocEntries(tenantId?: string): Promise<IocEntry[]> {
+    if (tenantId) {
+      return await db.select().from(iocEntries)
+        .where(eq(iocEntries.tenantId, tenantId))
+        .orderBy(desc(iocEntries.lastSeen));
+    }
+    return await db.select().from(iocEntries).orderBy(desc(iocEntries.lastSeen));
+  }
+
+  async getIocEntry(id: string): Promise<IocEntry | undefined> {
+    const [result] = await db.select().from(iocEntries).where(eq(iocEntries.id, id));
+    return result;
+  }
+
+  async updateIocEntry(id: string, ioc: Partial<IocEntry>): Promise<IocEntry> {
+    const [result] = await db.update(iocEntries)
+      .set({ ...ioc, updatedAt: new Date() })
+      .where(eq(iocEntries.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteIocEntry(id: string): Promise<void> {
+    await db.delete(iocEntries).where(eq(iocEntries.id, id));
+  }
+
+  async searchIocEntries(query: string, tenantId?: string): Promise<IocEntry[]> {
+    let condition = sql`${iocEntries.value} ILIKE ${'%' + query + '%'} OR ${iocEntries.description} ILIKE ${'%' + query + '%'}`;
+    
+    if (tenantId) {
+      condition = sql`(${condition}) AND ${iocEntries.tenantId} = ${tenantId}`;
+    }
+    
+    return await db.select().from(iocEntries)
+      .where(condition)
+      .orderBy(desc(iocEntries.lastSeen));
+  }
+
+  // Reference set operations
+  async createReferenceSet(refSet: InsertReferenceSet): Promise<ReferenceSet> {
+    const [result] = await db.insert(referencesets).values(refSet).returning();
+    return result;
+  }
+
+  async getReferenceSets(tenantId?: string): Promise<ReferenceSet[]> {
+    if (tenantId) {
+      return await db.select().from(referencesets)
+        .where(eq(referencesets.tenantId, tenantId))
+        .orderBy(desc(referencesets.createdAt));
+    }
+    return await db.select().from(referencesets).orderBy(desc(referencesets.createdAt));
+  }
+
+  async getReferenceSet(id: string): Promise<ReferenceSet | undefined> {
+    const [result] = await db.select().from(referencesets).where(eq(referencesets.id, id));
+    return result;
+  }
+
+  async updateReferenceSet(id: string, refSet: Partial<ReferenceSet>): Promise<ReferenceSet> {
+    const [result] = await db.update(referencesets)
+      .set({ ...refSet, updatedAt: new Date() })
+      .where(eq(referencesets.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteReferenceSet(id: string): Promise<void> {
+    await db.delete(referencesets).where(eq(referencesets.id, id));
+  }
+
+  // Custom Dashboard operations
+  async createCustomDashboard(dashboard: InsertCustomDashboard): Promise<CustomDashboard> {
+    const [result] = await db.insert(customDashboards).values(dashboard).returning();
+    return result;
+  }
+
+  async getCustomDashboards(tenantId?: string, userId?: string): Promise<CustomDashboard[]> {
+    let query = db.select().from(customDashboards);
+    
+    if (tenantId && userId) {
+      // Get dashboards created by the user OR shared with the user
+      query = db.select().from(customDashboards).where(
+        and(
+          eq(customDashboards.tenantId, tenantId),
+          sql`${customDashboards.createdBy} = ${userId} OR ${customDashboards.isShared} = true`
+        )
+      );
+    } else if (tenantId) {
+      query = db.select().from(customDashboards).where(eq(customDashboards.tenantId, tenantId));
+    } else if (userId) {
+      query = db.select().from(customDashboards).where(eq(customDashboards.createdBy, userId));
+    }
+    
+    return await query.orderBy(desc(customDashboards.updatedAt));
+  }
+
+  async getCustomDashboard(id: string): Promise<CustomDashboard | undefined> {
+    const [result] = await db.select().from(customDashboards).where(eq(customDashboards.id, id));
+    return result;
+  }
+
+  async updateCustomDashboard(id: string, dashboard: Partial<CustomDashboard>): Promise<CustomDashboard> {
+    const [result] = await db.update(customDashboards)
+      .set({ ...dashboard, updatedAt: new Date() })
+      .where(eq(customDashboards.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteCustomDashboard(id: string): Promise<void> {
+    await db.delete(customDashboards).where(eq(customDashboards.id, id));
+  }
+
+  // Dashboard Widget operations
+  async createDashboardWidget(widget: InsertDashboardWidget): Promise<DashboardWidget> {
+    const [result] = await db.insert(dashboardWidgets).values(widget).returning();
+    return result;
+  }
+
+  async getDashboardWidgets(dashboardId: string): Promise<DashboardWidget[]> {
+    return await db.select().from(dashboardWidgets)
+      .where(eq(dashboardWidgets.dashboardId, dashboardId))
+      .orderBy(dashboardWidgets.position);
+  }
+
+  async getDashboardWidget(id: string): Promise<DashboardWidget | undefined> {
+    const [result] = await db.select().from(dashboardWidgets).where(eq(dashboardWidgets.id, id));
+    return result;
+  }
+
+  async updateDashboardWidget(id: string, widget: Partial<DashboardWidget>): Promise<DashboardWidget> {
+    const [result] = await db.update(dashboardWidgets)
+      .set({ ...widget, updatedAt: new Date() })
+      .where(eq(dashboardWidgets.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteDashboardWidget(id: string): Promise<void> {
+    await db.delete(dashboardWidgets).where(eq(dashboardWidgets.id, id));
+  }
+
+  async deleteDashboardWidgets(dashboardId: string): Promise<void> {
+    await db.delete(dashboardWidgets).where(eq(dashboardWidgets.dashboardId, dashboardId));
+  }
+
+  // Dashboard Sharing operations
+  async shareDashboard(access: InsertDashboardSharedAccess): Promise<DashboardSharedAccess> {
+    const [result] = await db.insert(dashboardSharedAccess).values(access).returning();
+    return result;
+  }
+
+  async getDashboardShares(dashboardId: string): Promise<DashboardSharedAccess[]> {
+    return await db.select().from(dashboardSharedAccess)
+      .where(eq(dashboardSharedAccess.dashboardId, dashboardId))
+      .orderBy(desc(dashboardSharedAccess.grantedAt));
+  }
+
+  async getUserDashboardAccess(userId: string, tenantId?: string): Promise<DashboardSharedAccess[]> {
+    let query = db.select().from(dashboardSharedAccess).where(eq(dashboardSharedAccess.userId, userId));
+    
+    if (tenantId) {
+      // Join with customDashboards to filter by tenant
+      query = db.select()
+        .from(dashboardSharedAccess)
+        .innerJoin(customDashboards, eq(dashboardSharedAccess.dashboardId, customDashboards.id))
+        .where(
+          and(
+            eq(dashboardSharedAccess.userId, userId),
+            eq(customDashboards.tenantId, tenantId)
+          )
+        );
+    }
+    
+    return await query.orderBy(desc(dashboardSharedAccess.grantedAt));
+  }
+
+  async revokeDashboardShare(id: string): Promise<void> {
+    await db.delete(dashboardSharedAccess).where(eq(dashboardSharedAccess.id, id));
+  }
+
+  async updateDashboardShare(id: string, access: Partial<DashboardSharedAccess>): Promise<DashboardSharedAccess> {
+    const [result] = await db.update(dashboardSharedAccess)
+      .set(access)
+      .where(eq(dashboardSharedAccess.id, id))
+      .returning();
+    return result;
+  }
+
+  async shareDashboard(access: InsertDashboardSharedAccess): Promise<DashboardSharedAccess> {
+    const [result] = await db.insert(dashboardSharedAccess).values(access).returning();
+    return result;
+  }
+
+  // Minimal stubs for missing interface methods to fix compilation
+  async createOnboardingProgress(progress: any): Promise<any> {
+    const [result] = await db.insert(onboardingProgress).values(progress).returning();
+    return result;
+  }
+  async getOnboardingProgress(userId: string): Promise<any> {
+    const [result] = await db.select().from(onboardingProgress).where(eq(onboardingProgress.userId, userId)).limit(1);
+    return result || null;
+  }
+  async updateOnboardingProgress(userId: string, updates: any): Promise<any> {
+    const [result] = await db.update(onboardingProgress).set({ ...updates, lastActivityAt: new Date() }).where(eq(onboardingProgress.userId, userId)).returning();
+    return result;
+  }
+  async completeOnboardingStep(userId: string, stepNumber: number, stepData?: any): Promise<any> {
+    const existing = await this.getOnboardingProgress(userId);
+    if (!existing) return null;
+    const completed = [...new Set([...(existing.completedSteps || []), stepNumber])];
+    const newStepData = { ...(existing.stepData || {}), [stepNumber]: stepData || {} };
+    const isCompleted = completed.length >= (existing.totalSteps || 8);
+    return this.updateOnboardingProgress(userId, {
+      completedSteps: completed,
+      stepData: newStepData,
+      currentStep: Math.max(stepNumber + 1, existing.currentStep || 1),
+      isCompleted,
+      ...(isCompleted ? { completedAt: new Date() } : {}),
+    });
+  }
+  async resetOnboardingProgress(userId: string): Promise<any> {
+    return this.updateOnboardingProgress(userId, {
+      currentStep: 1, completedSteps: [], stepData: {}, isCompleted: false, completedAt: null,
+    });
+  }
+
+  // Agent Management - Real database implementations
+  async getAgents(tenantId: string): Promise<Agent[]> {
+    return await db.select().from(agents).where(eq(agents.tenantId, tenantId));
+  }
+
+  async createAgent(agent: InsertAgent): Promise<Agent> {
+    const crypto = await import('crypto');
+    const apiKey = `exs_${crypto.randomBytes(32).toString('hex')}`;
+    const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+    
+    const [result] = await db.insert(agents).values({
+      ...agent,
+      apiKey,
+      apiKeyHash,
+    }).returning();
+    return result;
+  }
+
+  async getAgentById(id: string): Promise<Agent | undefined> {
+    const [result] = await db.select().from(agents).where(eq(agents.id, id));
+    return result;
+  }
+
+  async updateAgent(id: string, agent: Partial<Agent>): Promise<Agent> {
+    const [result] = await db.update(agents)
+      .set({ ...agent, updatedAt: new Date() })
+      .where(eq(agents.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteAgent(id: string): Promise<void> {
+    await db.delete(agents).where(eq(agents.id, id));
+  }
+
+  async revokeAgent(id: string, revokedBy: string): Promise<Agent> {
+    const [result] = await db.update(agents)
+      .set({ 
+        status: 'revoked', 
+        revokedAt: new Date(), 
+        revokedBy,
+        updatedAt: new Date() 
+      })
+      .where(eq(agents.id, id))
+      .returning();
+    return result;
+  }
+
+  async getAgentByApiKey(apiKey: string): Promise<Agent | undefined> {
+    const [result] = await db.select().from(agents).where(eq(agents.apiKey, apiKey));
+    return result;
+  }
+
+  async updateAgentLastSeen(agentId: string, ipAddress?: string): Promise<void> {
+    await db.update(agents)
+      .set({ 
+        lastSeen: new Date(), 
+        lastIpAddress: ipAddress,
+        updatedAt: new Date() 
+      })
+      .where(eq(agents.id, agentId));
+  }
+
+  async recordAgentActivity(activity: InsertAgentActivity): Promise<AgentActivity> {
+    const [result] = await db.insert(agentActivity).values(activity).returning();
+    return result;
+  }
+
+  async getAgentActivity(agentId: string, limit: number = 100): Promise<AgentActivity[]> {
+    return await db.select()
+      .from(agentActivity)
+      .where(eq(agentActivity.agentId, agentId))
+      .orderBy(desc(agentActivity.timestamp))
+      .limit(limit);
+  }
+  async getAiModels(tenantId?: string): Promise<AiModel[]> {
+    if (tenantId) {
+      return await db.select().from(aiModels).where(eq(aiModels.tenantId, tenantId));
+    }
+    return await db.select().from(aiModels);
+  }
+
+  async createAiModel(model: InsertAiModel): Promise<AiModel> {
+    const [result] = await db.insert(aiModels).values(model).returning();
+    return result;
+  }
+
+  async getAiModel(id: string): Promise<AiModel | undefined> {
+    const [result] = await db.select().from(aiModels).where(eq(aiModels.id, id));
+    return result;
+  }
+
+  async updateAiModel(id: string, model: Partial<AiModel>): Promise<AiModel> {
+    const [result] = await db.update(aiModels)
+      .set({ ...model, updatedAt: new Date() })
+      .where(eq(aiModels.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteAiModel(id: string): Promise<void> {
+    await db.delete(aiModels).where(eq(aiModels.id, id));
+  }
+  async createAiTaskAssignment(assignment: InsertAiTaskAssignment): Promise<any> { return null; }
+  async getAiTaskAssignments(tenantId: string, taskType?: string): Promise<any[]> { return []; }
+  async getAiTaskAssignment(id: string): Promise<any> { return null; }
+  async updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>): Promise<any> { return null; }
+  async deleteAiTaskAssignment(id: string): Promise<void> { }
+  async searchIocs(): Promise<any[]> { return []; }
+  async createAiQueryCache(): Promise<any> { return null; }
+  async getAiQueryCache(): Promise<any> { return null; }
+  async updateAiQueryCacheHitCount(): Promise<void> { }
+
+  // ==========================================
+  // Security Hardening Implementations
+  // ==========================================
+
+  async createLoginEvent(event: InsertLoginEvent): Promise<LoginEvent> {
+    const [result] = await db.insert(loginEvents).values(event).returning();
+    return result;
+  }
+
+  async getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; limit?: number; offset?: number }): Promise<LoginEvent[]> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
+    if (filters?.userId) conditions.push(eq(loginEvents.userId, filters.userId));
+    if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
+    if (filters?.suspicious !== undefined) conditions.push(eq(loginEvents.suspicious, filters.suspicious));
+
+    const query = db.select().from(loginEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    return await filtered.orderBy(desc(loginEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+  }
+
+  async getLoginEventCount(tenantId?: string, filters?: { success?: boolean; since?: Date }): Promise<number> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
+    if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
+    if (filters?.since) conditions.push(gte(loginEvents.createdAt, filters.since));
+
+    const query = db.select({ count: count() }).from(loginEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const [result] = await filtered;
+    return result?.count || 0;
+  }
+
+  async getRecentLoginsByUser(userId: string, limit: number = 10): Promise<LoginEvent[]> {
+    return await db.select().from(loginEvents).where(eq(loginEvents.userId, userId)).orderBy(desc(loginEvents.createdAt)).limit(limit);
+  }
+
+  async getAccountLockout(userId: string): Promise<AccountLockout | undefined> {
+    const [result] = await db.select().from(accountLockouts).where(eq(accountLockouts.userId, userId)).orderBy(desc(accountLockouts.createdAt)).limit(1);
+    return result;
+  }
+
+  async incrementFailedLogin(userId: string, tenantId?: string): Promise<AccountLockout> {
+    const existing = await this.getAccountLockout(userId);
+    if (existing) {
+      const newAttempts = (existing.failedAttempts || 0) + 1;
+      const MAX_ATTEMPTS = 5;
+      const LOCKOUT_MINUTES = 30;
+      const updates: Partial<AccountLockout> = {
+        failedAttempts: newAttempts,
+        lastFailedAt: new Date(),
+      };
+      if (newAttempts >= MAX_ATTEMPTS) {
+        updates.lockedUntil = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
+        updates.lockReason = `Account locked after ${newAttempts} failed login attempts`;
+      }
+      const [result] = await db.update(accountLockouts).set(updates).where(eq(accountLockouts.id, existing.id)).returning();
+      return result;
+    }
+    const [result] = await db.insert(accountLockouts).values({
+      userId,
+      tenantId,
+      failedAttempts: 1,
+      lastFailedAt: new Date(),
+    }).returning();
+    return result;
+  }
+
+  async lockAccount(userId: string, reason: string, durationMinutes: number = 30, tenantId?: string): Promise<AccountLockout> {
+    const existing = await this.getAccountLockout(userId);
+    if (existing) {
+      const [result] = await db.update(accountLockouts).set({
+        lockedUntil: new Date(Date.now() + durationMinutes * 60 * 1000),
+        lockReason: reason,
+      }).where(eq(accountLockouts.id, existing.id)).returning();
+      return result;
+    }
+    const [result] = await db.insert(accountLockouts).values({
+      userId,
+      tenantId,
+      lockedUntil: new Date(Date.now() + durationMinutes * 60 * 1000),
+      lockReason: reason,
+      failedAttempts: 0,
+    }).returning();
+    return result;
+  }
+
+  async unlockAccount(userId: string, unlockedBy: string): Promise<AccountLockout | undefined> {
+    const existing = await this.getAccountLockout(userId);
+    if (!existing) return undefined;
+    const [result] = await db.update(accountLockouts).set({
+      lockedUntil: null,
+      unlockedBy,
+      unlockedAt: new Date(),
+      failedAttempts: 0,
+    }).where(eq(accountLockouts.id, existing.id)).returning();
+    return result;
+  }
+
+  async resetFailedAttempts(userId: string): Promise<void> {
+    const existing = await this.getAccountLockout(userId);
+    if (existing) {
+      await db.update(accountLockouts).set({ failedAttempts: 0 }).where(eq(accountLockouts.id, existing.id));
+    }
+  }
+
+  async isAccountLocked(userId: string): Promise<boolean> {
+    const lockout = await this.getAccountLockout(userId);
+    if (!lockout || !lockout.lockedUntil) return false;
+    return new Date(lockout.lockedUntil) > new Date();
+  }
+
+  async createSecurityAuditEvent(event: InsertSecurityAuditEvent): Promise<SecurityAuditEvent> {
+    const [result] = await db.insert(securityAuditEvents).values(event).returning();
+    return result;
+  }
+
+  async getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
+    if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
+    if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
+    if (filters?.userId) conditions.push(eq(securityAuditEvents.userId, filters.userId));
+    if (filters?.startDate) conditions.push(gte(securityAuditEvents.createdAt, filters.startDate));
+    if (filters?.endDate) conditions.push(lte(securityAuditEvents.createdAt, filters.endDate));
+
+    const query = db.select().from(securityAuditEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+  }
+
+  async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
+    if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
+    if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
+    if (filters?.since) conditions.push(gte(securityAuditEvents.createdAt, filters.since));
+
+    const query = db.select({ count: count() }).from(securityAuditEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const [result] = await filtered;
+    return result?.count || 0;
+  }
+
+  async getSecurityEventSummary(tenantId?: string, since?: Date): Promise<{ eventType: string; count: number; severity: string }[]> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
+    if (since) conditions.push(gte(securityAuditEvents.createdAt, since));
+
+    const query = db.select({
+      eventType: securityAuditEvents.eventType,
+      severity: securityAuditEvents.severity,
+      count: count(),
+    }).from(securityAuditEvents);
+
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    return await filtered.groupBy(securityAuditEvents.eventType, securityAuditEvents.severity);
+  }
+
+  async createSessionAudit(session: InsertSessionAudit): Promise<SessionAuditRecord> {
+    const [result] = await db.insert(sessionAudit).values(session).returning();
+    return result;
+  }
+
+  async getActiveSessions(userId: string): Promise<SessionAuditRecord[]> {
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+  }
+
+  async getSessionAuditByTenant(tenantId: string): Promise<SessionAuditRecord[]> {
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+  }
+
+  async updateSessionLastSeen(sessionId: string): Promise<void> {
+    await db.update(sessionAudit).set({ lastSeenAt: new Date() }).where(eq(sessionAudit.sessionId, sessionId));
+  }
+
+  async revokeSession(sessionId: string, revokedBy: string, reason?: string): Promise<void> {
+    await db.update(sessionAudit).set({
+      revokedAt: new Date(),
+      revokedBy,
+      revokeReason: reason || 'Manual revocation',
+    }).where(eq(sessionAudit.sessionId, sessionId));
+  }
+
+  async revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number> {
+    const conditions = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
+    if (excludeSessionId) {
+      const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
+      const toRevoke = activeSessions.filter(s => s.sessionId !== excludeSessionId);
+      for (const s of toRevoke) {
+        await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
+      }
+      return toRevoke.length;
+    }
+    const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
+    for (const s of activeSessions) {
+      await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
+    }
+    return activeSessions.length;
+  }
+
+  // API Key Management
+  async createApiKey(key: InsertApiKey): Promise<ApiKey> {
+    const [result] = await db.insert(apiKeys).values(key).returning();
+    return result;
+  }
+
+  async getApiKeys(tenantId: string): Promise<ApiKey[]> {
+    return await db.select().from(apiKeys).where(eq(apiKeys.tenantId, tenantId)).orderBy(desc(apiKeys.createdAt));
+  }
+
+  async getApiKeyByHash(keyHash: string): Promise<ApiKey | undefined> {
+    const [result] = await db.select().from(apiKeys).where(eq(apiKeys.keyHash, keyHash));
+    return result;
+  }
+
+  async revokeApiKey(id: string, revokedBy: string): Promise<void> {
+    await db.update(apiKeys).set({ isActive: false, revokedAt: new Date(), revokedBy }).where(eq(apiKeys.id, id));
+  }
+
+  async updateApiKeyLastUsed(id: string): Promise<void> {
+    await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, id));
+  }
+
+  // IP Access Rules
+  async createIpAccessRule(rule: InsertIpAccessRule): Promise<IpAccessRule> {
+    const [result] = await db.insert(ipAccessRules).values(rule).returning();
+    return result;
+  }
+
+  async getIpAccessRules(tenantId: string): Promise<IpAccessRule[]> {
+    return await db.select().from(ipAccessRules).where(eq(ipAccessRules.tenantId, tenantId)).orderBy(desc(ipAccessRules.createdAt));
+  }
+
+  async updateIpAccessRule(id: string, rule: Partial<IpAccessRule>): Promise<IpAccessRule | undefined> {
+    const [result] = await db.update(ipAccessRules).set(rule).where(eq(ipAccessRules.id, id)).returning();
+    return result;
+  }
+
+  async deleteIpAccessRule(id: string): Promise<void> {
+    await db.delete(ipAccessRules).where(eq(ipAccessRules.id, id));
+  }
+
+  async checkIpAccess(tenantId: string, ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }> {
+    const rules = await db.select().from(ipAccessRules).where(and(eq(ipAccessRules.tenantId, tenantId), eq(ipAccessRules.isActive, true)));
+
+    const allowRules = rules.filter(r => r.ruleType === 'allow');
+    const blockRules = rules.filter(r => r.ruleType === 'block');
+
+    if (allowRules.length > 0) {
+      const matchedAllow = allowRules.find(r => r.ipAddress === ipAddress);
+      if (!matchedAllow) {
+        return { allowed: false };
+      }
+    }
+
+    const matchedBlock = blockRules.find(r => r.ipAddress === ipAddress);
+    if (matchedBlock) {
+      return { allowed: false, rule: matchedBlock };
+    }
+
+    return { allowed: true };
+  }
+
+  // Compliance Frameworks
+  async getComplianceFrameworks(tenantId?: string): Promise<ComplianceFramework[]> {
+    if (tenantId) {
+      return await db.select().from(complianceFrameworks).where(eq(complianceFrameworks.tenantId, tenantId)).orderBy(desc(complianceFrameworks.createdAt));
+    }
+    return await db.select().from(complianceFrameworks).orderBy(desc(complianceFrameworks.createdAt));
+  }
+
+  async createComplianceFramework(framework: InsertComplianceFramework): Promise<ComplianceFramework> {
+    const [result] = await db.insert(complianceFrameworks).values(framework).returning();
+    return result;
+  }
+
+  async getComplianceReports(tenantId?: string): Promise<ComplianceReport[]> {
+    if (tenantId) {
+      return await db.select().from(complianceReports).where(eq(complianceReports.tenantId, tenantId)).orderBy(desc(complianceReports.createdAt));
+    }
+    return await db.select().from(complianceReports).orderBy(desc(complianceReports.createdAt));
+  }
+
+  async createComplianceReport(report: InsertComplianceReport): Promise<ComplianceReport> {
+    const [result] = await db.insert(complianceReports).values(report).returning();
+    return result;
+  }
+
+  async updateComplianceReport(id: string, data: Partial<ComplianceReport>): Promise<ComplianceReport | undefined> {
+    const [result] = await db.update(complianceReports).set(data).where(eq(complianceReports.id, id)).returning();
+    return result;
+  }
+
+  // Entity Profiling
+  async getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<EntityProfile[]> {
+    const conditions = [eq(entityProfiles.tenantId, tenantId)];
+    if (filters?.entityType) conditions.push(eq(entityProfiles.entityType, filters.entityType));
+    if (filters?.riskLevel) conditions.push(eq(entityProfiles.riskLevel, filters.riskLevel));
+    if (filters?.status) conditions.push(eq(entityProfiles.status, filters.status));
+    return await db.select().from(entityProfiles)
+      .where(and(...conditions))
+      .orderBy(desc(entityProfiles.riskScore))
+      .limit(500);
+  }
+
+  async getEntityProfile(id: string): Promise<EntityProfile | undefined> {
+    const [result] = await db.select().from(entityProfiles).where(eq(entityProfiles.id, id));
+    return result;
+  }
+
+  async getEntityProfileByValue(tenantId: string, entityType: string, normalizedValue: string): Promise<EntityProfile | undefined> {
+    const [result] = await db.select().from(entityProfiles)
+      .where(and(
+        eq(entityProfiles.tenantId, tenantId),
+        eq(entityProfiles.entityType, entityType),
+        eq(entityProfiles.normalizedValue, normalizedValue)
+      ));
+    return result;
+  }
+
+  async createEntityProfile(profile: InsertEntityProfile): Promise<EntityProfile> {
+    const [result] = await db.insert(entityProfiles).values(profile).returning();
+    return result;
+  }
+
+  async updateEntityProfile(id: string, data: Partial<EntityProfile>): Promise<EntityProfile> {
+    const [result] = await db.update(entityProfiles)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(entityProfiles.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteEntityProfile(id: string): Promise<void> {
+    await db.delete(entityProfiles).where(eq(entityProfiles.id, id));
+  }
+
+  async getEntitySightings(entityProfileId: string): Promise<EntitySighting[]> {
+    return await db.select().from(entitySightings)
+      .where(eq(entitySightings.entityProfileId, entityProfileId))
+      .orderBy(desc(entitySightings.seenAt))
+      .limit(200);
+  }
+
+  async createEntitySighting(sighting: InsertEntitySighting): Promise<EntitySighting> {
+    const [result] = await db.insert(entitySightings).values(sighting).returning();
+    return result;
+  }
+
+  async getEntityProfilingConfigs(tenantId: string): Promise<EntityProfilingConfig[]> {
+    return await db.select().from(entityProfilingConfigs)
+      .where(eq(entityProfilingConfigs.tenantId, tenantId));
+  }
+
+  async getEntityProfilingConfig(id: string): Promise<EntityProfilingConfig | undefined> {
+    const [result] = await db.select().from(entityProfilingConfigs).where(eq(entityProfilingConfigs.id, id));
+    return result;
+  }
+
+  async createEntityProfilingConfig(config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig> {
+    const [result] = await db.insert(entityProfilingConfigs).values(config).returning();
+    return result;
+  }
+
+  async updateEntityProfilingConfig(id: string, data: Partial<EntityProfilingConfig>): Promise<EntityProfilingConfig> {
+    const [result] = await db.update(entityProfilingConfigs)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(entityProfilingConfigs.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteEntityProfilingConfig(id: string): Promise<void> {
+    await db.delete(entityProfilingConfigs).where(eq(entityProfilingConfigs.id, id));
+  }
+}
+
+export class MemStorage implements IStorage {
+  private users: Map<string, User>;
+  private uploadedFiles: Map<string, UploadedFile>;
+  private aiInsights: Map<string, AiInsight>;
+  private reports: Map<string, Report>;
+  private systemMetrics: SystemMetrics | undefined;
+  private aiModelStatuses: Map<string, AiModelStatus>;
+  agents: Map<string, any>;
+  aiModels: Map<string, any>;
+  agentActivities: Map<string, any>;
+
+  constructor() {
+    this.users = new Map();
+    this.uploadedFiles = new Map();
+    this.aiInsights = new Map();
+    this.reports = new Map();
+    this.aiModelStatuses = new Map();
+    this.agents = new Map();
+    this.aiModels = new Map();
+    this.agentActivities = new Map();
+    
+    // Initialize with default data
+    this.initializeDefaultData();
+  }
+
+  private initializeDefaultData() {
+    // Initialize system metrics
+    this.systemMetrics = {
+      id: randomUUID(),
+      threatsDetected: 47,
+      logsProcessed: 1247,
+      securityInsights: 342,
+      criticalAlerts: 12,
+      averageThreatScore: "7.8",
+      recordedAt: new Date(),
+    };
+
+    // Initialize AI model statuses
+    const models = [
+      {
+        modelName: "llm1",
+        processingRate: "94.20",
+        accuracy: "97.80",
+        status: "active" as const,
+        lastActivity: "Detected 15 advanced persistent threats in network logs with MISP correlation",
+      },
+      {
+        modelName: "llm2", 
+        processingRate: "89.70",
+        accuracy: "95.20",
+        status: "active" as const,
+        lastActivity: "Identified 8 critical IOCs matching known malware signatures in server logs",
+      },
+      {
+        modelName: "llm3",
+        processingRate: "76.30",
+        accuracy: "93.40",
+        status: "processing" as const,
+        lastActivity: "Analyzing firewall logs for suspicious network traffic patterns and anomalies",
+      },
+    ];
+
+    models.forEach(model => {
+      const aiModel: AiModelStatus = {
+        id: randomUUID(),
+        ...model,
+        updatedAt: new Date(),
+      };
+      this.aiModelStatuses.set(model.modelName, aiModel);
+    });
+
+    // No sample data — insights and reports are created by real AI analysis
+    // and report generation workflows. Start empty.
+  }
+
+  async getUser(id: string): Promise<User | undefined> {
+    return this.users.get(id);
+  }
+
+  async getUserByUsername(username: string): Promise<User | undefined> {
+    return Array.from(this.users.values()).find(
+      (user) => user.username === username,
+    );
+  }
+
+  async createUser(insertUser: InsertUser): Promise<User> {
+    const id = randomUUID();
+    const user: User = { ...insertUser, id };
+    this.users.set(id, user);
+    return user;
+  }
+
+  async createUploadedFile(file: InsertUploadedFile): Promise<UploadedFile> {
+    const id = randomUUID();
+    const uploadedFile: UploadedFile = {
+      ...file,
+      id,
+      uploadedAt: new Date(),
+      status: file.status || "pending",
+    };
+    this.uploadedFiles.set(id, uploadedFile);
+    return uploadedFile;
+  }
+
+  async getUploadedFiles(): Promise<UploadedFile[]> {
+    return Array.from(this.uploadedFiles.values())
+      .sort((a, b) => b.uploadedAt!.getTime() - a.uploadedAt!.getTime());
+  }
+
+  async updateFileStatus(id: string, status: string): Promise<UploadedFile | undefined> {
+    const file = this.uploadedFiles.get(id);
+    if (file) {
+      file.status = status;
+      this.uploadedFiles.set(id, file);
+      return file;
+    }
+    return undefined;
+  }
+
+  async createAiInsight(insight: InsertAiInsight): Promise<AiInsight> {
+    const id = randomUUID();
+    const aiInsight: AiInsight = {
+      ...insight,
+      id,
+      createdAt: new Date(),
+      threatScore: insight.threatScore || null,
+      iocCount: insight.iocCount || 0,
+      mispTags: insight.mispTags || [],
+    };
+    this.aiInsights.set(id, aiInsight);
+    
+    // Update metrics
+    if (this.systemMetrics) {
+      this.systemMetrics.securityInsights += 1;
+      if (insight.severity === 'critical') {
+        this.systemMetrics.criticalAlerts += 1;
+      }
+    }
+    
+    return aiInsight;
+  }
+
+  async getAiInsights(): Promise<AiInsight[]> {
+    return Array.from(this.aiInsights.values())
+      .sort((a, b) => b.createdAt!.getTime() - a.createdAt!.getTime());
+  }
+
+  async getRecentInsights(limit: number = 10): Promise<AiInsight[]> {
+    const insights = await this.getAiInsights();
+    return insights.slice(0, limit);
+  }
+
+  async createReport(report: InsertReport): Promise<Report> {
+    const id = randomUUID();
+    const reportRecord: Report = {
+      ...report,
+      id,
+      generatedAt: new Date(),
+      userId: report.userId || null,
+      downloadUrl: report.downloadUrl || null,
+    };
+    this.reports.set(id, reportRecord);
+    return reportRecord;
+  }
+
+  async getReports(): Promise<Report[]> {
+    return Array.from(this.reports.values())
+      .sort((a, b) => b.generatedAt!.getTime() - a.generatedAt!.getTime());
+  }
+
+  async getRecentReports(limit: number = 10): Promise<Report[]> {
+    const reports = await this.getReports();
+    return reports.slice(0, limit);
+  }
+
+  async getLatestSystemMetrics(): Promise<SystemMetrics | undefined> {
+    return this.systemMetrics;
+  }
+
+  async updateSystemMetrics(metrics: InsertSystemMetrics): Promise<SystemMetrics> {
+    const id = this.systemMetrics?.id || randomUUID();
+    this.systemMetrics = {
+      ...metrics,
+      id,
+      recordedAt: new Date(),
+    };
+    return this.systemMetrics;
+  }
+
+  async getAiModelStatuses(): Promise<AiModelStatus[]> {
+    return Array.from(this.aiModelStatuses.values());
+  }
+
+  async updateAiModelStatus(modelName: string, status: InsertAiModelStatus): Promise<AiModelStatus> {
+    const existing = this.aiModelStatuses.get(modelName);
+    const id = existing?.id || randomUUID();
+    const aiModelStatus: AiModelStatus = {
+      ...status,
+      id,
+      modelName,
+      updatedAt: new Date(),
+      lastActivity: status.lastActivity || null,
+    };
+    this.aiModelStatuses.set(modelName, aiModelStatus);
+    return aiModelStatus;
+  }
+
+  // Agent Management operations (InMemoryStorage fallback — DatabaseStorage uses real DB)
+  async createAgent(agent: InsertAgent): Promise<Agent> {
+    // Generate secure API key
+    const apiKey = `exs_${randomBytes(32).toString('hex')}`;
+    const apiKeyHash = createHash('sha256').update(apiKey).digest('hex');
+
+    const agentData = {
+      ...agent,
+      id: randomUUID(),
+      apiKey,
+      apiKeyHash,
+      lastSeen: null,
+      lastIpAddress: null,
+      certificateFingerprint: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      revokedAt: null,
+      revokedBy: null,
+    };
+
+    // For now, store in memory - will be moved to database
+    this.agents = this.agents || new Map();
+    this.agents.set(agentData.id, agentData);
+    return agentData;
+  }
+
+  async getAgents(tenantId?: string): Promise<Agent[]> {
+    this.agents = this.agents || new Map();
+    const allAgents = Array.from(this.agents.values());
+    if (tenantId) {
+      return allAgents.filter(agent => agent.tenantId === tenantId);
+    }
+    return allAgents;
+  }
+
+  async getAgentById(id: string): Promise<Agent | undefined> {
+    this.agents = this.agents || new Map();
+    return this.agents.get(id);
+  }
+
+  async getAgentByApiKey(apiKey: string): Promise<Agent | undefined> {
+    this.agents = this.agents || new Map();
+    return Array.from(this.agents.values()).find(agent => agent.apiKey === apiKey);
+  }
+
+  async updateAgent(id: string, agent: Partial<Agent>): Promise<Agent> {
+    this.agents = this.agents || new Map();
+    const existing = this.agents.get(id);
+    if (!existing) {
+      throw new Error(`Agent ${id} not found`);
+    }
+    
+    const updated = {
+      ...existing,
+      ...agent,
+      updatedAt: new Date(),
+    };
+    
+    this.agents.set(id, updated);
+    return updated;
+  }
+
+  async revokeAgent(id: string, revokedBy: string): Promise<Agent> {
+    const updated = await this.updateAgent(id, {
+      status: 'revoked',
+      revokedAt: new Date(),
+      revokedBy,
+    });
+    return updated;
+  }
+
+  async deleteAgent(id: string): Promise<void> {
+    this.agents = this.agents || new Map();
+    this.agents.delete(id);
+  }
+
+  // Agent Activity operations
+  async recordAgentActivity(activity: InsertAgentActivity): Promise<AgentActivity> {
+    this.agentActivities = this.agentActivities || new Map();
+    const activityRecord: AgentActivity = {
+      ...activity,
+      id: randomUUID(),
+      timestamp: new Date(),
+    };
+    this.agentActivities.set(activityRecord.id, activityRecord);
+    return activityRecord;
+  }
+
+  async getAgentActivity(agentId: string, limit: number = 100): Promise<AgentActivity[]> {
+    this.agentActivities = this.agentActivities || new Map();
+    return Array.from(this.agentActivities.values())
+      .filter(activity => activity.agentId === agentId)
+      .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
+      .slice(0, limit);
+  }
+
+  async updateAgentLastSeen(agentId: string, ipAddress?: string): Promise<void> {
+    const updateData: any = {
+      lastSeen: new Date(),
+    };
+    
+    if (ipAddress) {
+      updateData.lastIpAddress = ipAddress;
+    }
+
+    await this.updateAgent(agentId, updateData);
+  }
+
+  // AI Model operations
+  async createAiModel(model: InsertAiModel): Promise<AiModel> {
+    this.aiModels = this.aiModels || new Map();
+    const aiModel: AiModel = {
+      ...model,
+      id: randomUUID(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    this.aiModels.set(aiModel.id, aiModel);
+    return aiModel;
+  }
+
+  async getAiModels(tenantId?: string): Promise<AiModel[]> {
+    this.aiModels = this.aiModels || new Map();
+    const allModels = Array.from(this.aiModels.values());
+    if (tenantId) {
+      return allModels.filter(model => model.tenantId === tenantId);
+    }
+    return allModels;
+  }
+
+  async getAiModel(id: string): Promise<AiModel | undefined> {
+    this.aiModels = this.aiModels || new Map();
+    return this.aiModels.get(id);
+  }
+
+  async updateAiModel(id: string, model: Partial<AiModel>): Promise<AiModel> {
+    this.aiModels = this.aiModels || new Map();
+    const existing = this.aiModels.get(id);
+    if (!existing) {
+      throw new Error(`AI Model ${id} not found`);
+    }
+    
+    const updated = {
+      ...existing,
+      ...model,
+      updatedAt: new Date(),
+    };
+    
+    this.aiModels.set(id, updated);
+    return updated;
+  }
+
+  async deleteAiModel(id: string): Promise<void> {
+    this.aiModels = this.aiModels || new Map();
+    this.aiModels.delete(id);
+  }
+
+  // AI Task Assignment operations (MemStorage implementation)
+  private aiTaskAssignmentsMap: Map<string, AiTaskAssignment> = new Map();
+
+  async createAiTaskAssignment(assignment: InsertAiTaskAssignment): Promise<AiTaskAssignment> {
+    const id = randomUUID();
+    const newAssignment: AiTaskAssignment = {
+      ...assignment,
+      id,
+      priority: assignment.priority ?? 1,
+      isEnabled: assignment.isEnabled ?? true,
+      maxTokens: assignment.maxTokens ?? 2000,
+      temperature: assignment.temperature ?? 0.1,
+      minThreatScore: assignment.minThreatScore ?? null,
+      maxThreatScore: assignment.maxThreatScore ?? null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    this.aiTaskAssignmentsMap.set(id, newAssignment);
+    return newAssignment;
+  }
+
+  async getAiTaskAssignments(tenantId: string, taskType?: string): Promise<AiTaskAssignment[]> {
+    const assignments = Array.from(this.aiTaskAssignmentsMap.values());
+    return assignments.filter(a => {
+      if (a.tenantId !== tenantId) return false;
+      if (!a.isEnabled) return false;
+      if (taskType && a.taskType !== taskType) return false;
+      return true;
+    });
+  }
+
+  async getAiTaskAssignment(id: string): Promise<AiTaskAssignment | undefined> {
+    return this.aiTaskAssignmentsMap.get(id);
+  }
+
+  async updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>): Promise<AiTaskAssignment> {
+    const existing = this.aiTaskAssignmentsMap.get(id);
+    if (!existing) {
+      throw new Error(`AI Task Assignment ${id} not found`);
+    }
+    const updated: AiTaskAssignment = {
+      ...existing,
+      ...assignment,
+      id,
+      updatedAt: new Date(),
+    };
+    this.aiTaskAssignmentsMap.set(id, updated);
+    return updated;
+  }
+
+  async deleteAiTaskAssignment(id: string): Promise<void> {
+    this.aiTaskAssignmentsMap.delete(id);
+  }
+
+  // Ori.co GPU hosting operations (MemStorage implementation)
+  async getOriConfiguration(tenantId: string): Promise<any> {
+    // MemStorage implementation - would use database in production
+    return null;
+  }
+
+  async upsertOriConfiguration(tenantId: string, config: any): Promise<void> {
+    // MemStorage implementation - would use database in production
+    dbLog.info(`Ori.co configuration for tenant ${tenantId}:`, config);
+  }
+
+  async createOriInstance(instance: any): Promise<string> {
+    const id = randomUUID();
+    dbLog.info(`Created Ori.co instance ${id}:`, instance);
+    return id;
+  }
+
+  async getOriInstance(instanceId: string): Promise<any> {
+    // MemStorage implementation - would use database in production
+    return null;
+  }
+
+  async updateOriInstance(instanceId: string, updates: any): Promise<void> {
+    // MemStorage implementation - would use database in production
+    dbLog.info(`Updated Ori.co instance ${instanceId}:`, updates);
+  }
+
+  async getOriInstancesByTenant(tenantId: string): Promise<any[]> {
+    // MemStorage implementation - would use database in production
+    return [];
+  }
+
+  // AI Query Cache operations
+  async getCachedAiQuery(queryHash: string, tenantId?: string): Promise<AiQueryCache | null> {
+    const conditions = [eq(aiQueryCache.queryHash, queryHash)];
+    if (tenantId) {
+      conditions.push(eq(aiQueryCache.tenantId, tenantId));
+    }
+    
+    const [result] = await db
+      .select()
+      .from(aiQueryCache)
+      .where(and(...conditions));
+    
+    return result || null;
+  }
+
+  async createCachedAiQuery(cache: InsertAiQueryCache): Promise<AiQueryCache> {
+    const [result] = await db.insert(aiQueryCache).values(cache).returning();
+    return result;
+  }
+
+  async updateCacheHit(cacheId: string): Promise<void> {
+    await db
+      .update(aiQueryCache)
+      .set({
+        hitCount: sql`${aiQueryCache.hitCount} + 1`,
+        lastAccessedAt: new Date(),
+      })
+      .where(eq(aiQueryCache.id, cacheId));
+  }
+
+  async deleteCachedAiQuery(cacheId: string): Promise<void> {
+    await db.delete(aiQueryCache).where(eq(aiQueryCache.id, cacheId));
+  }
+
+  async clearExpiredAiCache(tenantId?: string): Promise<number> {
+    const conditions = [sql`${aiQueryCache.expiresAt} < NOW()`];
+    if (tenantId) {
+      conditions.push(eq(aiQueryCache.tenantId, tenantId));
+    }
+
+    const result = await db
+      .delete(aiQueryCache)
+      .where(and(...conditions));
+    
+    return result.rowCount || 0;
+  }
+
+  async getCacheStats(tenantId: string, days: number): Promise<{
+    totalQueries: number;
+    cacheHits: number;
+    cacheMisses: number;
+    hitRate: number;
+    estimatedSavings: number;
+    topQueries: Array<{
+      query: string;
+      hitCount: number;
+      contextType: string;
+      lastAccessed: Date;
+    }>;
+  }> {
+    const since = new Date();
+    since.setDate(since.getDate() - days);
+
+    // Get cache statistics
+    const cacheData = await db
+      .select({
+        originalQuery: aiQueryCache.originalQuery,
+        hitCount: aiQueryCache.hitCount,
+        contextType: aiQueryCache.contextType,
+        lastAccessedAt: aiQueryCache.lastAccessedAt,
+        estimatedCost: aiQueryCache.estimatedCost,
+      })
+      .from(aiQueryCache)
+      .where(
+        and(
+          eq(aiQueryCache.tenantId, tenantId),
+          sql`${aiQueryCache.createdAt} >= ${since}`
+        )
+      );
+
+    const totalQueries = cacheData.reduce((sum, item) => sum + (item.hitCount || 0), 0);
+    const cacheHits = cacheData.reduce((sum, item) => sum + (item.hitCount || 0) - 1, 0); // Subtract 1 for initial query
+    const cacheMisses = cacheData.length; // Each row represents an original query (cache miss)
+    const hitRate = totalQueries > 0 ? (cacheHits / totalQueries) * 100 : 0;
+    
+    // Calculate estimated savings (cost of cache hits that were avoided)
+    const estimatedSavings = cacheData.reduce((sum, item) => {
+      const cost = parseFloat(item.estimatedCost || '0');
+      const savedRequests = (item.hitCount || 1) - 1;
+      return sum + (cost * savedRequests);
+    }, 0);
+
+    const topQueries = cacheData
+      .sort((a, b) => (b.hitCount || 0) - (a.hitCount || 0))
+      .slice(0, 10)
+      .map(item => ({
+        query: item.originalQuery.substring(0, 100), // Limit length
+        hitCount: item.hitCount || 0,
+        contextType: item.contextType,
+        lastAccessed: new Date(item.lastAccessedAt || new Date()),
+      }));
+
+    return {
+      totalQueries,
+      cacheHits,
+      cacheMisses,
+      hitRate,
+      estimatedSavings,
+      topQueries,
+    };
+  }
+
+  async invalidateContextCache(contextType: string, contextId: string, tenantId: string): Promise<void> {
+    await db
+      .delete(aiQueryCache)
+      .where(
+        and(
+          eq(aiQueryCache.contextType, contextType as any),
+          eq(aiQueryCache.contextId, contextId),
+          eq(aiQueryCache.tenantId, tenantId)
+        )
+      );
+  }
+
+  // Platform Branding operations
+  async getBrandingConfiguration(tenantId: string): Promise<BrandingConfiguration | undefined> {
+    const [result] = await db
+      .select()
+      .from(brandingConfigurations)
+      .where(eq(brandingConfigurations.tenantId, tenantId));
+    return result;
+  }
+
+  async createBrandingConfiguration(config: InsertBrandingConfiguration): Promise<BrandingConfiguration> {
+    const [result] = await db
+      .insert(brandingConfigurations)
+      .values({ ...config, updatedAt: new Date() })
+      .returning();
+    return result;
+  }
+
+  async updateBrandingConfiguration(tenantId: string, config: Partial<BrandingConfiguration>): Promise<BrandingConfiguration> {
+    const [result] = await db
+      .update(brandingConfigurations)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(brandingConfigurations.tenantId, tenantId))
+      .returning();
+    return result;
+  }
+
+  // Custom Theme operations
+  async createCustomTheme(theme: InsertCustomTheme): Promise<CustomTheme> {
+    const [result] = await db.insert(customThemes).values(theme).returning();
+    return result;
+  }
+
+  async getCustomThemes(tenantId?: string): Promise<CustomTheme[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(customThemes)
+        .where(eq(customThemes.tenantId, tenantId))
+        .orderBy(desc(customThemes.createdAt));
+    }
+    return await db.select().from(customThemes).orderBy(desc(customThemes.createdAt));
+  }
+
+  async getCustomTheme(id: string): Promise<CustomTheme | undefined> {
+    const [result] = await db.select().from(customThemes).where(eq(customThemes.id, id));
+    return result;
+  }
+
+  async updateCustomTheme(id: string, theme: Partial<CustomTheme>): Promise<CustomTheme> {
+    const [result] = await db
+      .update(customThemes)
+      .set({ ...theme, updatedAt: new Date() })
+      .where(eq(customThemes.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteCustomTheme(id: string): Promise<void> {
+    await db.delete(customThemes).where(eq(customThemes.id, id));
+  }
+
+  // Detection Rule operations
+  async createDetectionRule(rule: InsertDetectionRule): Promise<DetectionRule> {
+    const [result] = await db.insert(detectionRules).values(rule).returning();
+    return result;
+  }
+
+  async getDetectionRules(tenantId?: string): Promise<DetectionRule[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(detectionRules)
+        .where(eq(detectionRules.tenantId, tenantId))
+        .orderBy(desc(detectionRules.createdAt));
+    }
+    return await db.select().from(detectionRules).orderBy(desc(detectionRules.createdAt));
+  }
+
+  async getDetectionRule(id: string): Promise<DetectionRule | undefined> {
+    const [result] = await db.select().from(detectionRules).where(eq(detectionRules.id, id));
+    return result;
+  }
+
+  async updateDetectionRule(id: string, rule: Partial<DetectionRule>): Promise<DetectionRule> {
+    const [result] = await db
+      .update(detectionRules)
+      .set({ ...rule, updatedAt: new Date() })
+      .where(eq(detectionRules.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteDetectionRule(id: string): Promise<void> {
+    await db.delete(detectionRules).where(eq(detectionRules.id, id));
+  }
+
+  // Report Template operations
+  async createReportTemplate(template: InsertReportTemplate): Promise<ReportTemplate> {
+    const [result] = await db.insert(reportTemplates).values(template).returning();
+    return result;
+  }
+
+  async getReportTemplates(tenantId?: string): Promise<ReportTemplate[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(reportTemplates)
+        .where(eq(reportTemplates.tenantId, tenantId))
+        .orderBy(desc(reportTemplates.createdAt));
+    }
+    return await db.select().from(reportTemplates).orderBy(desc(reportTemplates.createdAt));
+  }
+
+  async getReportTemplate(id: string): Promise<ReportTemplate | undefined> {
+    const [result] = await db.select().from(reportTemplates).where(eq(reportTemplates.id, id));
+    return result;
+  }
+
+  async updateReportTemplate(id: string, template: Partial<ReportTemplate>): Promise<ReportTemplate> {
+    const [result] = await db
+      .update(reportTemplates)
+      .set({ ...template, updatedAt: new Date() })
+      .where(eq(reportTemplates.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteReportTemplate(id: string): Promise<void> {
+    await db.delete(reportTemplates).where(eq(reportTemplates.id, id));
+  }
+
+  // Automation Playbook operations
+  async createAutomationPlaybook(playbook: InsertAutomationPlaybook): Promise<AutomationPlaybook> {
+    const [result] = await db.insert(automationPlaybooks).values(playbook).returning();
+    return result;
+  }
+
+  async getAutomationPlaybooks(tenantId?: string): Promise<AutomationPlaybook[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(automationPlaybooks)
+        .where(eq(automationPlaybooks.tenantId, tenantId))
+        .orderBy(desc(automationPlaybooks.createdAt));
+    }
+    return await db.select().from(automationPlaybooks).orderBy(desc(automationPlaybooks.createdAt));
+  }
+
+  async getAutomationPlaybook(id: string): Promise<AutomationPlaybook | undefined> {
+    const [result] = await db.select().from(automationPlaybooks).where(eq(automationPlaybooks.id, id));
+    return result;
+  }
+
+  async updateAutomationPlaybook(id: string, playbook: Partial<AutomationPlaybook>): Promise<AutomationPlaybook> {
+    const [result] = await db
+      .update(automationPlaybooks)
+      .set({ ...playbook, updatedAt: new Date() })
+      .where(eq(automationPlaybooks.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteAutomationPlaybook(id: string): Promise<void> {
+    await db.delete(automationPlaybooks).where(eq(automationPlaybooks.id, id));
+  }
+
+  async executePlaybook(playbookId: string, triggeredBy?: string, triggerEvent?: any): Promise<PlaybookExecution> {
+    const [result] = await db
+      .insert(playbookExecutions)
+      .values({
+        playbookId,
+        tenantId: (await this.getAutomationPlaybook(playbookId))?.tenantId || '',
+        triggeredBy: triggeredBy || null,
+        triggerEvent: triggerEvent || null,
+        status: 'running',
+        startTime: new Date(),
+      })
+      .returning();
+    return result;
+  }
+
+  async getPlaybookExecutions(playbookId: string): Promise<PlaybookExecution[]> {
+    return await db
+      .select()
+      .from(playbookExecutions)
+      .where(eq(playbookExecutions.playbookId, playbookId))
+      .orderBy(desc(playbookExecutions.createdAt));
+  }
+
+  // Integration Webhook operations
+  async createIntegrationWebhook(webhook: InsertIntegrationWebhook): Promise<IntegrationWebhook> {
+    const [result] = await db.insert(integrationWebhooks).values(webhook).returning();
+    return result;
+  }
+
+  async getIntegrationWebhooks(tenantId?: string): Promise<IntegrationWebhook[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(integrationWebhooks)
+        .where(eq(integrationWebhooks.tenantId, tenantId))
+        .orderBy(desc(integrationWebhooks.createdAt));
+    }
+    return await db.select().from(integrationWebhooks).orderBy(desc(integrationWebhooks.createdAt));
+  }
+
+  async getIntegrationWebhook(id: string): Promise<IntegrationWebhook | undefined> {
+    const [result] = await db.select().from(integrationWebhooks).where(eq(integrationWebhooks.id, id));
+    return result;
+  }
+
+  async updateIntegrationWebhook(id: string, webhook: Partial<IntegrationWebhook>): Promise<IntegrationWebhook> {
+    const [result] = await db
+      .update(integrationWebhooks)
+      .set({ ...webhook, updatedAt: new Date() })
+      .where(eq(integrationWebhooks.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteIntegrationWebhook(id: string): Promise<void> {
+    await db.delete(integrationWebhooks).where(eq(integrationWebhooks.id, id));
+  }
+
+  async logWebhookExecution(log: InsertWebhookLog): Promise<WebhookLog> {
+    const [result] = await db.insert(webhookLogs).values(log).returning();
+    return result;
+  }
+
+  async getWebhookLogs(webhookId: string): Promise<WebhookLog[]> {
+    return await db
+      .select()
+      .from(webhookLogs)
+      .where(eq(webhookLogs.webhookId, webhookId))
+      .orderBy(desc(webhookLogs.createdAt));
+  }
+
+  // Log Storage Config operations
+  async createLogStorageConfig(config: InsertLogStorageConfig): Promise<LogStorageConfig> {
+    const [result] = await db.insert(logStorageConfigs).values(config).returning();
+    return result;
+  }
+
+  async getLogStorageConfig(tenantId: string): Promise<LogStorageConfig | undefined> {
+    const [result] = await db
+      .select()
+      .from(logStorageConfigs)
+      .where(eq(logStorageConfigs.tenantId, tenantId));
+    return result;
+  }
+
+  async updateLogStorageConfig(tenantId: string, config: Partial<LogStorageConfig>): Promise<LogStorageConfig> {
+    const [result] = await db
+      .update(logStorageConfigs)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(logStorageConfigs.tenantId, tenantId))
+      .returning();
+    return result;
+  }
+
+  // Log Storage Bucket operations (multi-bucket per tenant)
+  async createLogStorageBucket(bucket: InsertLogStorageBucket): Promise<LogStorageBucket> {
+    const [result] = await db.insert(logStorageBuckets).values(bucket).returning();
+    return result;
+  }
+
+  async getLogStorageBuckets(tenantId: string): Promise<LogStorageBucket[]> {
+    return await db
+      .select()
+      .from(logStorageBuckets)
+      .where(eq(logStorageBuckets.tenantId, tenantId))
+      .orderBy(desc(logStorageBuckets.createdAt));
+  }
+
+  async getLogStorageBucket(id: string): Promise<LogStorageBucket | undefined> {
+    const [result] = await db.select().from(logStorageBuckets).where(eq(logStorageBuckets.id, id));
+    return result;
+  }
+
+  async getLogStorageBucketByRole(tenantId: string, role: string, isPrimary?: boolean): Promise<LogStorageBucket | undefined> {
+    const conditions = [
+      eq(logStorageBuckets.tenantId, tenantId),
+      eq(logStorageBuckets.role, role)
+    ];
+    if (isPrimary !== undefined) {
+      conditions.push(eq(logStorageBuckets.isPrimary, isPrimary));
+    }
+    const [result] = await db.select().from(logStorageBuckets).where(and(...conditions));
+    return result;
+  }
+
+  async updateLogStorageBucket(id: string, bucket: Partial<LogStorageBucket>): Promise<LogStorageBucket> {
+    const [result] = await db
+      .update(logStorageBuckets)
+      .set({ ...bucket, updatedAt: new Date() })
+      .where(eq(logStorageBuckets.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteLogStorageBucket(id: string): Promise<void> {
+    await db.delete(logStorageBuckets).where(eq(logStorageBuckets.id, id));
+  }
+
+  async setPrimaryBucketForRole(bucketId: string, tenantId: string, role: string): Promise<void> {
+    // First, unset any existing primary bucket for this role
+    await db
+      .update(logStorageBuckets)
+      .set({ isPrimary: false })
+      .where(and(
+        eq(logStorageBuckets.tenantId, tenantId),
+        eq(logStorageBuckets.role, role)
+      ));
+    
+    // Then set the new primary bucket
+    await db
+      .update(logStorageBuckets)
+      .set({ isPrimary: true })
+      .where(eq(logStorageBuckets.id, bucketId));
+  }
+
+  // Log Encryption Key operations
+  async createLogEncryptionKey(key: InsertLogEncryptionKey): Promise<LogEncryptionKey> {
+    const [result] = await db.insert(logEncryptionKeys).values(key).returning();
+    return result;
+  }
+
+  async getLogEncryptionKeys(tenantId: string): Promise<LogEncryptionKey[]> {
+    return await db
+      .select()
+      .from(logEncryptionKeys)
+      .where(eq(logEncryptionKeys.tenantId, tenantId))
+      .orderBy(desc(logEncryptionKeys.createdAt));
+  }
+
+  async getLogEncryptionKeyById(keyId: string): Promise<LogEncryptionKey | undefined> {
+    const [result] = await db
+      .select()
+      .from(logEncryptionKeys)
+      .where(eq(logEncryptionKeys.keyId, keyId));
+    return result;
+  }
+
+  async updateLogEncryptionKeyStatus(keyId: string, status: string): Promise<void> {
+    await db
+      .update(logEncryptionKeys)
+      .set({ status })
+      .where(eq(logEncryptionKeys.keyId, keyId));
+  }
+
+  async updateLogEncryptionKeyRotation(keyId: string, previousKeyId: string): Promise<void> {
+    await db
+      .update(logEncryptionKeys)
+      .set({ rotatedFromKeyId: previousKeyId, rotatedAt: new Date() })
+      .where(eq(logEncryptionKeys.keyId, keyId));
+  }
+
+  // Log Agent Config operations
+  async createLogAgentConfig(config: InsertLogAgentConfig): Promise<LogAgentConfig> {
+    const [result] = await db.insert(logAgentConfigs).values(config).returning();
+    return result;
+  }
+
+  async getLogAgentConfigs(tenantId: string): Promise<LogAgentConfig[]> {
+    return await db
+      .select()
+      .from(logAgentConfigs)
+      .where(eq(logAgentConfigs.tenantId, tenantId))
+      .orderBy(desc(logAgentConfigs.createdAt));
+  }
+
+  async getLogAgentConfig(id: string): Promise<LogAgentConfig | undefined> {
+    const [result] = await db.select().from(logAgentConfigs).where(eq(logAgentConfigs.id, id));
+    return result;
+  }
+
+  async getAgentByTokenHash(tokenHash: string): Promise<LogAgentConfig | undefined> {
+    const [result] = await db
+      .select()
+      .from(logAgentConfigs)
+      .where(eq(logAgentConfigs.authTokenHash, tokenHash));
+    return result;
+  }
+
+  async updateLogAgentConfig(id: string, config: Partial<LogAgentConfig>): Promise<LogAgentConfig> {
+    const [result] = await db
+      .update(logAgentConfigs)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(logAgentConfigs.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteLogAgentConfig(id: string): Promise<void> {
+    await db.delete(logAgentConfigs).where(eq(logAgentConfigs.id, id));
+  }
+
+  // Log Object Reference operations
+  async createLogObjectReference(ref: InsertLogObjectReference): Promise<LogObjectReference> {
+    const [result] = await db.insert(logObjectReferences).values(ref).returning();
+    return result;
+  }
+
+  async getLogObjectsByTier(tenantId: string, tier: string): Promise<LogObjectReference[]> {
+    return await db
+      .select()
+      .from(logObjectReferences)
+      .where(and(
+        eq(logObjectReferences.tenantId, tenantId),
+        eq(logObjectReferences.storageTier, tier)
+      ))
+      .orderBy(desc(logObjectReferences.createdAt));
+  }
+
+  async getLogObjectsByDateRange(tenantId: string, startDate: Date, endDate: Date): Promise<LogObjectReference[]> {
+    return await db
+      .select()
+      .from(logObjectReferences)
+      .where(and(
+        eq(logObjectReferences.tenantId, tenantId),
+        sql`${logObjectReferences.minTimestamp} >= ${startDate}`,
+        sql`${logObjectReferences.maxTimestamp} <= ${endDate}`
+      ))
+      .orderBy(desc(logObjectReferences.partitionDate));
+  }
+
+  async updateLogObjectTier(id: string, tier: string): Promise<void> {
+    await db
+      .update(logObjectReferences)
+      .set({ storageTier: tier })
+      .where(eq(logObjectReferences.id, id));
+  }
+
+  async deleteLogObjectReference(id: string): Promise<void> {
+    await db.delete(logObjectReferences).where(eq(logObjectReferences.id, id));
+  }
+
+  async getAllLogObjects(tenantId: string): Promise<LogObjectReference[]> {
+    return await db
+      .select()
+      .from(logObjectReferences)
+      .where(eq(logObjectReferences.tenantId, tenantId))
+      .orderBy(desc(logObjectReferences.createdAt));
+  }
+
+  // AI Log Triage Config operations
+  async createAiLogTriageConfig(config: InsertAiLogTriageConfig): Promise<AiLogTriageConfig> {
+    const [result] = await db.insert(aiLogTriageConfigs).values(config).returning();
+    return result;
+  }
+
+  async getAiLogTriageConfig(tenantId: string): Promise<AiLogTriageConfig | undefined> {
+    const [result] = await db
+      .select()
+      .from(aiLogTriageConfigs)
+      .where(eq(aiLogTriageConfigs.tenantId, tenantId));
+    return result;
+  }
+
+  async updateAiLogTriageConfig(tenantId: string, config: Partial<AiLogTriageConfig>): Promise<AiLogTriageConfig> {
+    const [result] = await db
+      .update(aiLogTriageConfigs)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(aiLogTriageConfigs.tenantId, tenantId))
+      .returning();
+    return result;
+  }
+
+  // SOAR Playbook operations
+  async createSoarPlaybook(playbook: InsertSoarPlaybook): Promise<SoarPlaybook> {
+    const [result] = await db.insert(soarPlaybooks).values(playbook).returning();
+    return result;
+  }
+
+  async getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]> {
+    if (tenantId) {
+      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt));
+    }
+    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt));
+  }
+
+  async getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined> {
+    const [result] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, id));
+    return result;
+  }
+
+  async updateSoarPlaybook(id: string, playbook: Partial<SoarPlaybook>): Promise<SoarPlaybook> {
+    const [result] = await db.update(soarPlaybooks).set({ ...playbook, updatedAt: new Date() }).where(eq(soarPlaybooks.id, id)).returning();
+    return result;
+  }
+
+  async deleteSoarPlaybook(id: string): Promise<void> {
+    await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, id));
+  }
+
+  async createSoarPlaybookStep(step: InsertSoarPlaybookStep): Promise<SoarPlaybookStep> {
+    const [result] = await db.insert(soarPlaybookSteps).values(step).returning();
+    return result;
+  }
+
+  async getSoarPlaybookSteps(playbookId: string): Promise<SoarPlaybookStep[]> {
+    return await db.select().from(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, playbookId)).orderBy(soarPlaybookSteps.stepOrder);
+  }
+
+  async updateSoarPlaybookStep(id: string, step: Partial<SoarPlaybookStep>): Promise<SoarPlaybookStep> {
+    const [result] = await db.update(soarPlaybookSteps).set(step).where(eq(soarPlaybookSteps.id, id)).returning();
+    return result;
+  }
+
+  async deleteSoarPlaybookStep(id: string): Promise<void> {
+    await db.delete(soarPlaybookSteps).where(eq(soarPlaybookSteps.id, id));
+  }
+
+  async createSoarPlaybookExecution(execution: InsertSoarPlaybookExecution): Promise<SoarPlaybookExecution> {
+    const [result] = await db.insert(soarPlaybookExecutions).values(execution).returning();
+    return result;
+  }
+
+  async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string): Promise<SoarPlaybookExecution[]> {
+    if (playbookId) {
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+    }
+    if (tenantId) {
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+    }
+    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt));
+  }
+
+  async updateSoarPlaybookExecution(id: string, execution: Partial<SoarPlaybookExecution>): Promise<SoarPlaybookExecution> {
+    const [result] = await db.update(soarPlaybookExecutions).set(execution).where(eq(soarPlaybookExecutions.id, id)).returning();
+    return result;
+  }
+
+  // Attack Path operations
+  async createAttackPath(path: InsertAttackPath): Promise<AttackPath> {
+    const [result] = await db.insert(attackPaths).values(path).returning();
+    return result;
+  }
+
+  async getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]> {
+    if (offenseId) {
+      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt));
+    }
+    if (tenantId) {
+      return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt));
+    }
+    return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt));
+  }
+
+  async getAttackPath(id: string): Promise<AttackPath | undefined> {
+    const [result] = await db.select().from(attackPaths).where(eq(attackPaths.id, id));
+    return result;
+  }
+
+  async updateAttackPath(id: string, path: Partial<AttackPath>): Promise<AttackPath> {
+    const [result] = await db.update(attackPaths).set({ ...path, updatedAt: new Date() }).where(eq(attackPaths.id, id)).returning();
+    return result;
+  }
+
+  async deleteAttackPath(id: string): Promise<void> {
+    await db.delete(attackPaths).where(eq(attackPaths.id, id));
+  }
+
+  async createAttackPathNode(node: InsertAttackPathNode): Promise<AttackPathNode> {
+    const [result] = await db.insert(attackPathNodes).values(node).returning();
+    return result;
+  }
+
+  async getAttackPathNodes(attackPathId: string): Promise<AttackPathNode[]> {
+    return await db.select().from(attackPathNodes).where(eq(attackPathNodes.attackPathId, attackPathId));
+  }
+
+  async updateAttackPathNode(id: string, node: Partial<AttackPathNode>): Promise<AttackPathNode> {
+    const [result] = await db.update(attackPathNodes).set(node).where(eq(attackPathNodes.id, id)).returning();
+    return result;
+  }
+
+  async deleteAttackPathNode(id: string): Promise<void> {
+    await db.delete(attackPathNodes).where(eq(attackPathNodes.id, id));
+  }
+
+  async createAttackPathEdge(edge: InsertAttackPathEdge): Promise<AttackPathEdge> {
+    const [result] = await db.insert(attackPathEdges).values(edge).returning();
+    return result;
+  }
+
+  async getAttackPathEdges(attackPathId: string): Promise<AttackPathEdge[]> {
+    return await db.select().from(attackPathEdges).where(eq(attackPathEdges.attackPathId, attackPathId));
+  }
+
+  async deleteAttackPathEdge(id: string): Promise<void> {
+    await db.delete(attackPathEdges).where(eq(attackPathEdges.id, id));
+  }
+
+  // Cost & ROI operations
+  async createCostMetric(metric: InsertCostMetric): Promise<CostMetric> {
+    const [result] = await db.insert(costMetrics).values(metric).returning();
+    return result;
+  }
+
+  async getCostMetrics(tenantId?: string, periodType?: string): Promise<CostMetric[]> {
+    if (tenantId && periodType) {
+      return await db.select().from(costMetrics).where(and(eq(costMetrics.tenantId, tenantId), eq(costMetrics.periodType, periodType))).orderBy(desc(costMetrics.periodEnd));
+    }
+    if (tenantId) {
+      return await db.select().from(costMetrics).where(eq(costMetrics.tenantId, tenantId)).orderBy(desc(costMetrics.periodEnd));
+    }
+    return await db.select().from(costMetrics).orderBy(desc(costMetrics.periodEnd));
+  }
+
+  async updateCostMetric(id: string, metric: Partial<CostMetric>): Promise<CostMetric> {
+    const [result] = await db.update(costMetrics).set({ ...metric, updatedAt: new Date() }).where(eq(costMetrics.id, id)).returning();
+    return result;
+  }
+
+  async getThreatValueEstimates(): Promise<ThreatValueEstimate[]> {
+    return await db.select().from(threatValueEstimates);
+  }
+
+  async upsertThreatValueEstimate(estimate: InsertThreatValueEstimate): Promise<ThreatValueEstimate> {
+    const [result] = await db.insert(threatValueEstimates).values(estimate).onConflictDoUpdate({
+      target: threatValueEstimates.threatCategory,
+      set: { ...estimate, lastUpdated: new Date() }
+    }).returning();
+    return result;
+  }
+
+  // Credential Monitoring operations
+  async createCredentialMonitoringDomain(domain: InsertCredentialMonitoringDomain): Promise<CredentialMonitoringDomain> {
+    const [result] = await db.insert(credentialMonitoringDomains).values(domain).returning();
+    return result;
+  }
+
+  async getCredentialMonitoringDomains(tenantId?: string): Promise<CredentialMonitoringDomain[]> {
+    if (tenantId) {
+      return await db.select().from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.tenantId, tenantId)).orderBy(desc(credentialMonitoringDomains.createdAt));
+    }
+    return await db.select().from(credentialMonitoringDomains).orderBy(desc(credentialMonitoringDomains.createdAt));
+  }
+
+  async updateCredentialMonitoringDomain(id: string, domain: Partial<CredentialMonitoringDomain>): Promise<CredentialMonitoringDomain> {
+    const [result] = await db.update(credentialMonitoringDomains).set({ ...domain, updatedAt: new Date() }).where(eq(credentialMonitoringDomains.id, id)).returning();
+    return result;
+  }
+
+  async deleteCredentialMonitoringDomain(id: string): Promise<void> {
+    await db.delete(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, id));
+  }
+
+  async createCredentialBreach(breach: InsertCredentialBreach): Promise<CredentialBreach> {
+    const [result] = await db.insert(credentialBreaches).values(breach).returning();
+    return result;
+  }
+
+  async getCredentialBreaches(tenantId?: string, status?: string): Promise<CredentialBreach[]> {
+    if (tenantId && status) {
+      return await db.select().from(credentialBreaches).where(and(eq(credentialBreaches.tenantId, tenantId), eq(credentialBreaches.status, status))).orderBy(desc(credentialBreaches.discoveredAt));
+    }
+    if (tenantId) {
+      return await db.select().from(credentialBreaches).where(eq(credentialBreaches.tenantId, tenantId)).orderBy(desc(credentialBreaches.discoveredAt));
+    }
+    return await db.select().from(credentialBreaches).orderBy(desc(credentialBreaches.discoveredAt));
+  }
+
+  async updateCredentialBreach(id: string, breach: Partial<CredentialBreach>): Promise<CredentialBreach> {
+    const [result] = await db.update(credentialBreaches).set(breach).where(eq(credentialBreaches.id, id)).returning();
+    return result;
+  }
+
+  async createDarkWebMention(mention: InsertDarkWebMention): Promise<DarkWebMention> {
+    const [result] = await db.insert(darkWebMentions).values(mention).returning();
+    return result;
+  }
+
+  async getDarkWebMentions(tenantId?: string, status?: string): Promise<DarkWebMention[]> {
+    if (tenantId && status) {
+      return await db.select().from(darkWebMentions).where(and(eq(darkWebMentions.tenantId, tenantId), eq(darkWebMentions.status, status))).orderBy(desc(darkWebMentions.discoveredAt));
+    }
+    if (tenantId) {
+      return await db.select().from(darkWebMentions).where(eq(darkWebMentions.tenantId, tenantId)).orderBy(desc(darkWebMentions.discoveredAt));
+    }
+    return await db.select().from(darkWebMentions).orderBy(desc(darkWebMentions.discoveredAt));
+  }
+
+  async updateDarkWebMention(id: string, mention: Partial<DarkWebMention>): Promise<DarkWebMention> {
+    const [result] = await db.update(darkWebMentions).set({ ...mention, updatedAt: new Date() }).where(eq(darkWebMentions.id, id)).returning();
+    return result;
+  }
+
+  // UEBA operations
+  async createUebaUserProfile(profile: InsertUebaUserProfile): Promise<UebaUserProfile> {
+    const [result] = await db.insert(uebaUserProfiles).values(profile).returning();
+    return result;
+  }
+
+  async getUebaUserProfiles(tenantId?: string, riskLevel?: string): Promise<UebaUserProfile[]> {
+    if (tenantId && riskLevel) {
+      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore));
+    }
+    if (tenantId) {
+      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore));
+    }
+    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore));
+  }
+
+  async getUebaUserProfile(id: string): Promise<UebaUserProfile | undefined> {
+    const [result] = await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.id, id));
+    return result;
+  }
+
+  async updateUebaUserProfile(id: string, profile: Partial<UebaUserProfile>): Promise<UebaUserProfile> {
+    const [result] = await db.update(uebaUserProfiles).set({ ...profile, updatedAt: new Date() }).where(eq(uebaUserProfiles.id, id)).returning();
+    return result;
+  }
+
+  async createUebaAnomaly(anomaly: InsertUebaAnomaly): Promise<UebaAnomaly> {
+    const [result] = await db.insert(uebaAnomalies).values(anomaly).returning();
+    return result;
+  }
+
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string): Promise<UebaAnomaly[]> {
+    if (userProfileId) {
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt));
+    }
+    if (tenantId && status) {
+      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status))).orderBy(desc(uebaAnomalies.detectedAt));
+    }
+    if (tenantId) {
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt));
+    }
+    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt));
+  }
+
+  async updateUebaAnomaly(id: string, anomaly: Partial<UebaAnomaly>): Promise<UebaAnomaly> {
+    const [result] = await db.update(uebaAnomalies).set(anomaly).where(eq(uebaAnomalies.id, id)).returning();
+    return result;
+  }
+
+  async createUebaRiskRule(rule: InsertUebaRiskRule): Promise<UebaRiskRule> {
+    const [result] = await db.insert(uebaRiskRules).values(rule).returning();
+    return result;
+  }
+
+  async getUebaRiskRules(tenantId?: string): Promise<UebaRiskRule[]> {
+    if (tenantId) {
+      return await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.tenantId, tenantId)).orderBy(desc(uebaRiskRules.createdAt));
+    }
+    return await db.select().from(uebaRiskRules).orderBy(desc(uebaRiskRules.createdAt));
+  }
+
+  async updateUebaRiskRule(id: string, rule: Partial<UebaRiskRule>): Promise<UebaRiskRule> {
+    const [result] = await db.update(uebaRiskRules).set({ ...rule, updatedAt: new Date() }).where(eq(uebaRiskRules.id, id)).returning();
+    return result;
+  }
+
+  async deleteUebaRiskRule(id: string): Promise<void> {
+    await db.delete(uebaRiskRules).where(eq(uebaRiskRules.id, id));
+  }
+
+  // ==========================================
+  // Security Hardening Implementations
+  // ==========================================
+
+  async createLoginEvent(event: InsertLoginEvent): Promise<LoginEvent> {
+    const [result] = await db.insert(loginEvents).values(event).returning();
+    return result;
+  }
+
+  async getLoginEvents(tenantId?: string, filters?: { userId?: string; success?: boolean; suspicious?: boolean; limit?: number; offset?: number }): Promise<LoginEvent[]> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
+    if (filters?.userId) conditions.push(eq(loginEvents.userId, filters.userId));
+    if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
+    if (filters?.suspicious !== undefined) conditions.push(eq(loginEvents.suspicious, filters.suspicious));
+
+    const query = db.select().from(loginEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    return await filtered.orderBy(desc(loginEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+  }
+
+  async getLoginEventCount(tenantId?: string, filters?: { success?: boolean; since?: Date }): Promise<number> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(loginEvents.tenantId, tenantId));
+    if (filters?.success !== undefined) conditions.push(eq(loginEvents.success, filters.success));
+    if (filters?.since) conditions.push(gte(loginEvents.createdAt, filters.since));
+
+    const query = db.select({ count: count() }).from(loginEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const [result] = await filtered;
+    return result?.count || 0;
+  }
+
+  async getRecentLoginsByUser(userId: string, limit: number = 10): Promise<LoginEvent[]> {
+    return await db.select().from(loginEvents).where(eq(loginEvents.userId, userId)).orderBy(desc(loginEvents.createdAt)).limit(limit);
+  }
+
+  async getAccountLockout(userId: string): Promise<AccountLockout | undefined> {
+    const [result] = await db.select().from(accountLockouts).where(eq(accountLockouts.userId, userId)).orderBy(desc(accountLockouts.createdAt)).limit(1);
+    return result;
+  }
+
+  async incrementFailedLogin(userId: string, tenantId?: string): Promise<AccountLockout> {
+    const existing = await this.getAccountLockout(userId);
+    if (existing) {
+      const newAttempts = (existing.failedAttempts || 0) + 1;
+      const MAX_ATTEMPTS = 5;
+      const LOCKOUT_MINUTES = 30;
+      const updates: Partial<AccountLockout> = {
+        failedAttempts: newAttempts,
+        lastFailedAt: new Date(),
+      };
+      if (newAttempts >= MAX_ATTEMPTS) {
+        updates.lockedUntil = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
+        updates.lockReason = `Account locked after ${newAttempts} failed login attempts`;
+      }
+      const [result] = await db.update(accountLockouts).set(updates).where(eq(accountLockouts.id, existing.id)).returning();
+      return result;
+    }
+    const [result] = await db.insert(accountLockouts).values({
+      userId,
+      tenantId,
+      failedAttempts: 1,
+      lastFailedAt: new Date(),
+    }).returning();
+    return result;
+  }
+
+  async lockAccount(userId: string, reason: string, durationMinutes: number = 30, tenantId?: string): Promise<AccountLockout> {
+    const existing = await this.getAccountLockout(userId);
+    if (existing) {
+      const [result] = await db.update(accountLockouts).set({
+        lockedUntil: new Date(Date.now() + durationMinutes * 60 * 1000),
+        lockReason: reason,
+      }).where(eq(accountLockouts.id, existing.id)).returning();
+      return result;
+    }
+    const [result] = await db.insert(accountLockouts).values({
+      userId,
+      tenantId,
+      lockedUntil: new Date(Date.now() + durationMinutes * 60 * 1000),
+      lockReason: reason,
+      failedAttempts: 0,
+    }).returning();
+    return result;
+  }
+
+  async unlockAccount(userId: string, unlockedBy: string): Promise<AccountLockout | undefined> {
+    const existing = await this.getAccountLockout(userId);
+    if (!existing) return undefined;
+    const [result] = await db.update(accountLockouts).set({
+      lockedUntil: null,
+      unlockedBy,
+      unlockedAt: new Date(),
+      failedAttempts: 0,
+    }).where(eq(accountLockouts.id, existing.id)).returning();
+    return result;
+  }
+
+  async resetFailedAttempts(userId: string): Promise<void> {
+    const existing = await this.getAccountLockout(userId);
+    if (existing) {
+      await db.update(accountLockouts).set({ failedAttempts: 0 }).where(eq(accountLockouts.id, existing.id));
+    }
+  }
+
+  async isAccountLocked(userId: string): Promise<boolean> {
+    const lockout = await this.getAccountLockout(userId);
+    if (!lockout || !lockout.lockedUntil) return false;
+    return new Date(lockout.lockedUntil) > new Date();
+  }
+
+  async createSecurityAuditEvent(event: InsertSecurityAuditEvent): Promise<SecurityAuditEvent> {
+    const [result] = await db.insert(securityAuditEvents).values(event).returning();
+    return result;
+  }
+
+  async getSecurityAuditEvents(tenantId?: string, filters?: { eventType?: string; severity?: string; userId?: string; limit?: number; offset?: number; startDate?: Date; endDate?: Date }): Promise<SecurityAuditEvent[]> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
+    if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
+    if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
+    if (filters?.userId) conditions.push(eq(securityAuditEvents.userId, filters.userId));
+    if (filters?.startDate) conditions.push(gte(securityAuditEvents.createdAt, filters.startDate));
+    if (filters?.endDate) conditions.push(lte(securityAuditEvents.createdAt, filters.endDate));
+
+    const query = db.select().from(securityAuditEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    return await filtered.orderBy(desc(securityAuditEvents.createdAt)).limit(filters?.limit || 100).offset(filters?.offset || 0);
+  }
+
+  async getSecurityAuditEventCount(tenantId?: string, filters?: { eventType?: string; severity?: string; since?: Date }): Promise<number> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
+    if (filters?.eventType) conditions.push(eq(securityAuditEvents.eventType, filters.eventType));
+    if (filters?.severity) conditions.push(eq(securityAuditEvents.severity, filters.severity));
+    if (filters?.since) conditions.push(gte(securityAuditEvents.createdAt, filters.since));
+
+    const query = db.select({ count: count() }).from(securityAuditEvents);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const [result] = await filtered;
+    return result?.count || 0;
+  }
+
+  async getSecurityEventSummary(tenantId?: string, since?: Date): Promise<{ eventType: string; count: number; severity: string }[]> {
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(securityAuditEvents.tenantId, tenantId));
+    if (since) conditions.push(gte(securityAuditEvents.createdAt, since));
+
+    const query = db.select({
+      eventType: securityAuditEvents.eventType,
+      severity: securityAuditEvents.severity,
+      count: count(),
+    }).from(securityAuditEvents);
+
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    return await filtered.groupBy(securityAuditEvents.eventType, securityAuditEvents.severity);
+  }
+
+  async createSessionAudit(session: InsertSessionAudit): Promise<SessionAuditRecord> {
+    const [result] = await db.insert(sessionAudit).values(session).returning();
+    return result;
+  }
+
+  async getActiveSessions(userId: string): Promise<SessionAuditRecord[]> {
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+  }
+
+  async getSessionAuditByTenant(tenantId: string): Promise<SessionAuditRecord[]> {
+    return await db.select().from(sessionAudit).where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt))).orderBy(desc(sessionAudit.lastSeenAt));
+  }
+
+  async updateSessionLastSeen(sessionId: string): Promise<void> {
+    await db.update(sessionAudit).set({ lastSeenAt: new Date() }).where(eq(sessionAudit.sessionId, sessionId));
+  }
+
+  async revokeSession(sessionId: string, revokedBy: string, reason?: string): Promise<void> {
+    await db.update(sessionAudit).set({
+      revokedAt: new Date(),
+      revokedBy,
+      revokeReason: reason || 'Manual revocation',
+    }).where(eq(sessionAudit.sessionId, sessionId));
+  }
+
+  async revokeAllUserSessions(userId: string, revokedBy: string, excludeSessionId?: string): Promise<number> {
+    const conditions = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
+    if (excludeSessionId) {
+      const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
+      const toRevoke = activeSessions.filter(s => s.sessionId !== excludeSessionId);
+      for (const s of toRevoke) {
+        await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
+      }
+      return toRevoke.length;
+    }
+    const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
+    for (const s of activeSessions) {
+      await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
+    }
+    return activeSessions.length;
+  }
+
+  // API Key Management stubs
+  async createApiKey(_key: InsertApiKey): Promise<ApiKey> { throw new Error("Not implemented"); }
+  async getApiKeys(_tenantId: string): Promise<ApiKey[]> { return []; }
+  async getApiKeyByHash(_keyHash: string): Promise<ApiKey | undefined> { return undefined; }
+  async revokeApiKey(_id: string, _revokedBy: string): Promise<void> { throw new Error("Not implemented"); }
+  async updateApiKeyLastUsed(_id: string): Promise<void> { throw new Error("Not implemented"); }
+
+  // IP Access Rules stubs
+  async createIpAccessRule(_rule: InsertIpAccessRule): Promise<IpAccessRule> { throw new Error("Not implemented"); }
+  async getIpAccessRules(_tenantId: string): Promise<IpAccessRule[]> { return []; }
+  async updateIpAccessRule(_id: string, _rule: Partial<IpAccessRule>): Promise<IpAccessRule | undefined> { return undefined; }
+  async deleteIpAccessRule(_id: string): Promise<void> { throw new Error("Not implemented"); }
+  async checkIpAccess(_tenantId: string, _ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }> { return { allowed: true }; }
+
+  // Compliance Frameworks stubs
+  async getComplianceFrameworks(_tenantId?: string): Promise<ComplianceFramework[]> { return []; }
+  async createComplianceFramework(_framework: InsertComplianceFramework): Promise<ComplianceFramework> { throw new Error("Not implemented"); }
+  async getComplianceReports(_tenantId?: string): Promise<ComplianceReport[]> { return []; }
+  async createComplianceReport(_report: InsertComplianceReport): Promise<ComplianceReport> { throw new Error("Not implemented"); }
+  async updateComplianceReport(_id: string, _data: Partial<ComplianceReport>): Promise<ComplianceReport | undefined> { return undefined; }
+
+  // Entity Profiling stubs
+  async getEntityProfiles(_tenantId: string, _filters?: any): Promise<EntityProfile[]> { return []; }
+  async getEntityProfile(_id: string): Promise<EntityProfile | undefined> { return undefined; }
+  async getEntityProfileByValue(_tenantId: string, _entityType: string, _normalizedValue: string): Promise<EntityProfile | undefined> { return undefined; }
+  async createEntityProfile(_profile: InsertEntityProfile): Promise<EntityProfile> { throw new Error("Not implemented"); }
+  async updateEntityProfile(_id: string, _data: Partial<EntityProfile>): Promise<EntityProfile> { throw new Error("Not implemented"); }
+  async deleteEntityProfile(_id: string): Promise<void> {}
+  async getEntitySightings(_entityProfileId: string): Promise<EntitySighting[]> { return []; }
+  async createEntitySighting(_sighting: InsertEntitySighting): Promise<EntitySighting> { throw new Error("Not implemented"); }
+  async getEntityProfilingConfigs(_tenantId: string): Promise<EntityProfilingConfig[]> { return []; }
+  async getEntityProfilingConfig(_id: string): Promise<EntityProfilingConfig | undefined> { return undefined; }
+  async createEntityProfilingConfig(_config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig> { throw new Error("Not implemented"); }
+  async updateEntityProfilingConfig(_id: string, _data: Partial<EntityProfilingConfig>): Promise<EntityProfilingConfig> { throw new Error("Not implemented"); }
+  async deleteEntityProfilingConfig(_id: string): Promise<void> {}
+}
+
+export const storage = new DatabaseStorage();

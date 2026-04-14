@@ -1,0 +1,697 @@
+# ExSIEM Authentication & Security Guide
+
+## Overview
+
+ExSIEM implements a robust multi-layer security architecture designed for enterprise-grade cybersecurity platforms. This guide provides detailed implementation guidance for authentication, authorization, and security features.
+
+## Table of Contents
+
+- [Authentication Methods](#authentication-methods)
+- [Security Architecture](#security-architecture)
+- [Rate Limiting](#rate-limiting)
+- [Tenant Isolation](#tenant-isolation)
+- [System Lockdown](#system-lockdown)
+- [Audit Logging](#audit-logging)
+- [Implementation Examples](#implementation-examples)
+- [Security Best Practices](#security-best-practices)
+
+## Authentication Methods
+
+### 1. Session-Based Authentication (Web Interface)
+
+ExSIEM uses secure session-based authentication for web interface access.
+
+#### Session Configuration
+- **Storage**: PostgreSQL with `connect-pg-simple`
+- **Duration**: Configurable (default: 24 hours)
+- **Security**: HttpOnly, Secure, SameSite cookies
+- **Session ID**: Cryptographically secure random generation
+
+#### Implementation Details
+```typescript
+// Session middleware configuration
+app.use(session({
+  store: new (ConnectPgSimple(session))({
+    pool: db,
+    tableName: 'user_sessions'
+  }),
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    secure: process.env.NODE_ENV === 'production',
+    httpOnly: true,
+    maxAge: 24 * 60 * 60 * 1000, // 24 hours
+    sameSite: 'strict'
+  }
+}));
+```
+
+#### Authentication Flow
+1. **Login Request**: POST `/api/login`
+2. **Credential Validation**: Against user database with bcrypt
+3. **Session Creation**: Secure session established
+4. **MFA Challenge**: If enabled for user
+5. **Session Cookie**: HttpOnly cookie sent to client
+
+#### Example Login Implementation
+```typescript
+// Client-side login
+const login = async (email: string, password: string) => {
+  const response = await fetch('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ email, password })
+  });
+  
+  if (!response.ok) {
+    throw new Error('Authentication failed');
+  }
+  
+  return response.json();
+};
+
+// Session validation
+const getCurrentUser = async () => {
+  const response = await fetch('/api/auth/user', {
+    credentials: 'include'
+  });
+  
+  if (response.status === 401) {
+    // Redirect to login
+    window.location.href = '/login';
+    return null;
+  }
+  
+  return response.json();
+};
+```
+
+### 2. API Key Authentication (Agents)
+
+Secure API key authentication for automated agents and log collectors.
+
+#### API Key Format
+- **Prefix**: `exs_` (ExSIEM identifier)
+- **Length**: 64 characters (cryptographically secure)
+- **Encoding**: Base64 with URL-safe characters
+- **Storage**: Hashed in database (bcrypt)
+
+#### API Key Generation
+```typescript
+const generateApiKey = (): string => {
+  const randomBytes = crypto.randomBytes(48);
+  const base64Key = randomBytes.toString('base64url');
+  return `exs_${base64Key}`;
+};
+
+const hashApiKey = async (apiKey: string): Promise<string> => {
+  const saltRounds = 12;
+  return bcrypt.hash(apiKey, saltRounds);
+};
+```
+
+#### Agent Authentication Middleware
+```typescript
+const authenticateAgent = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      return res.status(401).json({ message: 'Missing or invalid API key' });
+    }
+
+    const apiKey = authHeader.substring(7);
+    const agent = await storage.getAgentByApiKey(apiKey);
+    
+    if (!agent || agent.status !== 'active') {
+      return res.status(401).json({ message: 'Invalid or revoked API key' });
+    }
+
+    // Update last seen timestamp
+    await storage.updateAgentLastSeen(agent.id, req.ip);
+    
+    // Attach agent to request
+    (req as any).agent = agent;
+    next();
+  } catch (error) {
+    res.status(500).json({ message: 'Authentication error' });
+  }
+};
+```
+
+#### Example Agent Implementation
+```typescript
+// Agent log submission
+class SecurityAgent {
+  private apiKey: string;
+  private baseURL: string;
+
+  constructor(baseURL: string, apiKey: string) {
+    this.baseURL = baseURL;
+    this.apiKey = apiKey;
+  }
+
+  async submitLogs(logs: LogEntry[]): Promise<SubmissionResult> {
+    const response = await fetch(`${this.baseURL}/api/agents/logs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${this.apiKey}`,
+        'User-Agent': 'ExSIEM-Agent/1.0'
+      },
+      body: JSON.stringify(logs)
+    });
+
+    if (!response.ok) {
+      const error = await response.json();
+      throw new SecurityAgentError(`Log submission failed: ${error.message}`);
+    }
+
+    return response.json();
+  }
+
+  async testConnection(): Promise<boolean> {
+    try {
+      const response = await fetch(`${this.baseURL}/api/agents/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${this.apiKey}`
+        }
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+}
+```
+
+## Security Architecture
+
+### Multi-Layer Security Framework
+
+1. **Network Layer**: HTTPS/TLS 1.3, HSTS headers
+2. **Application Layer**: Input validation, output encoding
+3. **Authentication Layer**: Multi-factor authentication support
+4. **Authorization Layer**: Role-based access control (RBAC)
+5. **Data Layer**: Encryption at rest, tenant isolation
+6. **Audit Layer**: Comprehensive logging and monitoring
+
+### Security Headers Implementation
+```typescript
+// Helmet.js configuration
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'"],
+      imgSrc: ["'self'", "data:", "https:"],
+      connectSrc: ["'self'"]
+    }
+  },
+  hsts: {
+    maxAge: 31536000,
+    includeSubDomains: true,
+    preload: true
+  }
+}));
+
+// Custom security headers
+app.use((req, res, next) => {
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+```
+
+### Input Validation and Sanitization
+```typescript
+// Zod schema validation
+import { z } from 'zod';
+
+const userSchema = z.object({
+  email: z.string().email().max(255),
+  firstName: z.string().min(1).max(100).regex(/^[a-zA-Z\s'-]+$/),
+  lastName: z.string().min(1).max(100).regex(/^[a-zA-Z\s'-]+$/),
+  roleId: z.string().uuid()
+});
+
+// Request validation middleware
+const validateRequest = (schema: z.ZodSchema) => {
+  return (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const validated = schema.parse(req.body);
+      req.body = validated;
+      next();
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: error.errors
+        });
+      }
+      next(error);
+    }
+  };
+};
+```
+
+## Rate Limiting
+
+### Comprehensive Rate Limiting Strategy
+
+ExSIEM implements multiple rate limiting layers:
+
+#### 1. Authentication Rate Limiting
+```typescript
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5, // Limit each IP to 5 requests per windowMs
+  message: { error: 'Too many authentication attempts, please try again later' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  // Custom key generator for user context
+  keyGenerator: (req: Request) => {
+    const ip = req.ip;
+    const user = (req as any).user?.claims?.sub;
+    return user ? `auth:${user}:${ip}` : `auth:${ip}`;
+  }
+});
+```
+
+#### 2. API Rate Limiting
+```typescript
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 100, // Limit each IP to 100 requests per windowMs
+  message: { error: 'API rate limit exceeded' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+```
+
+#### 3. AI Search Rate Limiting
+```typescript
+const aiSearchLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000, // 5 minutes
+  max: 10, // Limit AI searches for cost control
+  message: { error: 'AI search rate limit exceeded' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+```
+
+#### 4. File Upload Rate Limiting
+```typescript
+const uploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 20, // Limit file uploads
+  message: { error: 'File upload rate limit exceeded' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+```
+
+## Tenant Isolation
+
+### Multi-Tenant Security Architecture
+
+ExSIEM implements strict tenant isolation to ensure data separation:
+
+#### Tenant Isolation Middleware
+```typescript
+const enforceTenantIsolation = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user?.claims?.sub) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const userId = req.user.claims.sub;
+    const user = await storage.getUser(userId);
+    
+    if (!user || !user.tenantId) {
+      return res.status(403).json({ message: 'Invalid user or tenant' });
+    }
+
+    // Attach tenant context to request
+    (req as any).tenantId = user.tenantId;
+    (req as any).userRole = user.role;
+    
+    next();
+  } catch (error) {
+    console.error('Tenant isolation error:', error);
+    res.status(500).json({ message: 'Authorization error' });
+  }
+};
+```
+
+#### Data Access Patterns
+```typescript
+// Always include tenant context in queries
+const getUserData = async (tenantId: string, userId: string) => {
+  return db.query(
+    'SELECT * FROM users WHERE id = $1 AND tenant_id = $2',
+    [userId, tenantId]
+  );
+};
+
+// Tenant-aware bulk operations
+const getAllUserLogs = async (tenantId: string) => {
+  return db.query(
+    'SELECT * FROM logs WHERE tenant_id = $1 ORDER BY created_at DESC',
+    [tenantId]
+  );
+};
+```
+
+## System Lockdown
+
+### Enterprise Security Lockdown
+
+ExSIEM provides advanced lockdown capabilities for high-security environments:
+
+#### Lockdown Features
+- **Complete System Lock**: Disable all non-essential operations
+- **Admin Self-Deletion**: Allow admin deletion for final lockdown
+- **Maintenance Mode**: Controlled access during maintenance
+- **Emergency Unlock**: Emergency access with audit trail
+
+#### Lockdown Implementation
+```typescript
+const systemLockdownMiddleware = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const systemSec = await storage.getSystemSecurity(tenantId);
+    
+    if (systemSec?.isLocked) {
+      const allowedOps = systemSec.allowedOperations || [];
+      const currentPath = req.path;
+      
+      // Check if current operation is allowed
+      const isAllowed = allowedOps.some(op => {
+        switch (op) {
+          case 'health_check':
+            return currentPath.includes('/health') || currentPath.includes('/alive');
+          case 'login':
+            return currentPath.includes('/login') || currentPath.includes('/auth');
+          case 'emergency_unlock':
+            return currentPath.includes('/system-security/unlock');
+          default:
+            return false;
+        }
+      });
+      
+      if (!isAllowed) {
+        return res.status(423).json({
+          message: 'System is locked down',
+          lockdownEnabled: true,
+          maintenanceMessage: systemSec.maintenanceMessage
+        });
+      }
+    }
+    
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+```
+
+#### Admin Self-Deletion for Final Lockdown
+```typescript
+const adminSelfDeletion = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const currentUserId = req.user.claims.sub;
+    const tenantId = (req as any).tenantId;
+    
+    // Verify self-deletion attempt
+    if (id !== currentUserId) {
+      return res.status(400).json({ message: 'Can only delete own account' });
+    }
+    
+    // Check system security configuration
+    const systemSec = await storage.getSystemSecurity(tenantId);
+    const isLockdownMode = systemSec?.isLocked && systemSec?.allowSelfDeletion;
+    
+    if (!isLockdownMode) {
+      return res.status(400).json({ message: 'Self-deletion not allowed outside lockdown mode' });
+    }
+    
+    // Require explicit confirmation
+    const confirmHeader = req.headers['x-confirm-lockdown-deletion'];
+    if (confirmHeader !== 'true') {
+      return res.status(400).json({
+        message: 'Self-deletion requires confirmation header',
+        requiresConfirmation: true,
+        warning: 'This action will delete your admin account and complete the system lockdown'
+      });
+    }
+    
+    // Perform deletion with audit
+    await storage.deleteUser(id);
+    auditLog(SecurityEvents.SYSTEM_LOCKDOWN, {
+      action: 'admin_self_deletion',
+      userId: id,
+      lockdownFinal: true
+    }, req);
+    
+    res.status(204).send();
+  } catch (error) {
+    console.error('Admin self-deletion error:', error);
+    res.status(500).json({ message: 'Deletion failed' });
+  }
+};
+```
+
+## Audit Logging
+
+### Comprehensive Security Audit Trail
+
+#### Security Events Tracking
+```typescript
+enum SecurityEvents {
+  LOGIN_SUCCESS = 'login_success',
+  LOGIN_FAILURE = 'login_failure',
+  USER_CREATED = 'user_created',
+  USER_UPDATED = 'user_updated',
+  USER_DELETED = 'user_deleted',
+  SYSTEM_LOCKDOWN = 'system_lockdown',
+  SECURITY_BREACH = 'security_breach',
+  API_KEY_GENERATED = 'api_key_generated',
+  API_KEY_REVOKED = 'api_key_revoked'
+}
+```
+
+#### Audit Log Implementation
+```typescript
+const auditLog = async (
+  event: SecurityEvents,
+  details: Record<string, any>,
+  req: Request
+) => {
+  const auditEntry = {
+    timestamp: new Date().toISOString(),
+    event,
+    details,
+    user: (req as any).user || null,
+    ip: req.ip,
+    userAgent: req.headers['user-agent'] || null,
+    tenantId: (req as any).tenantId || null
+  };
+  
+  // Log to console for immediate visibility
+  console.log('[SECURITY AUDIT]', JSON.stringify(auditEntry));
+  
+  // Store in database for persistence
+  await storage.createAuditLog(auditEntry);
+  
+  // Alert on critical events
+  if (event === SecurityEvents.SECURITY_BREACH) {
+    await notificationService.sendSecurityAlert(auditEntry);
+  }
+};
+```
+
+## Implementation Examples
+
+### Complete Authentication Flow
+
+#### Frontend Authentication Hook
+```typescript
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+
+export const useAuth = () => {
+  const queryClient = useQueryClient();
+  
+  const { data: user, isLoading } = useQuery({
+    queryKey: ['auth', 'user'],
+    queryFn: async () => {
+      const response = await fetch('/api/auth/user', {
+        credentials: 'include'
+      });
+      if (!response.ok) {
+        if (response.status === 401) {
+          return null; // Not authenticated
+        }
+        throw new Error('Failed to fetch user');
+      }
+      return response.json();
+    },
+    retry: false
+  });
+  
+  const loginMutation = useMutation({
+    mutationFn: async (credentials: LoginCredentials) => {
+      const response = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(credentials)
+      });
+      
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.message);
+      }
+      
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['auth'] });
+    }
+  });
+  
+  const logoutMutation = useMutation({
+    mutationFn: async () => {
+      await fetch('/api/logout', {
+        method: 'POST',
+        credentials: 'include'
+      });
+    },
+    onSuccess: () => {
+      queryClient.clear();
+      window.location.href = '/login';
+    }
+  });
+  
+  return {
+    user,
+    isLoading,
+    isAuthenticated: !!user,
+    login: loginMutation.mutate,
+    logout: logoutMutation.mutate,
+    isLoggingIn: loginMutation.isPending
+  };
+};
+```
+
+#### Protected Route Component
+```typescript
+import { useAuth } from '@/hooks/useAuth';
+import { LoadingSpinner } from '@/components/ui/loading-spinner';
+
+interface ProtectedRouteProps {
+  children: React.ReactNode;
+  requiredRole?: 'admin' | 'analyst';
+}
+
+export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
+  children,
+  requiredRole
+}) => {
+  const { user, isLoading, isAuthenticated } = useAuth();
+  
+  if (isLoading) {
+    return <LoadingSpinner />;
+  }
+  
+  if (!isAuthenticated) {
+    window.location.href = '/login';
+    return null;
+  }
+  
+  if (requiredRole && user?.role !== requiredRole) {
+    return (
+      <div className="p-4 text-center">
+        <h2>Access Denied</h2>
+        <p>You don't have permission to access this page.</p>
+      </div>
+    );
+  }
+  
+  return <>{children}</>;
+};
+```
+
+### Agent Management Implementation
+
+#### Agent Creation with Security
+```typescript
+const createSecureAgent = async (agentData: CreateAgentRequest) => {
+  // Generate secure API key
+  const apiKey = generateApiKey();
+  const hashedApiKey = await hashApiKey(apiKey);
+  
+  // Create agent record
+  const agent = await storage.createAgent({
+    ...agentData,
+    apiKeyHash: hashedApiKey,
+    status: 'active',
+    createdAt: new Date()
+  });
+  
+  // Audit log
+  await auditLog(SecurityEvents.API_KEY_GENERATED, {
+    agentId: agent.id,
+    agentName: agent.name
+  });
+  
+  // Return agent data with plain API key (only time it's visible)
+  return {
+    ...agent,
+    apiKey, // Return plain key for user to save
+    apiKeyHash: undefined // Don't return hash
+  };
+};
+```
+
+## Security Best Practices
+
+### 1. API Key Management
+- **Never log API keys** in plain text
+- **Rotate keys regularly** (recommended: 90 days)
+- **Use secure storage** for client-side key storage
+- **Implement key revocation** immediately upon compromise
+
+### 2. Session Security
+- **Short session timeouts** for sensitive operations
+- **Regenerate session IDs** after privilege changes
+- **Monitor concurrent sessions** per user
+- **Implement session invalidation** on security events
+
+### 3. Input Validation
+- **Validate all inputs** using Zod schemas
+- **Sanitize output** to prevent XSS
+- **Use parameterized queries** to prevent SQL injection
+- **Implement file type validation** for uploads
+
+### 4. Error Handling
+- **Don't expose sensitive information** in error messages
+- **Log security-relevant errors** for monitoring
+- **Implement consistent error responses** across API
+- **Use appropriate HTTP status codes**
+
+### 5. Monitoring and Alerting
+- **Monitor authentication failures** for brute force attacks
+- **Alert on privilege escalation** attempts
+- **Track API usage patterns** for anomaly detection
+- **Implement real-time security dashboards**
+
+---
+
+This authentication and security guide provides the foundation for implementing secure integrations with ExSIEM. Always follow the principle of least privilege and implement defense in depth strategies for maximum security.

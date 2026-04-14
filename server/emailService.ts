@@ -1,0 +1,274 @@
+import { MailService } from '@sendgrid/mail';
+import { createChildLogger } from "./logger";
+const emailLog = createChildLogger("email");
+import type { AiInsight, Tenant } from '@shared/schema';
+
+if (!process.env.SENDGRID_API_KEY) {
+  emailLog.warn("SENDGRID_API_KEY environment variable not set. Email notifications will be disabled.");
+}
+
+const mailService = new MailService();
+if (process.env.SENDGRID_API_KEY) {
+  mailService.setApiKey(process.env.SENDGRID_API_KEY);
+}
+
+export async function sendThreatAlertEmail(
+  tenant: Tenant,
+  insights: AiInsight[]
+): Promise<boolean> {
+  if (!process.env.SENDGRID_API_KEY) {
+    emailLog.info(`Email notifications disabled - would have sent ${insights.length} threat alerts to ${tenant.contactEmail}`);
+    return false;
+  }
+
+  if (!tenant.emailEnabled) {
+    emailLog.info(`Email notifications disabled for tenant ${tenant.name}`);
+    return false;
+  }
+
+  try {
+    const criticalInsights = insights.filter(i => i.severity === 'critical');
+    const highInsights = insights.filter(i => i.severity === 'high');
+    const mediumInsights = insights.filter(i => i.severity === 'medium');
+    const lowInsights = insights.filter(i => i.severity === 'low');
+
+    const totalThreatScore = insights.reduce((sum, insight) => 
+      sum + (parseFloat(insight.threatScore || '0')), 0
+    );
+    const avgThreatScore = insights.length > 0 ? (totalThreatScore / insights.length).toFixed(1) : '0';
+
+    const totalIOCs = insights.reduce((sum, insight) => sum + (insight.iocCount || 0), 0);
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <title>ExSIEM - Threat Alert</title>
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: #dc2626; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
+          .content { background: #f9fafb; padding: 20px; border: 1px solid #e5e7eb; }
+          .footer { background: #374151; color: white; padding: 15px; text-align: center; border-radius: 0 0 8px 8px; }
+          .metric { display: inline-block; margin: 10px 15px; text-align: center; }
+          .metric-value { font-size: 24px; font-weight: bold; color: #dc2626; }
+          .metric-label { font-size: 12px; color: #6b7280; text-transform: uppercase; }
+          .severity-critical { background: #fef2f2; border-left: 4px solid #dc2626; padding: 10px; margin: 5px 0; }
+          .severity-high { background: #fff7ed; border-left: 4px solid #ea580c; padding: 10px; margin: 5px 0; }
+          .severity-medium { background: #fefce8; border-left: 4px solid #ca8a04; padding: 10px; margin: 5px 0; }
+          .severity-low { background: #eff6ff; border-left: 4px solid #2563eb; padding: 10px; margin: 5px 0; }
+          .insight-title { font-weight: bold; color: #111827; }
+          .insight-desc { color: #4b5563; margin-top: 5px; }
+          .insight-meta { font-size: 12px; color: #6b7280; margin-top: 10px; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>🛡️ ExSIEM</h1>
+            <h2>Security Threat Alert - ${tenant.name}</h2>
+          </div>
+          
+          <div class="content">
+            <h3>Threat Summary</h3>
+            <div style="text-align: center; margin: 20px 0;">
+              <div class="metric">
+                <div class="metric-value">${insights.length}</div>
+                <div class="metric-label">New Threats</div>
+              </div>
+              <div class="metric">
+                <div class="metric-value">${avgThreatScore}</div>
+                <div class="metric-label">Avg Threat Score</div>
+              </div>
+              <div class="metric">
+                <div class="metric-value">${totalIOCs}</div>
+                <div class="metric-label">IOCs Detected</div>
+              </div>
+            </div>
+
+            <h3>Threat Breakdown</h3>
+            <p>
+              🔴 Critical: ${criticalInsights.length} threats<br>
+              🟠 High: ${highInsights.length} threats<br>
+              🟡 Medium: ${mediumInsights.length} threats<br>
+              🔵 Low: ${lowInsights.length} threats
+            </p>
+
+            <h3>Recent Security Insights</h3>
+            ${insights.slice(0, 10).map(insight => `
+              <div class="severity-${insight.severity}">
+                <div class="insight-title">${insight.title}</div>
+                <div class="insight-desc">${insight.description}</div>
+                <div class="insight-meta">
+                  Severity: ${insight.severity.toUpperCase()} | 
+                  Confidence: ${insight.confidence}% | 
+                  Threat Score: ${insight.threatScore || 'N/A'} | 
+                  IOCs: ${insight.iocCount || 0} |
+                  Model: ${insight.aiModel}
+                  ${insight.mispTags && insight.mispTags.length > 0 ? ` | MISP: ${insight.mispTags.join(', ')}` : ''}
+                </div>
+              </div>
+            `).join('')}
+            
+            ${insights.length > 10 ? `<p><em>... and ${insights.length - 10} more threats detected.</em></p>` : ''}
+
+            <h3>Recommended Actions</h3>
+            <ul>
+              <li>Review critical and high-severity threats immediately</li>
+              <li>Investigate IOCs (Indicators of Compromise) in your environment</li>
+              <li>Update security policies based on threat patterns</li>
+              <li>Consider blocking identified malicious IPs and domains</li>
+              <li>Review and strengthen affected system configurations</li>
+            </ul>
+          </div>
+          
+          <div class="footer">
+            <p>ExSIEM - Automated Threat Detection Platform</p>
+            <p style="font-size: 12px;">Alert threshold: ${tenant.alertThreshold.toUpperCase()} | Generated: ${new Date().toLocaleString()}</p>
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    const text = `
+ExSIEM - Security Threat Alert
+
+Organization: ${tenant.name}
+New Threats Detected: ${insights.length}
+Average Threat Score: ${avgThreatScore}
+IOCs Detected: ${totalIOCs}
+
+Severity Breakdown:
+- Critical: ${criticalInsights.length}
+- High: ${highInsights.length}  
+- Medium: ${mediumInsights.length}
+- Low: ${lowInsights.length}
+
+Recent Threats:
+${insights.slice(0, 5).map(insight => `
+• ${insight.title}
+  Severity: ${insight.severity.toUpperCase()} | Confidence: ${insight.confidence}%
+  ${insight.description}
+`).join('\n')}
+
+${insights.length > 5 ? `... and ${insights.length - 5} more threats detected.` : ''}
+
+Please review these threats in your ExSIEM dashboard immediately.
+    `;
+
+    await mailService.send({
+      to: tenant.contactEmail,
+      from: process.env.EMAIL_FROM || 'alerts@exsiem.io', // Set EMAIL_FROM in .env for your verified sender
+      subject: `🛡️ ExSIEM Alert: ${insights.length} New Security Threats Detected - ${tenant.name}`,
+      text: text,
+      html: html,
+    });
+
+    emailLog.info(`Threat alert email sent to ${tenant.contactEmail} for ${insights.length} threats`);
+    return true;
+  } catch (error) {
+    emailLog.error('Failed to send threat alert email:', { error: (error as any)?.message });
+    return false;
+  }
+}
+
+export async function sendWeeklyThreatReport(
+  tenant: Tenant,
+  weeklyStats: {
+    totalThreats: number;
+    criticalThreats: number;
+    highThreats: number;
+    averageThreatScore: number;
+    topThreatCategories: string[];
+    totalIOCs: number;
+  }
+): Promise<boolean> {
+  if (!process.env.SENDGRID_API_KEY || !tenant.emailEnabled) {
+    return false;
+  }
+
+  try {
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <title>ExSIEM - Weekly Threat Report</title>
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: #1f2937; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
+          .content { background: #f9fafb; padding: 20px; border: 1px solid #e5e7eb; }
+          .footer { background: #374151; color: white; padding: 15px; text-align: center; border-radius: 0 0 8px 8px; }
+          .stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; margin: 20px 0; }
+          .stat-card { background: white; padding: 15px; border-radius: 8px; text-align: center; border: 1px solid #e5e7eb; }
+          .stat-value { font-size: 24px; font-weight: bold; color: #1f2937; }
+          .stat-label { font-size: 12px; color: #6b7280; text-transform: uppercase; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>📊 ExSIEM</h1>
+            <h2>Weekly Threat Report - ${tenant.name}</h2>
+          </div>
+          
+          <div class="content">
+            <h3>Weekly Security Summary</h3>
+            <div class="stat-grid">
+              <div class="stat-card">
+                <div class="stat-value">${weeklyStats.totalThreats}</div>
+                <div class="stat-label">Total Threats</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value">${weeklyStats.criticalThreats}</div>
+                <div class="stat-label">Critical Threats</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value">${weeklyStats.averageThreatScore}</div>
+                <div class="stat-label">Avg Threat Score</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value">${weeklyStats.totalIOCs}</div>
+                <div class="stat-label">IOCs Detected</div>
+              </div>
+            </div>
+
+            <h3>Top Threat Categories</h3>
+            <ul>
+              ${weeklyStats.topThreatCategories.map(category => `<li>${category}</li>`).join('')}
+            </ul>
+
+            <h3>Security Recommendations</h3>
+            <ul>
+              <li>Continue monitoring critical and high-severity threats</li>
+              <li>Review security policies and update as needed</li>
+              <li>Consider additional security controls for top threat categories</li>
+              <li>Schedule regular security training for your team</li>
+            </ul>
+          </div>
+          
+          <div class="footer">
+            <p>ExSIEM - Weekly Report</p>
+            <p style="font-size: 12px;">Generated: ${new Date().toLocaleString()}</p>
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    await mailService.send({
+      to: tenant.contactEmail,
+      from: process.env.EMAIL_FROM || 'reports@exsiem.io',
+      subject: `📊 Weekly Security Report - ${tenant.name}`,
+      html: html,
+    });
+
+    return true;
+  } catch (error) {
+    emailLog.error('Failed to send weekly threat report:', { error: (error as any)?.message });
+    return false;
+  }
+}
