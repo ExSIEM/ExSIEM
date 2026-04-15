@@ -1774,11 +1774,6 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async shareDashboard(access: InsertDashboardSharedAccess): Promise<DashboardSharedAccess> {
-    const [result] = await db.insert(dashboardSharedAccess).values(access).returning();
-    return result;
-  }
-
   // Minimal stubs for missing interface methods to fix compilation
   async createOnboardingProgress(progress: any): Promise<any> {
     const [result] = await db.insert(onboardingProgress).values(progress).returning();

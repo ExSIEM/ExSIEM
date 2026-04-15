@@ -19,7 +19,7 @@ import {
   alerts, offenses, iocEntries, securityLogs, networkAssets,
   uebaUserProfiles, uebaAnomalies, tenants,
 } from "@shared/schema";
-import { eq, and, desc, sql, inArray } from "drizzle-orm";
+import { eq, and, desc, sql, inArray, gte } from "drizzle-orm";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
