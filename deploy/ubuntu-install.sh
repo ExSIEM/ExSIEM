@@ -148,14 +148,30 @@ setup_application() {
     mkdir -p "$INSTALL_DIR"
     cd "$INSTALL_DIR"
 
+    # Determine the source tree.  Prefer running in-place; fall back to
+    # a clone if EXSIEM_REPO_URL is supplied via environment.
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
     if [[ -d ".git" ]]; then
         print_status "Updating existing installation..."
         sudo -u "$SERVICE_USER" git pull origin main
-    else
-        print_status "Cloning ExSIEM repository..."
-        # Replace with the actual repository URL before running
-        git clone https://github.com/your-org/exsiem.git .
+    elif [[ -f "$REPO_ROOT/package.json" ]] && grep -q '"exsiem"' "$REPO_ROOT/package.json" 2>/dev/null; then
+        print_status "Copying application files from source tree..."
+        rsync -a --exclude='node_modules' --exclude='.git' --exclude='logs/*.gz' \
+              "$REPO_ROOT/" "$INSTALL_DIR/"
         chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
+        print_success "Application files copied from local source"
+    elif [[ -n "${EXSIEM_REPO_URL:-}" ]]; then
+        print_status "Cloning ExSIEM from $EXSIEM_REPO_URL..."
+        git clone --depth 1 "$EXSIEM_REPO_URL" .
+        chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
+        print_success "Application cloned from $EXSIEM_REPO_URL"
+    else
+        print_error "No ExSIEM source found. Either:"
+        print_error "  1. Run this script from inside the ExSIEM source directory, or"
+        print_error "  2. Set EXSIEM_REPO_URL=https://your-git-host/exsiem.git before running"
+        exit 1
     fi
 
     print_status "Installing application dependencies..."
@@ -232,7 +248,6 @@ create_systemd_service() {
     cat > /etc/systemd/system/exsiem.service <<EOF
 [Unit]
 Description=ExSIEM - Multi-Tenant MSSP SIEM Platform
-Documentation=https://github.com/your-org/exsiem
 After=network.target postgresql.service
 
 [Service]
@@ -246,6 +261,7 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=exsiem
 Environment=NODE_ENV=production
+EnvironmentFile=${INSTALL_DIR}/.env
 
 # Security hardening
 NoNewPrivileges=true

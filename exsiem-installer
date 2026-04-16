@@ -807,6 +807,15 @@ ALTER USER $DB_USER CREATEDB;
 \q
 EOF
 
+    # PostgreSQL 15+ (Ubuntu 24.04 default) revoked public schema privileges.
+    # Grant explicitly so Drizzle can create tables.
+    local PG_VERSION
+    PG_VERSION=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo "0")
+    if [[ $PG_VERSION -ge 150000 ]]; then
+        sudo -u postgres psql -d "$DB_NAME" -c "GRANT ALL ON SCHEMA public TO $DB_USER;" 2>/dev/null || true
+        print_info "PostgreSQL 15+ public schema grant applied"
+    fi
+
     print_success "Database '$DB_NAME' and user '$DB_USER' created"
     
     # Store password securely
@@ -1309,6 +1318,7 @@ finalize_installation() {
     npm prune --omit=dev 2>/dev/null || true
     
     # Create storage directories for tiering engine
+    mkdir -p /var/log/exsiem
     mkdir -p /opt/exsiem/cold-storage
     mkdir -p /opt/exsiem/frozen-storage
     mkdir -p /opt/exsiem-backups
@@ -1668,10 +1678,13 @@ main() {
             exit 0
         fi
     done
-    
+
+    # Root check must come before setup_logging (which writes to /var/log)
+    check_root
+
     # Setup logging first
     setup_logging
-    
+
     print_banner
     log_message "INIT" "ExSIEM installer started with PID $$"
     
@@ -1693,7 +1706,6 @@ main() {
     fi
     
     # Core installation steps with error handling
-    check_root
     check_system
     
     print_info "Starting ExSIEM installation in $DEPLOYMENT_MODE mode..."
