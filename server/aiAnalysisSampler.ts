@@ -140,7 +140,7 @@ export interface ModelPool {
 export function buildModelPool(models: AiModel[]): ModelPool {
   const pool: ModelPool = { gpu: [], cpu: [] };
   for (const m of models) {
-    if (!m.isActive) continue;
+    if (!m.isEnabled) continue;
     const isGpu =
       (m as any).gpuAccelerated === true ||
       ((m.modelType === "ollama" || m.modelType === "vllm" || m.modelType === "llamafile") &&

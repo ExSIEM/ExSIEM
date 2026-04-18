@@ -23,7 +23,7 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
       .where(eq(integrationConnectors.tenantId, tenantId))
       .orderBy(desc(integrationConnectors.createdAt));
 
-    const sanitizedConnectors = connectors.map(c => ({
+    const sanitizedConnectors = connectors.map((c: any) => ({
       ...c,
       config: sanitizeConfig(c.config as Record<string, any>, c.provider),
     }));

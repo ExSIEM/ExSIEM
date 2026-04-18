@@ -4,7 +4,7 @@ const wsLog = createChildLogger("websocket");
 import type { Server } from "http";
 import type { IncomingMessage } from "http";
 import type { Duplex } from "stream";
-import type { SessionStore } from "express-session";
+import expressSession, { Store as SessionStore } from "express-session";
 import cookie from "cookie";
 
 interface WebSocketClient extends WebSocket {
@@ -117,7 +117,7 @@ class WebSocketManager {
       }
 
       return new Promise((resolve) => {
-        this.sessionStore!.get(sessionId, (err, session) => {
+        this.sessionStore!.get(sessionId, (err: any, session: any) => {
           if (err || !session) {
             resolve();
             return;

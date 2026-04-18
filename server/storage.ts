@@ -888,17 +888,17 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(aiModelStatus).orderBy(desc(aiModelStatus.updatedAt));
   }
 
-  async updateAiModelStatus(modelName: string, status: InsertAiModelStatus): Promise<AiModelStatus> {
-    const [existingModel] = await db.select().from(aiModelStatus).where(eq(aiModelStatus.modelName, modelName));
-    
+  async updateAiModelStatus(modelId: string, status: InsertAiModelStatus): Promise<AiModelStatus> {
+    const [existingModel] = await db.select().from(aiModelStatus).where(eq(aiModelStatus.modelId, modelId));
+
     if (existingModel) {
       const [result] = await db.update(aiModelStatus)
         .set({ ...status, updatedAt: new Date() })
-        .where(eq(aiModelStatus.modelName, modelName))
+        .where(eq(aiModelStatus.modelId, modelId))
         .returning();
       return result;
     } else {
-      const [result] = await db.insert(aiModelStatus).values({ modelName, ...status }).returning();
+      const [result] = await db.insert(aiModelStatus).values({ ...status, modelId: modelId } as any).returning();
       return result;
     }
   }
@@ -1073,7 +1073,7 @@ export class DatabaseStorage implements IStorage {
   async getMobileDevices(userId: string): Promise<MobileDevice[]> {
     return await db.select().from(mobileDevices)
       .where(eq(mobileDevices.userId, userId))
-      .orderBy(desc(mobileDevices.registeredAt));
+      .orderBy(desc(mobileDevices.createdAt));
   }
 
   async updateMobileDevice(id: string, device: Partial<MobileDevice>): Promise<MobileDevice> {
@@ -1163,7 +1163,7 @@ export class DatabaseStorage implements IStorage {
       conditions.push(eq(securityLogs.tenantId, options.tenantId));
     }
     if (options.level && options.level !== 'all') {
-      conditions.push(eq(securityLogs.level, options.level));
+      conditions.push(eq(securityLogs.level, options.level as any));
     }
     if (options.search) {
       conditions.push(
@@ -1259,7 +1259,7 @@ export class DatabaseStorage implements IStorage {
     .leftJoin(securityLogs, eq(logOffenseMapping.logId, securityLogs.id))
     .where(eq(logOffenseMapping.offenseId, offenseId));
     
-    return mappings.map(m => m.log).filter(Boolean) as SecurityLog[];
+    return mappings.map((m: any) => m.log).filter(Boolean) as SecurityLog[];
   }
 
   // Offense Notes operations (for case management)
@@ -2108,7 +2108,7 @@ export class DatabaseStorage implements IStorage {
     const conditions = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
     if (excludeSessionId) {
       const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
-      const toRevoke = activeSessions.filter(s => s.sessionId !== excludeSessionId);
+      const toRevoke = activeSessions.filter((s: any) => s.sessionId !== excludeSessionId);
       for (const s of toRevoke) {
         await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
       }
@@ -2166,17 +2166,17 @@ export class DatabaseStorage implements IStorage {
   async checkIpAccess(tenantId: string, ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }> {
     const rules = await db.select().from(ipAccessRules).where(and(eq(ipAccessRules.tenantId, tenantId), eq(ipAccessRules.isActive, true)));
 
-    const allowRules = rules.filter(r => r.ruleType === 'allow');
-    const blockRules = rules.filter(r => r.ruleType === 'block');
+    const allowRules = rules.filter((r: any) => r.ruleType === 'allow');
+    const blockRules = rules.filter((r: any) => r.ruleType === 'block');
 
     if (allowRules.length > 0) {
-      const matchedAllow = allowRules.find(r => r.ipAddress === ipAddress);
+      const matchedAllow = allowRules.find((r: any) => r.ipAddress === ipAddress);
       if (!matchedAllow) {
         return { allowed: false };
       }
     }
 
-    const matchedBlock = blockRules.find(r => r.ipAddress === ipAddress);
+    const matchedBlock = blockRules.find((r: any) => r.ipAddress === ipAddress);
     if (matchedBlock) {
       return { allowed: false, rule: matchedBlock };
     }
@@ -2217,9 +2217,9 @@ export class DatabaseStorage implements IStorage {
   // Entity Profiling
   async getEntityProfiles(tenantId: string, filters?: { entityType?: string; riskLevel?: string; status?: string }): Promise<EntityProfile[]> {
     const conditions = [eq(entityProfiles.tenantId, tenantId)];
-    if (filters?.entityType) conditions.push(eq(entityProfiles.entityType, filters.entityType));
-    if (filters?.riskLevel) conditions.push(eq(entityProfiles.riskLevel, filters.riskLevel));
-    if (filters?.status) conditions.push(eq(entityProfiles.status, filters.status));
+    if (filters?.entityType) conditions.push(eq(entityProfiles.entityType, filters.entityType as any));
+    if (filters?.riskLevel) conditions.push(eq(entityProfiles.riskLevel, filters.riskLevel as any));
+    if (filters?.status) conditions.push(eq(entityProfiles.status, filters.status as any));
     return await db.select().from(entityProfiles)
       .where(and(...conditions))
       .orderBy(desc(entityProfiles.riskScore))
@@ -2235,8 +2235,8 @@ export class DatabaseStorage implements IStorage {
     const [result] = await db.select().from(entityProfiles)
       .where(and(
         eq(entityProfiles.tenantId, tenantId),
-        eq(entityProfiles.entityType, entityType),
-        eq(entityProfiles.normalizedValue, normalizedValue)
+        eq(entityProfiles.entityType, entityType as any),
+        eq(entityProfiles.normalizedValue, normalizedValue as any)
       ));
     return result;
   }
@@ -2296,6 +2296,949 @@ export class DatabaseStorage implements IStorage {
   async deleteEntityProfilingConfig(id: string): Promise<void> {
     await db.delete(entityProfilingConfigs).where(eq(entityProfilingConfigs.id, id));
   }
+
+  async createIntegrationWebhook(webhook: InsertIntegrationWebhook): Promise<IntegrationWebhook> {
+    const [result] = await db.insert(integrationWebhooks).values(webhook).returning();
+    return result;
+  }
+
+
+  async getIntegrationWebhooks(tenantId?: string): Promise<IntegrationWebhook[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(integrationWebhooks)
+        .where(eq(integrationWebhooks.tenantId, tenantId))
+        .orderBy(desc(integrationWebhooks.createdAt));
+    }
+    return await db.select().from(integrationWebhooks).orderBy(desc(integrationWebhooks.createdAt));
+  }
+
+
+  async getIntegrationWebhook(id: string): Promise<IntegrationWebhook | undefined> {
+    const [result] = await db.select().from(integrationWebhooks).where(eq(integrationWebhooks.id, id));
+    return result;
+  }
+
+
+  async updateIntegrationWebhook(id: string, webhook: Partial<IntegrationWebhook>): Promise<IntegrationWebhook> {
+    const [result] = await db
+      .update(integrationWebhooks)
+      .set({ ...webhook, updatedAt: new Date() })
+      .where(eq(integrationWebhooks.id, id))
+      .returning();
+    return result;
+  }
+
+
+  async deleteIntegrationWebhook(id: string): Promise<void> {
+    await db.delete(integrationWebhooks).where(eq(integrationWebhooks.id, id));
+  }
+
+
+  async logWebhookExecution(log: InsertWebhookLog): Promise<WebhookLog> {
+    const [result] = await db.insert(webhookLogs).values(log).returning();
+    return result;
+  }
+
+
+  async getWebhookLogs(webhookId: string): Promise<WebhookLog[]> {
+    return await db
+      .select()
+      .from(webhookLogs)
+      .where(eq(webhookLogs.webhookId, webhookId))
+      .orderBy(desc(webhookLogs.createdAt));
+  }
+
+  // Log Storage Config operations
+
+  async createLogStorageConfig(config: InsertLogStorageConfig): Promise<LogStorageConfig> {
+    const [result] = await db.insert(logStorageConfigs).values(config).returning();
+    return result;
+  }
+
+
+  async getLogStorageConfig(tenantId: string): Promise<LogStorageConfig | undefined> {
+    const [result] = await db
+      .select()
+      .from(logStorageConfigs)
+      .where(eq(logStorageConfigs.tenantId, tenantId));
+    return result;
+  }
+
+
+  async updateLogStorageConfig(tenantId: string, config: Partial<LogStorageConfig>): Promise<LogStorageConfig> {
+    const [result] = await db
+      .update(logStorageConfigs)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(logStorageConfigs.tenantId, tenantId))
+      .returning();
+    return result;
+  }
+
+  // Log Storage Bucket operations (multi-bucket per tenant)
+
+  async createLogStorageBucket(bucket: InsertLogStorageBucket): Promise<LogStorageBucket> {
+    const [result] = await db.insert(logStorageBuckets).values(bucket).returning();
+    return result;
+  }
+
+
+  async getLogStorageBuckets(tenantId: string): Promise<LogStorageBucket[]> {
+    return await db
+      .select()
+      .from(logStorageBuckets)
+      .where(eq(logStorageBuckets.tenantId, tenantId))
+      .orderBy(desc(logStorageBuckets.createdAt));
+  }
+
+
+  async getLogStorageBucket(id: string): Promise<LogStorageBucket | undefined> {
+    const [result] = await db.select().from(logStorageBuckets).where(eq(logStorageBuckets.id, id));
+    return result;
+  }
+
+
+  async getLogStorageBucketByRole(tenantId: string, role: string, isPrimary?: boolean): Promise<LogStorageBucket | undefined> {
+    const conditions = [
+      eq(logStorageBuckets.tenantId, tenantId),
+      eq(logStorageBuckets.role, role as any)
+    ];
+    if (isPrimary !== undefined) {
+      conditions.push(eq(logStorageBuckets.isPrimary, isPrimary as any));
+    }
+    const [result] = await db.select().from(logStorageBuckets).where(and(...conditions));
+    return result;
+  }
+
+
+  async updateLogStorageBucket(id: string, bucket: Partial<LogStorageBucket>): Promise<LogStorageBucket> {
+    const [result] = await db
+      .update(logStorageBuckets)
+      .set({ ...bucket, updatedAt: new Date() })
+      .where(eq(logStorageBuckets.id, id))
+      .returning();
+    return result;
+  }
+
+
+  async deleteLogStorageBucket(id: string): Promise<void> {
+    await db.delete(logStorageBuckets).where(eq(logStorageBuckets.id, id));
+  }
+
+
+  async setPrimaryBucketForRole(bucketId: string, tenantId: string, role: string): Promise<void> {
+    // First, unset any existing primary bucket for this role
+    await db
+      .update(logStorageBuckets)
+      .set({ isPrimary: false })
+      .where(and(
+        eq(logStorageBuckets.tenantId, tenantId),
+        eq(logStorageBuckets.role, role as any)
+      ));
+    
+    // Then set the new primary bucket
+    await db
+      .update(logStorageBuckets)
+      .set({ isPrimary: true })
+      .where(eq(logStorageBuckets.id, bucketId));
+  }
+
+  // Log Encryption Key operations
+
+  async createLogEncryptionKey(key: InsertLogEncryptionKey): Promise<LogEncryptionKey> {
+    const [result] = await db.insert(logEncryptionKeys).values(key).returning();
+    return result;
+  }
+
+
+  async getLogEncryptionKeys(tenantId: string): Promise<LogEncryptionKey[]> {
+    return await db
+      .select()
+      .from(logEncryptionKeys)
+      .where(eq(logEncryptionKeys.tenantId, tenantId))
+      .orderBy(desc(logEncryptionKeys.createdAt));
+  }
+
+
+  async getLogEncryptionKeyById(keyId: string): Promise<LogEncryptionKey | undefined> {
+    const [result] = await db
+      .select()
+      .from(logEncryptionKeys)
+      .where(eq(logEncryptionKeys.keyId, keyId));
+    return result;
+  }
+
+
+  async updateLogEncryptionKeyStatus(keyId: string, status: string): Promise<void> {
+    await db
+      .update(logEncryptionKeys)
+      .set({ status })
+      .where(eq(logEncryptionKeys.keyId, keyId));
+  }
+
+
+  async updateLogEncryptionKeyRotation(keyId: string, previousKeyId: string): Promise<void> {
+    await db
+      .update(logEncryptionKeys)
+      .set({ rotatedFromKeyId: previousKeyId, rotatedAt: new Date() })
+      .where(eq(logEncryptionKeys.keyId, keyId));
+  }
+
+  // Log Agent Config operations
+
+  async createLogAgentConfig(config: InsertLogAgentConfig): Promise<LogAgentConfig> {
+    const [result] = await db.insert(logAgentConfigs).values(config).returning();
+    return result;
+  }
+
+
+  async getLogAgentConfigs(tenantId: string): Promise<LogAgentConfig[]> {
+    return await db
+      .select()
+      .from(logAgentConfigs)
+      .where(eq(logAgentConfigs.tenantId, tenantId))
+      .orderBy(desc(logAgentConfigs.createdAt));
+  }
+
+
+  async getLogAgentConfig(id: string): Promise<LogAgentConfig | undefined> {
+    const [result] = await db.select().from(logAgentConfigs).where(eq(logAgentConfigs.id, id));
+    return result;
+  }
+
+
+  async getAgentByTokenHash(tokenHash: string): Promise<LogAgentConfig | undefined> {
+    const [result] = await db
+      .select()
+      .from(logAgentConfigs)
+      .where(eq(logAgentConfigs.authTokenHash, tokenHash));
+    return result;
+  }
+
+
+  async updateLogAgentConfig(id: string, config: Partial<LogAgentConfig>): Promise<LogAgentConfig> {
+    const [result] = await db
+      .update(logAgentConfigs)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(logAgentConfigs.id, id))
+      .returning();
+    return result;
+  }
+
+
+  async deleteLogAgentConfig(id: string): Promise<void> {
+    await db.delete(logAgentConfigs).where(eq(logAgentConfigs.id, id));
+  }
+
+  // Log Object Reference operations
+
+  async createLogObjectReference(ref: InsertLogObjectReference): Promise<LogObjectReference> {
+    const [result] = await db.insert(logObjectReferences).values(ref).returning();
+    return result;
+  }
+
+
+  async getLogObjectsByTier(tenantId: string, tier: string): Promise<LogObjectReference[]> {
+    return await db
+      .select()
+      .from(logObjectReferences)
+      .where(and(
+        eq(logObjectReferences.tenantId, tenantId),
+        eq(logObjectReferences.storageTier, tier as any)
+      ))
+      .orderBy(desc(logObjectReferences.createdAt));
+  }
+
+
+  async getLogObjectsByDateRange(tenantId: string, startDate: Date, endDate: Date): Promise<LogObjectReference[]> {
+    return await db
+      .select()
+      .from(logObjectReferences)
+      .where(and(
+        eq(logObjectReferences.tenantId, tenantId),
+        sql`${logObjectReferences.minTimestamp} >= ${startDate}`,
+        sql`${logObjectReferences.maxTimestamp} <= ${endDate}`
+      ))
+      .orderBy(desc(logObjectReferences.partitionDate));
+  }
+
+
+  async updateLogObjectTier(id: string, tier: string): Promise<void> {
+    await db
+      .update(logObjectReferences)
+      .set({ storageTier: tier })
+      .where(eq(logObjectReferences.id, id));
+  }
+
+
+  async deleteLogObjectReference(id: string): Promise<void> {
+    await db.delete(logObjectReferences).where(eq(logObjectReferences.id, id));
+  }
+
+
+  async getAllLogObjects(tenantId: string): Promise<LogObjectReference[]> {
+    return await db
+      .select()
+      .from(logObjectReferences)
+      .where(eq(logObjectReferences.tenantId, tenantId))
+      .orderBy(desc(logObjectReferences.createdAt));
+  }
+
+  // AI Log Triage Config operations
+
+  async createAiLogTriageConfig(config: InsertAiLogTriageConfig): Promise<AiLogTriageConfig> {
+    const [result] = await db.insert(aiLogTriageConfigs).values(config).returning();
+    return result;
+  }
+
+
+  async getAiLogTriageConfig(tenantId: string): Promise<AiLogTriageConfig | undefined> {
+    const [result] = await db
+      .select()
+      .from(aiLogTriageConfigs)
+      .where(eq(aiLogTriageConfigs.tenantId, tenantId));
+    return result;
+  }
+
+
+  async updateAiLogTriageConfig(tenantId: string, config: Partial<AiLogTriageConfig>): Promise<AiLogTriageConfig> {
+    const [result] = await db
+      .update(aiLogTriageConfigs)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(aiLogTriageConfigs.tenantId, tenantId))
+      .returning();
+    return result;
+  }
+
+  // SOAR Playbook operations
+
+  async createSoarPlaybook(playbook: InsertSoarPlaybook): Promise<SoarPlaybook> {
+    const [result] = await db.insert(soarPlaybooks).values(playbook).returning();
+    return result;
+  }
+
+
+  async getSoarPlaybooks(tenantId?: string): Promise<SoarPlaybook[]> {
+    if (tenantId) {
+      return await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).orderBy(desc(soarPlaybooks.createdAt));
+    }
+    return await db.select().from(soarPlaybooks).orderBy(desc(soarPlaybooks.createdAt));
+  }
+
+
+  async getSoarPlaybook(id: string): Promise<SoarPlaybook | undefined> {
+    const [result] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, id));
+    return result;
+  }
+
+
+  async updateSoarPlaybook(id: string, playbook: Partial<SoarPlaybook>): Promise<SoarPlaybook> {
+    const [result] = await db.update(soarPlaybooks).set({ ...playbook, updatedAt: new Date() }).where(eq(soarPlaybooks.id, id)).returning();
+    return result;
+  }
+
+
+  async deleteSoarPlaybook(id: string): Promise<void> {
+    await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, id));
+  }
+
+
+  async createSoarPlaybookStep(step: InsertSoarPlaybookStep): Promise<SoarPlaybookStep> {
+    const [result] = await db.insert(soarPlaybookSteps).values(step).returning();
+    return result;
+  }
+
+
+  async getSoarPlaybookSteps(playbookId: string): Promise<SoarPlaybookStep[]> {
+    return await db.select().from(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, playbookId)).orderBy(soarPlaybookSteps.stepOrder);
+  }
+
+
+  async updateSoarPlaybookStep(id: string, step: Partial<SoarPlaybookStep>): Promise<SoarPlaybookStep> {
+    const [result] = await db.update(soarPlaybookSteps).set(step).where(eq(soarPlaybookSteps.id, id)).returning();
+    return result;
+  }
+
+
+  async deleteSoarPlaybookStep(id: string): Promise<void> {
+    await db.delete(soarPlaybookSteps).where(eq(soarPlaybookSteps.id, id));
+  }
+
+
+  async createSoarPlaybookExecution(execution: InsertSoarPlaybookExecution): Promise<SoarPlaybookExecution> {
+    const [result] = await db.insert(soarPlaybookExecutions).values(execution).returning();
+    return result;
+  }
+
+
+  async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string): Promise<SoarPlaybookExecution[]> {
+    if (playbookId) {
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+    }
+    if (tenantId) {
+      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt));
+    }
+    return await db.select().from(soarPlaybookExecutions).orderBy(desc(soarPlaybookExecutions.createdAt));
+  }
+
+
+  async updateSoarPlaybookExecution(id: string, execution: Partial<SoarPlaybookExecution>): Promise<SoarPlaybookExecution> {
+    const [result] = await db.update(soarPlaybookExecutions).set(execution).where(eq(soarPlaybookExecutions.id, id)).returning();
+    return result;
+  }
+
+  // Attack Path operations
+
+  async createAttackPath(path: InsertAttackPath): Promise<AttackPath> {
+    const [result] = await db.insert(attackPaths).values(path).returning();
+    return result;
+  }
+
+
+  async getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]> {
+    if (offenseId) {
+      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt));
+    }
+    if (tenantId) {
+      return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt));
+    }
+    return await db.select().from(attackPaths).orderBy(desc(attackPaths.createdAt));
+  }
+
+
+  async getAttackPath(id: string): Promise<AttackPath | undefined> {
+    const [result] = await db.select().from(attackPaths).where(eq(attackPaths.id, id));
+    return result;
+  }
+
+
+  async updateAttackPath(id: string, path: Partial<AttackPath>): Promise<AttackPath> {
+    const [result] = await db.update(attackPaths).set({ ...path, updatedAt: new Date() }).where(eq(attackPaths.id, id)).returning();
+    return result;
+  }
+
+
+  async deleteAttackPath(id: string): Promise<void> {
+    await db.delete(attackPaths).where(eq(attackPaths.id, id));
+  }
+
+
+  async createAttackPathNode(node: InsertAttackPathNode): Promise<AttackPathNode> {
+    const [result] = await db.insert(attackPathNodes).values(node).returning();
+    return result;
+  }
+
+
+  async getAttackPathNodes(attackPathId: string): Promise<AttackPathNode[]> {
+    return await db.select().from(attackPathNodes).where(eq(attackPathNodes.attackPathId, attackPathId));
+  }
+
+
+  async updateAttackPathNode(id: string, node: Partial<AttackPathNode>): Promise<AttackPathNode> {
+    const [result] = await db.update(attackPathNodes).set(node).where(eq(attackPathNodes.id, id)).returning();
+    return result;
+  }
+
+
+  async deleteAttackPathNode(id: string): Promise<void> {
+    await db.delete(attackPathNodes).where(eq(attackPathNodes.id, id));
+  }
+
+
+  async createAttackPathEdge(edge: InsertAttackPathEdge): Promise<AttackPathEdge> {
+    const [result] = await db.insert(attackPathEdges).values(edge).returning();
+    return result;
+  }
+
+
+  async getAttackPathEdges(attackPathId: string): Promise<AttackPathEdge[]> {
+    return await db.select().from(attackPathEdges).where(eq(attackPathEdges.attackPathId, attackPathId));
+  }
+
+
+  async deleteAttackPathEdge(id: string): Promise<void> {
+    await db.delete(attackPathEdges).where(eq(attackPathEdges.id, id));
+  }
+
+  // Cost & ROI operations
+
+  async createCostMetric(metric: InsertCostMetric): Promise<CostMetric> {
+    const [result] = await db.insert(costMetrics).values(metric).returning();
+    return result;
+  }
+
+
+  async getCostMetrics(tenantId?: string, periodType?: string): Promise<CostMetric[]> {
+    if (tenantId && periodType) {
+      return await db.select().from(costMetrics).where(and(eq(costMetrics.tenantId, tenantId), eq(costMetrics.periodType, periodType))).orderBy(desc(costMetrics.periodEnd));
+    }
+    if (tenantId) {
+      return await db.select().from(costMetrics).where(eq(costMetrics.tenantId, tenantId)).orderBy(desc(costMetrics.periodEnd));
+    }
+    return await db.select().from(costMetrics).orderBy(desc(costMetrics.periodEnd));
+  }
+
+
+  async updateCostMetric(id: string, metric: Partial<CostMetric>): Promise<CostMetric> {
+    const [result] = await db.update(costMetrics).set({ ...metric, updatedAt: new Date() }).where(eq(costMetrics.id, id)).returning();
+    return result;
+  }
+
+
+  async getThreatValueEstimates(): Promise<ThreatValueEstimate[]> {
+    return await db.select().from(threatValueEstimates);
+  }
+
+
+  async upsertThreatValueEstimate(estimate: InsertThreatValueEstimate): Promise<ThreatValueEstimate> {
+    const [result] = await db.insert(threatValueEstimates).values(estimate).onConflictDoUpdate({
+      target: threatValueEstimates.threatCategory,
+      set: { ...estimate, lastUpdated: new Date() }
+    }).returning();
+    return result;
+  }
+
+  // Credential Monitoring operations
+
+  async createCredentialMonitoringDomain(domain: InsertCredentialMonitoringDomain): Promise<CredentialMonitoringDomain> {
+    const [result] = await db.insert(credentialMonitoringDomains).values(domain).returning();
+    return result;
+  }
+
+
+  async getCredentialMonitoringDomains(tenantId?: string): Promise<CredentialMonitoringDomain[]> {
+    if (tenantId) {
+      return await db.select().from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.tenantId, tenantId)).orderBy(desc(credentialMonitoringDomains.createdAt));
+    }
+    return await db.select().from(credentialMonitoringDomains).orderBy(desc(credentialMonitoringDomains.createdAt));
+  }
+
+
+  async updateCredentialMonitoringDomain(id: string, domain: Partial<CredentialMonitoringDomain>): Promise<CredentialMonitoringDomain> {
+    const [result] = await db.update(credentialMonitoringDomains).set({ ...domain, updatedAt: new Date() }).where(eq(credentialMonitoringDomains.id, id)).returning();
+    return result;
+  }
+
+
+  async deleteCredentialMonitoringDomain(id: string): Promise<void> {
+    await db.delete(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, id));
+  }
+
+
+  async createCredentialBreach(breach: InsertCredentialBreach): Promise<CredentialBreach> {
+    const [result] = await db.insert(credentialBreaches).values(breach).returning();
+    return result;
+  }
+
+
+  async getCredentialBreaches(tenantId?: string, status?: string): Promise<CredentialBreach[]> {
+    if (tenantId && status) {
+      return await db.select().from(credentialBreaches).where(and(eq(credentialBreaches.tenantId, tenantId), eq(credentialBreaches.status, status))).orderBy(desc(credentialBreaches.discoveredAt));
+    }
+    if (tenantId) {
+      return await db.select().from(credentialBreaches).where(eq(credentialBreaches.tenantId, tenantId)).orderBy(desc(credentialBreaches.discoveredAt));
+    }
+    return await db.select().from(credentialBreaches).orderBy(desc(credentialBreaches.discoveredAt));
+  }
+
+
+  async updateCredentialBreach(id: string, breach: Partial<CredentialBreach>): Promise<CredentialBreach> {
+    const [result] = await db.update(credentialBreaches).set(breach).where(eq(credentialBreaches.id, id)).returning();
+    return result;
+  }
+
+
+  async createDarkWebMention(mention: InsertDarkWebMention): Promise<DarkWebMention> {
+    const [result] = await db.insert(darkWebMentions).values(mention).returning();
+    return result;
+  }
+
+
+  async getDarkWebMentions(tenantId?: string, status?: string): Promise<DarkWebMention[]> {
+    if (tenantId && status) {
+      return await db.select().from(darkWebMentions).where(and(eq(darkWebMentions.tenantId, tenantId), eq(darkWebMentions.status, status))).orderBy(desc(darkWebMentions.discoveredAt));
+    }
+    if (tenantId) {
+      return await db.select().from(darkWebMentions).where(eq(darkWebMentions.tenantId, tenantId)).orderBy(desc(darkWebMentions.discoveredAt));
+    }
+    return await db.select().from(darkWebMentions).orderBy(desc(darkWebMentions.discoveredAt));
+  }
+
+
+  async updateDarkWebMention(id: string, mention: Partial<DarkWebMention>): Promise<DarkWebMention> {
+    const [result] = await db.update(darkWebMentions).set({ ...mention, updatedAt: new Date() }).where(eq(darkWebMentions.id, id)).returning();
+    return result;
+  }
+
+  // UEBA operations
+
+  async createUebaUserProfile(profile: InsertUebaUserProfile): Promise<UebaUserProfile> {
+    const [result] = await db.insert(uebaUserProfiles).values(profile).returning();
+    return result;
+  }
+
+
+  async getUebaUserProfiles(tenantId?: string, riskLevel?: string): Promise<UebaUserProfile[]> {
+    if (tenantId && riskLevel) {
+      return await db.select().from(uebaUserProfiles).where(and(eq(uebaUserProfiles.tenantId, tenantId), eq(uebaUserProfiles.riskLevel, riskLevel))).orderBy(desc(uebaUserProfiles.riskScore));
+    }
+    if (tenantId) {
+      return await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.tenantId, tenantId)).orderBy(desc(uebaUserProfiles.riskScore));
+    }
+    return await db.select().from(uebaUserProfiles).orderBy(desc(uebaUserProfiles.riskScore));
+  }
+
+
+  async getUebaUserProfile(id: string): Promise<UebaUserProfile | undefined> {
+    const [result] = await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.id, id));
+    return result;
+  }
+
+
+  async updateUebaUserProfile(id: string, profile: Partial<UebaUserProfile>): Promise<UebaUserProfile> {
+    const [result] = await db.update(uebaUserProfiles).set({ ...profile, updatedAt: new Date() }).where(eq(uebaUserProfiles.id, id)).returning();
+    return result;
+  }
+
+
+  async createUebaAnomaly(anomaly: InsertUebaAnomaly): Promise<UebaAnomaly> {
+    const [result] = await db.insert(uebaAnomalies).values(anomaly).returning();
+    return result;
+  }
+
+
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string): Promise<UebaAnomaly[]> {
+    if (userProfileId) {
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt));
+    }
+    if (tenantId && status) {
+      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status))).orderBy(desc(uebaAnomalies.detectedAt));
+    }
+    if (tenantId) {
+      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt));
+    }
+    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt));
+  }
+
+
+  async updateUebaAnomaly(id: string, anomaly: Partial<UebaAnomaly>): Promise<UebaAnomaly> {
+    const [result] = await db.update(uebaAnomalies).set(anomaly).where(eq(uebaAnomalies.id, id)).returning();
+    return result;
+  }
+
+
+  async createUebaRiskRule(rule: InsertUebaRiskRule): Promise<UebaRiskRule> {
+    const [result] = await db.insert(uebaRiskRules).values(rule).returning();
+    return result;
+  }
+
+
+  async getUebaRiskRules(tenantId?: string): Promise<UebaRiskRule[]> {
+    if (tenantId) {
+      return await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.tenantId, tenantId)).orderBy(desc(uebaRiskRules.createdAt));
+    }
+    return await db.select().from(uebaRiskRules).orderBy(desc(uebaRiskRules.createdAt));
+  }
+
+
+  async updateUebaRiskRule(id: string, rule: Partial<UebaRiskRule>): Promise<UebaRiskRule> {
+    const [result] = await db.update(uebaRiskRules).set({ ...rule, updatedAt: new Date() }).where(eq(uebaRiskRules.id, id)).returning();
+    return result;
+  }
+
+
+  async deleteUebaRiskRule(id: string): Promise<void> {
+    await db.delete(uebaRiskRules).where(eq(uebaRiskRules.id, id));
+  }
+
+  // ==========================================
+  // Security Hardening Implementations
+  // ==========================================
+
+
+
+  async getOriConfiguration(tenantId: string): Promise<any> {
+    // MemStorage implementation - would use database in production
+    return null;
+  }
+
+  async upsertOriConfiguration(tenantId: string, config: any): Promise<void> {
+    // MemStorage implementation - would use database in production
+    dbLog.info(`Ori.co configuration for tenant ${tenantId}:`, config);
+  }
+
+  async createOriInstance(instance: any): Promise<string> {
+    const id = randomUUID();
+    dbLog.info(`Created Ori.co instance ${id}:`, instance);
+    return id;
+  }
+
+  async getOriInstance(instanceId: string): Promise<any> {
+    // MemStorage implementation - would use database in production
+    return null;
+  }
+
+  async updateOriInstance(instanceId: string, updates: any): Promise<void> {
+    // MemStorage implementation - would use database in production
+    dbLog.info(`Updated Ori.co instance ${instanceId}:`, updates);
+  }
+
+  async getOriInstancesByTenant(tenantId: string): Promise<any[]> {
+    // MemStorage implementation - would use database in production
+    return [];
+  }
+
+  async getCachedAiQuery(queryHash: string, tenantId?: string): Promise<AiQueryCache | null> {
+    const conditions = [eq(aiQueryCache.queryHash, queryHash)];
+    if (tenantId) {
+      conditions.push(eq(aiQueryCache.tenantId, tenantId));
+    }
+    
+    const [result] = await db
+      .select()
+      .from(aiQueryCache)
+      .where(and(...conditions));
+    
+    return result || null;
+  }
+
+  async createCachedAiQuery(cache: InsertAiQueryCache): Promise<AiQueryCache> {
+    const [result] = await db.insert(aiQueryCache).values(cache).returning();
+    return result;
+  }
+
+  async updateCacheHit(cacheId: string): Promise<void> {
+    await db
+      .update(aiQueryCache)
+      .set({
+        hitCount: sql`${aiQueryCache.hitCount} + 1`,
+        lastAccessedAt: new Date(),
+      })
+      .where(eq(aiQueryCache.id, cacheId));
+  }
+
+  async deleteCachedAiQuery(cacheId: string): Promise<void> {
+    await db.delete(aiQueryCache).where(eq(aiQueryCache.id, cacheId));
+  }
+
+  async clearExpiredAiCache(tenantId?: string): Promise<number> {
+    const conditions = [sql`${aiQueryCache.expiresAt} < NOW()`];
+    if (tenantId) {
+      conditions.push(eq(aiQueryCache.tenantId, tenantId));
+    }
+
+    const result = await db
+      .delete(aiQueryCache)
+      .where(and(...conditions));
+    
+    return result.rowCount || 0;
+  }
+
+  async getCacheStats(tenantId: string, days: number): Promise<{
+    totalQueries: number;
+    cacheHits: number;
+    cacheMisses: number;
+    hitRate: number;
+    estimatedSavings: number;
+    topQueries: Array<{
+      query: string;
+      hitCount: number;
+      contextType: string;
+      lastAccessed: Date;
+    }>;
+  }> {
+    const since = new Date();
+    since.setDate(since.getDate() - days);
+
+    // Get cache statistics
+    const cacheData = await db
+      .select({
+        originalQuery: aiQueryCache.originalQuery,
+        hitCount: aiQueryCache.hitCount,
+        contextType: aiQueryCache.contextType,
+        lastAccessedAt: aiQueryCache.lastAccessedAt,
+        estimatedCost: aiQueryCache.estimatedCost,
+      })
+      .from(aiQueryCache)
+      .where(
+        and(
+          eq(aiQueryCache.tenantId, tenantId),
+          sql`${aiQueryCache.createdAt} >= ${since}`
+        )
+      );
+
+    const totalQueries = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0), 0);
+    const cacheHits = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0) - 1, 0); // Subtract 1 for initial query
+    const cacheMisses = cacheData.length; // Each row represents an original query (cache miss)
+    const hitRate = totalQueries > 0 ? (cacheHits / totalQueries) * 100 : 0;
+    
+    // Calculate estimated savings (cost of cache hits that were avoided)
+    const estimatedSavings = cacheData.reduce((sum: any, item: any) => {
+      const cost = parseFloat(item.estimatedCost || '0');
+      const savedRequests = (item.hitCount || 1) - 1;
+      return sum + (cost * savedRequests);
+    }, 0);
+
+    const topQueries = cacheData
+      .sort((a: any, b: any) => (b.hitCount || 0) - (a.hitCount || 0))
+      .slice(0, 10)
+      .map((item: any) => ({
+        query: item.originalQuery.substring(0, 100), // Limit length
+        hitCount: item.hitCount || 0,
+        contextType: item.contextType,
+        lastAccessed: new Date(item.lastAccessedAt || new Date()),
+      }));
+
+    return {
+      totalQueries,
+      cacheHits,
+      cacheMisses,
+      hitRate,
+      estimatedSavings,
+      topQueries,
+    };
+  }
+
+  async invalidateContextCache(contextType: string, contextId: string, tenantId: string): Promise<void> {
+    await db
+      .delete(aiQueryCache)
+      .where(
+        and(
+          eq(aiQueryCache.contextType, contextType as any),
+          eq(aiQueryCache.contextId, contextId),
+          eq(aiQueryCache.tenantId, tenantId)
+        )
+      );
+  }
+
+  async getBrandingConfiguration(tenantId: string): Promise<BrandingConfiguration | undefined> {
+    const [result] = await db
+      .select()
+      .from(brandingConfigurations)
+      .where(eq(brandingConfigurations.tenantId, tenantId));
+    return result;
+  }
+
+  async createBrandingConfiguration(config: InsertBrandingConfiguration): Promise<BrandingConfiguration> {
+    const [result] = await db
+      .insert(brandingConfigurations)
+      .values({ ...config, updatedAt: new Date() })
+      .returning();
+    return result;
+  }
+
+  async updateBrandingConfiguration(tenantId: string, config: Partial<BrandingConfiguration>): Promise<BrandingConfiguration> {
+    const [result] = await db
+      .update(brandingConfigurations)
+      .set({ ...config, updatedAt: new Date() })
+      .where(eq(brandingConfigurations.tenantId, tenantId))
+      .returning();
+    return result;
+  }
+
+  async createCustomTheme(theme: InsertCustomTheme): Promise<CustomTheme> {
+    const [result] = await db.insert(customThemes).values(theme).returning();
+    return result;
+  }
+
+  async getCustomThemes(tenantId?: string): Promise<CustomTheme[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(customThemes)
+        .where(eq(customThemes.tenantId, tenantId))
+        .orderBy(desc(customThemes.createdAt));
+    }
+    return await db.select().from(customThemes).orderBy(desc(customThemes.createdAt));
+  }
+
+  async getCustomTheme(id: string): Promise<CustomTheme | undefined> {
+    const [result] = await db.select().from(customThemes).where(eq(customThemes.id, id));
+    return result;
+  }
+
+  async updateCustomTheme(id: string, theme: Partial<CustomTheme>): Promise<CustomTheme> {
+    const [result] = await db
+      .update(customThemes)
+      .set({ ...theme, updatedAt: new Date() })
+      .where(eq(customThemes.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteCustomTheme(id: string): Promise<void> {
+    await db.delete(customThemes).where(eq(customThemes.id, id));
+  }
+
+  async createDetectionRule(rule: InsertDetectionRule): Promise<DetectionRule> {
+    const [result] = await db.insert(detectionRules).values(rule).returning();
+    return result;
+  }
+
+  async getDetectionRules(tenantId?: string): Promise<DetectionRule[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(detectionRules)
+        .where(eq(detectionRules.tenantId, tenantId))
+        .orderBy(desc(detectionRules.createdAt));
+    }
+    return await db.select().from(detectionRules).orderBy(desc(detectionRules.createdAt));
+  }
+
+  async getDetectionRule(id: string): Promise<DetectionRule | undefined> {
+    const [result] = await db.select().from(detectionRules).where(eq(detectionRules.id, id));
+    return result;
+  }
+
+  async updateDetectionRule(id: string, rule: Partial<DetectionRule>): Promise<DetectionRule> {
+    const [result] = await db
+      .update(detectionRules)
+      .set({ ...rule, updatedAt: new Date() })
+      .where(eq(detectionRules.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteDetectionRule(id: string): Promise<void> {
+    await db.delete(detectionRules).where(eq(detectionRules.id, id));
+  }
+
+  async createReportTemplate(template: InsertReportTemplate): Promise<ReportTemplate> {
+    const [result] = await db.insert(reportTemplates).values(template).returning();
+    return result;
+  }
+
+  async getReportTemplates(tenantId?: string): Promise<ReportTemplate[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(reportTemplates)
+        .where(eq(reportTemplates.tenantId, tenantId))
+        .orderBy(desc(reportTemplates.createdAt));
+    }
+    return await db.select().from(reportTemplates).orderBy(desc(reportTemplates.createdAt));
+  }
+
+  async getReportTemplate(id: string): Promise<ReportTemplate | undefined> {
+    const [result] = await db.select().from(reportTemplates).where(eq(reportTemplates.id, id));
+    return result;
+  }
+
+  async updateReportTemplate(id: string, template: Partial<ReportTemplate>): Promise<ReportTemplate> {
+    const [result] = await db
+      .update(reportTemplates)
+      .set({ ...template, updatedAt: new Date() })
+      .where(eq(reportTemplates.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteReportTemplate(id: string): Promise<void> {
+    await db.delete(reportTemplates).where(eq(reportTemplates.id, id));
+  }
+
 }
 
 export class MemStorage implements IStorage {
@@ -2327,6 +3270,7 @@ export class MemStorage implements IStorage {
     // Initialize system metrics
     this.systemMetrics = {
       id: randomUUID(),
+      tenantId: null,
       threatsDetected: 47,
       logsProcessed: 1247,
       securityInsights: 342,
@@ -2360,9 +3304,11 @@ export class MemStorage implements IStorage {
       },
     ];
 
-    models.forEach(model => {
-      const aiModel: AiModelStatus = {
+    models.forEach((model: any) => {
+      const aiModel: any = {
         id: randomUUID(),
+        modelId: model.modelName || model.modelId || randomUUID(),
+        // original model data:
         ...model,
         updatedAt: new Date(),
       };
@@ -2379,13 +3325,13 @@ export class MemStorage implements IStorage {
 
   async getUserByUsername(username: string): Promise<User | undefined> {
     return Array.from(this.users.values()).find(
-      (user) => user.username === username,
+      (user: any) => user.username === username,
     );
   }
 
   async createUser(insertUser: InsertUser): Promise<User> {
     const id = randomUUID();
-    const user: User = { ...insertUser, id };
+    const user: User = { createdAt: null, updatedAt: null, ...insertUser, id } as any;
     this.users.set(id, user);
     return user;
   }
@@ -2397,14 +3343,14 @@ export class MemStorage implements IStorage {
       id,
       uploadedAt: new Date(),
       status: file.status || "pending",
-    };
+    } as any;
     this.uploadedFiles.set(id, uploadedFile);
     return uploadedFile;
   }
 
   async getUploadedFiles(): Promise<UploadedFile[]> {
     return Array.from(this.uploadedFiles.values())
-      .sort((a, b) => b.uploadedAt!.getTime() - a.uploadedAt!.getTime());
+      .sort((a: any, b: any) => b.uploadedAt!.getTime() - a.uploadedAt!.getTime());
   }
 
   async updateFileStatus(id: string, status: string): Promise<UploadedFile | undefined> {
@@ -2422,11 +3368,11 @@ export class MemStorage implements IStorage {
     const aiInsight: AiInsight = {
       ...insight,
       id,
-      createdAt: new Date(),
+      createdAt: null,
       threatScore: insight.threatScore || null,
       iocCount: insight.iocCount || 0,
       mispTags: insight.mispTags || [],
-    };
+    } as any;
     this.aiInsights.set(id, aiInsight);
     
     // Update metrics
@@ -2442,7 +3388,7 @@ export class MemStorage implements IStorage {
 
   async getAiInsights(): Promise<AiInsight[]> {
     return Array.from(this.aiInsights.values())
-      .sort((a, b) => b.createdAt!.getTime() - a.createdAt!.getTime());
+      .sort((a: any, b: any) => b.createdAt!.getTime() - a.createdAt!.getTime());
   }
 
   async getRecentInsights(limit: number = 10): Promise<AiInsight[]> {
@@ -2455,17 +3401,17 @@ export class MemStorage implements IStorage {
     const reportRecord: Report = {
       ...report,
       id,
-      generatedAt: new Date(),
+      generatedAt: null,
       userId: report.userId || null,
       downloadUrl: report.downloadUrl || null,
-    };
+    } as any;
     this.reports.set(id, reportRecord);
     return reportRecord;
   }
 
   async getReports(): Promise<Report[]> {
     return Array.from(this.reports.values())
-      .sort((a, b) => b.generatedAt!.getTime() - a.generatedAt!.getTime());
+      .sort((a: any, b: any) => b.generatedAt!.getTime() - a.generatedAt!.getTime());
   }
 
   async getRecentReports(limit: number = 10): Promise<Report[]> {
@@ -2482,9 +3428,10 @@ export class MemStorage implements IStorage {
     this.systemMetrics = {
       ...metrics,
       id,
-      recordedAt: new Date(),
-    };
-    return this.systemMetrics;
+      tenantId: (metrics as any).tenantId ?? null,
+      recordedAt: null,
+    } as any;
+    return this.systemMetrics!;
   }
 
   async getAiModelStatuses(): Promise<AiModelStatus[]> {
@@ -2494,12 +3441,11 @@ export class MemStorage implements IStorage {
   async updateAiModelStatus(modelName: string, status: InsertAiModelStatus): Promise<AiModelStatus> {
     const existing = this.aiModelStatuses.get(modelName);
     const id = existing?.id || randomUUID();
-    const aiModelStatus: AiModelStatus = {
+    const aiModelStatus: any = {
       ...status,
       id,
-      modelName,
+      modelId: modelName,
       updatedAt: new Date(),
-      lastActivity: status.lastActivity || null,
     };
     this.aiModelStatuses.set(modelName, aiModelStatus);
     return aiModelStatus;
@@ -2528,7 +3474,7 @@ export class MemStorage implements IStorage {
     // For now, store in memory - will be moved to database
     this.agents = this.agents || new Map();
     this.agents.set(agentData.id, agentData);
-    return agentData;
+    return agentData as any;
   }
 
   async getAgents(tenantId?: string): Promise<Agent[]> {
@@ -2587,8 +3533,8 @@ export class MemStorage implements IStorage {
     const activityRecord: AgentActivity = {
       ...activity,
       id: randomUUID(),
-      timestamp: new Date(),
-    };
+      timestamp: null,
+    } as any;
     this.agentActivities.set(activityRecord.id, activityRecord);
     return activityRecord;
   }
@@ -2597,7 +3543,7 @@ export class MemStorage implements IStorage {
     this.agentActivities = this.agentActivities || new Map();
     return Array.from(this.agentActivities.values())
       .filter(activity => activity.agentId === agentId)
-      .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
+      .sort((a: any, b: any) => b.timestamp.getTime() - a.timestamp.getTime())
       .slice(0, limit);
   }
 
@@ -2621,7 +3567,10 @@ export class MemStorage implements IStorage {
       id: randomUUID(),
       createdAt: new Date(),
       updatedAt: new Date(),
-    };
+      tenantId: (model as any).tenantId ?? null,
+      description: (model as any).description ?? null,
+      artifactStoragePath: (model as any).artifactStoragePath ?? null,
+    } as any;
     this.aiModels.set(aiModel.id, aiModel);
     return aiModel;
   }
@@ -2828,22 +3777,22 @@ export class MemStorage implements IStorage {
         )
       );
 
-    const totalQueries = cacheData.reduce((sum, item) => sum + (item.hitCount || 0), 0);
-    const cacheHits = cacheData.reduce((sum, item) => sum + (item.hitCount || 0) - 1, 0); // Subtract 1 for initial query
+    const totalQueries = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0), 0);
+    const cacheHits = cacheData.reduce((sum: any, item: any) => sum + (item.hitCount || 0) - 1, 0); // Subtract 1 for initial query
     const cacheMisses = cacheData.length; // Each row represents an original query (cache miss)
     const hitRate = totalQueries > 0 ? (cacheHits / totalQueries) * 100 : 0;
     
     // Calculate estimated savings (cost of cache hits that were avoided)
-    const estimatedSavings = cacheData.reduce((sum, item) => {
+    const estimatedSavings = cacheData.reduce((sum: any, item: any) => {
       const cost = parseFloat(item.estimatedCost || '0');
       const savedRequests = (item.hitCount || 1) - 1;
       return sum + (cost * savedRequests);
     }, 0);
 
     const topQueries = cacheData
-      .sort((a, b) => (b.hitCount || 0) - (a.hitCount || 0))
+      .sort((a: any, b: any) => (b.hitCount || 0) - (a.hitCount || 0))
       .slice(0, 10)
-      .map(item => ({
+      .map((item: any) => ({
         query: item.originalQuery.substring(0, 100), // Limit length
         hitCount: item.hitCount || 0,
         contextType: item.contextType,
@@ -3154,10 +4103,10 @@ export class MemStorage implements IStorage {
   async getLogStorageBucketByRole(tenantId: string, role: string, isPrimary?: boolean): Promise<LogStorageBucket | undefined> {
     const conditions = [
       eq(logStorageBuckets.tenantId, tenantId),
-      eq(logStorageBuckets.role, role)
+      eq(logStorageBuckets.role, role as any)
     ];
     if (isPrimary !== undefined) {
-      conditions.push(eq(logStorageBuckets.isPrimary, isPrimary));
+      conditions.push(eq(logStorageBuckets.isPrimary, isPrimary as any));
     }
     const [result] = await db.select().from(logStorageBuckets).where(and(...conditions));
     return result;
@@ -3183,7 +4132,7 @@ export class MemStorage implements IStorage {
       .set({ isPrimary: false })
       .where(and(
         eq(logStorageBuckets.tenantId, tenantId),
-        eq(logStorageBuckets.role, role)
+        eq(logStorageBuckets.role, role as any)
       ));
     
     // Then set the new primary bucket
@@ -3281,7 +4230,7 @@ export class MemStorage implements IStorage {
       .from(logObjectReferences)
       .where(and(
         eq(logObjectReferences.tenantId, tenantId),
-        eq(logObjectReferences.storageTier, tier)
+        eq(logObjectReferences.storageTier, tier as any)
       ))
       .orderBy(desc(logObjectReferences.createdAt));
   }
@@ -3819,7 +4768,7 @@ export class MemStorage implements IStorage {
     const conditions = [eq(sessionAudit.userId, userId), isNull(sessionAudit.revokedAt)];
     if (excludeSessionId) {
       const activeSessions = await db.select().from(sessionAudit).where(and(...conditions));
-      const toRevoke = activeSessions.filter(s => s.sessionId !== excludeSessionId);
+      const toRevoke = activeSessions.filter((s: any) => s.sessionId !== excludeSessionId);
       for (const s of toRevoke) {
         await this.revokeSession(s.sessionId, revokedBy, 'Bulk session revocation');
       }
@@ -3867,6 +4816,120 @@ export class MemStorage implements IStorage {
   async createEntityProfilingConfig(_config: InsertEntityProfilingConfig): Promise<EntityProfilingConfig> { throw new Error("Not implemented"); }
   async updateEntityProfilingConfig(_id: string, _data: Partial<EntityProfilingConfig>): Promise<EntityProfilingConfig> { throw new Error("Not implemented"); }
   async deleteEntityProfilingConfig(_id: string): Promise<void> {}
+
+  // Core SIEM stubs (production uses DatabaseStorage)
+  async createTenant(_t: any): Promise<any> { throw new Error("Not implemented"); }
+  async getTenants(_filter?: any): Promise<any[]> { return []; }
+  async getTenantById(_id: string): Promise<any> { return undefined; }
+  async updateTenant(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async ensureTenantForUser(_userId: string, _email: string): Promise<any> { throw new Error("Not implemented"); }
+  async getTenantByBindplaneAgentId(_id: string): Promise<any> { return undefined; }
+  async getTenantByFluentbitAgentId(_id: string): Promise<any> { return undefined; }
+  async getAllUsers(_tenantId?: string): Promise<any[]> { return []; }
+  async updateUser(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteUser(_id: string): Promise<void> {}
+  async upsertUser(_data: any): Promise<any> { throw new Error("Not implemented"); }
+  async createOffense(_o: any): Promise<any> { throw new Error("Not implemented"); }
+  async getOffenses(_filter?: any): Promise<any[]> { return []; }
+  async getOffense(_id: string): Promise<any> { return undefined; }
+  async updateOffense(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteOffense(_id: string): Promise<void> {}
+  async getOffensesByThreatId(_id: string): Promise<any[]> { return []; }
+  async createOffenseNote(_n: any): Promise<any> { throw new Error("Not implemented"); }
+  async getOffenseNotes(_offenseId: string): Promise<any[]> { return []; }
+  async getOffenseNote(_id: string): Promise<any> { return undefined; }
+  async updateOffenseNote(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteOffenseNote(_id: string): Promise<void> {}
+  async createNoteAttachment(_a: any): Promise<any> { throw new Error("Not implemented"); }
+  async getNoteAttachments(_noteId: string): Promise<any[]> { return []; }
+  async getNoteAttachment(_id: string): Promise<any> { return undefined; }
+  async deleteNoteAttachment(_id: string): Promise<void> {}
+  async getAttachmentsByOffense(_offenseId: string): Promise<any[]> { return []; }
+  async getAiAccessibleNotes(_tenantId: string): Promise<any[]> { return []; }
+  async createOffenseArtifact(_a: any): Promise<any> { throw new Error("Not implemented"); }
+  async getOffenseArtifacts(_offenseId: string): Promise<any[]> { return []; }
+  async getOffenseArtifact(_id: string): Promise<any> { return undefined; }
+  async updateOffenseArtifact(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async getAllArtifacts(_tenantId: string): Promise<any[]> { return []; }
+  async linkLogToOffense(_logId: string, _offenseId: string): Promise<void> {}
+  async getLogsByOffense(_offenseId: string): Promise<any[]> { return []; }
+  async createAlertRule(_r: any): Promise<any> { throw new Error("Not implemented"); }
+  async getAlertRules(_tenantId?: string): Promise<any[]> { return []; }
+  async getAlertRule(_id: string): Promise<any> { return undefined; }
+  async updateAlertRule(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteAlertRule(_id: string): Promise<void> {}
+  async createSecurityLog(_l: any): Promise<any> { throw new Error("Not implemented"); }
+  async createSecurityLogBatch(_logs: any[]): Promise<any[]> { return []; }
+  async getSecurityLogs(_filter?: any): Promise<any[]> { return []; }
+  async getSecurityLog(_id: string): Promise<any> { return undefined; }
+  async getSecurityLogsPaginated(_opts: any): Promise<any> { return { logs: [], total: 0, page: 1, totalPages: 1 }; }
+  async updateSecurityLog(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteSecurityLog(_id: string): Promise<void> {}
+  async createSystemSecurity(_s: any): Promise<any> { throw new Error("Not implemented"); }
+  async getSystemSecurity(_tenantId?: string): Promise<any> { return undefined; }
+  async updateSystemSecurity(_tenantId: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async enableSystemLockdown(_tenantId: string, _reason: string): Promise<any> { throw new Error("Not implemented"); }
+  async disableSystemLockdown(_tenantId: string): Promise<any> { throw new Error("Not implemented"); }
+  async createRole(_r: any): Promise<any> { throw new Error("Not implemented"); }
+  async getRoles(_tenantId?: string): Promise<any[]> { return []; }
+  async getRole(_id: string): Promise<any> { return undefined; }
+  async updateRole(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteRole(_id: string): Promise<void> {}
+  async createRetentionPolicy(_p: any): Promise<any> { throw new Error("Not implemented"); }
+  async getRetentionPolicies(_tenantId: string): Promise<any[]> { return []; }
+  async getRetentionPolicy(_id: string): Promise<any> { return undefined; }
+  async getDefaultRetentionPolicy(): Promise<any> { return undefined; }
+  async getRetentionPolicyForTenant(_tenantId: string): Promise<any> { return undefined; }
+  async updateRetentionPolicy(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async updateRetentionPolicyWithTenantCheck(_id: string, _tenantId: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteRetentionPolicy(_id: string): Promise<void> {}
+  async deleteRetentionPolicyWithTenantCheck(_id: string, _tenantId: string): Promise<any> { return undefined; }
+  async createNotificationChannel(_c: any): Promise<any> { throw new Error("Not implemented"); }
+  async getNotificationChannels(_tenantId: string): Promise<any[]> { return []; }
+  async getNotificationChannel(_id: string): Promise<any> { return undefined; }
+  async updateNotificationChannel(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteNotificationChannel(_id: string): Promise<void> {}
+  async createCustomDashboard(_d: any): Promise<any> { throw new Error("Not implemented"); }
+  async getCustomDashboards(_tenantId: string, _userId?: string): Promise<any[]> { return []; }
+  async getCustomDashboard(_id: string): Promise<any> { return undefined; }
+  async updateCustomDashboard(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteCustomDashboard(_id: string): Promise<void> {}
+  async shareDashboard(_access: any): Promise<any> { throw new Error("Not implemented"); }
+  async getUserDashboardAccess(_userId: string, _tenantId: string): Promise<any[]> { return []; }
+  async getDashboardShares(_dashboardId: string): Promise<any[]> { return []; }
+  async updateDashboardShare(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async revokeDashboardShare(_id: string): Promise<void> {}
+  async createDashboardWidget(_w: any): Promise<any> { throw new Error("Not implemented"); }
+  async getDashboardWidgets(_dashboardId: string): Promise<any[]> { return []; }
+  async getDashboardWidget(_id: string): Promise<any> { return undefined; }
+  async updateDashboardWidget(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteDashboardWidget(_id: string): Promise<void> {}
+  async deleteDashboardWidgets(_dashboardId: string): Promise<void> {}
+  async createNetworkAsset(_a: any): Promise<any> { throw new Error("Not implemented"); }
+  async getNetworkAssets(_tenantId: string, _filter?: any): Promise<any[]> { return []; }
+  async getNetworkAsset(_id: string): Promise<any> { return undefined; }
+  async updateNetworkAsset(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteNetworkAsset(_id: string): Promise<void> {}
+  async createNetworkSegment(_s: any): Promise<any> { throw new Error("Not implemented"); }
+  async getNetworkSegments(_tenantId: string): Promise<any[]> { return []; }
+  async getNetworkSegment(_id: string): Promise<any> { return undefined; }
+  async updateNetworkSegment(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteNetworkSegment(_id: string): Promise<void> {}
+  async getAssetsBySegment(_segmentId: string): Promise<any[]> { return []; }
+  async getMobileDevices(_userId: string): Promise<any[]> { return []; }
+  async registerMobileDevice(_data: any): Promise<any> { throw new Error("Not implemented"); }
+  async deleteMobileDevice(_id: string): Promise<void> {}
+  async createOnboardingProgress(_p: any): Promise<any> { throw new Error("Not implemented"); }
+  async getOnboardingProgress(_userId: string): Promise<any> { return undefined; }
+  async updateOnboardingProgress(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async completeOnboardingStep(_userId: string, _stepNumber: number, _stepData?: any): Promise<any> { throw new Error("Not implemented"); }
+  async resetOnboardingProgress(_userId: string): Promise<any> { throw new Error("Not implemented"); }
+  async getHighSeverityInsights(_tenantId: string, _threshold: string): Promise<any[]> { return []; }
+
+  async deleteOffenseArtifact(_id: string): Promise<void> {}
+  async updateMobileDevice(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+
+
 }
 
 export const storage = new DatabaseStorage();

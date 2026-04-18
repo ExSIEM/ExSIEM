@@ -32,7 +32,7 @@ router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (re
       .orderBy(desc(soarPlaybooks.updatedAt));
 
     // Include step count for each playbook
-    const withSteps = await Promise.all(playbooks.map(async (p) => {
+    const withSteps = await Promise.all(playbooks.map(async (p: any) => {
       const [stepCount] = await db.select({ count: sql<number>`count(*)::int` })
         .from(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, p.id));
       return { ...p, stepCount: stepCount?.count || 0 };
@@ -266,7 +266,7 @@ router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req
   try {
     const tenantId = (req.user as any)?.tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant required" });
-    const result = await runUebaAnalysis(tenantId);
+    const result = await runUebaAnalysis();
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ error: "Analysis failed: " + error.message });

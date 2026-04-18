@@ -55,7 +55,7 @@ router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reque
     if (!parsed.success) {
       return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
     }
-    const role = await storage.createRole({ ...parsed.data, tenantId });
+    const role = await storage.createRole({ permissions: [], ...parsed.data, displayName: parsed.data.name, tenantId });
     res.status(201).json(role);
   } catch (error: any) {
     res.status(500).json({ message: "Failed to create role", error: error.message });
@@ -187,8 +187,8 @@ router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, asy
       .groupBy(securityLogs.tenantId);
 
     const allTenants = await db.select().from(tenants);
-    const usage = allTenants.map(t => {
-      const found = tenantUsage.find(u => u.tenantId === t.id);
+    const usage = allTenants.map((t: any) => {
+      const found = tenantUsage.find((u: any) => u.tenantId === t.id);
       return {
         tenantId: t.id,
         tenantName: t.name,
@@ -223,7 +223,7 @@ router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: 
       .orderBy(desc(aiInsights.createdAt))
       .limit(limit);
 
-    res.json(analyses.map(a => ({
+    res.json(analyses.map((a: any) => ({
       id: a.id,
       query: a.title,
       summary: a.description,

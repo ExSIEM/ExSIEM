@@ -382,7 +382,7 @@ async function buildNetworkProfiles(tenantId: string): Promise<void> {
   existing.baselines.uniqueSourcesPerHour = buildBaseline([...srcsByHour.values()].map(s => s.size));
 
   // Blocked/denied rate
-  const blocked = logs.filter(l => /blocked|denied|reject|drop/i.test(l.action || l.message || "")).length;
+  const blocked = logs.filter((l: any) => /blocked|denied|reject|drop/i.test(l.action || l.message || "")).length;
   existing.baselines.blockedRate = buildBaseline([blocked / Math.max(logs.length, 1)]);
 
   existing.totalEvents = logs.length;

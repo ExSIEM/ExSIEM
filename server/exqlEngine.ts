@@ -367,8 +367,8 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         const conditions: any[] = [eq(offenses.tenantId, tenantId)];
         if (parsed.timeRange?.start) conditions.push(gte(offenses.createdAt, parsed.timeRange.start));
         for (const f of parsed.filters) {
-          if (f.field === "severity") conditions.push(eq(offenses.severity, f.value));
-          else if (f.field === "status") conditions.push(eq(offenses.status, f.value));
+          if (f.field === "severity") conditions.push(eq(offenses.severity, f.value as any));
+          else if (f.field === "status") conditions.push(eq(offenses.status, f.value as any));
           else if (f.field === "message") conditions.push(sql`${offenses.description} ILIKE ${"%" + f.value + "%"}`);
         }
         const where = and(...conditions);
@@ -449,8 +449,8 @@ function buildCondition(table: any, filter: Filter): any {
 }
 
 function buildAlertCondition(filter: Filter): any {
-  if (filter.field === "severity") return eq(alerts.severity, filter.value);
-  if (filter.field === "status") return eq(alerts.status, filter.value);
+  if (filter.field === "severity") return eq(alerts.severity, filter.value as any);
+  if (filter.field === "status") return eq(alerts.status, filter.value as any);
   if (filter.field === "message") return sql`${alerts.description} ILIKE ${"%" + filter.value + "%"}`;
   if (filter.field === "title") return sql`${alerts.title} ILIKE ${"%" + filter.value + "%"}`;
   return sql`1=1`;
@@ -472,7 +472,7 @@ async function executeAggregation(query: string, tenantId: string, table: any, w
 
   return {
     success: true, query,
-    rows: results.map(r => ({ [field]: (r as any).key, count: (r as any).count })),
+    rows: results.map((r: any) => ({ [field]: (r as any).key, count: (r as any).count })),
     totalCount: results.length,
     executionMs: Date.now() - t0,
     columns: [field, "count"],

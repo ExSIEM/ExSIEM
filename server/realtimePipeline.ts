@@ -62,7 +62,7 @@ async function refreshCorrelationRules(): Promise<void> {
     const rules = await db.select().from(correlationRules)
       .where(eq(correlationRules.isEnabled, true));
 
-    compiledRules = rules.map(rule => {
+    compiledRules = rules.map((rule: any) => {
       const conditions = (rule.conditions as any[]) || [];
       const ruleLogic = (rule.ruleLogic as any) || {};
       return {
@@ -173,9 +173,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
           // Update rule stats (fire-and-forget, uses SQL increment)
           db.execute(
             sql`UPDATE correlation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered = NOW() WHERE id = ${rule.id}`
-          ).catch(err => plog.debug("Rule stat update failed", { ruleId: rule.id }));
+          ).catch((_err: any) => plog.debug("Rule stat update failed", { ruleId: rule.id }));
 
-          createAlertFromRule(rule, log).catch(err =>
+          createAlertFromRule(rule, log).catch((err: any) =>
             plog.error(" Alert creation failed:", err.message)
           );
         }

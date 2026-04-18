@@ -1122,7 +1122,7 @@ export const iocEntries = pgTable("ioc_entries", {
   index("idx_ioc_entries_type").on(table.type),
   index("idx_ioc_entries_value").on(table.value),
   index("idx_ioc_entries_last_seen").on(table.lastSeen),
-  index("idx_ioc_entries_tenant_type").on(table.tenantId, table.iocType),
+  index("idx_ioc_entries_tenant_type").on(table.tenantId, table.type),
 ]);
 
 // Reference sets for organizing IOCs

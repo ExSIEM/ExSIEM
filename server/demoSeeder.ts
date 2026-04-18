@@ -133,7 +133,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
   } as any).returning();
 
   // Link alert to offense
-  await db.update(alerts).set({ offenseId: offense.id }).where((eq) => eq);
+  await db.update(alerts).set({ offenseId: offense.id }).where((eqVal: any) => eqVal);
 
   // Add IOC for the attacker IP
   await db.insert(iocEntries).values({

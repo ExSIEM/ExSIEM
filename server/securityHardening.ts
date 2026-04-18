@@ -296,27 +296,6 @@ export function enforceStartupSecurity(): void {
   }
 }
 
-// ── Auth Rate Limiter (strict — prevents brute force) ────────────────────────
-
-import rateLimit from "express-rate-limit";
-
-export const authRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,  // 15 minutes
-  max: 15,                     // 15 attempts per window
-  message: { error: "Too many authentication attempts. Try again in 15 minutes." },
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    // Rate limit by IP + username combination
-    const username = req.body?.username || req.body?.email || "";
-    return `${req.ip}:${username}`;
-  },
-  handler: (req, res) => {
-    log.warn("Auth rate limit exceeded", {
-      ip: req.ip,
-      username: req.body?.username || req.body?.email,
-      path: req.path,
-    });
-    res.status(429).json({ error: "Too many authentication attempts. Try again in 15 minutes." });
-  },
-});
+// authRateLimiter was consolidated into authLimiter in security.ts.
+// Import from there to avoid duplicate definitions.
+export { authLimiter as authRateLimiter } from './security';

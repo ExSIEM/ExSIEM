@@ -78,16 +78,16 @@ reg({
     const [asset] = await db.select().from(networkAssets).where(and(eq(networkAssets.tenantId, ctx.tenantId), eq(networkAssets.ipAddress, ip)));
     const anomalies = await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, ctx.tenantId), eq(uebaAnomalies.sourceIp, ip))).orderBy(desc(uebaAnomalies.detectedAt)).limit(10);
     const relatedOffenses = await db.select().from(offenses).where(and(eq(offenses.tenantId, ctx.tenantId), sql`${offenses.description} ILIKE ${"%" + ip + "%"}`)).limit(5);
-    const levels = recentLogs.reduce((acc: any, l) => { acc[l.level] = (acc[l.level] || 0) + 1; return acc; }, {});
+    const levels = recentLogs.reduce((acc: any, l: any) => { acc[l.level] = (acc[l.level] || 0) + 1; return acc; }, {});
     return {
       actionName: "enrich_ip", success: true, duration: Date.now() - t0,
       summary: `IP ${ip}: ${logHits.count} logs, ${iocs.length} IOCs, ${anomalies.length} BLADE anomalies, ${relatedOffenses.length} offenses`,
       data: { ip, totalLogs: logHits.count, iocMatches: iocs.length, isKnownAsset: !!asset,
         asset: asset ? { hostname: (asset as any).hostname, os: (asset as any).operatingSystem, criticality: (asset as any).criticality } : null,
-        anomalies: anomalies.map(a => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, date: a.detectedAt, description: a.description })),
-        relatedOffenses: relatedOffenses.map(o => ({ id: o.id, title: o.title, severity: o.severity, status: o.status })),
+        anomalies: anomalies.map((a: any) => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, date: a.detectedAt, description: a.description })),
+        relatedOffenses: relatedOffenses.map((o: any) => ({ id: o.id, title: o.title, severity: o.severity, status: o.status })),
         levelDistribution: levels,
-        recentLogs: recentLogs.slice(0, 5).map(l => ({ timestamp: l.timestamp, level: l.level, source: l.source, message: (l.message || "").substring(0, 200) })),
+        recentLogs: recentLogs.slice(0, 5).map((l: any) => ({ timestamp: l.timestamp, level: l.level, source: l.source, message: (l.message || "").substring(0, 200) })),
       },
     };
   },
@@ -119,8 +119,8 @@ reg({
       summary: `User ${username}: Risk ${profile?.riskScore || 0}/100 (${profile?.riskLevel || "unknown"}), ${anomalies.length} anomalies, baseline ${profile?.behaviorBaselineComplete ? "complete" : "building"}`,
       data: { username, riskScore: profile?.riskScore || 0, riskLevel: profile?.riskLevel || "unknown",
         baselineComplete: profile?.behaviorBaselineComplete || false, isWatched: profile?.isWatched || false,
-        anomalies: anomalies.map(a => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, date: a.detectedAt, description: a.description })),
-        recentLogins: authLogs.slice(0, 5).map(l => ({ timestamp: l.timestamp, sourceIp: l.sourceIp, level: l.level })),
+        anomalies: anomalies.map((a: any) => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, date: a.detectedAt, description: a.description })),
+        recentLogins: authLogs.slice(0, 5).map((l: any) => ({ timestamp: l.timestamp, sourceIp: l.sourceIp, level: l.level })),
         normalLoginHours: profile?.normalLoginHours,
       },
     };
@@ -160,7 +160,7 @@ reg({
     const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(and(...conds));
     return { actionName: "query_logs", success: true, duration: Date.now() - t0,
       summary: `Found ${cnt.count} logs (showing ${logs.length})`,
-      data: { total: cnt.count, logs: logs.map(l => ({ id: l.id, timestamp: l.timestamp, level: l.level, source: l.source, category: l.category, sourceIp: l.sourceIp, message: (l.message || "").substring(0, 300) })) },
+      data: { total: cnt.count, logs: logs.map((l: any) => ({ id: l.id, timestamp: l.timestamp, level: l.level, source: l.source, category: l.category, sourceIp: l.sourceIp, message: (l.message || "").substring(0, 300) })) },
     };
   },
 });
@@ -175,7 +175,7 @@ reg({
     if (params.status) conds.push(eq(alerts.status, params.status));
     const result = await db.select().from(alerts).where(and(...conds)).orderBy(desc(alerts.createdAt)).limit(params.limit || 20);
     return { actionName: "list_alerts", success: true, duration: Date.now() - t0,
-      summary: `${result.length} alerts`, data: { alerts: result.map(a => ({ id: a.id, title: a.title, severity: a.severity, status: a.status, createdAt: a.createdAt })) },
+      summary: `${result.length} alerts`, data: { alerts: result.map((a: any) => ({ id: a.id, title: a.title, severity: a.severity, status: a.status, createdAt: a.createdAt })) },
     };
   },
 });
@@ -204,7 +204,7 @@ reg({
     const notes = await db.select().from(offenseNotes).where(eq(offenseNotes.offenseId, params.offenseId)).orderBy(desc(offenseNotes.createdAt)).limit(10);
     return { actionName: "get_offense", success: true, duration: Date.now() - t0,
       summary: `"${offense.title}" — ${offense.severity}/${offense.status}, risk ${offense.riskScore}/100`,
-      data: { ...offense, notes: notes.map(n => ({ content: n.content, createdAt: n.createdAt })) },
+      data: { ...offense, notes: notes.map((n: any) => ({ content: n.content, createdAt: n.createdAt })) },
     };
   },
 });
@@ -222,11 +222,11 @@ reg({
     if (params.entity) conds.push(sql`(${uebaAnomalies.sourceIp} = ${params.entity} OR EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username = ${params.entity}))`);
     if (params.severity) conds.push(eq(uebaAnomalies.severity, params.severity));
     const anomalies = await db.select().from(uebaAnomalies).where(and(...conds)).orderBy(desc(uebaAnomalies.detectedAt)).limit(params.limit || 20);
-    const byTactic = anomalies.reduce((acc: Record<string, number>, a) => { acc[a.anomalyCategory] = (acc[a.anomalyCategory] || 0) + 1; return acc; }, {});
+    const byTactic = anomalies.reduce((acc: Record<string, number>, a: any) => { acc[a.anomalyCategory] = (acc[a.anomalyCategory] || 0) + 1; return acc; }, {});
     return { actionName: "get_blade_anomalies", success: true, duration: Date.now() - t0,
       summary: `${anomalies.length} BLADE anomalies${params.entity ? ` for ${params.entity}` : ""}: ${Object.entries(byTactic).map(([k, v]) => `${k}(${v})`).join(", ") || "none"}`,
       data: { total: anomalies.length, byTactic,
-        anomalies: anomalies.map(a => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, description: a.description, detectedAt: a.detectedAt, baselineDeviation: a.baselineDeviation, sourceIp: a.sourceIp,
+        anomalies: anomalies.map((a: any) => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, description: a.description, detectedAt: a.detectedAt, baselineDeviation: a.baselineDeviation, sourceIp: a.sourceIp,
           mitre: (a.evidenceData as any)?.mitreTechniqueId ? { id: (a.evidenceData as any).mitreTechniqueId, name: (a.evidenceData as any).mitreTechniqueName } : null, evidence: a.evidenceData })) },
     };
   },
@@ -244,7 +244,7 @@ reg({
       summary: `${params.entity}: Risk ${profile.riskScore}/100, ${anomalies.length} anomalies, baseline ${profile.behaviorBaselineComplete ? "complete" : "building"}`,
       data: { entity: params.entity, found: true, riskScore: profile.riskScore, riskLevel: profile.riskLevel, baselineComplete: profile.behaviorBaselineComplete, isWatched: profile.isWatched,
         normalLoginHours: profile.normalLoginHours, normalLocations: profile.normalLocations, baselines: profile.riskFactors,
-        recentAnomalies: anomalies.map(a => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, description: a.description, date: a.detectedAt })) },
+        recentAnomalies: anomalies.map((a: any) => ({ type: a.anomalyType, tactic: a.anomalyCategory, severity: a.severity, description: a.description, date: a.detectedAt })) },
     };
   },
 });
@@ -320,7 +320,7 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now();
     try {
-      const exec = await executePlaybook(params.playbookId, ctx.tenantId, {});
+      const exec = await executePlaybook(String(params.playbookId), ctx.tenantId, "ai-analyst");
       return { actionName: "run_playbook", success: true, duration: Date.now() - t0, summary: `Playbook executed`, data: exec };
     } catch (err: any) {
       return { actionName: "run_playbook", success: false, duration: Date.now() - t0, summary: `Failed: ${err.message}`, data: null };
@@ -463,7 +463,7 @@ export async function investigate(query: string, context: InvestigationContext):
   try {
     const llm = await aiModelProvider.chat(
       [{ role: "system", content: PLAN_PROMPT }, { role: "user", content: query }],
-      { tenantId: context.tenantId, taskType: "threat_analysis", temperature: 0.1, maxTokens: 1000 }
+      { tenantId: context.tenantId, taskType: "threat_analysis_high", temperature: 0.1, maxTokens: 1000 }
     );
     if (llm?.content) {
       modelUsed = llm.modelUsed;
@@ -501,7 +501,7 @@ export async function investigate(query: string, context: InvestigationContext):
   try {
     const synth = await aiModelProvider.chat(
       [{ role: "system", content: SYNTH_PROMPT }, { role: "user", content: `QUERY: ${query}\n\nRESULTS:\n${resultText}` }],
-      { tenantId: context.tenantId, taskType: "threat_analysis", temperature: 0.3, maxTokens: 2000 }
+      { tenantId: context.tenantId, taskType: "threat_analysis_high", temperature: 0.3, maxTokens: 2000 }
     );
     if (synth?.content) { synthesizedReport = synth.content; if (!modelUsed) modelUsed = synth.modelUsed; }
   } catch (err: any) {

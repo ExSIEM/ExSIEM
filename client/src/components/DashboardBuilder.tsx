@@ -431,7 +431,7 @@ export function DashboardBuilder({
           onOpenChange={setShowWidgetConfig}
           widget={selectedWidget}
           widgetType={WIDGET_TYPES.find(t => t.id === selectedWidget.widgetType)}
-          onSave={handleWidgetConfigSave}
+          onSave={handleWidgetConfigSave as any}
         />
       )}
     </div>

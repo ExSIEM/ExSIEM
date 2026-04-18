@@ -26,6 +26,7 @@ import type { InsertSecurityLog } from "@shared/schema";
 export type LogPriority = "critical" | "high" | "medium" | "low";
 
 export interface BatchLogEntry extends Omit<InsertSecurityLog, "id"> {
+  id?: string;
   priority?: LogPriority;
 }
 
@@ -73,7 +74,7 @@ class BatchLogWriter {
   // Sliding-window EPS counter (last 60 buckets × 1 s each)
   private epsBuckets: number[] = new Array(60).fill(0);
   private currentBucket = 0;
-  private epsTimer: NodeJS.Timeout;
+  private epsTimer!: NodeJS.Timeout;
 
   private running = false;
 

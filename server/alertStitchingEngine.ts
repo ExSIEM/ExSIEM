@@ -371,7 +371,7 @@ async function updateSmartScores(): Promise<number> {
 
         // Collect source IPs from descriptions
         const ips = (alert.description || "").match(/\b\d+\.\d+\.\d+\.\d+\b/g) || [];
-        ips.forEach(ip => allIPs.add(ip));
+        ips.forEach((ip: string) => allIPs.add(ip));
 
         // Collect unique sources
         if (alert.correlationRuleId) allSources.add(alert.correlationRuleId);

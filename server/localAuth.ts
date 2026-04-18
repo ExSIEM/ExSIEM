@@ -7,7 +7,7 @@ import { storage } from './storage';
 import { db } from './db';
 import { users } from '../shared/schema';
 import { eq, count } from 'drizzle-orm';
-import { authRateLimiter } from './securityHardening';
+import { authLimiter as authRateLimiter } from './security';
 
 const SALT_ROUNDS = 12;
 
