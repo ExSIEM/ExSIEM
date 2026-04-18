@@ -12,7 +12,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, securityLogs } from "@shared/schema";
 import { db } from "./db";
-import { sql, and } from "drizzle-orm";
+import { sql, and, eq, inArray } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import multer from "multer";
 import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared/schema";
@@ -41,6 +41,9 @@ import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
+import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
+import { seedDemoData } from './demoSeeder';
+import { alerts as alertsTable } from '@shared/schema';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -8216,6 +8219,96 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       res.json({ ollamaUrl: "http://localhost:11434", models: [], detected: false, error: error.message });
+    }
+  });
+
+  // ─── AI Analyst: Agentic Investigation ───────────────────────────────────
+  app.get("/api/ai-analyst/actions", isAuthenticated, async (_req, res) => {
+    try {
+      res.json(getAvailableActions());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/ai-analyst/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || req.user?.id;
+      const { query, offenseId } = req.body;
+
+      if (!query || typeof query !== "string" || query.trim().length === 0) {
+        return res.status(400).json({ error: "query is required" });
+      }
+
+      const context = { tenantId, userId, offenseId };
+      const result = await agenticInvestigate(query.trim(), context);
+
+      await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error("AI investigation failed", { error: error?.message });
+      res.status(500).json({ error: error?.message || "Investigation failed" });
+    }
+  });
+
+  // ─── Alerts: Bulk Operations ──────────────────────────────────────────────
+  async function bulkUpdateAlerts(alertIds: string[], status: string, tenantId: string): Promise<number> {
+    if (!alertIds?.length) return 0;
+    const result = await db.update(alertsTable)
+      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), ...(status === "resolved" ? { resolvedAt: new Date() } : {}) })
+      .where(and(inArray(alertsTable.id, alertIds), eq(alertsTable.tenantId, tenantId)));
+    return alertIds.length;
+  }
+
+  app.post("/api/alerts/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      const updated = await bulkUpdateAlerts(alertIds, "acknowledged", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Bulk acknowledge failed" });
+    }
+  });
+
+  app.post("/api/alerts/bulk/close", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      const updated = await bulkUpdateAlerts(alertIds, "closed", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Bulk close failed" });
+    }
+  });
+
+  app.post("/api/alerts/bulk/escalate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      const updated = await bulkUpdateAlerts(alertIds, "escalated", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Bulk escalate failed" });
+    }
+  });
+
+  // ─── Demo Data Seeder ─────────────────────────────────────────────────────
+  app.post("/api/demo/seed", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+      const scenario = req.body?.scenario || "all";
+      routeLog.info("Demo seed requested", { tenantId, scenario });
+      const result = await seedDemoData({ tenantId, scenario });
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      routeLog.error("Demo seed failed", { error: error?.message });
+      res.status(500).json({ error: error?.message || "Seed failed" });
     }
   });
 

@@ -283,7 +283,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         if (severity === "critical" || severity === "high") {
           try {
             const { analyzeOffense } = await import("./causalityEngine");
-            analyzeOffense(offense.id, alert.tenantId || "").catch(() => {});
+            analyzeOffense(offense.id, alert.tenantId || "").catch((e: any) => log.debug("Background task failed", { error: e?.message }));
           } catch {}
         }
       }

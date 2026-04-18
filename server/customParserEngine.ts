@@ -120,7 +120,7 @@ function compileParser(row: any): CompiledParser | null {
     db.update(customParsers).set({
       errorCount: sql`COALESCE(error_count, 0) + 1`,
       lastError: `Compilation: ${err.message}`,
-    }).where(eq(customParsers.id, row.id)).catch(() => {});
+    }).where(eq(customParsers.id, row.id)).catch((e: any) => log.debug("Background task failed", { error: e?.message }));
     return null;
   }
 }
@@ -241,7 +241,7 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
     db.update(customParsers).set({
       errorCount: sql`COALESCE(error_count, 0) + 1`,
       lastError: `Runtime: ${err.message}`,
-    }).where(eq(customParsers.id, parser.id)).catch(() => {});
+    }).where(eq(customParsers.id, parser.id)).catch((e: any) => log.debug("Background task failed", { error: e?.message }));
     return null;
   }
 }
@@ -251,7 +251,7 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
 export function tryCustomParsers(line: string, tenantId?: string): NormalizedLog | null {
   // Auto-refresh if stale
   if (Date.now() - lastRefresh > REFRESH_INTERVAL) {
-    refreshCustomParsers().catch(() => {});
+    refreshCustomParsers().catch((e: any) => log.debug("Background task failed", { error: e?.message }));
   }
 
   for (const parser of compiledParsers) {
@@ -265,7 +265,7 @@ export function tryCustomParsers(line: string, tenantId?: string): NormalizedLog
       db.update(customParsers).set({
         matchCount: sql`COALESCE(match_count, 0) + 1`,
         lastMatchAt: new Date(),
-      }).where(eq(customParsers.id, parser.id)).catch(() => {});
+      }).where(eq(customParsers.id, parser.id)).catch((e: any) => log.debug("Background task failed", { error: e?.message }));
 
       return result;
     }
@@ -354,8 +354,8 @@ export function getCustomParserStats(): {
 let refreshTimer: NodeJS.Timeout | null = null;
 
 export function startCustomParserRefresh(): void {
-  refreshCustomParsers().catch(() => {});
-  refreshTimer = setInterval(() => refreshCustomParsers().catch(() => {}), REFRESH_INTERVAL);
+  refreshCustomParsers().catch((e: any) => log.debug("Background task failed", { error: e?.message }));
+  refreshTimer = setInterval(() => refreshCustomParsers().catch((e: any) => log.debug("Background task failed", { error: e?.message })), REFRESH_INTERVAL);
   refreshTimer.unref();
 }
 

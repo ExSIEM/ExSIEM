@@ -26,7 +26,7 @@ async function initObjectStorage() {
     }
   }
 }
-initObjectStorage().catch(() => {});
+initObjectStorage().catch((e: any) => console.warn("[backup] Object storage init failed:", e?.message));
 
 export interface BackupMetadata {
   id: string;
