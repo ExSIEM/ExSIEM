@@ -489,8 +489,9 @@ EOF
 # ── Final summary ──────────────────────────────────────────────────────────────
 display_summary() {
     local ip
-    ip=$(ip route get 8.8.8.8 2>/dev/null \
-         | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}') || ip="your-server-ip"
+    ip=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
+    [[ -z "$ip" ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    [[ -z "$ip" ]] && ip="your-server-ip"
 
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
