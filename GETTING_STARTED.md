@@ -1,178 +1,312 @@
 # Getting Started with ExSIEM
 
-## Option 1: Docker (Easiest — 2 minutes)
+## Prerequisites
 
-**Requirements:** Docker and Docker Compose installed.
+- **Docker option:** Docker 20+ and Docker Compose v2+
+- **Direct install:** Node.js 20+, PostgreSQL 14+
+- **RAM:** 2 GB minimum, 4 GB recommended
+- **Disk:** 5 GB minimum
+
+---
+
+## Option 1: Docker (Recommended — ~5 minutes)
 
 ```bash
-git clone https://github.com/yourorg/exsiem.git
-cd exsiem
+git clone https://github.com/arkus626/exsiem-fixed.git
+cd exsiem-fixed
 bash setup.sh
 ```
 
-That's it. Open **http://localhost:5000** and create your admin account.
+`setup.sh` handles everything: secrets, database, migration, health check. When it prints the green success box, open **http://localhost:5000**.
 
-<details>
-<summary>What setup.sh does (click to expand)</summary>
+### What happens under the hood
 
-1. Generates secure random database password and session secret
-2. Creates `.env` file with those secrets
-3. Builds the ExSIEM Docker image
-4. Starts PostgreSQL + ExSIEM via Docker Compose
-5. Waits for the health check to pass
-6. Prints the URL and next steps
-</details>
+1. Generates secure random `DB_PASSWORD` and `SESSION_SECRET`
+2. Creates `.env` with those secrets
+3. Builds the ExSIEM Docker image (first run ~3 min, cached thereafter)
+4. Starts PostgreSQL 16 and ExSIEM
+5. Runs `drizzle-kit push` to create all database tables
+6. Waits for the health endpoint to respond
+7. Prints the URL
 
-### Manual Docker (if you prefer)
+### Manual Docker
 
 ```bash
 cp .env.example .env
-# Edit .env — set DB_PASSWORD and SESSION_SECRET to random values
+# Generate secrets:
+echo "DB_PASSWORD=$(openssl rand -hex 24)" >> .env
+echo "SESSION_SECRET=$(openssl rand -hex 32)" >> .env
+
 docker compose up -d
+docker compose logs -f exsiem   # watch startup
 ```
 
 ---
 
-## Option 2: Ubuntu Server (Production)
-
-**Requirements:** Ubuntu 20.04+ with root access.
+## Option 2: Direct Install (Ubuntu 20.04+)
 
 ```bash
-chmod +x exsiem-installer
-sudo ./exsiem-installer
-sudo bash /opt/exsiem/scripts/create-admin.sh
+# 1. Install Node.js 20
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt-get install -y nodejs
+
+# 2. Install and configure PostgreSQL
+sudo apt-get install -y postgresql
+sudo -u postgres psql << 'SQL'
+CREATE USER exsiem WITH PASSWORD 'changeme_strong_password';
+CREATE DATABASE exsiem_db OWNER exsiem;
+SQL
+
+# 3. Clone repo and configure
+git clone https://github.com/arkus626/exsiem-fixed.git
+cd exsiem-fixed
+cp .env.example .env
+
+# Edit .env with your values:
+# DATABASE_URL=postgresql://exsiem:changeme_strong_password@localhost:5432/exsiem_db
+# SESSION_SECRET=$(openssl rand -hex 32)
+nano .env
+
+# 4. Install, migrate, build, start
+npm install
+npm run db:push          # creates all tables (safe to re-run)
+npm run build            # compiles TypeScript + bundles React
+npm start                # starts on port 5000
 ```
 
-The installer handles PostgreSQL, Node.js 20, Nginx, SSL, firewall, systemd service, and database tuning automatically.
+### Run as a systemd service (production)
+
+```bash
+sudo tee /etc/systemd/system/exsiem.service << EOF
+[Unit]
+Description=ExSIEM SIEM Platform
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/exsiem
+EnvironmentFile=/opt/exsiem/.env
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now exsiem
+sudo systemctl status exsiem
+```
 
 ---
 
 ## Option 3: Development
 
 ```bash
+git clone https://github.com/arkus626/exsiem-fixed.git
+cd exsiem-fixed
+cp .env.example .env
+# Fill in DATABASE_URL and SESSION_SECRET
 npm install
-npm run dev
+npm run db:push
+npm run dev              # TypeScript hot-reload on http://localhost:5000
 ```
-
-Requires PostgreSQL running locally. Set `DATABASE_URL` in `.env`.
 
 ---
 
-## First Steps After Install
+## After Installation: First Steps
 
-### 1. Create Your Admin Account
+### Step 1 — Register your admin account
 
-Open the web UI. On first visit you'll see the registration page.
+Open **http://localhost:5000** (or your server's IP). You'll see the registration page. Create your account — it automatically becomes the system administrator.
 
-### 2. Send Your First Log
+### Step 2 — Load demo data
 
-**Syslog (UDP):**
+The demo seeder generates realistic security scenarios across the full engine pipeline. Run it once after registering:
+
+**From the browser console** (easiest — paste after logging in):
+```javascript
+fetch('/api/demo/seed', {
+  method: 'POST',
+  headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify({scenario: 'all'})
+}).then(r => r.json()).then(console.log)
+```
+
+**From the terminal:**
 ```bash
-echo '<134>Mar 28 10:15:22 server sshd[1234]: Failed password for admin from 10.0.0.1 port 22' \
+# First get a session cookie by logging in via curl:
+curl -c cookies.txt -X POST http://localhost:5000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"your@email.com","password":"yourpassword"}'
+
+# Then seed demo data:
+curl -b cookies.txt -X POST http://localhost:5000/api/demo/seed \
+  -H "Content-Type: application/json" \
+  -d '{"scenario":"all"}'
+```
+
+**Available scenarios:**
+
+| Scenario | What it creates |
+|----------|----------------|
+| `ssh_brute_force` | 50 failed login attempts → alert → offense → BLADE anomaly |
+| `ransomware` | File encryption pattern → critical offense → IOCs |
+| `insider_threat` | Abnormal data access → UEBA anomaly → medium offense |
+| `data_exfil` | Large outbound transfers → IOC matches → offense |
+| `all` | All four scenarios |
+
+After seeding, **refresh the dashboard** — you'll see alerts, offenses, and a populated event timeline.
+
+### Step 3 — Send real logs
+
+**Syslog UDP/TCP** (port 5514):
+```bash
+# Failed SSH login
+echo '<134>Mar 28 10:15:22 web-prod sshd[1234]: Failed password for root from 192.0.2.45 port 22 ssh2' \
+  | nc -u localhost 5514
+
+# Successful login
+echo '<86>Mar 28 10:20:01 web-prod sshd[1234]: Accepted publickey for admin from 10.0.0.50 port 22 ssh2' \
   | nc -u localhost 5514
 ```
 
 **REST API:**
 ```bash
-curl -X POST http://localhost:5000/api/logs/ingest \
+curl -b cookies.txt -X POST http://localhost:5000/api/logs/ingest \
   -H "Content-Type: application/json" \
-  -H "Cookie: <your-session-cookie>" \
-  -d '{"raw": "Mar 28 10:15:22 server sshd[1234]: Failed password for admin from 10.0.0.1"}'
+  -d '{"raw":"Mar 28 10:15:22 server sshd[1234]: Failed password for root from 192.0.2.45"}'
 ```
 
-**Batch (up to 10,000 logs):**
-```bash
-curl -X POST http://localhost:5000/api/logs/ingest/batch \
-  -H "Content-Type: application/json" \
-  -d '{"logs": [{"raw": "CEF:0|Vendor|Firewall|1.0|100|Blocked|7|src=10.0.0.1 dst=192.168.1.1"}]}'
-```
+**File upload:** Web UI → Log Sources → Upload File (CSV, JSON, plain text up to 10 MB)
 
-### 3. Point Your Log Sources
+### Step 4 — Connect a log source
 
-| Source | How to Connect |
-|--------|---------------|
-| **Firewalls** (Palo Alto, Fortinet, pfSense) | Syslog → `your-server:5514` UDP/TCP |
-| **Windows Event Logs** | Winlogbeat or NXLog → Syslog → `your-server:5514` |
-| **Linux servers** | `rsyslog` or `syslog-ng` → forward to `your-server:5514` |
-| **Cloud (AWS/Azure/GCP)** | CloudWatch/EventHub → Syslog forwarder → `your-server:5514` |
-| **EDR (CrowdStrike, SentinelOne)** | Syslog output → `your-server:5514` |
-| **Any JSON source** | `POST /api/logs/ingest` or `POST /api/logs/ingest/batch` |
+**Point any syslog-compatible device at ExSIEM:**
+- IP address: your server IP
+- Protocol: UDP or TCP
+- Port: 5514
 
-ExSIEM auto-detects the format. 78 built-in parsers cover: CEF, LEEF, Syslog RFC3164/5424, Windows Event XML, JSON, Fortinet, Palo Alto, CrowdStrike, Cisco ASA, AWS CloudTrail, Azure AD, Okta, and 60+ more.
+Supported sources include Palo Alto, Cisco, Fortinet, pfSense, CrowdStrike, Microsoft Defender, Okta, AWS CloudTrail, and 70+ more. See the Log Sources page for the parser list.
 
-### 4. Run Your First Query
+### Step 5 — Configure AI (optional)
 
-Open **ExQL Explorer** (`/exql`) and try:
+Go to **Settings → AI Models → Add Model**.
 
-```
-level=error last 24h | top 10 sourceIp
-```
+| Provider | Free? | Setup |
+|----------|-------|-------|
+| **Ollama** (local) | Yes | `docker run -d -p 11434:11434 ollama/ollama && ollama pull llama3` |
+| **Anthropic Claude** | No | Add `ANTHROPIC_API_KEY` to `.env`, restart |
+| **OpenAI** | No | Add `OPENAI_API_KEY` to `.env`, restart |
 
-More examples:
-```
-source=firewall last 7d | count by category
-ip:10.0.0.1 | timeline
-alerts severity=critical last 1h
-blade:anomalies | sort severity desc
-```
-
-### 5. Enable AI (Optional)
-
-Add your API key to `.env` or via **Settings → AI Models** in the web UI:
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-# or
-OPENAI_API_KEY=sk-...
-```
-
-Then ask the AI analyst anything:
-```
-"Investigate 10.0.0.1 for lateral movement in the last 24 hours"
-```
-
-The AI will plan actions, query real data, and write an investigation report.
+Without AI, all detection (correlation rules, BLADE, MITRE matching) still works. AI adds: agentic investigation, log file AI analysis, and natural-language dashboard generation.
 
 ---
 
-## Key Pages
+## Using ExQL (Log Search)
 
-| Page | URL | What It Does |
-|------|-----|-------------|
-| **Dashboard** | `/` | Live overview: alerts, offenses, EPS, BLADE anomalies |
-| **Offenses** | `/offenses` | Alert groups with SmartScore, timeline, AI summary |
-| **Alerts** | `/siem-alerts` | All alerts with filtering and bulk operations |
-| **ExQL Explorer** | `/exql` | Security query language with live results |
-| **AI Analyst** | `/ai-analyst` | Natural language investigation with 20 actions |
-| **UEBA / BLADE** | `/ueba` | Behavioral analytics, user risk profiles, anomalies |
-| **Attack Paths** | `/attack-path` | Causality chain visualization |
-| **Threat Intel** | `/threat-intel` | IOC feeds, STIX/TAXII, abuse.ch |
-| **Log Sources** | `/log-sources` | Manage syslog sources + custom parsers |
-| **Correlation Rules** | `/correlation-rules` | Create/edit detection rules |
-| **SOAR Playbooks** | `/soar-playbooks` | Automated response workflows |
+ExQL is ExSIEM's Splunk-style search language.
+
+```
+# All errors in the last hour
+level=error last 1h
+
+# Failed logins from a specific IP
+category=authentication message="Failed password" sourceIp=192.0.2.45
+
+# Top 10 source IPs for SSH failures in the last 24 hours
+category=authentication message="Failed password" last 24h | top 10 sourceIp
+
+# Count events by source
+last 7d | count by source | sort desc | limit 20
+```
+
+Go to **Log Search** in the navigation.
 
 ---
 
-## Stopping & Restarting
+## Using the AI Analyst
 
-**Docker:**
+Go to **AI Analyst** and type a natural language question:
+
+- *"Investigate the brute force attack from 192.0.2.45"*
+- *"What happened with the ransomware detection?"*
+- *"Show me all high-severity alerts from today"*
+- *"List all suspicious IPs in the last 24 hours"*
+
+The AI analyst runs a multi-step investigation: it plans actions, queries your data, enriches indicators, and synthesizes a report.
+
+---
+
+## Troubleshooting
+
+### App won't start
+
 ```bash
-docker compose down       # Stop
-docker compose up -d      # Start
-docker compose logs -f    # View logs
+# Check logs
+docker compose logs exsiem        # Docker
+journalctl -u exsiem -f           # systemd
+
+# Verify database connection
+psql $DATABASE_URL -c "SELECT 1"
+
+# Re-run migrations
+npm run db:push
 ```
 
-**Ubuntu (systemd):**
+### "SESSION_SECRET is missing or too short"
+
 ```bash
-sudo systemctl stop exsiem
-sudo systemctl start exsiem
-sudo journalctl -u exsiem -f    # View logs
+openssl rand -hex 32
+# Add to .env: SESSION_SECRET=<output>
+```
+
+### Empty dashboard
+
+```bash
+# Seed demo data (see Step 2 above)
+# Or send a test syslog log:
+echo '<134>Jan 1 00:00:01 test sshd: Failed password for root from 1.2.3.4' | nc -u localhost 5514
+```
+
+### AI features show "no model configured"
+
+- Add an API key to `.env` and restart the server
+- Or install Ollama: `docker run -d -p 11434:11434 ollama/ollama`
+- Go to Settings → AI Models → Add Model
+
+### Port 5514 already in use
+
+```bash
+# Change in docker-compose.yml or pass env var:
+SYSLOG_UDP_PORT=5515 npm start
+```
+
+### Docker container unhealthy
+
+```bash
+docker compose logs exsiem | tail -50
+docker exec exsiem curl -s http://localhost:5000/api/health
 ```
 
 ---
 
-## Need Help?
+## Useful API Endpoints
 
-- **API Reference:** `docs/SOC_API_REFERENCE.md` — curl examples for every endpoint
-- **Architecture:** `ARCHITECTURE.md` — how the 15 engines work together
-- **Changelog:** `CHANGELOG.md` — what changed in each version
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/health` | Health check |
+| `POST` | `/api/auth/register` | Create account |
+| `POST` | `/api/auth/login` | Login |
+| `GET` | `/api/offenses` | List incidents |
+| `GET` | `/api/siem/alerts` | List alerts |
+| `POST` | `/api/alerts/bulk/acknowledge` | Bulk acknowledge alerts |
+| `POST` | `/api/ai-analyst/investigate` | AI investigation |
+| `GET` | `/api/ai-analyst/actions` | Available AI actions |
+| `POST` | `/api/demo/seed` | Load demo data |
+| `POST` | `/api/logs/ingest` | Ingest a log via REST |
+| `POST` | `/api/exql/execute` | Run ExQL query |
+
+Full API docs: see [API_DOCUMENTATION.md](API_DOCUMENTATION.md)
