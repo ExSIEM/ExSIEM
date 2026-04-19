@@ -1,272 +1,317 @@
 #!/bin/bash
-
-# ExSIEM - Ubuntu Installation Script
-# Version: 2.6.0 (March 2026)
-# Supported: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS
-#
-# Features:
-# - AI-powered threat detection and multi-tenant SIEM
-# - Multi-LLM security analysis pipeline
-# - ML entity profiling and IOC correlation
-# - SOAR playbooks, UEBA, dark web monitoring
-# - Enterprise compliance reporting (SOC2, HIPAA, PCI-DSS, NIST, ISO 27001)
+# ExSIEM Production Installer
+# Ubuntu 22.04 LTS / 24.04 LTS
+# Usage: sudo bash install.sh
 
 set -e
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+# ── Colors ─────────────────────────────────────────────────────────────────────
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
 
+# ── Config ─────────────────────────────────────────────────────────────────────
 INSTALL_DIR="/opt/exsiem"
 SERVICE_USER="exsiem"
 DB_NAME="exsiem_db"
 DB_USER="exsiem_user"
+DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
+GITHUB_REPO="https://github.com/Arkus626/ExSIEM-fixed.git"
+MIN_DISK_GB=3
+MIN_RAM_MB=1024
 
-print_status()  { echo -e "${BLUE}[INFO]${NC} $1"; }
-print_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
-print_warning() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
-print_error()   { echo -e "${RED}[ERROR]${NC} $1"; }
+# ── Helpers ────────────────────────────────────────────────────────────────────
+print_status()  { echo -e "${BLUE}[INFO]${NC}  $1"; }
+print_success() { echo -e "${GREEN}[OK]${NC}    $1"; }
+print_warning() { echo -e "${YELLOW}[WARN]${NC}  $1"; }
+print_error()   { echo -e "${RED}[ERROR]${NC} $1" >&2; }
+print_step()    { echo -e "\n${BOLD}── $1${NC}"; }
 
+on_error() {
+    echo ""
+    print_error "Installation failed on line $1."
+    print_error "Fix the issue above, then re-run: sudo bash install.sh"
+}
+trap 'on_error $LINENO' ERR
+
+# ── Root check ─────────────────────────────────────────────────────────────────
 check_root() {
-    if [[ $EUID -ne 0 ]]; then
-        print_error "This script must be run as root"
-        echo "Usage: sudo bash ubuntu-install.sh"
-        exit 1
-    fi
+    [[ $EUID -eq 0 ]] || { print_error "Run as root: sudo bash install.sh"; exit 1; }
 }
 
-check_ubuntu_version() {
-    if ! command -v lsb_release &>/dev/null; then
-        print_error "lsb_release not found. Please ensure you're running Ubuntu."
-        exit 1
-    fi
-
-    VERSION=$(lsb_release -rs)
-    MAJOR_VERSION=${VERSION%.*}
-
-    if [[ $MAJOR_VERSION -lt 22 ]]; then
-        print_error "Ubuntu 22.04 or higher is required. Current version: $VERSION"
-        exit 1
-    fi
-
-    print_success "Ubuntu $VERSION detected — supported!"
+# ── OS check ───────────────────────────────────────────────────────────────────
+check_ubuntu() {
+    command -v lsb_release &>/dev/null || { print_error "Ubuntu 22.04+ required."; exit 1; }
+    local ver major
+    ver=$(lsb_release -rs)
+    major=${ver%.*}
+    [[ $major -ge 22 ]] || { print_error "Ubuntu 22.04+ required. Current: $ver"; exit 1; }
+    print_success "Ubuntu $ver"
 }
 
+# ── Pre-flight checks ──────────────────────────────────────────────────────────
+preflight_checks() {
+    print_step "Pre-flight checks"
+
+    # Disk space
+    local free_gb
+    free_gb=$(df -BG / | awk 'NR==2 {gsub("G",""); print $4}')
+    [[ "$free_gb" -ge "$MIN_DISK_GB" ]] || \
+        { print_error "Need ${MIN_DISK_GB}GB free disk (have ${free_gb}GB)."; exit 1; }
+    print_success "Disk: ${free_gb}GB free"
+
+    # RAM
+    local ram_mb
+    ram_mb=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo)
+    if [[ "$ram_mb" -lt "$MIN_RAM_MB" ]]; then
+        print_warning "Low RAM: ${ram_mb}MB (${MIN_RAM_MB}MB recommended)"
+    else
+        print_success "RAM: ${ram_mb}MB"
+    fi
+
+    # Ensure required tools are present
+    local missing=()
+    command -v git   &>/dev/null || missing+=(git)
+    command -v rsync &>/dev/null || missing+=(rsync)
+    command -v curl  &>/dev/null || missing+=(curl)
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        print_status "Installing: ${missing[*]}"
+        apt-get update -qq || true
+        apt-get install -y "${missing[@]}" -qq
+    fi
+
+    print_success "Pre-flight passed"
+}
+
+# ── System update ──────────────────────────────────────────────────────────────
 update_system() {
-    print_status "Updating system packages..."
-    apt-get update -qq && apt-get upgrade -y -q
-    print_success "System packages updated"
+    print_step "System packages"
+    apt-get update -qq || true
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -q \
+        -o Dpkg::Options::="--force-confdef" \
+        -o Dpkg::Options::="--force-confold" 2>/dev/null || true
+    print_success "System up to date"
 }
 
+# ── Node.js 22 ─────────────────────────────────────────────────────────────────
 install_nodejs() {
-    print_status "Installing Node.js 22 LTS..."
+    print_step "Node.js 22 LTS"
 
     apt-get remove -y nodejs npm 2>/dev/null || true
 
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - || true
-    apt-get install -y nodejs
+    local installed=false
 
-    NODE_VERSION=$(node --version)
-    NPM_VERSION=$(npm --version)
-    print_success "Node.js $NODE_VERSION and npm $NPM_VERSION installed"
-
-    npm install -g pm2
-    print_success "PM2 process manager installed"
-}
-
-install_postgresql() {
-    print_status "Installing PostgreSQL..."
-
-    apt-get update -qq || true
-    apt-get install -y postgresql postgresql-contrib postgresql-client
-
-    systemctl start postgresql
-    systemctl enable postgresql
-
-    print_success "PostgreSQL installed and started"
-}
-
-setup_database() {
-    print_status "Setting up database..."
-
-    DB_PASSWORD=$(openssl rand -base64 32)
-
-    sudo -u postgres psql <<EOF
-CREATE DATABASE ${DB_NAME};
-CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
-GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
-ALTER USER ${DB_USER} CREATEDB;
-\q
-EOF
-
-    # PostgreSQL 15+ requires explicit schema grants
-    PG_VERSION=$(sudo -u postgres psql -tAc "SHOW server_version_num;")
-    if [[ $PG_VERSION -ge 150000 ]]; then
-        sudo -u postgres psql -d "${DB_NAME}" -c "GRANT ALL ON SCHEMA public TO ${DB_USER};"
+    # Method 1: nodesource (standard)
+    if curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1; then
+        apt-get install -y nodejs -qq && installed=true
     fi
 
-    echo "DB_PASSWORD=${DB_PASSWORD}" >> /tmp/exsiem-credentials
-    print_success "Database and user created"
+    # Method 2: snap fallback
+    if [[ "$installed" = false ]] && command -v snap &>/dev/null; then
+        print_warning "nodesource unavailable — trying snap..."
+        snap install node --classic --channel=22/stable && installed=true
+    fi
+
+    [[ "$installed" = true ]] || \
+        { print_error "Cannot install Node.js 22. See: https://nodejs.org/en/download/"; exit 1; }
+
+    # Verify version
+    local node_major
+    node_major=$(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
+    if [[ "${node_major:-0}" -lt 22 ]]; then
+        print_error "Node.js 22+ required, got $(node --version 2>/dev/null || echo 'unknown')"
+        print_error "Remove old Node.js and re-run the installer."
+        exit 1
+    fi
+
+    print_success "Node.js $(node --version) / npm $(npm --version)"
+    npm install -g pm2 -q 2>/dev/null
+    print_success "PM2 installed"
 }
 
+# ── PostgreSQL ─────────────────────────────────────────────────────────────────
+install_postgresql() {
+    print_step "PostgreSQL"
+    apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+    systemctl start postgresql
+    systemctl enable postgresql
+    print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
+}
+
+# ── Nginx ──────────────────────────────────────────────────────────────────────
 install_nginx() {
-    print_status "Installing Nginx..."
-
-    apt-get install -y nginx
-
+    print_step "Nginx"
+    apt-get install -y nginx -qq
     systemctl start nginx
     systemctl enable nginx
 
-    if systemctl is-active --quiet ufw; then
-        ufw allow 'Nginx Full'
-        ufw allow 5514/udp   # Syslog UDP receiver
-        ufw allow 5514/tcp   # Syslog TCP receiver
-        print_status "Firewall rules added for Nginx and syslog (port 5514)"
+    if ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw allow 'Nginx Full' >/dev/null
+        ufw allow 5514/udp     >/dev/null
+        ufw allow 5514/tcp     >/dev/null
+        print_status "Firewall: ports 80, 443, 5514 opened"
     fi
 
-    print_success "Nginx installed and configured"
+    print_success "Nginx running"
 }
 
+# ── Service user ───────────────────────────────────────────────────────────────
 create_system_user() {
-    print_status "Creating system user..."
-
+    print_step "Service user"
     if ! id "$SERVICE_USER" &>/dev/null; then
-        useradd --system --shell /bin/bash --home-dir "$INSTALL_DIR" --create-home "$SERVICE_USER"
-        print_success "User $SERVICE_USER created"
+        useradd --system --shell /bin/bash \
+                --home-dir "$INSTALL_DIR" --create-home "$SERVICE_USER"
+        print_success "User '$SERVICE_USER' created"
     else
-        print_warning "User $SERVICE_USER already exists"
+        print_success "User '$SERVICE_USER' already exists"
     fi
 }
 
-setup_application() {
-    print_status "Setting up ExSIEM..."
+# ── Database ───────────────────────────────────────────────────────────────────
+setup_database() {
+    print_step "Database"
 
-    # Resolve source paths BEFORE changing directory
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    # Works whether install.sh is at repo root or in a subdirectory
-    if [[ -f "$SCRIPT_DIR/package.json" ]]; then
-        REPO_ROOT="$SCRIPT_DIR"
+    DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
+
+    # Idempotent — clean up any previous partial install
+    sudo -u postgres psql -c "DROP DATABASE IF EXISTS ${DB_NAME};" 2>/dev/null || true
+    sudo -u postgres psql -c "DROP USER IF EXISTS ${DB_USER};"     2>/dev/null || true
+
+    sudo -u postgres psql <<SQL
+CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
+CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
+GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
+ALTER USER ${DB_USER} CREATEDB;
+SQL
+
+    # PostgreSQL 15+ needs explicit schema grant
+    local pg_ver
+    pg_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
+    if [[ "${pg_ver:-0}" -ge 150000 ]]; then
+        sudo -u postgres psql -d "${DB_NAME}" \
+            -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null
+    fi
+
+    print_success "Database '${DB_NAME}' ready"
+}
+
+# ── Application ────────────────────────────────────────────────────────────────
+setup_application() {
+    print_step "Application"
+
+    # Resolve source path BEFORE any cd
+    local script_dir repo_root
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [[ -f "$script_dir/package.json" ]]; then
+        repo_root="$script_dir"
     else
-        REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+        repo_root="$(cd "$script_dir/.." && pwd)"
     fi
 
     mkdir -p "$INSTALL_DIR"
-    cd "$INSTALL_DIR"
 
-    if [[ -d ".git" ]]; then
+    if [[ -d "$INSTALL_DIR/.git" ]]; then
         print_status "Updating existing installation..."
-        sudo -u "$SERVICE_USER" git pull origin main
-    elif [[ -f "$REPO_ROOT/package.json" ]] && grep -q '"exsiem"' "$REPO_ROOT/package.json" 2>/dev/null; then
-        print_status "Copying application files from source tree..."
-        rsync -a --exclude='node_modules' --exclude='.git' --exclude='logs/*.gz' \
-              "$REPO_ROOT/" "$INSTALL_DIR/"
-        chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
-        print_success "Application files copied from local source"
+        cd "$INSTALL_DIR"
+        git pull origin main
+    elif [[ -f "$repo_root/package.json" ]] && \
+         grep -q '"exsiem"' "$repo_root/package.json" 2>/dev/null; then
+        print_status "Installing from downloaded source..."
+        rsync -a \
+            --exclude='node_modules' --exclude='.git' \
+            --exclude='logs'         --exclude='.env' \
+            "$repo_root/" "$INSTALL_DIR/"
+        cd "$INSTALL_DIR"
     else
-        print_status "Cloning ExSIEM from GitHub..."
-        git clone --depth 1 https://github.com/Arkus626/ExSIEM-fixed.git .
-        chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
-        print_success "Application cloned from GitHub"
+        print_status "Cloning from GitHub..."
+        git clone --depth 1 "$GITHUB_REPO" "$INSTALL_DIR"
+        cd "$INSTALL_DIR"
     fi
 
-    print_status "Installing application dependencies..."
-    sudo -u "$SERVICE_USER" npm ci
+    chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
 
-    print_status "Building application..."
-    sudo -u "$SERVICE_USER" npm run build
+    print_status "Installing dependencies..."
+    sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci 2>&1 | tail -2
 
-    print_success "Application setup complete"
+    print_status "Building..."
+    sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm run build 2>&1 | tail -3
+
+    [[ -f "$INSTALL_DIR/dist/index.js" ]] || \
+        { print_error "Build failed — dist/index.js not found."; exit 1; }
+
+    print_success "Application built successfully"
 }
 
+# ── Environment config ─────────────────────────────────────────────────────────
 create_env_config() {
-    print_status "Creating environment configuration..."
+    print_step "Configuration"
 
-    SESSION_SECRET=$(openssl rand -base64 64)
-    DB_PASSWORD=$(grep "DB_PASSWORD=" /tmp/exsiem-credentials | cut -d'=' -f2)
+    local session_secret
+    session_secret=$(openssl rand -base64 64 | tr -d '\n')
 
     cat > "$INSTALL_DIR/.env" <<EOF
-# ExSIEM Production Environment Configuration
 NODE_ENV=production
-
-# Database
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}
-PGHOST=localhost
-PGPORT=5432
-PGUSER=${DB_USER}
-PGPASSWORD=${DB_PASSWORD}
-PGDATABASE=${DB_NAME}
-
-# Session Security
-SESSION_SECRET=${SESSION_SECRET}
-
-# Server
+SESSION_SECRET=${session_secret}
 PORT=5000
 HOST=0.0.0.0
+COOKIE_SECURE=false
+CLUSTER_WORKERS=4
+DB_POOL_MAX=40
 
-# Optional: AI Model APIs (add your keys here)
-# OPENAI_API_KEY=sk-...
+# ── AI (add at least one key to enable AI analysis) ───────────────────────────
 # ANTHROPIC_API_KEY=sk-ant-...
+# OPENAI_API_KEY=sk-...
+# OLLAMA_BASE_URL=http://localhost:11434
 
-# Optional: Email Notifications
+# ── Notifications (optional) ──────────────────────────────────────────────────
 # SENDGRID_API_KEY=SG....
-
-# Optional: Slack Integration
 # SLACK_BOT_TOKEN=xoxb-...
-# SLACK_CHANNEL_ID=C...
-
-# Security
-RATE_LIMIT_ENABLED=true
-TENANT_ISOLATION_ENABLED=true
-AUDIT_LOGGING_ENABLED=true
 EOF
 
     chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"
     chmod 600 "$INSTALL_DIR/.env"
-
-    print_success "Environment configuration created at $INSTALL_DIR/.env"
-    print_warning "Edit $INSTALL_DIR/.env to add your API keys before starting"
+    print_success "Config written to $INSTALL_DIR/.env"
 }
 
+# ── Database schema ────────────────────────────────────────────────────────────
 init_database() {
-    print_status "Initializing database schema..."
+    print_step "Database schema"
     cd "$INSTALL_DIR"
-    # Load the .env so DATABASE_URL is available
     set -a; source "$INSTALL_DIR/.env"; set +a
-    # Non-interactive push: auto-answer 'y' to any prompts (only appears for destructive schema changes)
-    yes | sudo -u "$SERVICE_USER" -E npm run db:push 2>&1 || true
-    print_success "Database schema initialized"
+    yes | sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" npm run db:push 2>&1 | tail -3 || true
+    print_success "Schema applied"
 }
 
+# ── Systemd service ────────────────────────────────────────────────────────────
 create_systemd_service() {
-    print_status "Creating systemd service..."
+    print_step "Systemd service"
+
+    local node_bin
+    node_bin=$(command -v node)
 
     cat > /etc/systemd/system/exsiem.service <<EOF
 [Unit]
-Description=ExSIEM - Multi-Tenant MSSP SIEM Platform
+Description=ExSIEM SIEM Platform
 After=network.target postgresql.service
+Requires=postgresql.service
 
 [Service]
 Type=simple
 User=${SERVICE_USER}
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=/usr/bin/node dist/index.js
+ExecStart=${node_bin} dist/index.js
 Restart=on-failure
 RestartSec=10
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=exsiem
-Environment=NODE_ENV=production
 EnvironmentFile=${INSTALL_DIR}/.env
-
-# Security hardening
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=${INSTALL_DIR} /var/log/exsiem
+ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /tmp
 
 [Install]
 WantedBy=multi-user.target
@@ -276,17 +321,26 @@ EOF
     systemctl enable exsiem
     systemctl start exsiem
 
-    # Wait briefly and verify service started
-    sleep 5
-    if systemctl is-active --quiet exsiem; then
-        print_success "ExSIEM service started successfully"
+    print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
+    local healthy=false
+    for i in $(seq 1 24); do
+        if curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
+            healthy=true; break
+        fi
+        sleep 5
+    done
+
+    if [[ "$healthy" = true ]]; then
+        print_success "ExSIEM is live and healthy"
     else
-        print_warning "ExSIEM service may not have started — check logs: journalctl -u exsiem -n 50"
+        print_warning "Service started but health check timed out."
+        print_warning "Check logs: journalctl -u exsiem -n 50"
     fi
 }
 
+# ── Nginx proxy ────────────────────────────────────────────────────────────────
 configure_nginx() {
-    print_status "Configuring Nginx reverse proxy..."
+    print_step "Nginx reverse proxy"
 
     cat > "$NGINX_AVAILABLE/exsiem" <<'NGINX'
 upstream exsiem_backend {
@@ -299,55 +353,39 @@ server {
     server_name _;
 
     location / {
-        proxy_pass http://exsiem_backend;
+        proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header   Upgrade    $http_upgrade;
+        proxy_set_header   Connection 'upgrade';
+        proxy_set_header   Host       $host;
+        proxy_set_header   X-Real-IP  $remote_addr;
+        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
         proxy_cache_bypass $http_upgrade;
-        proxy_redirect off;
-
+        proxy_redirect     off;
         proxy_connect_timeout 60s;
-        proxy_send_timeout 60s;
-        proxy_read_timeout 300s;
+        proxy_send_timeout    60s;
+        proxy_read_timeout    300s;
     }
 
     client_max_body_size 100M;
-    server_tokens off;
-
+    server_tokens        off;
     gzip on;
     gzip_vary on;
     gzip_min_length 1024;
-    gzip_types text/plain text/css text/xml text/javascript application/javascript application/json application/xml+rss;
+    gzip_types text/plain text/css text/xml text/javascript application/javascript application/json;
 }
-
-# SSL Template — enable after obtaining a certificate (e.g. via Certbot)
-# server {
-#     listen 443 ssl http2;
-#     server_name your-domain.com;
-#     ssl_certificate /etc/letsencrypt/live/your-domain.com/fullchain.pem;
-#     ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
-#     ssl_protocols TLSv1.2 TLSv1.3;
-#     ssl_prefer_server_ciphers off;
-#     location / { proxy_pass http://exsiem_backend; ... }
-# }
 NGINX
 
     ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/"
     rm -f "$NGINX_ENABLED/default"
-
     nginx -t
     systemctl reload nginx
-
-    print_success "Nginx configured as reverse proxy"
+    print_success "Nginx proxy active"
 }
 
+# ── Log rotation ───────────────────────────────────────────────────────────────
 setup_log_rotation() {
-    print_status "Setting up log rotation..."
-
     mkdir -p /var/log/exsiem
     chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
 
@@ -359,171 +397,113 @@ setup_log_rotation() {
     compress
     delaycompress
     notifempty
-    create 644 ${SERVICE_USER} ${SERVICE_USER}
+    create 640 ${SERVICE_USER} ${SERVICE_USER}
     postrotate
-        systemctl reload exsiem > /dev/null 2>&1 || true
+        systemctl reload exsiem >/dev/null 2>&1 || true
     endscript
 }
 EOF
-
-    print_success "Log rotation configured"
 }
 
+# ── Daily backup ───────────────────────────────────────────────────────────────
 setup_backup() {
-    print_status "Setting up backup script..."
-
     mkdir -p /opt/exsiem-backup
 
     cat > /opt/exsiem-backup/backup.sh <<'EOF'
 #!/bin/bash
-BACKUP_DIR="/opt/exsiem-backup"
-DATE=$(date +%Y%m%d_%H%M%S)
-BACKUP_NAME="exsiem_backup_${DATE}"
-
-mkdir -p "${BACKUP_DIR}/${BACKUP_NAME}"
-
-# Database backup
-sudo -u postgres pg_dump exsiem_db > "${BACKUP_DIR}/${BACKUP_NAME}/database.sql"
-
-# Application config backup
-cp /opt/exsiem/.env "${BACKUP_DIR}/${BACKUP_NAME}/" 2>/dev/null || true
-
-# Uploads backup
-[[ -d "/opt/exsiem/uploads" ]] && cp -r /opt/exsiem/uploads "${BACKUP_DIR}/${BACKUP_NAME}/"
-
-# Create tarball
-cd "${BACKUP_DIR}"
-tar -czf "${BACKUP_NAME}.tar.gz" "${BACKUP_NAME}"
-rm -rf "${BACKUP_NAME}"
-
-# Keep last 14 backups
-find "${BACKUP_DIR}" -name "exsiem_backup_*.tar.gz" -mtime +14 -delete
-
-echo "Backup completed: ${BACKUP_NAME}.tar.gz"
+set -e
+DIR="/opt/exsiem-backup"
+NAME="exsiem_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$DIR/$NAME"
+sudo -u postgres pg_dump exsiem_db > "$DIR/$NAME/database.sql"
+cp /opt/exsiem/.env "$DIR/$NAME/" 2>/dev/null || true
+[[ -d /opt/exsiem/uploads ]] && cp -r /opt/exsiem/uploads "$DIR/$NAME/"
+cd "$DIR" && tar -czf "${NAME}.tar.gz" "$NAME" && rm -rf "$NAME"
+find "$DIR" -name "exsiem_*.tar.gz" -mtime +14 -delete
+echo "Backup: ${NAME}.tar.gz"
 EOF
 
     chmod +x /opt/exsiem-backup/backup.sh
     echo "0 2 * * * root /opt/exsiem-backup/backup.sh" > /etc/cron.d/exsiem-backup
-
-    print_success "Backup script and cron job created"
 }
 
+# ── exsiem-update helper ───────────────────────────────────────────────────────
 create_update_script() {
-    print_status "Creating update script..."
-
     cat > /usr/local/bin/exsiem-update <<'EOF'
 #!/bin/bash
 set -e
-
-INSTALL_DIR="/opt/exsiem"
-SERVICE_USER="exsiem"
-
-echo "Updating ExSIEM..."
-
+echo "[ExSIEM Update] Stopping service..."
 systemctl stop exsiem
-
-cp -r "$INSTALL_DIR" "/tmp/exsiem-backup-$(date +%s)"
-
-cd "$INSTALL_DIR"
-sudo -u "$SERVICE_USER" git pull origin main
-sudo -u "$SERVICE_USER" npm ci
-sudo -u "$SERVICE_USER" npm run build
-sudo -u "$SERVICE_USER" npm run db:push
-
+cp -r /opt/exsiem "/tmp/exsiem-backup-$(date +%s)"
+cd /opt/exsiem
+git pull origin main
+sudo -u exsiem HOME=/opt/exsiem npm ci
+sudo -u exsiem HOME=/opt/exsiem npm run build
+sudo -u exsiem HOME=/opt/exsiem npm run db:push
 systemctl start exsiem
-
-sleep 5
-if systemctl is-active --quiet exsiem; then
-    echo "ExSIEM updated successfully!"
-else
-    echo "Service failed to start. Check logs: journalctl -u exsiem"
-    exit 1
-fi
+sleep 8
+systemctl is-active --quiet exsiem \
+    && echo "[ExSIEM Update] Done!" \
+    || { echo "[ExSIEM Update] Service failed — check: journalctl -u exsiem"; exit 1; }
 EOF
-
     chmod +x /usr/local/bin/exsiem-update
-
-    print_success "Update script created at /usr/local/bin/exsiem-update"
 }
 
-display_final_instructions() {
-    SERVER_IP=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}' || echo "your-server-ip")
+# ── Final summary ──────────────────────────────────────────────────────────────
+display_summary() {
+    local ip
+    ip=$(ip route get 8.8.8.8 2>/dev/null \
+         | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}') || ip="your-server-ip"
 
-    print_success "ExSIEM installation completed!"
     echo ""
-    echo "========================================"
-    echo "         INSTALLATION SUMMARY"
-    echo "========================================"
+    echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
+    echo -e "${GREEN}${BOLD}║      ExSIEM installed successfully!              ║${NC}"
+    echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
-    echo "  Application:  $INSTALL_DIR"
-    echo "  Service user: $SERVICE_USER"
-    echo "  Database:     $DB_NAME"
-    echo "  Systemd:      exsiem.service"
-    echo "  Nginx:        reverse proxy on port 80"
+    echo -e "  Web UI    →  ${BOLD}http://${ip}${NC}"
+    echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
     echo ""
-    echo "  Access ExSIEM at: http://$SERVER_IP"
+    echo -e "${BOLD}Next steps:${NC}"
     echo ""
-    echo "========================================"
-    echo "           NEXT STEPS"
-    echo "========================================"
+    echo "  1. Open http://${ip} in a browser"
+    echo "     Register your admin account (first user = admin)"
     echo ""
-    echo "1. Edit $INSTALL_DIR/.env to add your API keys"
-    echo "   (OpenAI, Anthropic, SendGrid, Slack, etc.)"
-    echo "   then restart: systemctl restart exsiem"
+    echo "  2. Add AI keys for AI-powered threat analysis (optional):"
+    echo "     nano $INSTALL_DIR/.env"
+    echo "     systemctl restart exsiem"
     echo ""
-    echo "2. Set up SSL/TLS with Certbot:"
-    echo "   apt install certbot python3-certbot-nginx"
-    echo "   certbot --nginx -d your-domain.com"
+    echo "  3. Enable SSL/TLS with a free certificate:"
+    echo "     apt install certbot python3-certbot-nginx"
+    echo "     certbot --nginx -d your-domain.com"
     echo ""
-    echo "3. Create your first admin user:"
-    echo "   Open http://$SERVER_IP in a browser"
-    echo "   You will see an 'Initial Setup' screen"
-    echo "   Enter your email + password to create the admin account"
-    echo "   (There are NO default credentials — you set them now)"
+    echo "  4. Point your devices to ExSIEM:"
+    echo "     Syslog → ${ip}:5514 (UDP or TCP)"
+    echo "     HTTP   → http://${ip}/api/logs/ingest"
     echo ""
-    echo "4. Send logs to ExSIEM (no agent needed):"
-    echo "   Syslog UDP:  point devices to $SERVER_IP:5514 (UDP)"
-    echo "   Syslog TCP:  point devices to $SERVER_IP:5514 (TCP)"
-    echo "   HTTP/Beats:  POST http://$SERVER_IP/api/logs/ingest"
-    echo "                Header: Authorization: Bearer <agent-token>"
+    echo -e "${BOLD}Useful commands:${NC}"
+    echo "  systemctl status exsiem      → check status"
+    echo "  journalctl -u exsiem -f      → live logs"
+    echo "  exsiem-update                → update to latest version"
+    echo "  /opt/exsiem-backup/backup.sh → manual backup"
     echo ""
-    echo "5. Local AI (GPU/CPU) — Ollama example:"
-    echo "   Install:  curl -fsSL https://ollama.com/install.sh | sh"
-    echo "   Pull:     ollama pull llama3"
-    echo "   In ExSIEM, go to AI Models → Add Model → Type: Ollama"
-    echo "   Endpoint: http://localhost:11434"
+    echo -e "${YELLOW}Security reminder:${NC}"
+    echo "  Enable firewall:  ufw allow 22,80,443/tcp && ufw enable"
     echo ""
-    echo "========================================"
-    echo "          USEFUL COMMANDS"
-    echo "========================================"
-    echo ""
-    echo "  systemctl status exsiem          # Service status"
-    echo "  systemctl restart exsiem         # Restart service"
-    echo "  journalctl -u exsiem -f          # Live logs"
-    echo "  exsiem-update                    # Update to latest"
-    echo "  /opt/exsiem-backup/backup.sh     # Manual backup"
-    echo "  sudo -u postgres psql $DB_NAME   # Database access"
-    echo ""
-
-    rm -f /tmp/exsiem-credentials
-
-    print_warning "Secure your installation:"
-    print_warning "  1. Enable SSL/TLS with Certbot"
-    print_warning "  2. Add your API keys to .env"
-    print_warning "  3. Configure firewall (ufw allow 22,80,443/tcp)"
 }
 
+# ── Entry point ────────────────────────────────────────────────────────────────
 main() {
-    echo "========================================"
-    echo "    ExSIEM Installation Script"
-    echo "    Ubuntu 22.04 / 24.04 LTS"
-    echo "========================================"
-    echo ""
+    clear
+    echo -e "${BOLD}"
+    echo "╔═══════════════════════════════════════════════════╗"
+    echo "║     ExSIEM — Production Installer                 ║"
+    echo "║     Ubuntu 22.04 LTS / 24.04 LTS                 ║"
+    echo "╚═══════════════════════════════════════════════════╝"
+    echo -e "${NC}"
 
     check_root
-    check_ubuntu_version
-
-    print_status "Starting installation..."
+    check_ubuntu
+    preflight_checks
 
     update_system
     install_nodejs
@@ -540,7 +520,7 @@ main() {
     setup_backup
     create_update_script
 
-    display_final_instructions
+    display_summary
 }
 
 main "$@"
