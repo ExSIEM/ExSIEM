@@ -63,11 +63,11 @@ update_system() {
 }
 
 install_nodejs() {
-    print_status "Installing Node.js 20 LTS..."
+    print_status "Installing Node.js 22 LTS..."
 
     apt-get remove -y nodejs npm 2>/dev/null || true
 
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - || true
     apt-get install -y nodejs
 
     NODE_VERSION=$(node --version)
@@ -81,7 +81,7 @@ install_nodejs() {
 install_postgresql() {
     print_status "Installing PostgreSQL..."
 
-    apt-get update -qq
+    apt-get update -qq || true
     apt-get install -y postgresql postgresql-contrib postgresql-client
 
     systemctl start postgresql
