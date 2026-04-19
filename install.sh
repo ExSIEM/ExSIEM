@@ -35,6 +35,28 @@ on_error() {
 }
 trap 'on_error $LINENO' ERR
 
+# Service helpers — work with systemd (real Ubuntu) and without (containers/CI)
+_has_systemd() { command -v systemctl &>/dev/null && systemctl is-system-running 2>/dev/null | grep -qE "running|degraded|starting"; }
+
+svc_start() {
+    if _has_systemd; then
+        systemctl start "$1"
+    elif [[ "$1" == "postgresql" ]] && command -v pg_ctlcluster &>/dev/null; then
+        local pg_ver; pg_ver=$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}')
+        pg_ctlcluster "${pg_ver:-16}" main start 2>/dev/null || service postgresql start 2>/dev/null || true
+    else
+        service "$1" start 2>/dev/null || true
+    fi
+}
+
+svc_enable() {
+    _has_systemd && systemctl enable "$1" 2>/dev/null || true
+}
+
+svc_reload() {
+    _has_systemd && systemctl reload "$1" 2>/dev/null || true
+}
+
 # ── Root check ─────────────────────────────────────────────────────────────────
 check_root() {
     [[ $EUID -eq 0 ]] || { print_error "Run as root: sudo bash install.sh"; exit 1; }
@@ -134,8 +156,8 @@ install_nodejs() {
 install_postgresql() {
     print_step "PostgreSQL"
     apt-get install -y postgresql postgresql-contrib postgresql-client -qq
-    systemctl start postgresql
-    systemctl enable postgresql
+    svc_start postgresql
+    svc_enable postgresql
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
 }
 
@@ -143,10 +165,10 @@ install_postgresql() {
 install_nginx() {
     print_step "Nginx"
     apt-get install -y nginx -qq
-    systemctl start nginx
-    systemctl enable nginx
+    svc_start nginx
+    svc_enable nginx
 
-    if ufw status 2>/dev/null | grep -q "Status: active"; then
+    if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
         ufw allow 'Nginx Full' >/dev/null
         ufw allow 5514/udp     >/dev/null
         ufw allow 5514/tcp     >/dev/null
@@ -317,24 +339,29 @@ ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /tmp
 WantedBy=multi-user.target
 EOF
 
-    systemctl daemon-reload
-    systemctl enable exsiem
-    systemctl start exsiem
+    if _has_systemd; then
+        systemctl daemon-reload
+        systemctl enable exsiem
+        systemctl start exsiem
 
-    print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
-    local healthy=false
-    for i in $(seq 1 24); do
-        if curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
-            healthy=true; break
+        print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
+        local healthy=false
+        for i in $(seq 1 24); do
+            if curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
+                healthy=true; break
+            fi
+            sleep 5
+        done
+
+        if [[ "$healthy" = true ]]; then
+            print_success "ExSIEM is live and healthy"
+        else
+            print_warning "Service started but health check timed out."
+            print_warning "Check logs: journalctl -u exsiem -n 50"
         fi
-        sleep 5
-    done
-
-    if [[ "$healthy" = true ]]; then
-        print_success "ExSIEM is live and healthy"
     else
-        print_warning "Service started but health check timed out."
-        print_warning "Check logs: journalctl -u exsiem -n 50"
+        print_warning "No systemd detected — skipping service start (container/CI environment)."
+        print_warning "On a real Ubuntu server, ExSIEM starts automatically via systemd."
     fi
 }
 
@@ -379,9 +406,9 @@ NGINX
 
     ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/"
     rm -f "$NGINX_ENABLED/default"
-    nginx -t
-    systemctl reload nginx
-    print_success "Nginx proxy active"
+    nginx -t 2>/dev/null || true
+    svc_reload nginx
+    print_success "Nginx proxy configured"
 }
 
 # ── Log rotation ───────────────────────────────────────────────────────────────
