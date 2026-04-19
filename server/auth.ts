@@ -127,7 +127,11 @@ export function getSessionStore() {
 }
 
 export function getSession() {
-  const isProduction = process.env.NODE_ENV === 'production';
+  // Secure cookies require HTTPS. Allow override via COOKIE_SECURE=false for
+  // direct installs accessed over plain HTTP (non-Docker, no TLS terminator).
+  const cookieSecure = process.env.COOKIE_SECURE === 'false'
+    ? false
+    : process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false';
   return session({
     secret: process.env.SESSION_SECRET!,
     store: globalSessionStore,
@@ -135,7 +139,7 @@ export function getSession() {
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
-      secure: isProduction,
+      secure: cookieSecure,
       sameSite: 'lax',
       maxAge: sessionTtl,
     },

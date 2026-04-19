@@ -711,6 +711,13 @@ export class DatabaseStorage implements IStorage {
   }
 
   async upsertUser(userData: UpsertUser): Promise<User> {
+    // Ensure tenant exists before inserting user (tenant_id is a FK to tenants.id)
+    await this.ensureTenantForUser(
+      userData.id as string,
+      (userData as any).firstName || (userData as any).email || userData.id as string,
+      (userData as any).email || `${userData.id}@local`
+    );
+
     const dataWithTenant = {
       ...userData,
       tenantId: userData.id,

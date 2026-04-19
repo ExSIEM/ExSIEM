@@ -84,6 +84,9 @@ SESSION_SECRET=${SESSION_SECRET}
 NODE_ENV=production
 PORT=5000
 HOST=0.0.0.0
+# Set to true only if ExSIEM is behind HTTPS (nginx/Caddy with TLS).
+# Keep false for plain HTTP (the default Docker / direct-install setup).
+COOKIE_SECURE=false
 
 # ── AI Models (add at least one to enable AI features) ──────────────────────
 # Anthropic Claude (recommended)
@@ -104,8 +107,10 @@ FIELD_ENCRYPTION_KEY=${FIELD_ENC_KEY}
 ORI_ENCRYPTION_KEY=${ORI_ENC_KEY}
 
 # ── Performance ─────────────────────────────────────────────────────────────
-CLUSTER_WORKERS=auto
-DB_POOL_MAX=50
+# Workers default to CPU count in production. Lower if PostgreSQL hits
+# max_connections (default 100). Rule of thumb: workers × 3 < max_connections.
+CLUSTER_WORKERS=4
+DB_POOL_MAX=40
 EOF
 
     chmod 600 .env

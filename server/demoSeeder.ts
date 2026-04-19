@@ -16,8 +16,14 @@
 
 import { db } from "./db";
 import { securityLogs, alerts, offenses, uebaAnomalies, iocEntries } from "@shared/schema";
+import { eq, max } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
+
+async function getNextAlertNumber(tenantId: string): Promise<number> {
+  const result = await db.select({ maxNum: max(alerts.alertNumber) }).from(alerts).where(eq(alerts.tenantId, tenantId));
+  return (result[0]?.maxNum || 0) + 1;
+}
 
 const log = createChildLogger("demo-seeder");
 
@@ -106,6 +112,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
   // Create the alert that correlation engine would have created
   const [alert] = await db.insert(alerts).values({
     tenantId,
+    alertNumber: await getNextAlertNumber(tenantId),
     title: "SSH Brute Force → Successful Compromise",
     description: `${attackerIp} attempted ${50} failed SSH logins as ${targetUser} on ${targetServer}, then successfully authenticated. Multiple suspicious commands executed post-breach including reading /etc/shadow and downloading external payload.`,
     severity: "critical",
@@ -133,7 +140,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
   } as any).returning();
 
   // Link alert to offense
-  await db.update(alerts).set({ offenseId: offense.id }).where((eqVal: any) => eqVal);
+  await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
 
   // Add IOC for the attacker IP
   await db.insert(iocEntries).values({
@@ -213,6 +220,7 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
 
   const [alert] = await db.insert(alerts).values({
     tenantId,
+    alertNumber: await getNextAlertNumber(tenantId),
     title: "Ransomware Activity Detected: Mass File Encryption",
     description: `Endpoint ${infectedHost} (10.0.2.45) executed encoded PowerShell, established outbound connection to suspicious IP ${c2Server}:443, and is performing mass file encryption (30+ files renamed with .LOCKED extension). User: j.smith`,
     severity: "critical",
@@ -306,6 +314,7 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
 
   const [alert] = await db.insert(alerts).values({
     tenantId,
+    alertNumber: await getNextAlertNumber(tenantId),
     title: "Potential Insider Threat: Anomalous Data Access by k.harris",
     description: `User ${user} downloaded ${25} customer record files (~1.1GB total) outside normal business hours, then inserted a USB mass storage device. Behavior deviates significantly from 30-day baseline.`,
     severity: "high",
