@@ -145,13 +145,12 @@ create_system_user() {
 setup_application() {
     print_status "Setting up ExSIEM..."
 
-    mkdir -p "$INSTALL_DIR"
-    cd "$INSTALL_DIR"
-
-    # Determine the source tree.  Prefer running in-place; fall back to
-    # a clone if EXSIEM_REPO_URL is supplied via environment.
+    # Resolve source paths BEFORE changing directory
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+    mkdir -p "$INSTALL_DIR"
+    cd "$INSTALL_DIR"
 
     if [[ -d ".git" ]]; then
         print_status "Updating existing installation..."
