@@ -145,13 +145,17 @@ create_system_user() {
 setup_application() {
     print_status "Setting up ExSIEM..."
 
+    # Resolve source paths BEFORE changing directory
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    # Works whether install.sh is at repo root or in a subdirectory
+    if [[ -f "$SCRIPT_DIR/package.json" ]]; then
+        REPO_ROOT="$SCRIPT_DIR"
+    else
+        REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+    fi
+
     mkdir -p "$INSTALL_DIR"
     cd "$INSTALL_DIR"
-
-    # Determine the source tree.  Prefer running in-place; fall back to
-    # a clone if EXSIEM_REPO_URL is supplied via environment.
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
     if [[ -d ".git" ]]; then
         print_status "Updating existing installation..."
@@ -162,16 +166,11 @@ setup_application() {
               "$REPO_ROOT/" "$INSTALL_DIR/"
         chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
         print_success "Application files copied from local source"
-    elif [[ -n "${EXSIEM_REPO_URL:-}" ]]; then
-        print_status "Cloning ExSIEM from $EXSIEM_REPO_URL..."
-        git clone --depth 1 "$EXSIEM_REPO_URL" .
-        chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
-        print_success "Application cloned from $EXSIEM_REPO_URL"
     else
-        print_error "No ExSIEM source found. Either:"
-        print_error "  1. Run this script from inside the ExSIEM source directory, or"
-        print_error "  2. Set EXSIEM_REPO_URL=https://your-git-host/exsiem.git before running"
-        exit 1
+        print_status "Cloning ExSIEM from GitHub..."
+        git clone --depth 1 https://github.com/Arkus626/ExSIEM-fixed.git .
+        chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
+        print_success "Application cloned from GitHub"
     fi
 
     print_status "Installing application dependencies..."
