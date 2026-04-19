@@ -246,6 +246,8 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
     lastUpdated: new Date(),
   } as any).returning();
 
+  await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+
   await db.insert(iocEntries).values([
     {
       tenantId, type: "ip", value: c2Server, source: "demo-seed",
@@ -338,6 +340,8 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
     firstSeen: new Date(now - 3660000),
     lastUpdated: new Date(),
   } as any).returning();
+
+  await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
 
   return { logs: logs.length, alerts: 1, offenses: 1 };
 }
