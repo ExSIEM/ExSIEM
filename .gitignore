@@ -4,3 +4,10 @@ dist
 server/public
 vite.config.ts.*
 *.tar.gz
+
+# Environment — contains secrets, never commit
+.env
+
+# Runtime logs
+logs/
+*.log
