@@ -63,11 +63,11 @@ update_system() {
 }
 
 install_nodejs() {
-    print_status "Installing Node.js 22 LTS..."
+    print_status "Installing Node.js 20 LTS..."
 
     apt-get remove -y nodejs npm 2>/dev/null || true
 
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
     apt-get install -y nodejs
 
     NODE_VERSION=$(node --version)
@@ -147,7 +147,12 @@ setup_application() {
 
     # Resolve source paths BEFORE changing directory
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+    # Works whether install.sh is at repo root or in a subdirectory
+    if [[ -f "$SCRIPT_DIR/package.json" ]]; then
+        REPO_ROOT="$SCRIPT_DIR"
+    else
+        REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+    fi
 
     mkdir -p "$INSTALL_DIR"
     cd "$INSTALL_DIR"
@@ -161,11 +166,6 @@ setup_application() {
               "$REPO_ROOT/" "$INSTALL_DIR/"
         chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
         print_success "Application files copied from local source"
-    elif [[ -n "${EXSIEM_REPO_URL:-}" ]]; then
-        print_status "Cloning ExSIEM from $EXSIEM_REPO_URL..."
-        git clone --depth 1 "$EXSIEM_REPO_URL" .
-        chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
-        print_success "Application cloned from $EXSIEM_REPO_URL"
     else
         print_status "Cloning ExSIEM from GitHub..."
         git clone --depth 1 https://github.com/Arkus626/ExSIEM-fixed.git .
@@ -194,6 +194,11 @@ NODE_ENV=production
 
 # Database
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}
+PGHOST=localhost
+PGPORT=5432
+PGUSER=${DB_USER}
+PGPASSWORD=${DB_PASSWORD}
+PGDATABASE=${DB_NAME}
 
 # Session Security
 SESSION_SECRET=${SESSION_SECRET}
@@ -201,9 +206,6 @@ SESSION_SECRET=${SESSION_SECRET}
 # Server
 PORT=5000
 HOST=0.0.0.0
-COOKIE_SECURE=false
-CLUSTER_WORKERS=4
-DB_POOL_MAX=40
 
 # Optional: AI Model APIs (add your keys here)
 # OPENAI_API_KEY=sk-...
@@ -211,6 +213,15 @@ DB_POOL_MAX=40
 
 # Optional: Email Notifications
 # SENDGRID_API_KEY=SG....
+
+# Optional: Slack Integration
+# SLACK_BOT_TOKEN=xoxb-...
+# SLACK_CHANNEL_ID=C...
+
+# Security
+RATE_LIMIT_ENABLED=true
+TENANT_ISOLATION_ENABLED=true
+AUDIT_LOGGING_ENABLED=true
 EOF
 
     chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"

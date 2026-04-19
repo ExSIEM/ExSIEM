@@ -6,51 +6,34 @@ ExSIEM is a fully open-source Security Information and Event Management platform
 
 ---
 
-## Quick Start
+## Install on Ubuntu
 
-### Option 1: Docker (Easiest — ~5 minutes)
-
-**Requirements:** Docker + Docker Compose
+**Ubuntu 22.04 or 24.04 LTS — one command, fully automated:**
 
 ```bash
-git clone https://github.com/arkus626/exsiem-fixed.git
-cd exsiem-fixed
-bash setup.sh
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 ```
 
-Open **http://localhost:5000** → register your admin account → done.
-
-> `setup.sh` generates secure secrets, starts PostgreSQL + ExSIEM, runs database migrations, and waits for the health check. No manual config needed.
-
----
-
-### Option 2: Direct Install on Ubuntu (22.04 or 24.04 LTS)
-
-One command installs everything — Node.js 22, PostgreSQL, Nginx, systemd service, and starts ExSIEM automatically.
-
-**From the internet (recommended):**
+Or if you downloaded the ZIP:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/deploy/ubuntu-install.sh | sudo bash
-```
-
-**From a downloaded ZIP:**
-```bash
-# Extract the ZIP, then run:
 cd ExSIEM-fixed-main
-sudo bash deploy/ubuntu-install.sh
+sudo bash install.sh
 ```
 
-The installer prints the server IP and access URL when finished. Open it in your browser → register your admin account → done.
+Installs everything automatically: Node.js 22, PostgreSQL, Nginx, systemd service. Takes ~5 minutes. When done, the installer prints your server's IP address — open it in a browser and register your admin account.
 
-> Requires Ubuntu 22.04 or 24.04. Run as root (`sudo`). Takes ~5 minutes on a fresh server.
+**To uninstall:**
+```bash
+sudo bash uninstall.sh
+```
 
 ---
 
-### Option 3: Development (for contributors)
+## Development Setup
 
 ```bash
-git clone https://github.com/arkus626/exsiem-fixed.git
-cd exsiem-fixed
+git clone https://github.com/Arkus626/ExSIEM-fixed.git
+cd ExSIEM-fixed
 cp .env.example .env   # fill in DATABASE_URL + SESSION_SECRET
 npm install
 npm run db:push        # creates all tables
