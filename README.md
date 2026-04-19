@@ -24,47 +24,29 @@ Open **http://localhost:5000** → register your admin account → done.
 
 ---
 
-### Option 2: Direct Install (Ubuntu 20.04+)
+### Option 2: Direct Install on Ubuntu (22.04 or 24.04 LTS)
 
+One command installs everything — Node.js 22, PostgreSQL, Nginx, systemd service, and starts ExSIEM automatically.
+
+**From the internet (recommended):**
 ```bash
-# 1. Clone and enter directory
-git clone https://github.com/arkus626/exsiem-fixed.git
-cd exsiem-fixed
-
-# 2. Install Node.js 20 (skip if already installed)
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt-get install -y nodejs
-
-# 3. Install PostgreSQL (skip if already installed)
-sudo apt-get install -y postgresql
-sudo -u postgres createuser exsiem
-sudo -u postgres createdb exsiem_db -O exsiem
-sudo -u postgres psql -c "ALTER USER exsiem PASSWORD 'changeme';"
-
-# 4. Configure environment
-cp .env.example .env
-# Edit .env — set DATABASE_URL, SESSION_SECRET (see below)
-nano .env
-
-# 5. Install dependencies, migrate DB, build, and start
-npm install
-npm run db:push
-npm run build
-npm start
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/deploy/ubuntu-install.sh | sudo bash
 ```
 
-Open **http://localhost:5000** → register your admin account.
-
-**Minimum `.env` for a working install:**
-```env
-DATABASE_URL=postgresql://exsiem:changeme@localhost:5432/exsiem_db
-SESSION_SECRET=replace-with-64-random-chars-openssl-rand-hex-32
-NODE_ENV=production
+**From a downloaded ZIP:**
+```bash
+# Extract the ZIP, then run:
+cd ExSIEM-fixed-main
+sudo bash deploy/ubuntu-install.sh
 ```
+
+The installer prints the server IP and access URL when finished. Open it in your browser → register your admin account → done.
+
+> Requires Ubuntu 22.04 or 24.04. Run as root (`sudo`). Takes ~5 minutes on a fresh server.
 
 ---
 
-### Option 3: Development
+### Option 3: Development (for contributors)
 
 ```bash
 git clone https://github.com/arkus626/exsiem-fixed.git
