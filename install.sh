@@ -240,9 +240,10 @@ setup_application() {
     elif [[ -f "$repo_root/package.json" ]] && \
          grep -q '"exsiem"' "$repo_root/package.json" 2>/dev/null; then
         print_status "Installing from downloaded source..."
+        # Copy source — include node_modules if present to skip npm install
         rsync -a \
-            --exclude='node_modules' --exclude='.git' \
-            --exclude='logs'         --exclude='.env' \
+            --exclude='.git' \
+            --exclude='logs' --exclude='.env' \
             "$repo_root/" "$INSTALL_DIR/"
         cd "$INSTALL_DIR"
     else
@@ -253,11 +254,19 @@ setup_application() {
 
     chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
 
-    print_status "Installing dependencies..."
-    sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci 2>&1 | tail -2
+    if [[ ! -d "$INSTALL_DIR/node_modules" ]]; then
+        print_status "Installing dependencies (this may take a few minutes)..."
+        sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci
+    else
+        print_status "Dependencies already present — skipping npm install"
+    fi
 
-    print_status "Building..."
-    sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm run build 2>&1 | tail -3
+    if [[ ! -f "$INSTALL_DIR/dist/index.js" ]]; then
+        print_status "Building..."
+        sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm run build
+    else
+        print_status "Pre-built dist found — skipping build"
+    fi
 
     [[ -f "$INSTALL_DIR/dist/index.js" ]] || \
         { print_error "Build failed — dist/index.js not found."; exit 1; }
@@ -302,7 +311,8 @@ init_database() {
     print_step "Database schema"
     cd "$INSTALL_DIR"
     set -a; source "$INSTALL_DIR/.env"; set +a
-    yes | sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" npm run db:push 2>&1 | tail -3 || true
+    yes | sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
+        PATH="$INSTALL_DIR/node_modules/.bin:$PATH" npm run db:push || true
     print_success "Schema applied"
 }
 
@@ -404,8 +414,8 @@ server {
 }
 NGINX
 
-    ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/"
-    rm -f "$NGINX_ENABLED/default"
+    rm -f "$NGINX_ENABLED/exsiem" "$NGINX_ENABLED/default"
+    ln -sf "$NGINX_AVAILABLE/exsiem" "$NGINX_ENABLED/exsiem"
     nginx -t 2>/dev/null || true
     svc_reload nginx
     print_success "Nginx proxy configured"
