@@ -160,7 +160,7 @@ export default function AIAnalystPage() {
         plan: result.plan,
         actionCount: actionResults.length,
         synthesizedReport: result.synthesizedReport,
-      };
+      } as AnalysisResult;
     },
     onSuccess: (result) => {
       setCurrentResult(result);

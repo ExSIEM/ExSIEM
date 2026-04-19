@@ -132,11 +132,18 @@ export const setupSecurity = (app: Express) => {
     }
   }));
 
-  // CORS configuration
+  // CORS configuration.
+  // In production the API and SPA are served from the same Express origin, so
+  // cross-origin requests are blocked by default (safest posture).
+  // Set ALLOWED_ORIGINS=https://other.example.com to open up external clients.
+  const allowedOrigins = process.env.ALLOWED_ORIGINS
+    ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
+    : [];
+
   app.use(cors({
-    origin: process.env.NODE_ENV === 'production' 
-      ? process.env.ALLOWED_ORIGINS?.split(',') || false
-      : true, // Allow all origins in development
+    origin: process.env.NODE_ENV === 'production'
+      ? (allowedOrigins.length > 0 ? allowedOrigins : false)
+      : true,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
@@ -152,7 +159,7 @@ export const setupSecurity = (app: Express) => {
 import { auditLog as structuredAuditLog, securityLog as structuredSecurityLog } from './logger';
 
 // Enhanced audit logging for security events using structured logging
-export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: Request) => {
+export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: any) => {
   let event: string;
   let details: any;
   let request: Request | undefined;

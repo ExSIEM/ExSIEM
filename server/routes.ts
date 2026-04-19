@@ -10,7 +10,9 @@ import { setupLocalAuth } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents } from "./security";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, securityLogs } from "@shared/schema";
+import { db } from "./db";
+import { sql, and, eq, inArray } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import multer from "multer";
 import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared/schema";
@@ -38,7 +40,10 @@ import missingRoutes from "./routes/missingRoutes";
 import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
-import { callAIForAnalysis, performRuleBasedAnalysis, discoverOllamaModels } from './aiService';
+import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
+import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
+import { seedDemoData } from './demoSeeder';
+import { alerts as alertsTable } from '@shared/schema';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -50,7 +55,7 @@ const upload = multer({
     const allowedExtensions = ['.csv', '.txt', '.json'];
     
     const hasValidMimeType = allowedTypes.includes(file.mimetype);
-    const hasValidExtension = allowedExtensions.some(ext => 
+    const hasValidExtension = allowedExtensions.some((ext: any) => 
       file.originalname.toLowerCase().endsWith(ext)
     );
     
@@ -72,18 +77,18 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     }
     
     const csvContent = await response.text();
-    const lines = csvContent.split('\n').filter(line => line.trim());
+    const lines = csvContent.split('\n').filter((line: any) => line.trim());
     
     if (lines.length < 2) {
       throw new Error('CSV file must contain at least a header row and one data row');
     }
     
-    const headers = lines[0].split(',').map(h => h.trim());
+    const headers = lines[0].split(',').map((h: any) => h.trim());
     const results = { success: 0, errors: [] as string[] };
     
     for (let i = 1; i < lines.length; i++) {
       try {
-        const values = lines[i].split(',').map(v => v.trim());
+        const values = lines[i].split(',').map((v: any) => v.trim());
         const data: any = {};
         
         headers.forEach((header, index) => {
@@ -155,7 +160,7 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
         
         // Check if IOC already exists
         const existing = await storage.getIocEntries(tenantId);
-        const isDuplicate = existing.some(e => 
+        const isDuplicate = existing.some((e: any) => 
           e.value === iocData.value && e.type === iocData.type
         );
         
@@ -164,7 +169,7 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
           continue;
         }
         
-        await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ?? undefined });
+        await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
         syncedCount++;
       } catch (error: any) {
         errors.push(`Failed to create IOC ${attribute.value}: ${error.message}`);
@@ -406,7 +411,7 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
 
   // Extract IP addresses
   const ips = query.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g);
-  if (ips) ips.forEach(ip => parts.push(`ip:${ip}`));
+  if (ips) ips.forEach((ip: any) => parts.push(`ip:${ip}`));
 
   // Extract usernames (user:X or "user X" or "from user X")
   const userMatch = query.match(/\buser[:\s]+(\w+)/i);
@@ -468,7 +473,7 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
   if (!timeAdded && filters.timeRange) {
     parts.push(`last ${filters.timeRange}`);
   }
-  if (!timeAdded && parts.every(p => !p.startsWith("last "))) {
+  if (!timeAdded && parts.every((p: any) => !p.startsWith("last "))) {
     parts.push("last 24h"); // Default to last 24h
   }
 
@@ -569,7 +574,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
       const parsedData = JSON.parse(logData.toString());
       if (Array.isArray(parsedData)) {
         // Multiple log entries
-        logContent = parsedData.map(entry => 
+        logContent = parsedData.map((entry: any) => 
           typeof entry === 'object' ? JSON.stringify(entry) : String(entry)
         ).join('\n');
       } else {
@@ -583,7 +588,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
 
     // Get active AI models for the tenant
     const aiModels = await storage.getAiModels();
-    const activeModels = aiModels.filter(model => model.isEnabled);
+    const activeModels = aiModels.filter((model: any) => model.isEnabled);
 
     if (activeModels.length === 0) {
       routeLog.warn("No active AI models found, falling back to rule-based analysis");
@@ -597,8 +602,8 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
       const model = activeModels[i];
       
       try {
-        const aiAnalysis = await callAIModel(model, logContent, uploadedFile.filename);
-        
+        const aiAnalysis = await callAIModel(model, logContent, uploadedFile.filename) as any;
+
         if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
           for (const threat of aiAnalysis.threats) {
             const insight = await storage.createAiInsight({
@@ -652,7 +657,7 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
 
     // Get active AI models for the tenant
     const aiModels = await storage.getAiModels();
-    const activeModels = aiModels.filter(model => model.isEnabled);
+    const activeModels = aiModels.filter((model: any) => model.isEnabled);
 
     if (activeModels.length === 0) {
       routeLog.warn("No active AI models found, falling back to rule-based analysis");
@@ -728,7 +733,7 @@ ${logContent.substring(0, 8000)}
 
   if (!result.success || result.isRuleBased) {
     routeLog.info(`[AI] Falling back to rule-based analysis for model ${model.modelType}/${model.name}: ${result.error ?? "unsupported type"}`);
-    return performRuleBasedAnalysis(logContent);
+    return aiPerformRuleBasedAnalysis(logContent);
   }
 
   return result;
@@ -740,7 +745,7 @@ async function performEnhancedRuleAnalysis(logContent: string) {
   const lines = logContent.split('\n');
 
   // Count failed logins
-  const failedLogins = lines.filter(line => line.includes('FAILED LOGIN')).length;
+  const failedLogins = lines.filter((line: any) => line.includes('FAILED LOGIN')).length;
   if (failedLogins >= 3) {
     threats.push({
       title: "Brute Force Attack Detected",
@@ -755,7 +760,7 @@ async function performEnhancedRuleAnalysis(logContent: string) {
   }
 
   // Check for blocked connections
-  const blockedConnections = lines.filter(line => line.includes('BLOCKED')).length;
+  const blockedConnections = lines.filter((line: any) => line.includes('BLOCKED')).length;
   if (blockedConnections > 0) {
     threats.push({
       title: "Malicious Network Activity",
@@ -770,7 +775,7 @@ async function performEnhancedRuleAnalysis(logContent: string) {
   }
 
   // Check for large data transfers
-  const dataTransfers = lines.filter(line => line.includes('Large data transfer')).length;
+  const dataTransfers = lines.filter((line: any) => line.includes('Large data transfer')).length;
   if (dataTransfers > 0) {
     threats.push({
       title: "Potential Data Exfiltration",
@@ -838,7 +843,7 @@ async function checkAndSendThreatAlerts(tenant: Tenant, newInsights: any[]) {
   const tenantThreshold = severityOrder[tenant.alertThreshold as keyof typeof severityOrder] || 1;
 
   // Filter insights that meet the tenant's alert threshold
-  const alertableInsights = newInsights.filter(insight => {
+  const alertableInsights = newInsights.filter((insight: any) => {
     const insightSeverity = severityOrder[insight.severity as keyof typeof severityOrder] || 1;
     return insightSeverity >= tenantThreshold;
   });
@@ -1538,7 +1543,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
       
       // Get data sources/log sources
-      const logSources = await storage.getLogIngestionSources?.(tenantId) || [];
+      const logSources = await (storage as any).getLogIngestionSources?.(tenantId) || [];
       
       // Get IOCs count
       const iocs = await storage.getIocEntries?.(tenantId) || [];
@@ -1598,7 +1603,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const apiAnalytics = PerformanceMonitor.getAPIPerformanceAnalytics();
       const analyticsArray = Array.from(apiAnalytics.entries()).map(([endpointKey, metrics]) => ({
-        endpoint: endpointKey,
+        endpointKey,
         ...metrics
       }));
       res.json(analyticsArray);
@@ -1672,7 +1677,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ...dashboardMetrics,
           api: {
             ...dashboardMetrics.api,
-            slowestEndpoints: dashboardMetrics.api.slowestEndpoints.filter(endpoint => 
+            slowestEndpoints: dashboardMetrics.api.slowestEndpoints.filter((endpoint: any) => 
               endpoint.endpoint.includes(component as string)
             )
           }
@@ -1741,7 +1746,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       // Transform logs to match expected format
-      const formattedLogs = result.logs.map(log => ({
+      const formattedLogs = result.logs.map((log: any) => ({
         id: log.id,
         timestamp: log.timestamp,
         level: log.level || 'info',
@@ -1832,7 +1837,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       // Format logs for export
-      const exportLogs = result.logs.map(log => ({
+      const exportLogs = result.logs.map((log: any) => ({
         id: log.id,
         timestamp: log.timestamp,
         level: log.level || 'info',
@@ -2178,12 +2183,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let objectCount = objectRefs.length;
       
       for (const ref of objectRefs) {
-        const size = ref.compressedSize || ref.originalSize || 0;
+        const size = (ref as any).compressedSize || (ref as any).originalSize || 0;
         totalSize += size;
         
         if (ref.storageTier === 'hot') hotTierSize += size;
         else if (ref.storageTier === 'cold') coldTierSize += size;
-        else if (ref.storageTier === 'archive') archiveTierSize += size;
+        else if ((ref.storageTier as string) === 'archive') archiveTierSize += size;
       }
       
       res.json({
@@ -2214,7 +2219,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const buckets = await storage.getLogStorageBuckets(tenantId);
       
       // Mask sensitive credentials before returning
-      const maskedBuckets = buckets.map(bucket => ({
+      const maskedBuckets = buckets.map((bucket: any) => ({
         ...bucket,
         gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
         awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
@@ -2782,8 +2787,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Filter by tenant if models belong to tenants
       const models = await storage.getAiModels(tenantId);
-      const modelIds = models.map(m => m.id);
-      const filteredStatuses = statuses.filter(status => 
+      const modelIds = models.map((m: any) => m.id);
+      const filteredStatuses = statuses.filter((status: any) => 
         modelIds.includes(status.modelId) || !status.modelId
       );
       
@@ -3001,7 +3006,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
           // Get active AI models
           const aiModels = await storage.getAiModels();
-          const activeModels = aiModels.filter(model => model.isEnabled);
+          const activeModels = aiModels.filter((model: any) => model.isEnabled);
 
           const insights: any[] = [];
 
@@ -3009,7 +3014,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             // Process with up to 3 AI models in parallel
             const modelsToUse = activeModels.slice(0, 3);
             const aiResults = await Promise.allSettled(
-              modelsToUse.map(model => callAIModel(model, fileContent, uploadedFile.filename))
+              modelsToUse.map((model: any) => callAIModel(model, fileContent, uploadedFile.filename))
             );
 
             for (let i = 0; i < aiResults.length; i++) {
@@ -3044,7 +3049,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                     } as any);
                   }
                 } catch (insightErr) {
-                  routeLog.error("[Upload] Failed to save insight", { error: insightErr?.message });
+                  routeLog.error("[Upload] Failed to save insight", { error: (insightErr as any)?.message });
                 }
               }
             }
@@ -3052,7 +3057,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
           // Fall back to rule-based if no AI insights were generated
           if (insights.length === 0) {
-            const ruleResult = performRuleBasedAnalysis(fileContent);
+            const ruleResult = aiPerformRuleBasedAnalysis(fileContent);
             for (const threat of ruleResult.threats) {
               try {
                 const insight = await storage.createAiInsight({
@@ -3078,7 +3083,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   } as any);
                 }
               } catch (insightErr) {
-                routeLog.error("[Upload] Failed to save rule-based insight", { error: insightErr?.message });
+                routeLog.error("[Upload] Failed to save rule-based insight", { error: (insightErr as any)?.message });
               }
             }
           }
@@ -3109,7 +3114,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Filter by tenant if specified
       const filteredFiles = tenantId 
-        ? files.filter(file => file.tenantId === tenantId)
+        ? files.filter((file: any) => file.tenantId === tenantId)
         : files;
         
       res.json(filteredFiles);
@@ -3181,8 +3186,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Generate CSV content from actual report data
       const csvHeader = "id,title,type,status,severity,createdAt,summary\n";
-      const csvRows = reports.map(r => 
-        `"${r.id}","${(r as any).title || 'Report'}","${(r as any).reportType || 'general'}","${(r as any).status || 'completed'}","${(r as any).severity || 'info'}","${r.createdAt}","${((r as any).summary || '').replace(/"/g, '""').substring(0, 200)}"`
+      const csvRows = reports.map((r: any) => 
+        `"${r.id}","${(r as any).title || 'Report'}","${(r as any).reportType || 'general'}","${(r as any).status || 'completed'}","${(r as any).severity || 'info'}","${(r as any).createdAt}","${((r as any).summary || '').replace(/"/g, '""').substring(0, 200)}"`
       ).join("\n");
       
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -3337,10 +3342,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Build a test notification payload
-      const testPayload = {
+      const testPayload: any = {
         title: "ExSIEM Test Notification",
-        description: "This is a test notification from ExSIEM to verify your channel configuration is working correctly.",
-        severity: "low",
+        message: "This is a test notification from ExSIEM to verify your channel configuration is working correctly.",
+        severity: "low" as const,
+        source: "ExSIEM",
         timestamp: new Date().toISOString(),
       };
 
@@ -3349,18 +3355,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } = await import("./integrationService");
 
       let result: any = { success: false, message: "Unknown channel type" };
-      const channelType = (channel.type || channel.channelType || "").toLowerCase();
+      const channelType = (channel.type || (channel as any).channelType || "").toLowerCase();
 
       switch (channelType) {
         case "slack":
-          result = await sendSlackNotification(config.webhookUrl || channel.webhookUrl, testPayload);
+          result = await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);
           break;
         case "discord":
-          result = await sendDiscordNotification(config.webhookUrl || channel.webhookUrl, testPayload);
+          result = await sendDiscordNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);
           break;
         case "teams":
         case "microsoft_teams":
-          result = await sendTeamsNotification(config.webhookUrl || channel.webhookUrl, testPayload);
+          result = await sendTeamsNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);
           break;
         case "telegram":
           result = await sendTelegramNotification(config.botToken, config.chatId, testPayload);
@@ -3371,7 +3377,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         case "webhook":
           // Generic webhook test
           try {
-            const webhookUrl = config.webhookUrl || config.url || channel.webhookUrl;
+            const webhookUrl = config.webhookUrl || config.url || (channel as any).webhookUrl;
             if (webhookUrl) {
               const resp = await fetch(webhookUrl, {
                 method: "POST",
@@ -3561,7 +3567,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       for (const seg of createdSegments) {
         if (seg.parentName) {
           // First look in newly created segments
-          let parent = createdSegments.find(s => s.name.toLowerCase() === seg.parentName?.toLowerCase());
+          let parent = createdSegments.find((s: any) => s.name.toLowerCase() === seg.parentName?.toLowerCase());
           // If not found, look in existing database segments
           if (!parent) {
             const existingParent = existingSegments.find((s: any) => s.name?.toLowerCase() === seg.parentName?.toLowerCase());
@@ -3666,7 +3672,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Get existing segments for segment_name lookup
       const existingSegments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
-      const segmentMap = new Map(existingSegments.map(s => [s.name.toLowerCase(), s.id]));
+      const segmentMap = new Map(existingSegments.map((s: any) => [s.name.toLowerCase(), s.id]));
 
       for (let i = 1; i < lines.length; i++) {
         const values = lines[i].split(',').map((v: string) => v.trim().replace(/^["']|["']$/g, ''));
@@ -4175,7 +4181,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ];
       
       const hasValidMimeType = allowedTypes.includes(file.mimetype);
-      const hasValidExtension = allowedExtensions.some(ext => 
+      const hasValidExtension = allowedExtensions.some((ext: any) => 
         file.originalname.toLowerCase().endsWith(ext)
       );
       
@@ -4356,7 +4362,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const bucket = objectStorageClient.bucket(bucketName);
         await bucket.file(objectName).delete();
       } catch (storageError) {
-        routeLog.error("Error deleting file from storage", { error: storageError?.message });
+        routeLog.error("Error deleting file from storage", { error: (storageError as any)?.message });
       }
       
       // Delete database record
@@ -4452,9 +4458,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         hierarchyData: {
           totalAssets: assets.length,
           totalSegments: segments.length,
-          assetTypes: [...new Set(assets.map(a => a.assetType))],
-          securityZones: [...new Set(segments.map(s => s.securityZone))],
-          criticalAssets: assets.filter(a => a.criticality === "critical").length
+          assetTypes: [...new Set(assets.map((a: any) => a.assetType))],
+          securityZones: [...new Set(segments.map((s: any) => s.securityZone))],
+          criticalAssets: assets.filter((a: any) => a.criticality === "critical").length
         }
       });
     } catch (error: any) {
@@ -4577,7 +4583,7 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
       let aiResponse: { summary: string; confidence: number; tokensUsed: number; estimatedCost: number };
       
       const aiModels = await storage.getAiModels();
-      const activeModel = aiModels.find(m => m.isEnabled);
+      const activeModel = aiModels.find((m: any) => m.isEnabled);
       
       if (activeModel) {
         // Real AI analysis
@@ -4605,7 +4611,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           }, aiPrompt);
 
           const content = result.threats?.length > 0 
-            ? result.threats.map(t => `### ${t.title}\n${t.description}`).join("\n\n")
+            ? result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n")
             : "Analysis completed — no specific threats identified in this context.";
 
           aiResponse = {
@@ -4685,7 +4691,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const configs = await storage.getMispConfigurations(tenantId);
       // Hide API keys in response for security
-      const safeConfigs = configs.map(config => ({
+      const safeConfigs = configs.map((config: any) => ({
         ...config,
         apiKey: "***hidden***"
       }));
@@ -4909,7 +4915,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (eventId) {
         attributes = await mispService.getEventAttributes(eventId);
         if (attributeIds && attributeIds.length > 0) {
-          attributes = attributes.filter(attr => attributeIds.includes(attr.id));
+          attributes = attributes.filter((attr: any) => attributeIds.includes(attr.id));
         }
       } else {
         return res.status(400).json({ message: "Event ID is required for importing attributes" });
@@ -4936,7 +4942,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           
           // Check for duplicates
           const existing = await storage.getIocEntries(tenantId);
-          const isDuplicate = existing.some(e => 
+          const isDuplicate = existing.some((e: any) => 
             e.value === iocData.value && e.type === iocData.type
           );
           
@@ -4945,7 +4951,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             continue;
           }
           
-          await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ?? undefined });
+          await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
           importedCount++;
         } catch (error: any) {
           errors.push(`Failed to import ${attribute.value}: ${error.message}`);
@@ -5900,7 +5906,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     if (isRefinement && existingDashboard) {
       const refinementKeywords = promptLower.split(/\s+/);
       
-      if (refinementKeywords.some(w => ['add', 'include', 'show'].includes(w))) {
+      if (refinementKeywords.some((w: any) => ['add', 'include', 'show'].includes(w))) {
         // Add requested widgets to existing dashboard
         let newWidgets = [...existingDashboard.widgets];
         
@@ -6325,7 +6331,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         success: true,
         details: `AI-regenerated dashboard "${result.dashboard?.name}" from prompt: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}"`,
         userId,
-        dashboardId: result.dashboardId
+        dashboardId: result.dashboard?.id
       }, req);
 
       res.json({
@@ -6336,7 +6342,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         cacheHit: result.cacheHit,
         warnings: result.warnings,
         suggestions: result.suggestions,
-        aiTokensUsed: result.aiTokensUsed
+        aiTokensUsed: result.tokensUsed
       });
 
     } catch (error: any) {
@@ -6387,7 +6393,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           name: dashboardName,
           description: dashboardDescription,
           tags: aiDashboardService.generateTags(intent),
-          widgets: optimizedLayout.widgets.map(w => ({
+          widgets: optimizedLayout.widgets.map((w: any) => ({
             type: w.type,
             title: w.title,
             dataSource: w.dataSource,
@@ -6404,8 +6410,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           focus: intent.focus,
           timeframe: intent.timeframe,
           dataTypes: intent.dataTypes,
-          visualizationTypes: intent.visualizationTypes,
-          complexity: intent.complexity
+          visualizationTypes: (intent as any).visualizationTypes,
+          complexity: (intent as any).complexity
         },
         dataCatalog: {
           availableData: {
@@ -6438,12 +6444,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       
       // Filter by severity if specified
       if (severity) {
-        insights = insights.filter(insight => insight.severity === severity);
+        insights = insights.filter((insight: any) => insight.severity === severity);
       }
       
       // Filter by category if specified
       if (category) {
-        insights = insights.filter(insight => insight.category === category);
+        insights = insights.filter((insight: any) => insight.category === category);
       }
       
       res.json(insights);
@@ -6579,7 +6585,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       // Prevent modification of certain sensitive fields via this endpoint
       const allowedFields = ['maintenanceMode', 'maintenanceMessage', 'allowedOperations'];
       const filteredData = Object.keys(updateData)
-        .filter(key => allowedFields.includes(key))
+        .filter((key: any) => allowedFields.includes(key))
         .reduce((obj, key) => {
           obj[key] = updateData[key];
           return obj;
@@ -6991,7 +6997,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const playbooks = await storage.getAutomationPlaybooks(tenantId);
+      const playbooks = await (storage as any).getAutomationPlaybooks(tenantId);
       res.json(playbooks);
     } catch (error: any) {
       routeLog.error("Error fetching playbooks:", { error: error?.message });
@@ -7003,7 +7009,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const playbook = await storage.createAutomationPlaybook({ ...req.body, tenantId, createdBy: userId });
+      const playbook = await (storage as any).createAutomationPlaybook({ ...req.body, tenantId, createdBy: userId });
       res.json(playbook);
     } catch (error: any) {
       routeLog.error("Error creating playbook:", { error: error?.message });
@@ -7014,7 +7020,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
-      const execution = await storage.executePlaybook(req.params.id, userId, req.body.triggerEvent);
+      const execution = await (storage as any).executePlaybook(req.params.id, userId, req.body.triggerEvent);
       res.json(execution);
     } catch (error: any) {
       routeLog.error("Error executing playbook:", { error: error?.message });
@@ -7024,7 +7030,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.get("/api/playbooks/:id/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const executions = await storage.getPlaybookExecutions(req.params.id);
+      const executions = await (storage as any).getPlaybookExecutions(req.params.id);
       res.json(executions);
     } catch (error: any) {
       routeLog.error("Error fetching playbook executions:", { error: error?.message });
@@ -7035,14 +7041,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const playbook = await storage.getAutomationPlaybook(req.params.id);
+      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
       
       if (!playbook || playbook.tenantId !== tenantId) {
         return res.status(404).json({ message: "Playbook not found" });
       }
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
-      const updated = await storage.updateAutomationPlaybook(req.params.id, updateData);
+      const updated = await (storage as any).updateAutomationPlaybook(req.params.id, updateData);
       res.json(updated);
     } catch (error: any) {
       routeLog.error("Error updating playbook:", { error: error?.message });
@@ -7053,13 +7059,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.delete("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const playbook = await storage.getAutomationPlaybook(req.params.id);
+      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
       
       if (!playbook || playbook.tenantId !== tenantId) {
         return res.status(404).json({ message: "Playbook not found" });
       }
       
-      await storage.deleteAutomationPlaybook(req.params.id);
+      await (storage as any).deleteAutomationPlaybook(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
       routeLog.error("Error deleting playbook:", { error: error?.message });
@@ -7458,12 +7464,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
               startedAt: new Date(),
             });
           } catch (execErr) {
-            routeLog.error(`Failed to auto-execute playbook ${playbook.name}:`, { error: execErr?.message });
+            routeLog.error(`Failed to auto-execute playbook ${playbook.name}:`, { error: (execErr as any)?.message });
           }
         }
       }
     } catch (err) {
-      routeLog.error("Error checking SOAR triggers:", { error: err?.message });
+      routeLog.error("Error checking SOAR triggers:", { error: (err as any)?.message });
     }
   }
 
@@ -8202,7 +8208,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const models = await discoverOllamaModels(ollamaBase);
       res.json({
         ollamaUrl: ollamaBase,
-        models: models.map(name => ({
+        models: models.map((name: any) => ({
           name,
           modelType: "ollama",
           endpoint: `${ollamaBase}/v1`,
@@ -8213,6 +8219,96 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       res.json({ ollamaUrl: "http://localhost:11434", models: [], detected: false, error: error.message });
+    }
+  });
+
+  // ─── AI Analyst: Agentic Investigation ───────────────────────────────────
+  app.get("/api/ai-analyst/actions", isAuthenticated, async (_req, res) => {
+    try {
+      res.json(getAvailableActions());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/ai-analyst/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || req.user?.id;
+      const { query, offenseId } = req.body;
+
+      if (!query || typeof query !== "string" || query.trim().length === 0) {
+        return res.status(400).json({ error: "query is required" });
+      }
+
+      const context = { tenantId, userId, offenseId };
+      const result = await agenticInvestigate(query.trim(), context);
+
+      await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error("AI investigation failed", { error: error?.message });
+      res.status(500).json({ error: error?.message || "Investigation failed" });
+    }
+  });
+
+  // ─── Alerts: Bulk Operations ──────────────────────────────────────────────
+  async function bulkUpdateAlerts(alertIds: string[], status: string, tenantId: string): Promise<number> {
+    if (!alertIds?.length) return 0;
+    const result = await db.update(alertsTable)
+      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), ...(status === "resolved" ? { resolvedAt: new Date() } : {}) })
+      .where(and(inArray(alertsTable.id, alertIds), eq(alertsTable.tenantId, tenantId)));
+    return alertIds.length;
+  }
+
+  app.post("/api/alerts/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      const updated = await bulkUpdateAlerts(alertIds, "acknowledged", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Bulk acknowledge failed" });
+    }
+  });
+
+  app.post("/api/alerts/bulk/close", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      const updated = await bulkUpdateAlerts(alertIds, "closed", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Bulk close failed" });
+    }
+  });
+
+  app.post("/api/alerts/bulk/escalate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      const updated = await bulkUpdateAlerts(alertIds, "escalated", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Bulk escalate failed" });
+    }
+  });
+
+  // ─── Demo Data Seeder ─────────────────────────────────────────────────────
+  app.post("/api/demo/seed", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+      const scenario = req.body?.scenario || "all";
+      routeLog.info("Demo seed requested", { tenantId, scenario });
+      const result = await seedDemoData({ tenantId, scenario });
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      routeLog.error("Demo seed failed", { error: error?.message });
+      res.status(500).json({ error: error?.message || "Seed failed" });
     }
   });
 
@@ -8296,7 +8392,7 @@ function generateLogAnalytics(logType: string, timeRange: string, tenantId: stri
       ...conditions,
       sql`${securityLogs.timestamp} >= ${new Date(now.getTime() - 24 * 60 * 60 * 1000)}`
     )).groupBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`).orderBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`);
-    const logsByHour = hourlyRows.map(r => ({ hour: r.hour, count: r.count }));
+    const logsByHour = hourlyRows.map((r: any) => ({ hour: r.hour, count: r.count }));
 
     // Error rate
     const errorCount = logsByLevel["error"] || 0;
@@ -8340,8 +8436,8 @@ function convertLogsToCSV(logs: any[]): string {
   // Create CSV content
   const csvRows = [headers.join(',')];
   
-  logs.forEach(log => {
-    const row = headers.map(header => {
+  logs.forEach((log: any) => {
+    const row = headers.map((header: any) => {
       const value = log[header];
       if (value === undefined || value === null) return '';
       if (typeof value === 'string' && value.includes(',')) {

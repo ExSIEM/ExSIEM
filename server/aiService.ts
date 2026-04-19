@@ -46,16 +46,19 @@ const LOCAL_MODEL_TYPES = new Set([
   "huggingface", "transformers", "onnx", "tensorrt", "custom_api"
 ]);
 
+const OLLAMA_BASE = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
+const LOCAL_AI_BASE = process.env.LOCAL_AI_BASE_URL || "http://localhost:8080";
+
 const LOCAL_DEFAULT_ENDPOINTS: Record<string, string> = {
-  ollama:        "http://localhost:11434/v1",
-  vllm:          "http://localhost:8000/v1",
-  local:         "http://localhost:8080/v1",
-  llamafile:     "http://localhost:8080/v1",
-  huggingface:   "http://localhost:8080/v1",
-  transformers:  "http://localhost:8080/v1",
-  tensorrt:      "http://localhost:8080/v1",
-  onnx:          "http://localhost:8080/v1",
-  gguf:          "http://localhost:8080/v1",
+  ollama:        `${OLLAMA_BASE}/v1`,
+  vllm:          `${process.env.VLLM_BASE_URL || "http://localhost:8000"}/v1`,
+  local:         `${LOCAL_AI_BASE}/v1`,
+  llamafile:     `${LOCAL_AI_BASE}/v1`,
+  huggingface:   `${LOCAL_AI_BASE}/v1`,
+  transformers:  `${LOCAL_AI_BASE}/v1`,
+  tensorrt:      `${LOCAL_AI_BASE}/v1`,
+  onnx:          `${LOCAL_AI_BASE}/v1`,
+  gguf:          `${LOCAL_AI_BASE}/v1`,
 };
 
 function buildOpenAICompatibleRequest(modelName: string, prompt: string) {
@@ -326,7 +329,7 @@ export function performRuleBasedAnalysis(logContent: string): AIAnalysisResult {
 }
 
 /** Probe a local Ollama instance and return available models */
-export async function discoverOllamaModels(baseUrl = "http://localhost:11434"): Promise<string[]> {
+export async function discoverOllamaModels(baseUrl = process.env.OLLAMA_BASE_URL || "http://localhost:11434"): Promise<string[]> {
   try {
     const res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return [];

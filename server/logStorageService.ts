@@ -70,13 +70,14 @@ export class LogStorageService {
   }
 
   async getBucketForTier(tenantId: string, tier: StorageTier): Promise<LogStorageBucket | null> {
-    const buckets = await this.storage.getLogStorageBuckets(tenantId);
+    const buckets = await (this.storage as any).getLogStorageBuckets(tenantId);
     if (buckets.length === 0) return null;
 
     const tierToRole: Record<StorageTier, BucketRole> = {
       hot: "hot",
-      cold: "cold", 
-      archive: "archive"
+      warm: "warm",
+      cold: "cold",
+      frozen: "frozen"
     };
     const role = tierToRole[tier];
 
@@ -96,7 +97,7 @@ export class LogStorageService {
   }
 
   async getPrimaryBucket(tenantId: string, role?: BucketRole): Promise<LogStorageBucket | null> {
-    const buckets = await this.storage.getLogStorageBuckets(tenantId);
+    const buckets = await (this.storage as any).getLogStorageBuckets(tenantId);
     if (buckets.length === 0) return null;
 
     if (role) {
@@ -194,11 +195,11 @@ export class LogStorageService {
       expiresAt,
     };
 
-    return await this.storage.createLogEncryptionKey(keyRecord);
+    return await (this.storage as any).createLogEncryptionKey(keyRecord);
   }
 
   async getActiveEncryptionKey(tenantId: string): Promise<LogEncryptionKey | null> {
-    const keys = await this.storage.getLogEncryptionKeys(tenantId);
+    const keys = await (this.storage as any).getLogEncryptionKeys(tenantId);
     const activeKey = keys.find((k: any) => k.status === "active");
     
     if (!activeKey) {
@@ -213,11 +214,11 @@ export class LogStorageService {
   }
 
   async rotateEncryptionKey(tenantId: string, oldKeyId: string): Promise<LogEncryptionKey> {
-    await this.storage.updateLogEncryptionKeyStatus(oldKeyId, "retired");
+    await (this.storage as any).updateLogEncryptionKeyStatus(oldKeyId, "retired");
     
     const newKey = await this.generateDataEncryptionKey(tenantId);
     
-    await this.storage.updateLogEncryptionKeyRotation(newKey.keyId, oldKeyId);
+    await (this.storage as any).updateLogEncryptionKeyRotation(newKey.keyId, oldKeyId);
     
     return newKey;
   }
@@ -257,7 +258,7 @@ export class LogStorageService {
     const headerLength = encryptedData.readUInt32BE(0);
     const header = JSON.parse(encryptedData.subarray(4, 4 + headerLength).toString());
     
-    const key = await this.storage.getLogEncryptionKeyById(header.keyId);
+    const key = await (this.storage as any).getLogEncryptionKeyById(header.keyId);
     if (!key) {
       throw new Error(`Encryption key ${header.keyId} not found`);
     }
@@ -608,11 +609,11 @@ export class LogStorageService {
 
   private async writeToS3Bucket(bucket: LogStorageBucket, objectKey: string, data: Buffer): Promise<void> {
     // S3 bucket write — uses the same AWS Sig V4 approach as writeToS3 above
-    const region = bucket.region || process.env.AWS_REGION || "us-east-1";
+    const region = bucket.bucketRegion || process.env.AWS_REGION || "us-east-1";
     const bucketName = bucket.bucketName || bucket.name;
-    const accessKey = bucket.accessKeyId || process.env.AWS_ACCESS_KEY_ID;
-    const secretKey = bucket.secretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
-    const endpoint = bucket.endpoint; // Custom endpoint for S3-compatible services
+    const accessKey = bucket.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID;
+    const secretKey = bucket.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
+    const endpoint = bucket.customEndpoint; // Custom endpoint for S3-compatible services
 
     if (!accessKey || !secretKey) {
       throw new Error("S3 credentials not configured for this bucket");
@@ -669,7 +670,7 @@ export class LogStorageService {
     // MinIO is S3-compatible — reuse the S3 writer with the MinIO endpoint
     await this.writeToS3Bucket({
       ...bucket,
-      endpoint: bucket.endpoint || process.env.MINIO_ENDPOINT || "http://localhost:9000",
+      customEndpoint: bucket.customEndpoint || process.env.MINIO_ENDPOINT || "http://localhost:9000",
     } as any, objectKey, data);
   }
 
@@ -737,11 +738,11 @@ export class LogStorageService {
   }
 
   private async readFromS3Bucket(bucket: LogStorageBucket, objectKey: string): Promise<Buffer> {
-    const region = bucket.region || process.env.AWS_REGION || "us-east-1";
+    const region = bucket.bucketRegion || process.env.AWS_REGION || "us-east-1";
     const bucketName = bucket.bucketName || bucket.name;
-    const accessKey = bucket.accessKeyId || process.env.AWS_ACCESS_KEY_ID;
-    const secretKey = bucket.secretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
-    const endpoint = bucket.endpoint;
+    const accessKey = bucket.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID;
+    const secretKey = bucket.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
+    const endpoint = bucket.customEndpoint;
 
     if (!accessKey || !secretKey) {
       throw new Error("S3 credentials not configured for this bucket");
@@ -781,7 +782,7 @@ export class LogStorageService {
   }
 
   private async readFromMinioBucket(bucket: LogStorageBucket, objectKey: string): Promise<Buffer> {
-    return this.readFromS3Bucket({ ...bucket, endpoint: bucket.endpoint || process.env.MINIO_ENDPOINT || "http://localhost:9000" } as any, objectKey);
+    return this.readFromS3Bucket({ ...bucket, customEndpoint: bucket.customEndpoint || process.env.MINIO_ENDPOINT || "http://localhost:9000" } as any, objectKey);
   }
 
   async readLogObject(objectRef: LogObjectReference, config: LogStorageConfig): Promise<SecurityLog[]> {
@@ -847,10 +848,10 @@ export class LogStorageService {
   private async readFromS3(config: LogStorageConfig, objectKey: string): Promise<Buffer> {
     return this.readFromS3Bucket({
       bucketName: config.bucketName,
-      region: config.region,
-      accessKeyId: (config as any).accessKeyId || process.env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: (config as any).secretAccessKey || process.env.AWS_SECRET_ACCESS_KEY,
-      endpoint: (config as any).endpoint,
+      bucketRegion: config.bucketRegion,
+      awsAccessKeyId: (config as any).awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID,
+      awsSecretAccessKey: (config as any).awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY,
+      customEndpoint: config.customEndpoint,
     } as any, objectKey);
   }
 
@@ -881,7 +882,7 @@ export class LogStorageService {
       storageTier: this.determineStorageTier(bucket?.role)
     };
 
-    return await this.storage.createLogObjectReference(objectRef);
+    return await (this.storage as any).createLogObjectReference(objectRef);
   }
 
   private determineStorageTier(role?: string): "hot" | "warm" | "cold" | "frozen" {
@@ -903,17 +904,17 @@ export class LogStorageService {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - olderThanDays);
     
-    const config = await this.storage.getLogStorageConfig(tenantId);
+    const config = await (this.storage as any).getLogStorageConfig(tenantId);
     if (!config) {
       throw new Error("Log storage config not found for tenant");
     }
 
-    const coldObjects = await this.storage.getLogObjectsByTier(tenantId, "cold");
+    const coldObjects = await (this.storage as any).getLogObjectsByTier(tenantId, "cold");
     let archivedCount = 0;
 
     for (const obj of coldObjects) {
       if (new Date(obj.maxTimestamp) < cutoffDate) {
-        await this.storage.updateLogObjectTier(obj.id, "archive");
+        await (this.storage as any).updateLogObjectTier(obj.id, "archive");
         archivedCount++;
       }
     }
@@ -925,19 +926,19 @@ export class LogStorageService {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - olderThanDays);
     
-    const config = await this.storage.getLogStorageConfig(tenantId);
+    const config = await (this.storage as any).getLogStorageConfig(tenantId);
     if (!config) {
       throw new Error("Log storage config not found for tenant");
     }
 
-    const archivedObjects = await this.storage.getLogObjectsByTier(tenantId, "archive");
+    const archivedObjects = await (this.storage as any).getLogObjectsByTier(tenantId, "archive");
     let deletedCount = 0;
 
     for (const obj of archivedObjects) {
       if (new Date(obj.maxTimestamp) < cutoffDate) {
         try {
           await this.deleteFromStorage(config, obj.objectKey);
-          await this.storage.deleteLogObjectReference(obj.id);
+          await (this.storage as any).deleteLogObjectReference(obj.id);
           deletedCount++;
         } catch (error) {
           storageLog.error(`Failed to delete archived log object ${obj.id}:`, { error: (error as any)?.message });
@@ -990,7 +991,7 @@ export class LogStorageService {
     oldestLogDate: Date | null;
     newestLogDate: Date | null;
   }> {
-    const objects = await this.storage.getAllLogObjects(tenantId);
+    const objects = await (this.storage as any).getAllLogObjects(tenantId);
     
     const stats = {
       totalObjects: objects.length,

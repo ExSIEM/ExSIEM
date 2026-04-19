@@ -272,8 +272,8 @@ let lifecycleTimer: NodeJS.Timeout | null;
 export function startArtifactLifecycle(): void {
   // Cross-case correlation: every 5 minutes
   const CORRELATION_INTERVAL = 5 * 60 * 1000;
-  setTimeout(() => correlateArtifactsAcrossCases().catch(() => {}), 45_000);
-  correlationTimer = setInterval(() => correlateArtifactsAcrossCases().catch(() => {}), CORRELATION_INTERVAL);
+  setTimeout(() => correlateArtifactsAcrossCases().catch((e: any) => alog.debug("Background task failed", { error: e?.message })), 45_000);
+  correlationTimer = setInterval(() => correlateArtifactsAcrossCases().catch((e: any) => alog.debug("Background task failed", { error: e?.message })), CORRELATION_INTERVAL);
   correlationTimer.unref();
 
   // Relevance decay + retention: every hour

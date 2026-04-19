@@ -93,11 +93,43 @@ export function startCluster(startServer: () => Promise<void>): void {
       clusterLog.info(`[Cluster] Spawned worker ${w.id} (PID=${w.process.pid})`);
     }
 
+    // Track restart attempts per worker for exponential back-off.
+    // If a worker crashes more than MAX_RESTARTS times in RESTART_WINDOW_MS it
+    // is considered broken and is not re-spawned (prevents infinite crash loops).
+    const MAX_RESTARTS = 5;
+    const RESTART_WINDOW_MS = 60_000; // 1 minute
+    const restartHistory = new Map<number, number[]>(); // workerId → timestamps
+
     cluster.on("exit", (worker, code, signal) => {
       const reason = signal ?? `exit code ${code}`;
-      clusterLog.warn(`[Cluster] Worker ${worker.id} (PID=${worker.process.pid}) died — ${reason}. Respawning...`);
-      const replacement = cluster.fork({ WORKER_INDEX: String(worker.id) });
-      clusterLog.info(`[Cluster] Replaced worker ${worker.id} with new worker ${replacement.id} (PID=${replacement.process.pid})`);
+      clusterLog.warn(`[Cluster] Worker ${worker.id} (PID=${worker.process.pid}) died — ${reason}.`);
+
+      // Voluntary clean exits (e.g. SIGTERM during graceful shutdown) — don't respawn
+      if (signal === "SIGTERM" || code === 0) {
+        clusterLog.info(`[Cluster] Worker ${worker.id} exited cleanly — not respawning`);
+        return;
+      }
+
+      const now = Date.now();
+      const history = (restartHistory.get(worker.id) ?? []).filter(t => now - t < RESTART_WINDOW_MS);
+      history.push(now);
+      restartHistory.set(worker.id, history);
+
+      if (history.length > MAX_RESTARTS) {
+        clusterLog.error(
+          `[Cluster] Worker ${worker.id} crashed ${history.length} times in ${RESTART_WINDOW_MS / 1000}s — ` +
+          `giving up to prevent crash loop. Reduce CLUSTER_WORKERS or fix the startup error.`
+        );
+        return;
+      }
+
+      // Exponential back-off: 1s, 2s, 4s, 8s, 16s
+      const delayMs = Math.min(1000 * Math.pow(2, history.length - 1), 16_000);
+      clusterLog.info(`[Cluster] Respawning worker ${worker.id} in ${delayMs}ms (attempt ${history.length}/${MAX_RESTARTS})...`);
+      setTimeout(() => {
+        const replacement = cluster.fork({ WORKER_INDEX: String(worker.id) });
+        clusterLog.info(`[Cluster] Replaced worker ${worker.id} with new worker ${replacement.id} (PID=${replacement.process.pid})`);
+      }, delayMs);
     });
 
     cluster.on("online", (worker) => {

@@ -283,7 +283,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         if (severity === "critical" || severity === "high") {
           try {
             const { analyzeOffense } = await import("./causalityEngine");
-            analyzeOffense(offense.id, alert.tenantId || "").catch(() => {});
+            analyzeOffense(offense.id, alert.tenantId || "").catch((e: any) => log.debug("Background task failed", { error: e?.message }));
           } catch {}
         }
       }
@@ -371,7 +371,7 @@ async function updateSmartScores(): Promise<number> {
 
         // Collect source IPs from descriptions
         const ips = (alert.description || "").match(/\b\d+\.\d+\.\d+\.\d+\b/g) || [];
-        ips.forEach(ip => allIPs.add(ip));
+        ips.forEach((ip: string) => allIPs.add(ip));
 
         // Collect unique sources
         if (alert.correlationRuleId) allSources.add(alert.correlationRuleId);

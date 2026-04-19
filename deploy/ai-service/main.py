@@ -9,7 +9,7 @@ import logging
 import os
 import time
 from typing import Dict, List, Optional, Any
-from contextual import AsyncLRU
+from async_lru import alru_cache
 
 import redis
 import uvicorn
@@ -88,7 +88,7 @@ class ModelStatus(BaseModel):
 # In-memory metrics storage (use Redis in production)
 model_metrics = {}
 
-@AsyncLRU(maxsize=1000)
+@alru_cache(maxsize=1000)
 async def cached_analysis(log_hash: str, model: str) -> Dict:
     """Cache analysis results to avoid redundant processing"""
     return None

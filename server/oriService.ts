@@ -117,7 +117,7 @@ export class OriService {
     method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
     body?: any
   ) {
-    const config = await this.storage.getOriConfiguration(tenantId);
+    const config = await (this.storage as any).getOriConfiguration(tenantId);
     if (!config) {
       throw new Error("Ori.co configuration not found for tenant");
     }
@@ -158,7 +158,7 @@ export class OriService {
     }
 
     const encryptedToken = this.encryptToken(apiToken);
-    await this.storage.upsertOriConfiguration(tenantId, {
+    await (this.storage as any).upsertOriConfiguration(tenantId, {
       apiToken: encryptedToken,
       defaultProjectId: projectId,
       defaultRegion: "us-east-1",
@@ -243,7 +243,7 @@ export class OriService {
   ): Promise<string> {
     try {
       // Check cost limits
-      const config = await this.storage.getOriConfiguration(tenantId);
+      const config = await (this.storage as any).getOriConfiguration(tenantId);
       if (config && config.currentMonthlySpend >= config.monthlyCostLimit) {
         throw new Error("Monthly cost limit exceeded. Increase limit or wait for next billing cycle.");
       }
@@ -286,7 +286,7 @@ export class OriService {
         },
       };
 
-      const instanceId = await this.storage.createOriInstance(instanceRecord);
+      const instanceId = await (this.storage as any).createOriInstance(instanceRecord);
       
       // Start monitoring this instance
       this.startInstanceMonitoring(instanceId, instanceData.id);
@@ -304,7 +304,7 @@ export class OriService {
    */
   async getInstanceStatus(tenantId: string, instanceId: string): Promise<OriInstanceResponse | null> {
     try {
-      const instance = await this.storage.getOriInstance(instanceId);
+      const instance = await (this.storage as any).getOriInstance(instanceId);
       if (!instance || instance.tenantId !== tenantId) {
         return null;
       }
@@ -313,7 +313,7 @@ export class OriService {
       const oriData = await this.oriApiCall(tenantId, `/instances/${instance.oriInstanceId}`);
       
       // Update our database with latest status
-      await this.storage.updateOriInstance(instanceId, {
+      await (this.storage as any).updateOriInstance(instanceId, {
         status: oriData.status,
         endpoint: oriData.endpoint,
         lastActiveAt: new Date(),
@@ -341,39 +341,39 @@ export class OriService {
    * Pause a running GPU instance to save costs
    */
   async pauseInstance(tenantId: string, instanceId: string): Promise<void> {
-    const instance = await this.storage.getOriInstance(instanceId);
+    const instance = await (this.storage as any).getOriInstance(instanceId);
     if (!instance || instance.tenantId !== tenantId) {
       throw new Error("Instance not found");
     }
 
     await this.oriApiCall(tenantId, `/instances/${instance.oriInstanceId}/pause`, "POST");
-    await this.storage.updateOriInstance(instanceId, { status: "paused" });
+    await (this.storage as any).updateOriInstance(instanceId, { status: "paused" });
   }
 
   /**
    * Resume a paused GPU instance
    */
   async resumeInstance(tenantId: string, instanceId: string): Promise<void> {
-    const instance = await this.storage.getOriInstance(instanceId);
+    const instance = await (this.storage as any).getOriInstance(instanceId);
     if (!instance || instance.tenantId !== tenantId) {
       throw new Error("Instance not found");
     }
 
     await this.oriApiCall(tenantId, `/instances/${instance.oriInstanceId}/resume`, "POST");
-    await this.storage.updateOriInstance(instanceId, { status: "running" });
+    await (this.storage as any).updateOriInstance(instanceId, { status: "running" });
   }
 
   /**
    * Terminate a GPU instance
    */
   async terminateInstance(tenantId: string, instanceId: string): Promise<void> {
-    const instance = await this.storage.getOriInstance(instanceId);
+    const instance = await (this.storage as any).getOriInstance(instanceId);
     if (!instance || instance.tenantId !== tenantId) {
       throw new Error("Instance not found");
     }
 
     await this.oriApiCall(tenantId, `/instances/${instance.oriInstanceId}`, "DELETE");
-    await this.storage.updateOriInstance(instanceId, { status: "stopped" });
+    await (this.storage as any).updateOriInstance(instanceId, { status: "stopped" });
   }
 
   /**
@@ -392,8 +392,8 @@ export class OriService {
       uptimeHours: number;
     }>;
   }> {
-    const config = await this.storage.getOriConfiguration(tenantId);
-    const instances = await this.storage.getOriInstancesByTenant(tenantId);
+    const config = await (this.storage as any).getOriConfiguration(tenantId);
+    const instances = await (this.storage as any).getOriInstancesByTenant(tenantId);
     
     let totalMonthCost = 0;
     let runningCount = 0;

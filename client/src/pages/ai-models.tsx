@@ -795,11 +795,11 @@ export default function AiModelsPage() {
                   </div>
 
                   {/* Capabilities */}
-                  {model.capabilities && Array.isArray(model.capabilities) && (
+                  {Array.isArray(model.capabilities) && (
                     <div className="pt-2 border-t">
                       <p className="text-sm text-muted-foreground mb-2">Capabilities</p>
                       <div className="flex flex-wrap gap-1">
-                        {model.capabilities.map((capability, index) => (
+                        {(model.capabilities as any[]).map((capability, index) => (
                           <Badge key={index} variant="secondary" className="text-xs">
                             {String(capability).replace('_', ' ')}
                           </Badge>

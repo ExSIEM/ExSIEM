@@ -19,7 +19,7 @@ import {
   alerts, offenses, iocEntries, securityLogs, networkAssets,
   uebaUserProfiles, uebaAnomalies, tenants,
 } from "@shared/schema";
-import { eq, and, desc, sql, inArray } from "drizzle-orm";
+import { eq, and, desc, sql, inArray, gte } from "drizzle-orm";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
@@ -194,7 +194,7 @@ router.post("/response/unblock-ip", isAuthenticated, enforceTenantIsolation, asy
 
     await db.update(iocEntries)
       .set({ isActive: false } as any)
-      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "ip")));
+      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "ip" as any)));
 
     log.info("IP unblocked via API", { tenantId, ip });
     res.json({ success: true, ip, unblockedAt: new Date() });
@@ -442,13 +442,13 @@ router.get("/stats/engines", isAuthenticated, async (req: Request, res: Response
       pipeline: getPipelineStats(),
       blade: {
         detectors: DETECTORS.length,
-        tactics: [...new Set(DETECTORS.map(d => d.tactic))].length,
+        tactics: [...new Set(DETECTORS.map((d: any) => d.tactic))].length,
         cycleIntervalMs: BLADE_CONFIG.CYCLE_INTERVAL_MS,
         baselineWindowDays: BLADE_CONFIG.BASELINE_WINDOW_DAYS,
       },
       threatIntel: {
         feeds: getFeeds().length,
-        activeFeeds: getFeeds().filter(f => f.isEnabled).length,
+        activeFeeds: getFeeds().filter((f: any) => f.isEnabled).length,
       },
       ingestion: batchLogWriter.getStats(),
     });
@@ -485,7 +485,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
     const users = new Set<string>();
     if (offense.source) ips.add(offense.source);
     const descIps = (offense.description || "").match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g);
-    if (descIps) descIps.forEach(ip => ips.add(ip));
+    if (descIps) descIps.forEach((ip: any) => ips.add(ip));
 
     const timeline: any[] = [];
     const since = new Date(Date.now() - 7 * 24 * 3600000); // Last 7 days
@@ -515,7 +515,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
       const anomalies = await db.select().from(uebaAnomalies)
         .where(and(
           eq(uebaAnomalies.tenantId, tenantId),
-          sql`${uebaAnomalies.sourceIp} = ANY(ARRAY[${sql.raw([...ips].map(ip => `'${ip}'`).join(","))}])`,
+          sql`${uebaAnomalies.sourceIp} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}])`,
           gte(uebaAnomalies.detectedAt, since),
         ))
         .orderBy(desc(uebaAnomalies.detectedAt))
@@ -542,7 +542,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
         .where(and(
           eq(iocEntries.tenantId, tenantId),
           eq(iocEntries.isActive, true),
-          sql`${iocEntries.value} = ANY(ARRAY[${sql.raw([...ips].map(ip => `'${ip}'`).join(","))}])`,
+          sql`${iocEntries.value} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}])`,
         ))
         .limit(20);
 
@@ -567,7 +567,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, since),
-          sql`(${securityLogs.sourceIp} = ANY(ARRAY[${sql.raw([...ips].map(ip => `'${ip}'`).join(","))}]) OR ${securityLogs.destinationIp} = ANY(ARRAY[${sql.raw([...ips].map(ip => `'${ip}'`).join(","))}]))`,
+          sql`(${securityLogs.sourceIp} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}]) OR ${securityLogs.destinationIp} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}]))`,
           sql`COALESCE(${securityLogs.threatScore}, 0) >= 5`,
         ))
         .orderBy(desc(securityLogs.timestamp))
@@ -594,14 +594,14 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
     // Build summary stats
     const summary = {
       totalEvents: timeline.length,
-      alerts: timeline.filter(e => e.type === "alert").length,
-      anomalies: timeline.filter(e => e.type === "anomaly").length,
-      iocMatches: timeline.filter(e => e.type === "ioc_match").length,
-      logs: timeline.filter(e => e.type === "log").length,
+      alerts: timeline.filter((e: any) => e.type === "alert").length,
+      anomalies: timeline.filter((e: any) => e.type === "anomaly").length,
+      iocMatches: timeline.filter((e: any) => e.type === "ioc_match").length,
+      logs: timeline.filter((e: any) => e.type === "log").length,
       entities: { ips: [...ips], users: [...users] },
-      highestSeverity: timeline.some(e => e.severity === "critical") ? "critical"
-        : timeline.some(e => e.severity === "high") ? "high"
-        : timeline.some(e => e.severity === "medium") ? "medium" : "low",
+      highestSeverity: timeline.some((e: any) => e.severity === "critical") ? "critical"
+        : timeline.some((e: any) => e.severity === "high") ? "high"
+        : timeline.some((e: any) => e.severity === "medium") ? "medium" : "low",
       timespan: timeline.length > 0 ? {
         start: timeline[timeline.length - 1].timestamp,
         end: timeline[0].timestamp,
@@ -638,7 +638,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
     const ips = new Set<string>();
     if (offense.source) ips.add(offense.source);
     const descIps = (offense.description || "").match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g);
-    if (descIps) descIps.forEach(ip => ips.add(ip));
+    if (descIps) descIps.forEach((ip: any) => ips.add(ip));
 
     let relatedAnomalies: any[] = [];
     let iocMatches: any[] = [];
@@ -648,7 +648,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
       relatedAnomalies = await db.select().from(uebaAnomalies)
         .where(and(
           eq(uebaAnomalies.tenantId, tenantId),
-          sql`${uebaAnomalies.sourceIp} = ANY(ARRAY[${sql.raw(ipList.map(ip => `'${ip}'`).join(","))}])`,
+          sql`${uebaAnomalies.sourceIp} = ANY(ARRAY[${sql.raw(ipList.map((ip: any) => `'${ip}'`).join(","))}])`,
         ))
         .limit(100);
 
@@ -656,7 +656,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
         .where(and(
           eq(iocEntries.tenantId, tenantId),
           eq(iocEntries.isActive, true),
-          sql`${iocEntries.value} = ANY(ARRAY[${sql.raw(ipList.map(ip => `'${ip}'`).join(","))}])`,
+          sql`${iocEntries.value} = ANY(ARRAY[${sql.raw(ipList.map((ip: any) => `'${ip}'`).join(","))}])`,
         ));
     }
 
@@ -684,7 +684,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
         iocMatches: iocMatches.length,
         affectedEntities: [...ips],
       },
-      alerts: linkedAlerts.map(a => ({
+      alerts: linkedAlerts.map((a: any) => ({
         id: a.id,
         title: a.title,
         description: a.description,
@@ -695,7 +695,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
         createdAt: a.createdAt,
         mitreTechniques: a.mitreTechniqueIds,
       })),
-      bladeAnomalies: relatedAnomalies.map(a => ({
+      bladeAnomalies: relatedAnomalies.map((a: any) => ({
         id: a.id,
         type: a.anomalyType,
         category: a.anomalyCategory,
@@ -705,7 +705,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
         baselineDeviation: a.baselineDeviation,
         detectedAt: a.detectedAt,
       })),
-      threatIntelligence: iocMatches.map(i => ({
+      threatIntelligence: iocMatches.map((i: any) => ({
         id: i.id,
         type: i.type,
         value: i.value,
@@ -715,8 +715,8 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
         lastSeen: i.lastSeen,
       })),
       mitre: {
-        tactics: [...new Set(relatedAnomalies.map(a => a.anomalyCategory).filter(Boolean))],
-        techniques: [...new Set(linkedAlerts.flatMap(a => (a.mitreTechniqueIds as any) || []))],
+        tactics: [...new Set(relatedAnomalies.map((a: any) => a.anomalyCategory).filter(Boolean))],
+        techniques: [...new Set(linkedAlerts.flatMap((a: any) => (a.mitreTechniqueIds as any) || []))],
       },
     };
 
@@ -755,7 +755,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
         eq(iocEntries.value, value),
         eq(iocEntries.isActive, true),
       ));
-    result.enrichments.localIocs = localIocs.map(i => ({
+    result.enrichments.localIocs = localIocs.map((i: any) => ({
       threatLevel: i.threatLevel,
       source: i.source,
       tags: i.tags,
@@ -778,7 +778,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
           eq(uebaAnomalies.sourceIp, value),
         ))
         .limit(10);
-      result.enrichments.bladeAnomalies = anomalies.map(a => ({
+      result.enrichments.bladeAnomalies = anomalies.map((a: any) => ({
         type: a.anomalyType,
         severity: a.severity,
         detectedAt: a.detectedAt,
@@ -788,8 +788,8 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
     // 4. Risk score calculation
     let riskScore = 0;
     if (localIocs.length > 0) riskScore += 40;
-    if (localIocs.some(i => i.threatLevel === "critical")) riskScore += 30;
-    if (localIocs.some(i => i.threatLevel === "high")) riskScore += 20;
+    if (localIocs.some((i: any) => i.threatLevel === "critical")) riskScore += 30;
+    if (localIocs.some((i: any) => i.threatLevel === "high")) riskScore += 20;
     if (result.enrichments.alertCount > 5) riskScore += 20;
     if (result.enrichments.bladeAnomalies?.length > 0) riskScore += 10;
     result.riskScore = Math.min(100, riskScore);
@@ -813,7 +813,7 @@ router.post("/iocs/quick-import", isAuthenticated, enforceTenantIsolation, async
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     if (!text || typeof text !== "string") return res.status(400).json({ error: "text is required" });
 
-    const lines = text.split(/[\n,;\s]+/).map(s => s.trim()).filter(Boolean);
+    const lines = text.split(/[\n,;\s]+/).map((s: any) => s.trim()).filter(Boolean);
 
     // Pattern matchers for auto-detection
     const ipv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
@@ -929,7 +929,7 @@ router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async
       errored: 0,
     };
 
-    const health = sources.map(s => {
+    const health = sources.map((s: any) => {
       const lastSeen = s.lastEventAt ? new Date(s.lastEventAt).getTime() : 0;
       const silentForMs = lastSeen ? now - lastSeen : Infinity;
 
@@ -971,7 +971,7 @@ router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async
 
     // Sort: unhealthy first
     const healthOrder: Record<string, number> = { dead: 0, error: 1, silent: 2, active: 3, disabled: 4 };
-    health.sort((a, b) => (healthOrder[a.healthStatus] ?? 99) - (healthOrder[b.healthStatus] ?? 99));
+    health.sort((a: any, b: any) => (healthOrder[a.healthStatus] ?? 99) - (healthOrder[b.healthStatus] ?? 99));
 
     res.json({
       summary,
@@ -1011,7 +1011,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
       const relatedAlerts = await db.select().from(alerts)
         .where(and(
           eq(alerts.tenantId, tenantId),
-          sql`(${alerts.sourceIp} = ${value} OR ${alerts.destinationIp} = ${value} OR ${alerts.description} ILIKE ${`%${value}%`})`,
+          sql`(${(alerts as any).sourceIp} = ${value} OR ${(alerts as any).destinationIp} = ${value} OR ${alerts.description} ILIKE ${`%${value}%`})`,
         ))
         .orderBy(desc(alerts.createdAt))
         .limit(50);
@@ -1019,12 +1019,12 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
       dossier.alerts = {
         total: relatedAlerts.length,
         bySeverity: {
-          critical: relatedAlerts.filter(a => a.severity === "critical").length,
-          high: relatedAlerts.filter(a => a.severity === "high").length,
-          medium: relatedAlerts.filter(a => a.severity === "medium").length,
-          low: relatedAlerts.filter(a => a.severity === "low").length,
+          critical: relatedAlerts.filter((a: any) => a.severity === "critical").length,
+          high: relatedAlerts.filter((a: any) => a.severity === "high").length,
+          medium: relatedAlerts.filter((a: any) => a.severity === "medium").length,
+          low: relatedAlerts.filter((a: any) => a.severity === "low").length,
         },
-        recent: relatedAlerts.slice(0, 10).map(a => ({
+        recent: relatedAlerts.slice(0, 10).map((a: any) => ({
           id: a.id,
           title: a.title,
           severity: a.severity,
@@ -1034,16 +1034,16 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
       };
 
       // Offenses linked via the alerts
-      const offenseIds = [...new Set(relatedAlerts.map(a => a.offenseId).filter(Boolean))] as string[];
+      const offenseIds = [...new Set(relatedAlerts.map((a: any) => a.offenseId).filter(Boolean))] as string[];
       if (offenseIds.length > 0) {
         const relatedOffenses = await db.select().from(offenses)
           .where(and(
             eq(offenses.tenantId, tenantId),
-            sql`${offenses.id} = ANY(ARRAY[${sql.raw(offenseIds.map(id => `'${id}'`).join(","))}])`,
+            sql`${offenses.id} = ANY(ARRAY[${sql.raw(offenseIds.map((id: any) => `'${id}'`).join(","))}])`,
           ));
         dossier.offenses = {
           total: relatedOffenses.length,
-          list: relatedOffenses.map(o => ({
+          list: relatedOffenses.map((o: any) => ({
             id: o.id,
             title: o.title,
             severity: o.severity,
@@ -1067,12 +1067,12 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
 
       dossier.bladeAnomalies = {
         total: anomalies.length,
-        byTactic: anomalies.reduce((acc: any, a) => {
+        byTactic: anomalies.reduce((acc: any, a: any) => {
           const tactic = a.anomalyCategory || "unknown";
           acc[tactic] = (acc[tactic] || 0) + 1;
           return acc;
         }, {}),
-        recent: anomalies.slice(0, 10).map(a => ({
+        recent: anomalies.slice(0, 10).map((a: any) => ({
           id: a.id,
           type: a.anomalyType,
           severity: a.severity,
@@ -1091,7 +1091,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
 
       dossier.threatIntel = {
         matched: iocs.length > 0,
-        entries: iocs.map(i => ({
+        entries: iocs.map((i: any) => ({
           source: i.source,
           threatLevel: i.threatLevel,
           confidence: i.confidence,
@@ -1136,7 +1136,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
 
       dossier.alerts = {
         total: relatedAlerts.length,
-        recent: relatedAlerts.slice(0, 10).map(a => ({
+        recent: relatedAlerts.slice(0, 10).map((a: any) => ({
           id: a.id,
           title: a.title,
           severity: a.severity,
@@ -1227,7 +1227,7 @@ router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, a
     const history = await getSecureBackupHistory();
 
     // Strip verification hash and salt from public response
-    const sanitized = history.map(h => ({
+    const sanitized = history.map((h: any) => ({
       id: h.id,
       timestamp: h.timestamp,
       formatVersion: h.formatVersion,
@@ -1260,7 +1260,7 @@ router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, a
 
     const { getSecureBackupHistory, verifyBackupPassphrase } = await import("../secureBackupService");
     const history = await getSecureBackupHistory();
-    const backup = history.find(b => b.id === backupId);
+    const backup = history.find((b: any) => b.id === backupId);
     if (!backup || !backup.storagePath) {
       return res.status(404).json({ error: "Backup not found" });
     }

@@ -510,7 +510,7 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
   // Filter to events that share entities with the offense
   const offenseIps = (offense.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
   const relevantEvents = events.filter(e =>
-    offenseIps.some(ip => e.sourceIp === ip || e.destinationIp === ip) ||
+    offenseIps.some((ip: string) => e.sourceIp === ip || e.destinationIp === ip) ||
     (offense.source && (e.sourceIp === offense.source || e.hostname === offense.source))
   );
 

@@ -394,7 +394,7 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
 
     const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
 
-    if (level && level !== "all") conditions.push(eq(securityLogs.level, level));
+    if (level && level !== "all") conditions.push(eq(securityLogs.level, level as any));
     if (source) conditions.push(sql`${securityLogs.source} ILIKE ${"%" + source + "%"}`);
     if (category) conditions.push(sql`${securityLogs.category} ILIKE ${"%" + category + "%"}`);
     if (sourceIp) conditions.push(eq(securityLogs.sourceIp, sourceIp));
@@ -424,7 +424,7 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
     let enrichedLogs = logs;
     if (logs.length > 0) {
       try {
-        const logIds = logs.map(l => l.id);
+        const logIds = logs.map((l: any) => l.id);
         const mappings = await db.select({
           logId: logOffenseMapping.logId,
           offenseId: logOffenseMapping.offenseId,
@@ -434,16 +434,16 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
           .innerJoin(offenses, eq(logOffenseMapping.offenseId, offenses.id))
           .where(inArray(logOffenseMapping.logId, logIds));
 
-        const mappingByLogId = new Map(mappings.map(m => [m.logId, m]));
+        const mappingByLogId = new Map<string, any>(mappings.map((m: any) => [m.logId, m]));
 
-        enrichedLogs = logs.map(log => ({
+        enrichedLogs = logs.map((log: any) => ({
           ...log,
           offenseId: mappingByLogId.get(log.id)?.offenseId || null,
           offenseTitle: mappingByLogId.get(log.id)?.offenseTitle || null,
         }));
       } catch {
         // Graceful degradation if mapping table doesn't exist yet
-        enrichedLogs = logs.map(log => ({ ...log, offenseId: null, offenseTitle: null }));
+        enrichedLogs = logs.map((log: any) => ({ ...log, offenseId: null, offenseTitle: null }));
       }
     }
 
@@ -479,7 +479,7 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
       .offset(offset);
     
     // Transform to include fields the frontend expects
-    const enriched = result.map(alert => {
+    const enriched = result.map((alert: any) => {
       // Extract IPs from description
       const ips = (alert.description || "").match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
       const techniques = alert.mitreTechniqueIds || [];
@@ -515,20 +515,20 @@ router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, asy
     const stats = {
       total: allAlerts.length,
       byStatus: {
-        new: allAlerts.filter(a => a.status === 'new').length,
-        acknowledged: allAlerts.filter(a => a.status === 'acknowledged').length,
-        investigating: allAlerts.filter(a => a.status === 'investigating').length,
-        escalated: allAlerts.filter(a => a.status === 'escalated').length,
-        resolved: allAlerts.filter(a => a.status === 'resolved').length,
-        closed: allAlerts.filter(a => a.status === 'closed').length,
-        false_positive: allAlerts.filter(a => a.status === 'false_positive').length
+        new: allAlerts.filter((a: any) => a.status === 'new').length,
+        acknowledged: allAlerts.filter((a: any) => a.status === 'acknowledged').length,
+        investigating: allAlerts.filter((a: any) => a.status === 'investigating').length,
+        escalated: allAlerts.filter((a: any) => a.status === 'escalated').length,
+        resolved: allAlerts.filter((a: any) => a.status === 'resolved').length,
+        closed: allAlerts.filter((a: any) => a.status === 'closed').length,
+        false_positive: allAlerts.filter((a: any) => a.status === 'false_positive').length
       },
       bySeverity: {
-        critical: allAlerts.filter(a => a.severity === 'critical').length,
-        high: allAlerts.filter(a => a.severity === 'high').length,
-        medium: allAlerts.filter(a => a.severity === 'medium').length,
-        low: allAlerts.filter(a => a.severity === 'low').length,
-        informational: allAlerts.filter(a => a.severity === 'informational').length
+        critical: allAlerts.filter((a: any) => a.severity === 'critical').length,
+        high: allAlerts.filter((a: any) => a.severity === 'high').length,
+        medium: allAlerts.filter((a: any) => a.severity === 'medium').length,
+        low: allAlerts.filter((a: any) => a.severity === 'low').length,
+        informational: allAlerts.filter((a: any) => a.severity === 'informational').length
       }
     };
     
@@ -945,7 +945,7 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
     
     // Get active SLA configurations
     const slaConfigs = await db.select().from(slaConfigurations)
-      .where(and(eq(slaConfigurations.tenantId, tenantId), eq(slaConfigurations.isEnabled, true)));
+      .where(eq(slaConfigurations.tenantId, tenantId));
     
     // Get open alerts (not resolved/closed)
     const openAlerts = await db.select().from(alerts)
@@ -959,7 +959,7 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
     const warnings: any[] = [];
     
     for (const alert of openAlerts) {
-      const slaConfig = slaConfigs.find(s => s.severity === alert.severity);
+      const slaConfig = slaConfigs.find((s: any) => s.severity === alert.severity);
       if (!slaConfig) continue;
       
       const alertAge = (now.getTime() - new Date(alert.createdAt!).getTime()) / 1000 / 60; // in minutes
@@ -1026,8 +1026,8 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
         totalBreaches: breaches.length,
         totalWarnings: warnings.length,
         byType: {
-          acknowledge: breaches.filter(b => b.slaType === 'acknowledge').length,
-          resolve: breaches.filter(b => b.slaType === 'resolve').length
+          acknowledge: breaches.filter((b: any) => b.slaType === 'acknowledge').length,
+          resolve: breaches.filter((b: any) => b.slaType === 'resolve').length
         }
       }
     });
@@ -1069,8 +1069,8 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
     };
     
     for (const severity of ['critical', 'high', 'medium', 'low', 'informational']) {
-      const severityAlerts = resolvedAlerts.filter(a => a.severity === severity);
-      const slaConfig = slaConfigs.find(s => s.severity === severity);
+      const severityAlerts = resolvedAlerts.filter((a: any) => a.severity === severity);
+      const slaConfig = slaConfigs.find((s: any) => s.severity === severity);
       
       if (severityAlerts.length === 0) continue;
       
@@ -1141,7 +1141,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       .orderBy(desc(correlationRules.createdAt));
     
     // Map field names to what the frontend expects
-    const enriched = rules.map(rule => ({
+    const enriched = rules.map((rule: any) => ({
       ...rule,
       severity: (rule as any).outputSeverity || rule.ruleType,
       category: (rule as any).outputCategory || rule.ruleType,
@@ -1173,7 +1173,7 @@ router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsol
     const existingRules = await db.select({ name: correlationRules.name })
       .from(correlationRules)
       .where(eq(correlationRules.tenantId, tenantId));
-    const existingRuleNames = existingRules.map(r => r.name);
+    const existingRuleNames = existingRules.map((r: any) => r.name);
     
     const result = await claudeService.generateCorrelationRule(description, {
       tenantId,
@@ -1311,7 +1311,7 @@ router.get("/mitre/techniques", isAuthenticated, async (req: Request, res: Respo
     let filteredTechniques = techniques;
     if (search) {
       const searchLower = search.toLowerCase();
-      filteredTechniques = techniques.filter(t => 
+      filteredTechniques = techniques.filter((t: any) => 
         t.id.toLowerCase().includes(searchLower) ||
         t.name.toLowerCase().includes(searchLower) ||
         (t.description && t.description.toLowerCase().includes(searchLower))
@@ -1375,10 +1375,10 @@ router.get("/mitre/tactics", isAuthenticated, async (req: Request, res: Response
       'impact': { name: 'Impact', description: 'Disrupting, destroying, or manipulating systems and data', order: 14 }
     };
     
-    const tactics = Array.from(tacticsSet).map(tactic => ({
+    const tactics = Array.from(tacticsSet).map((tactic: any) => ({
       id: tactic,
       ...tacticsMetadata[tactic] || { name: tactic, description: '', order: 99 },
-      techniqueCount: techniques.filter(t => t.tacticIds?.includes(tactic)).length
+      techniqueCount: techniques.filter((t: any) => t.tacticIds?.includes(tactic)).length
     })).sort((a, b) => a.order - b.order);
     
     res.json(tactics);
@@ -1495,8 +1495,8 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
       byTactic: tacticCoverage,
       coveredTechniqueIds: Array.from(coveredTechniques),
       uncoveredTechniques: techniques
-        .filter(t => !coveredTechniques.has(t.id))
-        .map(t => ({ techniqueId: t.id, name: t.name, tactics: t.tactics }))
+        .filter((t: any) => !coveredTechniques.has(t.id))
+        .map((t: any) => ({ techniqueId: t.id, name: t.name, tactics: t.tactics }))
         .slice(0, 50) // Limit to first 50 uncovered
     });
   } catch (error: any) {
@@ -2019,7 +2019,7 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
     
     const category = req.query.category as string;
     if (category) {
-      res.json(providers.filter(p => p.category === category));
+      res.json(providers.filter((p: any) => p.category === category));
     } else {
       res.json(providers);
     }
@@ -2299,8 +2299,8 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     
     let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0;
     for (const severity of ['critical', 'high', 'medium', 'low', 'informational']) {
-      const sevAlerts = resolvedAlerts.filter(a => a.severity === severity);
-      const slaConfig = slaConfigs.find(s => s.severity === severity);
+      const sevAlerts = resolvedAlerts.filter((a: any) => a.severity === severity);
+      const slaConfig = slaConfigs.find((s: any) => s.severity === severity);
       if (!slaConfig || sevAlerts.length === 0) continue;
       
       let ackMet = 0, resolveMet = 0;
@@ -2398,8 +2398,8 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
     
     // Alert counts
     const allAlerts = await db.select().from(alerts).where(eq(alerts.tenantId, tenantId));
-    const recentAlerts = allAlerts.filter(a => a.createdAt && new Date(a.createdAt) > oneHourAgo);
-    const todayAlerts = allAlerts.filter(a => a.createdAt && new Date(a.createdAt) > oneDayAgo);
+    const recentAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneHourAgo);
+    const todayAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneDayAgo);
     
     // Active rules count
     const activeRules = await db.select().from(correlationRules)
@@ -2420,17 +2420,17 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
         lastHour: recentAlerts.length,
         last24Hours: todayAlerts.length,
         byStatus: {
-          new: allAlerts.filter(a => a.status === 'new').length,
-          investigating: allAlerts.filter(a => a.status === 'investigating').length,
-          escalated: allAlerts.filter(a => a.status === 'escalated').length,
-          resolved: allAlerts.filter(a => a.status === 'resolved').length
+          new: allAlerts.filter((a: any) => a.status === 'new').length,
+          investigating: allAlerts.filter((a: any) => a.status === 'investigating').length,
+          escalated: allAlerts.filter((a: any) => a.status === 'escalated').length,
+          resolved: allAlerts.filter((a: any) => a.status === 'resolved').length
         },
         bySeverity: {
-          critical: allAlerts.filter(a => a.severity === 'critical').length,
-          high: allAlerts.filter(a => a.severity === 'high').length,
-          medium: allAlerts.filter(a => a.severity === 'medium').length,
-          low: allAlerts.filter(a => a.severity === 'low').length,
-          informational: allAlerts.filter(a => a.severity === 'informational').length
+          critical: allAlerts.filter((a: any) => a.severity === 'critical').length,
+          high: allAlerts.filter((a: any) => a.severity === 'high').length,
+          medium: allAlerts.filter((a: any) => a.severity === 'medium').length,
+          low: allAlerts.filter((a: any) => a.severity === 'low').length,
+          informational: allAlerts.filter((a: any) => a.severity === 'informational').length
         }
       },
       correlationRules: {
@@ -2496,10 +2496,10 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
         totalAlerts: allAlerts.length,
         avgPerDay: Math.round(allAlerts.length / days),
         mostCommonSeverity: Object.entries({
-          critical: allAlerts.filter(a => a.severity === 'critical').length,
-          high: allAlerts.filter(a => a.severity === 'high').length,
-          medium: allAlerts.filter(a => a.severity === 'medium').length,
-          low: allAlerts.filter(a => a.severity === 'low').length
+          critical: allAlerts.filter((a: any) => a.severity === 'critical').length,
+          high: allAlerts.filter((a: any) => a.severity === 'high').length,
+          medium: allAlerts.filter((a: any) => a.severity === 'medium').length,
+          low: allAlerts.filter((a: any) => a.severity === 'low').length
         }).sort((a, b) => b[1] - a[1])[0]?.[0] || 'none'
       }
     });
@@ -2560,20 +2560,20 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
       activeSources,
       activeIntegrations,
       slaConfigs,
-      complianceReports
+      complianceReportsData
     ] = await Promise.all([
       db.select().from(alerts).where(eq(alerts.tenantId, tenantId)),
       db.select().from(correlationRules).where(and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))),
       db.select().from(logIngestionSources).where(and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, 'active'))),
       db.select().from(integrationConnectors).where(and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.status, 'active'))),
-      db.select().from(slaConfigurations).where(and(eq(slaConfigurations.tenantId, tenantId), eq(slaConfigurations.isEnabled, true))),
-      db.select().from(complianceReports).where(and(eq(complianceReports.tenantId, tenantId), eq(complianceReports.isEnabled, true)))
+      db.select().from(slaConfigurations).where(eq(slaConfigurations.tenantId, tenantId)),
+      db.select().from(complianceReports).where(eq(complianceReports.tenantId, tenantId))
     ]);
     
-    const todayAlerts = allAlerts.filter(a => a.createdAt && new Date(a.createdAt) > oneDayAgo);
-    const weekAlerts = allAlerts.filter(a => a.createdAt && new Date(a.createdAt) > oneWeekAgo);
-    const criticalAlerts = allAlerts.filter(a => a.severity === 'critical' && a.status === 'new');
-    const openAlerts = allAlerts.filter(a => !['resolved', 'closed', 'false_positive'].includes(a.status || ''));
+    const todayAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneDayAgo);
+    const weekAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneWeekAgo);
+    const criticalAlerts = allAlerts.filter((a: any) => a.severity === 'critical' && a.status === 'new');
+    const openAlerts = allAlerts.filter((a: any) => !['resolved', 'closed', 'false_positive'].includes(a.status || ''));
     
     res.json({
       timestamp: now.toISOString(),
@@ -2597,7 +2597,7 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
         logSources: activeSources.length,
         integrations: activeIntegrations.length,
         slaConfigs: slaConfigs.length,
-        complianceReports: complianceReports.length
+        complianceReports: complianceReportsData.length
       },
       health: {
         status: 'healthy',
@@ -2667,7 +2667,7 @@ router.post("/ai-log-search", isAuthenticated, enforceTenantIsolation, async (re
       switch (field.toLowerCase()) {
         case "severity":
         case "level":
-          conditions.push(eq(securityLogs.level, value.toLowerCase() === "critical" ? "error" : value.toLowerCase()));
+          conditions.push(eq(securityLogs.level, (value.toLowerCase() === "critical" ? "error" : value.toLowerCase()) as any));
           break;
         case "source":
           conditions.push(sql`${securityLogs.source} ILIKE ${"%" + value + "%"}`);
@@ -2734,8 +2734,8 @@ router.post("/ai-log-search", isAuthenticated, enforceTenantIsolation, async (re
           ...(topSeverity ? [`level:${topSeverity[0]}`] : []),
           ...(topSource ? [`source:${topSource[0]}`] : []),
         ],
-        threatIndicators: logs.filter(l => l.level === "error").length > 0
-          ? [`${logs.filter(l => l.level === "error").length} error-level events found`]
+        threatIndicators: logs.filter((l: any) => l.level === "error").length > 0
+          ? [`${logs.filter((l: any) => l.level === "error").length} error-level events found`]
           : [],
         searchTime: searchTimeMs,
       },
@@ -2805,7 +2805,7 @@ router.get("/storage-backends", isAuthenticated, enforceTenantIsolation, async (
 // Get all available task types and their descriptions
 router.get("/ai-task-types", isAuthenticated, async (req: Request, res: Response) => {
   try {
-    const taskTypes = AI_TASK_TYPES.map(taskType => ({
+    const taskTypes = AI_TASK_TYPES.map((taskType: any) => ({
       id: taskType,
       name: formatTaskTypeName(taskType),
       description: getTaskTypeDescription(taskType),
@@ -2838,13 +2838,15 @@ router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asy
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
     
     const validatedData = insertAiTaskAssignmentSchema.parse({
+      isEnabled: true,
       ...req.body,
       tenantId
     });
-    
-    const assignment = await aiModelProvider.createTaskAssignment(validatedData);
-    
-    await auditLog(SecurityEvents.AI_CONFIG_CHANGE, userId, tenantId, {
+
+    const assignment = await aiModelProvider.createTaskAssignment(validatedData as any);
+
+    await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
+      userId, tenantId,
       action: 'create_task_assignment',
       taskType: validatedData.taskType,
       modelId: validatedData.modelId
@@ -2870,7 +2872,8 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
     
     const assignment = await aiModelProvider.updateTaskAssignment(id, req.body);
     
-    await auditLog(SecurityEvents.AI_CONFIG_CHANGE, userId, tenantId, {
+    await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
+      userId, tenantId,
       action: 'update_task_assignment',
       assignmentId: id,
       updates: Object.keys(req.body)
@@ -2892,7 +2895,8 @@ router.delete("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolatio
     
     await aiModelProvider.deleteTaskAssignment(id);
     
-    await auditLog(SecurityEvents.AI_CONFIG_CHANGE, userId, tenantId, {
+    await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
+      userId, tenantId,
       action: 'delete_task_assignment',
       assignmentId: id
     });
@@ -3023,13 +3027,13 @@ router.get("/data-fields", isAuthenticated, enforceTenantIsolation, async (req: 
     let conditions: any[] = [];
     
     if (category) {
-      conditions.push(eq(dataFields.category, category as string));
+      conditions.push(eq(dataFields.category, category as any));
     }
     if (dataType) {
-      conditions.push(eq(dataFields.dataType, dataType as string));
+      conditions.push(eq(dataFields.dataType, dataType as any));
     }
     if (schemaStandard) {
-      conditions.push(eq(dataFields.schemaStandard, schemaStandard as string));
+      conditions.push(eq(dataFields.schemaStandard, schemaStandard as any));
     }
     
     const results = await db.select()
@@ -3172,7 +3176,7 @@ router.get("/data-fields/categories/summary", isAuthenticated, async (req: Reque
 // Seed data fields with comprehensive SIEM log field definitions
 router.post("/data-fields/seed", isAuthenticated, async (req: Request, res: Response) => {
   try {
-    const tenantId = req.session.user?.tenantId || null;
+    const tenantId = (req.session as any).user?.tenantId || null;
     
     // Check if already seeded (has any built-in fields)
     const existingBuiltIn = await db.select()

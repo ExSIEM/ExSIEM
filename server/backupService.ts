@@ -18,15 +18,15 @@ let _objectStorageClient: any = null;
 async function initObjectStorage() {
   if (process.env.OBJECT_STORAGE_ENDPOINT) {
     try {
-      const { Client } = await import('@google-cloud/storage');
-      _objectStorageClient = new Client();
+      const { Storage } = await import('@google-cloud/storage');
+      _objectStorageClient = new Storage();
       _objectStorageAvailable = true;
     } catch {
       _objectStorageAvailable = false;
     }
   }
 }
-initObjectStorage().catch(() => {});
+initObjectStorage().catch((e: any) => console.warn("[backup] Object storage init failed:", e?.message));
 
 export interface BackupMetadata {
   id: string;

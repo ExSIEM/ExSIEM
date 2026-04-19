@@ -464,7 +464,7 @@ const FORTINET_CATEGORIES: Record<string, string> = {
   "dlp": "data_loss_prevention", "emailfilter": "email_security", "waf": "waf",
   "dns": "dns_security", "ssh": "encrypted_traffic", "ssl": "encrypted_traffic",
   "voip": "voip", "gtp": "mobile_security", "icap": "content_inspection",
-  "attack": "waf", "event": "system", "spam": "email_security",
+  "attack": "waf", "spam": "email_security",
   "history": "email_security", "encrypt": "email_security",
   "malware": "malware", "sandbox": "sandbox", "filefilter": "file_security",
   "authentication": "authentication", "endpoint": "edr",
@@ -2091,7 +2091,7 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
 
   // 1. JSON first (most common in modern infra)
   if (trimmed.startsWith("{")) {
-    const parsed = parseJsonLog(trimmed);
+    const parsed = parseJSON(trimmed);
     if (parsed) return parsed;
   }
 
@@ -2378,8 +2378,8 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
 
 // ── Bulk parser for file uploads ─────────────────────────────────────────────
 
-export function parseLogFile(content: string): NormalizedLog[] {
-  return content.split(/\r?\n/).filter(l => l.trim()).map(parseLogLine);
+export function parseLogFile(content: string, tenantId?: string): NormalizedLog[] {
+  return content.split(/\r?\n/).filter(l => l.trim()).map(l => parseLogLine(l, tenantId));
 }
 
 // ── Parser registry for documentation ────────────────────────────────────────

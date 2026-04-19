@@ -36,7 +36,7 @@ import {
   Star,
   FolderOpen
 } from "lucide-react";
-import { SiGooglecloud, SiAmazons3 } from "react-icons/si";
+import { SiGooglecloud } from "react-icons/si";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import type { LogStorageConfig, LogStorageBucket } from "@shared/schema";
 
@@ -148,7 +148,7 @@ const StorageProviderCard = ({
 const getProviderIcon = (backend: string) => {
   switch (backend) {
     case 'gcs': return SiGooglecloud;
-    case 's3': return SiAmazons3;
+    case 's3': return Cloud;
     case 'azure_blob': return Cloud;
     case 'minio': return Server;
     default: return HardDrive;

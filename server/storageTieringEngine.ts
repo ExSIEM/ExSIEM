@@ -123,7 +123,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
     const objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.ndjson.gz`;
 
     // Serialize to NDJSON
-    const ndjson = warmLogs.map(log => JSON.stringify({
+    const ndjson = warmLogs.map((log: any) => JSON.stringify({
       id: log.id,
       timestamp: log.timestamp,
       source: log.source,
@@ -165,7 +165,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
     } as any);
 
     // Delete exported logs from PostgreSQL
-    const ids = warmLogs.map(l => l.id);
+    const ids = warmLogs.map((l: any) => l.id);
     await db.execute(sql`
       DELETE FROM security_logs 
       WHERE id = ANY(${ids}::varchar[])
@@ -321,7 +321,8 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
   // For S3/GCS/MinIO — use the logStorageService's write methods
   try {
     const { LogStorageService } = await import("./logStorageService");
-    const service = new LogStorageService();
+    const { DatabaseStorage } = await import("./storage");
+    const service = new (LogStorageService as any)(new DatabaseStorage());
     await (service as any).writeLogBatchToBucket?.(
       { logs: [], tenantId: bucket.tenantId, partitionDate: new Date(), severity: "info" },
       { storageBackend: backend, bucketName: bucket.bucketName },

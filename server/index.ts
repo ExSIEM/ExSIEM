@@ -90,7 +90,7 @@ async function startServer(): Promise<void> {
     optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
 
     // Auto-discover Ollama models (zero-config AI)
-    autoDiscoverAndRegisterOllama().catch(() => {});
+    autoDiscoverAndRegisterOllama().catch((e: any) => startLog.info("Background task skipped", { error: e?.message }));
 
     // Start custom parser engine (loads user-defined parsers, hooks into log pipeline)
     setCustomParserHook(tryCustomParsers, isBuiltInOverridden);
