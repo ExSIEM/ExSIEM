@@ -29,6 +29,21 @@ import { startThreatIntelHub } from "./threatIntelHub";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startSavedSearchScheduler } from "./savedSearches";
 
+// ── Process-level error handlers ─────────────────────────────────────────────
+// Catch async errors that escape all route try/catch blocks
+process.on('unhandledRejection', (reason: any, promise: Promise<any>) => {
+  const err = reason instanceof Error ? reason : new Error(String(reason));
+  errorLog(err, { event: 'unhandledRejection', promise: String(promise) });
+  // Do NOT exit — let the worker continue serving other requests
+});
+
+// Catch synchronous errors that escape all try/catch blocks
+process.on('uncaughtException', (err: Error) => {
+  errorLog(err, { event: 'uncaughtException' });
+  // Give logger time to flush, then exit — cluster will restart the worker
+  setTimeout(() => process.exit(1), 500);
+});
+
 /**
  * Main server startup — called once per worker process (or once in single-process mode).
  * The cluster manager (startCluster) decides how many times this runs.
@@ -53,8 +68,21 @@ async function startServer(): Promise<void> {
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
     const message = err.message || "Internal Server Error";
-    errorLog(err, { path: req.path, method: req.method, statusCode: status }, req.user, req);
-    res.status(status).json({ message });
+    errorLog(err instanceof Error ? err : new Error(message), {
+      event: 'express_error',
+      path: req.path,
+      method: req.method,
+      statusCode: status,
+      query: req.query,
+      body: (() => {
+        const b = { ...req.body };
+        for (const k of ['password','apiKey','token','secret']) delete b[k];
+        return b;
+      })(),
+    }, (req as any).user, req);
+    if (!res.headersSent) {
+      res.status(status).json({ message });
+    }
   });
 
   if (app.get("env") === "development") {

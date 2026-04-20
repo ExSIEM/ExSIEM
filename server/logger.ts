@@ -130,15 +130,21 @@ const logger = winston.createLogger({
   levels: logLevels,
   format: fileFormat,
   transports: [
-    mainFileTransport,    // /var/log/ExSIEM.log  — everything
-    errorFileTransport,   // /var/log/ExSIEM.error — errors only
+    mainFileTransport,    // /var/log/exsiem/ExSIEM.log  — everything
+    errorFileTransport,   // /var/log/exsiem/ExSIEM.error — errors only
+    // Always write errors to stderr so they appear in app.log / journalctl
+    new winston.transports.Console({
+      level: 'error',
+      format: consoleFormat,
+      stderrLevels: ['error'],
+    }),
   ],
   exitOnError: false
 });
 
-// Console in dev
+// In development also show info/debug on stdout
 if (process.env.NODE_ENV !== 'production') {
-  logger.add(new winston.transports.Console({ format: consoleFormat }));
+  logger.add(new winston.transports.Console({ level: 'debug', format: consoleFormat }));
 }
 
 logger.info('ExSIEM logger initialized', { service: 'logger', logDir: LOG_DIR, mainLog: LOG_FILE, errorLog: ERROR_FILE });
