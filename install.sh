@@ -131,6 +131,32 @@ update_system() {
 install_nodejs() {
     print_step "Node.js 22 LTS"
 
+    # Method 0: check for pre-installed Node.js 22+ at known paths (air-gapped / restricted envs)
+    for node_candidate in /opt/node22/bin/node /usr/local/bin/node /usr/bin/node; do
+        if [[ -x "$node_candidate" ]]; then
+            local cand_major
+            cand_major=$("$node_candidate" --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
+            if [[ "${cand_major:-0}" -ge 22 ]]; then
+                print_success "Found Node.js $("$node_candidate" --version) at $node_candidate — skipping install"
+                # Ensure the directory is on PATH for this session and for the app
+                local node_dir
+                node_dir=$(dirname "$node_candidate")
+                export PATH="$node_dir:$PATH"
+                # Install pm2 via the found npm (skip if already installed)
+                local node_dir_local
+                node_dir_local=$(dirname "$node_candidate")
+                if [[ -x "$node_dir_local/pm2" ]] || command -v pm2 &>/dev/null; then
+                    print_success "PM2 already installed"
+                else
+                    local npm_bin
+                    npm_bin="$node_dir_local/npm"
+                    [[ -x "$npm_bin" ]] && timeout 60 "$npm_bin" install -g pm2 -q 2>/dev/null && print_success "PM2 installed"
+                fi
+                return 0
+            fi
+        fi
+    done
+
     apt-get remove -y nodejs npm 2>/dev/null || true
 
     local installed=false
@@ -146,6 +172,21 @@ install_nodejs() {
         snap install node --classic --channel=22/stable && installed=true
     fi
 
+    # Method 3: direct binary download fallback
+    if [[ "$installed" = false ]]; then
+        print_warning "Package managers failed — trying direct binary download..."
+        local node_url="https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz"
+        local node_tar="/tmp/node22.tar.xz"
+        if curl -fsSL --max-time 120 "$node_url" -o "$node_tar" 2>/dev/null; then
+            tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
+            mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
+            if [[ -x /opt/node22/bin/node ]]; then
+                export PATH="/opt/node22/bin:$PATH"
+                installed=true
+            fi
+        fi
+    fi
+
     [[ "$installed" = true ]] || \
         { print_error "Cannot install Node.js 22. See: https://nodejs.org/en/download/"; exit 1; }
 
@@ -159,8 +200,11 @@ install_nodejs() {
     fi
 
     print_success "Node.js $(node --version) / npm $(npm --version)"
-    npm install -g pm2 -q 2>/dev/null
-    print_success "PM2 installed"
+    if command -v pm2 &>/dev/null; then
+        print_success "PM2 already installed"
+    else
+        timeout 60 npm install -g pm2 -q 2>/dev/null && print_success "PM2 installed"
+    fi
 }
 
 # ── PostgreSQL ─────────────────────────────────────────────────────────────────
@@ -327,6 +371,71 @@ init_database() {
     print_success "Schema applied"
 }
 
+# ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
+setup_mock_ai() {
+    # Only install if no real AI key is configured
+    if grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "$INSTALL_DIR/.env" 2>/dev/null; then
+        print_status "Real AI API key detected — skipping mock AI server"
+        return 0
+    fi
+
+    print_step "Mock AI server (pilot mode)"
+
+    local node_bin
+    node_bin=$(command -v node)
+    local mock_src="$INSTALL_DIR/tools/mock-ai-server.js"
+
+    [[ -f "$mock_src" ]] || { print_warning "mock-ai-server.js not found — skipping"; return 0; }
+
+    # Create systemd service for the mock AI server
+    cat > /etc/systemd/system/exsiem-mock-ai.service <<EOF
+[Unit]
+Description=ExSIEM Mock AI Server (pilot mode)
+After=network.target
+Before=exsiem.service
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=${node_bin} --input-type=module tools/mock-ai-server.js
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=exsiem-mock-ai
+Environment=MOCK_AI_PORT=11435
+ReadWritePaths=${INSTALL_DIR} /tmp
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    if _has_systemd; then
+        systemctl daemon-reload
+        systemctl enable exsiem-mock-ai
+        systemctl start exsiem-mock-ai
+        # Wait for it to be ready
+        for i in $(seq 1 10); do
+            curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 && break
+            sleep 1
+        done
+        if curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1; then
+            print_success "Mock AI server running on port 11435"
+        else
+            print_warning "Mock AI server may not be ready yet"
+        fi
+    else
+        # No systemd — start it directly in the background
+        sudo -u "$SERVICE_USER" nohup "$node_bin" --input-type=module "$mock_src" \
+            > /var/log/exsiem/mock-ai.log 2>&1 &
+        sleep 2
+        curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 \
+            && print_success "Mock AI server running on port 11435" \
+            || print_warning "Mock AI server could not be started"
+    fi
+}
+
 # ── Systemd service ────────────────────────────────────────────────────────────
 create_systemd_service() {
     print_step "Systemd service"
@@ -337,7 +446,7 @@ create_systemd_service() {
     cat > /etc/systemd/system/exsiem.service <<EOF
 [Unit]
 Description=ExSIEM SIEM Platform
-After=network.target postgresql.service
+After=network.target postgresql.service exsiem-mock-ai.service
 Requires=postgresql.service
 
 [Service]
@@ -381,8 +490,27 @@ EOF
             print_warning "Check logs: journalctl -u exsiem -n 50"
         fi
     else
-        print_warning "No systemd detected — skipping service start (container/CI environment)."
-        print_warning "On a real Ubuntu server, ExSIEM starts automatically via systemd."
+        # No systemd — start ExSIEM directly in the background
+        print_status "Starting ExSIEM directly (no systemd)..."
+        sudo -u "$SERVICE_USER" nohup "$node_bin" \
+            --env-file="$INSTALL_DIR/.env" "$INSTALL_DIR/dist/index.js" \
+            > /var/log/exsiem/exsiem.log 2>&1 &
+
+        print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
+        local healthy=false
+        for i in $(seq 1 24); do
+            if curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
+                healthy=true; break
+            fi
+            sleep 5
+        done
+
+        if [[ "$healthy" = true ]]; then
+            print_success "ExSIEM is live and healthy"
+        else
+            print_warning "ExSIEM started but health check timed out."
+            print_warning "Check logs: cat /var/log/exsiem/exsiem.log"
+        fi
     fi
 }
 
@@ -530,9 +658,10 @@ display_summary() {
     echo "  1. Open http://${ip} in a browser"
     echo "     Register your admin account (first user = admin)"
     echo ""
-    echo "  2. Add AI keys for AI-powered threat analysis (optional):"
-    echo "     nano $INSTALL_DIR/.env"
-    echo "     systemctl restart exsiem"
+    echo "  2. AI is pre-configured with a local mock server on port 11435."
+    echo "     For production AI, add a real key to $INSTALL_DIR/.env:"
+    echo "     OPENAI_API_KEY=sk-...   or   ANTHROPIC_API_KEY=sk-ant-..."
+    echo "     systemctl restart exsiem exsiem-mock-ai"
     echo ""
     echo "  3. Enable SSL/TLS with a free certificate:"
     echo "     apt install certbot python3-certbot-nginx"
@@ -582,6 +711,7 @@ main() {
     setup_application
     create_env_config
     init_database
+    setup_mock_ai
     create_systemd_service
     configure_nginx
     setup_log_rotation
