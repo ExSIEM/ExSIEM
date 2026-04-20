@@ -4,15 +4,16 @@ import path from 'path';
 import fs from 'fs';
 
 // ── Log Paths ────────────────────────────────────────────────────────────────
-// Primary:   /var/log/ExSIEM.log   (all logs)
-//            /var/log/ExSIEM.error  (error-level only)
-// Fallback:  ./logs/ExSIEM.log + ./logs/ExSIEM.error (if /var/log not writable)
+// Primary:   /var/log/exsiem/ExSIEM.log   (all logs)
+//            /var/log/exsiem/ExSIEM.error  (error-level only)
+// Fallback:  ./logs/ExSIEM.log + ./logs/ExSIEM.error (if /var/log/exsiem not writable)
 
-const VAR_LOG_DIR = '/var/log';
+const VAR_LOG_DIR = '/var/log/exsiem';
 const LOCAL_LOG_DIR = path.join(process.cwd(), 'logs');
 
 function resolveLogDir(): string {
   try {
+    fs.mkdirSync(VAR_LOG_DIR, { recursive: true });
     const testFile = path.join(VAR_LOG_DIR, '.exsiem-write-test');
     fs.writeFileSync(testFile, '');
     fs.unlinkSync(testFile);

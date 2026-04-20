@@ -21,6 +21,16 @@ GITHUB_REPO="https://github.com/Arkus626/ExSIEM-fixed.git"
 MIN_DISK_GB=3
 MIN_RAM_MB=1024
 
+# ── Installer Logging ──────────────────────────────────────────────────────────
+INSTALLER_LOG_DIR="/var/log/exsiem-installer"
+INSTALL_LOG="$INSTALLER_LOG_DIR/install.log"
+mkdir -p "$INSTALLER_LOG_DIR" 2>/dev/null || true
+touch "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/exsiem-install.log"
+chmod 644 "$INSTALL_LOG" 2>/dev/null || true
+# Tee all stdout+stderr to the install log (strip ANSI colours in log file)
+exec > >(tee -a >(sed 's/\x1b\[[0-9;]*m//g' >> "$INSTALL_LOG")) 2>&1
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installer started (log: $INSTALL_LOG)"
+
 # ── Helpers ────────────────────────────────────────────────────────────────────
 print_status()  { echo -e "${BLUE}[INFO]${NC}  $1"; }
 print_success() { echo -e "${GREEN}[OK]${NC}    $1"; }
@@ -32,6 +42,7 @@ on_error() {
     echo ""
     print_error "Installation failed on line $1."
     print_error "Fix the issue above, then re-run: sudo bash install.sh"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [FATAL] Installation failed on line $1" >> "$INSTALL_LOG"
 }
 trap 'on_error $LINENO' ERR
 
@@ -425,6 +436,8 @@ NGINX
 setup_log_rotation() {
     mkdir -p /var/log/exsiem
     chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
+    mkdir -p /var/log/exsiem-installer
+    chmod 755 /var/log/exsiem-installer
 
     cat > /etc/logrotate.d/exsiem <<EOF
 /var/log/exsiem/*.log {
@@ -439,7 +452,18 @@ setup_log_rotation() {
         systemctl reload exsiem >/dev/null 2>&1 || true
     endscript
 }
+
+/var/log/exsiem-installer/*.log {
+    monthly
+    missingok
+    rotate 12
+    compress
+    delaycompress
+    notifempty
+    create 644 root root
+}
 EOF
+    print_success "Log rotation configured (/var/log/exsiem/, /var/log/exsiem-installer/)"
 }
 
 # ── Daily backup ───────────────────────────────────────────────────────────────
@@ -521,11 +545,17 @@ display_summary() {
     echo -e "${BOLD}Useful commands:${NC}"
     echo "  systemctl status exsiem      → check status"
     echo "  journalctl -u exsiem -f      → live logs"
+    echo "  cat /var/log/exsiem/ExSIEM.log   → app logs"
+    echo "  cat /var/log/exsiem/ExSIEM.error → app error log"
+    echo "  cat /var/log/exsiem-installer/install.log → installer log"
     echo "  exsiem-update                → update to latest version"
     echo "  /opt/exsiem-backup/backup.sh → manual backup"
     echo ""
     echo -e "${YELLOW}Security reminder:${NC}"
     echo "  Enable firewall:  ufw allow 22,80,443/tcp && ufw enable"
+    echo ""
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installation completed successfully" >> "$INSTALL_LOG"
+    echo "  Install log saved to: $INSTALL_LOG"
     echo ""
 }
 

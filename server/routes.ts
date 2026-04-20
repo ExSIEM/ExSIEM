@@ -3135,15 +3135,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Generate report with authentication
-  app.post("/api/reports/generate", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/reports/generate", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || null;
       const reportData = {
         title: req.body.title || `${req.body.type} Report`,
         type: req.body.type,
-        dateRange: req.body.dateRange,
-        format: req.body.format,
-        downloadUrl: `/api/reports/download/${Date.now()}.${req.body.format}`,
-        userId: "default-user",
+        dateRange: typeof req.body.dateRange === 'object'
+          ? `${req.body.dateRange.start} to ${req.body.dateRange.end}`
+          : req.body.dateRange,
+        format: req.body.format || 'pdf',
+        downloadUrl: `/api/reports/download/${Date.now()}.${req.body.format || 'pdf'}`,
+        tenantId,
+        userId,
       };
 
       const result = insertReportSchema.safeParse(reportData);
@@ -3152,11 +3157,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const report = await storage.createReport(result.data);
-      
-
       res.json(report);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to generate report" });
+      routeLog.error("Error generating report:", { error: error?.message });
+      res.status(500).json({ message: "Failed to generate report", error: error?.message });
     }
   });
 

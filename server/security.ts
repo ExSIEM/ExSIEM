@@ -28,12 +28,20 @@ export const createRateLimiter = (windowMs: number, max: number, message: string
   });
 };
 
-// Security rate limiters
-export const authLimiter = createRateLimiter(
-  15 * 60 * 1000, // 15 minutes
-  5, // 5 attempts per window per IP/user
-  "Too many authentication attempts, please try again later"
-);
+// Security rate limiters — auth endpoint (5 attempts/15 min, loopback exempt)
+export const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: "Too many authentication attempts, please try again later",
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req: Request) => {
+    const ip = req.ip || (req.socket as any)?.remoteAddress || '';
+    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  },
+  keyGenerator: (req: Request) => req.ip || 'unknown',
+  validate: { keyGeneratorIpFallback: false }
+});
 
 export const apiLimiter = createRateLimiter(
   15 * 60 * 1000, // 15 minutes
