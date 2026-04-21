@@ -8203,26 +8203,80 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  // ── Ollama Auto-Discovery ─────────────────────────────────────────────
-  // Returns models detected on the local Ollama instance so the UI can
-  // pre-populate the AI model configuration without manual entry.
-  app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, async (req: any, res) => {
+  // ── Hardware Info ──────────────────────────────────────────────────────────
+  // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
+  // Result is cached after first call (hardware doesn't change at runtime).
+  app.get("/api/system/hardware", isAuthenticated, async (_req, res) => {
     try {
-      const ollamaBase = process.env.OLLAMA_BASE_URL ?? "http://localhost:11434";
-      const models = await discoverOllamaModels(ollamaBase);
+      const { detectHardware } = await import('./hardwareDetector');
+      res.json(detectHardware());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // ── Local AI Discovery ────────────────────────────────────────────────────
+  // Scans localhost for Ollama, LM Studio, Jan, vLLM, llama.cpp, GPT4All,
+  // text-generation-webui and auto-registers any found models.
+  app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, async (_req, res) => {
+    try {
+      const { discoverAllLocalServers, registerDiscoveredModels } = await import('./localAiDiscovery');
+      const { detectHardware } = await import('./hardwareDetector');
+
+      const [servers, hw] = await Promise.all([
+        discoverAllLocalServers(),
+        Promise.resolve(detectHardware()),
+      ]);
+
+      // Auto-register any new models found
+      const { registered, skipped } = servers.length > 0
+        ? await registerDiscoveredModels(servers)
+        : { registered: 0, skipped: 0 };
+
       res.json({
-        ollamaUrl: ollamaBase,
-        models: models.map((name: any) => ({
-          name,
-          modelType: "ollama",
-          endpoint: `${ollamaBase}/v1`,
-          displayName: name,
-          description: `Local Ollama model: ${name}`,
+        hardware: {
+          cpu: hw.cpu.model,
+          cores: hw.cpu.cores,
+          threads: hw.cpu.threads,
+          ramGB: +(hw.ramMB / 1024).toFixed(1),
+          gpus: hw.gpus.map(g => ({
+            name: g.name,
+            vendor: g.vendor,
+            vramMB: g.vramMB,
+            cudaSupport: g.cudaSupport,
+            rocmSupport: g.rocmSupport,
+            metalSupport: g.metalSupport,
+          })),
+          recommendedBackend: hw.recommendedAiBackend,
+        },
+        servers: servers.map(s => ({
+          serverType: s.serverType,
+          endpoint: s.endpoint,
+          modelType: s.modelType,
+          models: s.models.map(name => ({
+            name,
+            modelType: s.modelType,
+            endpoint: s.inferenceBase,
+            displayName: `${s.serverType}: ${name}`,
+            description: `Local model via ${s.serverType} at ${s.endpoint}`,
+          })),
         })),
-        detected: models.length > 0,
+        detected: servers.length > 0,
+        modelsRegistered: registered,
+        modelsAlreadyKnown: skipped,
+        // Legacy flat list for backward-compat with existing UI
+        models: servers.flatMap(s =>
+          s.models.map(name => ({
+            name,
+            modelType: s.modelType,
+            endpoint: s.inferenceBase,
+            displayName: `${s.serverType}: ${name}`,
+            description: `Local model via ${s.serverType} at ${s.endpoint}`,
+          }))
+        ),
       });
     } catch (error: any) {
-      res.json({ ollamaUrl: "http://localhost:11434", models: [], detected: false, error: error.message });
+      res.status(500).json({ detected: false, servers: [], models: [], error: error.message });
     }
   });
 

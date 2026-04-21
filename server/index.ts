@@ -21,7 +21,8 @@ import { startRetentionEnforcement } from "./retentionEngine";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startArtifactLifecycle } from "./artifactLifecycle";
-import { autoDiscoverAndRegisterOllama } from "./ollamaDiscovery";
+import { autoDiscoverLocalAi } from "./localAiDiscovery";
+import { detectHardware } from "./hardwareDetector";
 import { startCustomParserRefresh, tryCustomParsers, isBuiltInOverridden } from "./customParserEngine";
 import { setCustomParserHook } from "./logParsers";
 import { startCausalityEngine } from "./causalityEngine";
@@ -117,8 +118,19 @@ async function startServer(): Promise<void> {
     // Apply database performance optimizations (indexes, vacuum tuning)
     optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
 
-    // Auto-discover Ollama models (zero-config AI)
-    autoDiscoverAndRegisterOllama().catch((e: any) => startLog.info("Background task skipped", { error: e?.message }));
+    // Detect hardware (cached) then auto-discover all local AI servers
+    // (Ollama, LM Studio, Jan, vLLM, llama.cpp, GPT4All, text-gen-webui)
+    const hw = detectHardware();
+    startLog.info("Hardware", {
+      cpu: `${hw.cpu.model} (${hw.cpu.cores}c/${hw.cpu.threads}t)`,
+      ramGB: +(hw.ramMB / 1024).toFixed(1),
+      gpus: hw.gpus.length ? hw.gpus.map(g => g.name) : ['none'],
+      backend: hw.recommendedAiBackend,
+    });
+    autoDiscoverLocalAi().then(r => {
+      if (r.serversFound > 0)
+        startLog.info(`Local AI: ${r.serversFound} server(s), ${r.modelsRegistered} model(s) registered`);
+    }).catch((e: any) => startLog.info("Local AI discovery skipped", { error: e?.message }));
 
     // Start custom parser engine (loads user-defined parsers, hooks into log pipeline)
     setCustomParserHook(tryCustomParsers, isBuiltInOverridden);
