@@ -1,40 +1,153 @@
 /**
  * ExSIEM Local AI Discovery
  *
- * Scans common ports for locally running AI inference servers:
- *   - Ollama       localhost:11434  /api/tags
- *   - LM Studio    localhost:1234   /v1/models
- *   - Jan.ai       localhost:1337   /v1/models
- *   - llama.cpp    localhost:8080   /v1/models
- *   - vLLM         localhost:8000   /v1/models
- *   - LocalAI      localhost:8080   /v1/models (OpenAI-compat)
- *   - GPT4All      localhost:4891   /v1/models
- *   - text-gen-ui  localhost:5000   /v1/models
+ * Scans for locally running AI inference servers and probes any custom
+ * endpoint a user provides. Works with anything OpenAI-compatible:
  *
- * Auto-registers discovered models in the ai_models table.
+ * Auto-scanned ports (localhost):
+ *   - Ollama            11434  /api/tags
+ *   - LM Studio         1234   /v1/models
+ *   - Jan.ai            1337   /v1/models
+ *   - vLLM              8000   /v1/models
+ *   - llama.cpp/LocalAI 8080,8081,5000,5001  /v1/models
+ *   - GPT4All           4891   /v1/models
+ *   - Koboldcpp         5001   /v1/models
+ *   - TabbyAPI          5000   /v1/models
+ *   - llamafile         8080   /v1/models
+ *   - text-gen-webui    7860,5000  /v1/models
+ *
+ * User-defined endpoints via env var:
+ *   LOCAL_AI_ENDPOINTS=http://gpu-box:11434,http://192.168.1.50:8080
+ *
+ * Any OpenAI-compatible endpoint (responds to /v1/models or /v1/chat/completions)
+ * is automatically accepted, regardless of the underlying software.
  */
 
 import { db } from './db';
 import { aiModels } from '@shared/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { detectHardware } from './hardwareDetector';
 
 const log = createChildLogger('local-ai-discovery');
 
-// ── Known server types ────────────────────────────────────────────────────────
+// ── Probe result ──────────────────────────────────────────────────────────────
+
+export interface DiscoveredServer {
+  serverType: string;
+  endpoint: string;
+  modelType: 'ollama' | 'local' | 'vllm' | 'custom_api';
+  openAiCompat: boolean;
+  inferenceBase: string;
+  models: string[];
+}
+
+// ── Generic endpoint prober ───────────────────────────────────────────────────
+// Tries every known probe strategy against an arbitrary URL.
+// Returns null if nothing responds, otherwise returns what was found.
+
+export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer | null> {
+  // Normalise: strip trailing slash, ensure http scheme
+  const base = rawUrl.replace(/\/+$/, '');
+
+  // Strategy 1: OpenAI-compatible /v1/models
+  try {
+    const resp = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(5000) });
+    if (resp.ok) {
+      const body = await resp.json() as any;
+      const models: string[] = (body.data || [])
+        .map((m: any) => (m.id || m.name || '').toString())
+        .filter(Boolean);
+      if (models.length > 0) {
+        return {
+          serverType: detectServerName(base, 'openai-compat'),
+          endpoint: base,
+          modelType: 'custom_api',
+          openAiCompat: true,
+          inferenceBase: `${base}/v1`,
+          models,
+        };
+      }
+      // /v1/models responded but returned empty list — may still accept requests
+      // with a known model name; skip for auto-registration but report as found
+    }
+  } catch { /* try next */ }
+
+  // Strategy 2: Ollama /api/tags
+  try {
+    const resp = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000) });
+    if (resp.ok) {
+      const body = await resp.json() as any;
+      const models: string[] = (body.models || [])
+        .map((m: any) => (m.name || '').toString())
+        .filter(Boolean);
+      if (models.length > 0) {
+        return {
+          serverType: 'Ollama',
+          endpoint: base,
+          modelType: 'ollama',
+          openAiCompat: true,
+          inferenceBase: `${base}/v1`,
+          models,
+        };
+      }
+    }
+  } catch { /* try next */ }
+
+  // Strategy 3: probe /v1/chat/completions with a tiny test — some servers don't
+  // expose /v1/models but still accept chat requests (e.g. llamafile defaults)
+  try {
+    const resp = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'default', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }),
+      signal: AbortSignal.timeout(8000),
+    });
+    // 200 or 400/422 (bad request but server exists) both mean the server is alive
+    if (resp.status < 500) {
+      let modelName = 'default';
+      try {
+        const body = await resp.json() as any;
+        modelName = body.model || body.choices?.[0]?.message?.model || 'default';
+      } catch { /* ignore */ }
+      return {
+        serverType: detectServerName(base, 'openai-compat'),
+        endpoint: base,
+        modelType: 'custom_api',
+        openAiCompat: true,
+        inferenceBase: `${base}/v1`,
+        models: [modelName],
+      };
+    }
+  } catch { /* unreachable */ }
+
+  return null;
+}
+
+/** Heuristic: guess server name from URL */
+function detectServerName(url: string, fallback: string): string {
+  const u = url.toLowerCase();
+  if (u.includes('ollama'))      return 'Ollama';
+  if (u.includes('lmstudio'))    return 'LM Studio';
+  if (u.includes('jan'))         return 'Jan';
+  if (u.includes('vllm'))        return 'vLLM';
+  if (u.includes('kobold'))      return 'Koboldcpp';
+  if (u.includes('tabby'))       return 'TabbyAPI';
+  if (u.includes('llamafile'))   return 'llamafile';
+  if (u.includes('localai'))     return 'LocalAI';
+  if (u.includes('gpt4all'))     return 'GPT4All';
+  if (u.includes('textgen'))     return 'text-generation-webui';
+  return fallback;
+}
+
+// ── Known local server profiles (localhost port scan) ─────────────────────────
 
 interface ServerProfile {
   name: string;
   modelType: 'ollama' | 'local' | 'vllm';
   ports: number[];
-  /** Path that returns a list of models */
   probeUrl: (base: string) => string;
-  /** Parse the probe response into model name strings */
   parseModels: (body: any) => string[];
-  /** Whether the server speaks OpenAI-compatible /v1 chat */
-  openAiCompat: boolean;
-  /** Endpoint to pass to ExSIEM for actual inference */
   inferenceBase: (base: string) => string;
 }
 
@@ -45,7 +158,6 @@ const SERVER_PROFILES: ServerProfile[] = [
     ports: [11434],
     probeUrl: b => `${b}/api/tags`,
     parseModels: body => (body.models || []).map((m: any) => m.name as string),
-    openAiCompat: true,
     inferenceBase: b => `${b}/v1`,
   },
   {
@@ -54,7 +166,6 @@ const SERVER_PROFILES: ServerProfile[] = [
     ports: [1234],
     probeUrl: b => `${b}/v1/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    openAiCompat: true,
     inferenceBase: b => `${b}/v1`,
   },
   {
@@ -63,7 +174,6 @@ const SERVER_PROFILES: ServerProfile[] = [
     ports: [1337],
     probeUrl: b => `${b}/v1/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    openAiCompat: true,
     inferenceBase: b => `${b}/v1`,
   },
   {
@@ -72,16 +182,6 @@ const SERVER_PROFILES: ServerProfile[] = [
     ports: [8000],
     probeUrl: b => `${b}/v1/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    openAiCompat: true,
-    inferenceBase: b => `${b}/v1`,
-  },
-  {
-    name: 'llama.cpp / LocalAI / text-gen-webui',
-    modelType: 'local',
-    ports: [8080, 8081, 5000, 5001],
-    probeUrl: b => `${b}/v1/models`,
-    parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    openAiCompat: true,
     inferenceBase: b => `${b}/v1`,
   },
   {
@@ -90,31 +190,26 @@ const SERVER_PROFILES: ServerProfile[] = [
     ports: [4891],
     probeUrl: b => `${b}/v1/models`,
     parseModels: body => (body.data || []).map((m: any) => m.id as string),
-    openAiCompat: true,
+    inferenceBase: b => `${b}/v1`,
+  },
+  // Catch-all for llama.cpp, LocalAI, Koboldcpp, TabbyAPI, llamafile, text-gen-webui
+  {
+    name: 'OpenAI-compatible server',
+    modelType: 'local',
+    ports: [8080, 8081, 5000, 5001, 7860, 3000],
+    probeUrl: b => `${b}/v1/models`,
+    parseModels: body => (body.data || []).map((m: any) => m.id as string),
     inferenceBase: b => `${b}/v1`,
   },
 ];
 
-// ── Discovery helpers ─────────────────────────────────────────────────────────
-
-export interface DiscoveredServer {
-  serverType: string;
-  endpoint: string;
-  modelType: 'ollama' | 'local' | 'vllm';
-  openAiCompat: boolean;
-  inferenceBase: string;
-  models: string[];
-}
-
-async function probeServer(
+async function probeKnownPort(
   profile: ServerProfile,
   port: number,
 ): Promise<DiscoveredServer | null> {
   const base = `http://127.0.0.1:${port}`;
   try {
-    const resp = await fetch(profile.probeUrl(base), {
-      signal: AbortSignal.timeout(3000),
-    });
+    const resp = await fetch(profile.probeUrl(base), { signal: AbortSignal.timeout(3000) });
     if (!resp.ok) return null;
     const body = await resp.json();
     const models = profile.parseModels(body).filter(Boolean);
@@ -123,7 +218,7 @@ async function probeServer(
       serverType: profile.name,
       endpoint: base,
       modelType: profile.modelType,
-      openAiCompat: profile.openAiCompat,
+      openAiCompat: true,
       inferenceBase: profile.inferenceBase(base),
       models,
     };
@@ -132,19 +227,19 @@ async function probeServer(
   }
 }
 
+// ── Scan localhost ────────────────────────────────────────────────────────────
+
 export async function discoverAllLocalServers(): Promise<DiscoveredServer[]> {
   const tasks: Promise<DiscoveredServer | null>[] = [];
-
   for (const profile of SERVER_PROFILES) {
     for (const port of profile.ports) {
-      tasks.push(probeServer(profile, port));
+      tasks.push(probeKnownPort(profile, port));
     }
   }
-
   const results = await Promise.all(tasks);
   const found = results.filter((r): r is DiscoveredServer => r !== null);
 
-  // De-duplicate: same port can match multiple profiles (e.g. llama.cpp on 8080)
+  // De-duplicate by endpoint URL
   const seen = new Set<string>();
   return found.filter(r => {
     if (seen.has(r.endpoint)) return false;
@@ -153,16 +248,20 @@ export async function discoverAllLocalServers(): Promise<DiscoveredServer[]> {
   });
 }
 
+// ── User-defined endpoints (LOCAL_AI_ENDPOINTS env var) ───────────────────────
+// Comma-separated list of base URLs, e.g.:
+//   LOCAL_AI_ENDPOINTS=http://192.168.1.50:11434,http://gpu-server:8080
+
+export async function discoverEnvEndpoints(): Promise<DiscoveredServer[]> {
+  const raw = process.env.LOCAL_AI_ENDPOINTS || '';
+  if (!raw.trim()) return [];
+
+  const urls = raw.split(',').map(u => u.trim()).filter(Boolean);
+  const results = await Promise.all(urls.map(url => probeAnyEndpoint(url)));
+  return results.filter((r): r is DiscoveredServer => r !== null);
+}
+
 // ── Model registration ────────────────────────────────────────────────────────
-
-function inferGpuAccelerated(modelName: string, hw: ReturnType<typeof detectHardware>): boolean {
-  // If the host has a GPU, assume locally running model uses it
-  return hw.hasGpu;
-}
-
-function modelDisplayName(serverType: string, modelName: string): string {
-  return `${serverType}: ${modelName}`;
-}
 
 export async function registerDiscoveredModels(
   servers: DiscoveredServer[],
@@ -180,11 +279,11 @@ export async function registerDiscoveredModels(
 
       if (existing) { skipped++; continue; }
 
-      const gpuAccelerated = inferGpuAccelerated(modelName, hw);
+      const gpuAccelerated = hw.hasGpu;
 
       await db.insert(aiModels).values({
         name: modelName,
-        displayName: modelDisplayName(server.serverType, modelName),
+        displayName: `${server.serverType}: ${modelName}`,
         modelType: server.modelType,
         endpoint: server.inferenceBase,
         isEnabled: true,
@@ -197,7 +296,7 @@ export async function registerDiscoveredModels(
       } as any);
 
       registered++;
-      log.info('Registered local model', { model: modelName, server: server.serverType, gpuAccelerated });
+      log.info('Registered model', { model: modelName, server: server.serverType, endpoint: server.endpoint, gpuAccelerated });
     }
   }
 
@@ -211,19 +310,29 @@ export async function autoDiscoverLocalAi(): Promise<{
   modelsRegistered: number;
   servers: DiscoveredServer[];
 }> {
-  const servers = await discoverAllLocalServers();
+  // Scan both local ports and user-defined endpoints in parallel
+  const [localServers, envServers] = await Promise.all([
+    discoverAllLocalServers(),
+    discoverEnvEndpoints(),
+  ]);
+
+  // Merge, de-duplicate by endpoint
+  const seen = new Set<string>();
+  const servers: DiscoveredServer[] = [];
+  for (const s of [...localServers, ...envServers]) {
+    if (!seen.has(s.endpoint)) { seen.add(s.endpoint); servers.push(s); }
+  }
 
   if (servers.length === 0) {
-    log.info('No local AI servers detected — AI will use API models or rule-based fallback');
+    log.info('No local AI servers detected');
     return { serversFound: 0, modelsRegistered: 0, servers: [] };
   }
 
   const totalModels = servers.reduce((n, s) => n + s.models.length, 0);
-  log.info(`Local AI servers found: ${servers.length} (${totalModels} models)`, {
-    servers: servers.map(s => `${s.serverType} @ ${s.endpoint}: ${s.models.join(', ')}`),
+  log.info(`Local AI: ${servers.length} server(s), ${totalModels} model(s)`, {
+    servers: servers.map(s => `${s.serverType}@${s.endpoint}`),
   });
 
   const { registered } = await registerDiscoveredModels(servers);
-
   return { serversFound: servers.length, modelsRegistered: registered, servers };
 }

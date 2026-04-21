@@ -8216,22 +8216,21 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ── Local AI Discovery ────────────────────────────────────────────────────
-  // Scans localhost for Ollama, LM Studio, Jan, vLLM, llama.cpp, GPT4All,
-  // text-generation-webui and auto-registers any found models.
+  // Scans localhost for all known AI server types + any URLs in LOCAL_AI_ENDPOINTS.
+  // Works with any OpenAI-compatible server (Ollama, LM Studio, vLLM, llama.cpp,
+  // Jan, GPT4All, LocalAI, Koboldcpp, TabbyAPI, llamafile, text-gen-webui, ...).
   app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, async (_req, res) => {
     try {
-      const { discoverAllLocalServers, registerDiscoveredModels } = await import('./localAiDiscovery');
+      const { autoDiscoverLocalAi } = await import('./localAiDiscovery');
       const { detectHardware } = await import('./hardwareDetector');
 
-      const [servers, hw] = await Promise.all([
-        discoverAllLocalServers(),
+      const [discovery, hw] = await Promise.all([
+        autoDiscoverLocalAi(),
         Promise.resolve(detectHardware()),
       ]);
 
-      // Auto-register any new models found
-      const { registered, skipped } = servers.length > 0
-        ? await registerDiscoveredModels(servers)
-        : { registered: 0, skipped: 0 };
+      const { servers, modelsRegistered } = discovery;
+      const skipped = servers.reduce((n, s) => n + s.models.length, 0) - modelsRegistered;
 
       res.json({
         hardware: {
@@ -8262,8 +8261,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           })),
         })),
         detected: servers.length > 0,
-        modelsRegistered: registered,
-        modelsAlreadyKnown: skipped,
+        modelsRegistered,
+        modelsAlreadyKnown: Math.max(0, skipped),
+        customEndpointsScanned: (process.env.LOCAL_AI_ENDPOINTS || '').split(',').filter(Boolean).length,
         // Legacy flat list for backward-compat with existing UI
         models: servers.flatMap(s =>
           s.models.map(name => ({
@@ -8277,6 +8277,64 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       res.status(500).json({ detected: false, servers: [], models: [], error: error.message });
+    }
+  });
+
+  // ── Probe Any AI Endpoint ─────────────────────────────────────────────────
+  // POST body: { url: string, autoRegister?: boolean }
+  // Tests whether an arbitrary URL hosts an OpenAI-compatible AI server and
+  // optionally registers every discovered model. Works with any open-source AI.
+  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const { url, autoRegister = false } = req.body || {};
+      if (!url || typeof url !== 'string') {
+        return res.status(400).json({ error: 'url is required' });
+      }
+
+      // Basic URL validation — must be http/https
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('bad protocol');
+      } catch {
+        return res.status(400).json({ error: 'Invalid URL — must start with http:// or https://' });
+      }
+
+      const { probeAnyEndpoint, registerDiscoveredModels } = await import('./localAiDiscovery');
+      const t0 = Date.now();
+      const result = await probeAnyEndpoint(url);
+      const latencyMs = Date.now() - t0;
+
+      if (!result) {
+        return res.json({
+          reachable: false,
+          url,
+          message: 'No AI server detected at this URL. Make sure the server is running and the URL points to the API base (e.g. http://host:11434 not http://host:11434/api/generate).',
+        });
+      }
+
+      let registered = 0;
+      if (autoRegister) {
+        const r = await registerDiscoveredModels([result]);
+        registered = r.registered;
+      }
+
+      res.json({
+        reachable: true,
+        url,
+        serverType: result.serverType,
+        modelType: result.modelType,
+        inferenceBase: result.inferenceBase,
+        openAiCompat: result.openAiCompat,
+        models: result.models,
+        latencyMs,
+        registered,
+        message: autoRegister
+          ? `Found ${result.models.length} model(s). Registered ${registered} new model(s).`
+          : `Found ${result.models.length} model(s) at ${result.serverType}. Set autoRegister=true to add them.`,
+      });
+    } catch (error: any) {
+      res.status(500).json({ reachable: false, error: error.message });
     }
   });
 

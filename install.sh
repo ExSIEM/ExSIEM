@@ -346,10 +346,18 @@ COOKIE_SECURE=false
 CLUSTER_WORKERS=4
 DB_POOL_MAX=40
 
-# ── AI (add at least one key to enable AI analysis) ───────────────────────────
+# ── AI (add at least one key or local server to enable AI analysis) ───────────
+# Cloud API keys (optional — one is enough):
 # ANTHROPIC_API_KEY=sk-ant-...
 # OPENAI_API_KEY=sk-...
+
+# Local / open-source AI (optional — any OpenAI-compatible server works):
 # OLLAMA_BASE_URL=http://localhost:11434
+# LOCAL_AI_ENDPOINTS=http://localhost:11434,http://gpu-server:8080
+#   Comma-separated list of AI server base URLs to scan on startup.
+#   Supports: Ollama, LM Studio, Jan, vLLM, llama.cpp, LocalAI, Koboldcpp,
+#             TabbyAPI, llamafile, text-generation-webui, GPT4All, and any
+#             other server with an OpenAI-compatible /v1/models endpoint.
 
 # ── Notifications (optional) ──────────────────────────────────────────────────
 # SENDGRID_API_KEY=SG....
