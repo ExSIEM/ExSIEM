@@ -41,7 +41,9 @@ import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
-import { gateLog, getGateStats } from './logGate';
+import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
+import { getClusterStats } from './cluster';
+import { gateRules, insertGateRuleSchema } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { seedDemoData } from './demoSeeder';
 import { alerts as alertsTable } from '@shared/schema';
@@ -8227,8 +8229,75 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // ── Log Gate Stats ────────────────────────────────────────────────────────
   // Returns ingest gate counters: how many logs were stored vs. dropped,
   // by reason (noise pattern / low security score / duplicate / AI verdict).
+  // In cluster mode also returns aggregated stats across all workers.
   app.get("/api/system/gate-stats", isAuthenticated, (_req, res) => {
-    res.json(getGateStats());
+    const local = getGateStats();
+    try {
+      const cluster = getClusterStats();
+      res.json({ ...local, cluster: cluster.gate, workers: cluster.workers.length });
+    } catch {
+      res.json(local);
+    }
+  });
+
+  // ── Gate Rules CRUD ───────────────────────────────────────────────────────
+  // Tenant-configurable drop/keep rules applied in Layer 2 of the log gate.
+  // Changes are applied within 30 seconds (cache TTL).
+
+  app.get("/api/gate-rules", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rules = await db.select().from(gateRules).where(eq(gateRules.tenantId, tenantId));
+      res.json(rules);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message });
+    }
+  });
+
+  app.post("/api/gate-rules", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || req.user?.id;
+      const parsed = insertGateRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
+      const [created] = await db.insert(gateRules).values(parsed.data).returning();
+      invalidateTenantRuleCache(tenantId);
+      res.status(201).json(created);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message });
+    }
+  });
+
+  app.put("/api/gate-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const { name, description, type, pattern, sourceFilter, categoryFilter, isEnabled, priority } = req.body;
+      const [updated] = await db.update(gateRules)
+        .set({ name, description, type, pattern, sourceFilter, categoryFilter, isEnabled, priority, updatedAt: new Date() })
+        .where(and(eq(gateRules.id, id), eq(gateRules.tenantId, tenantId)))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Rule not found' });
+      invalidateTenantRuleCache(tenantId);
+      res.json(updated);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message });
+    }
+  });
+
+  app.delete("/api/gate-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const [deleted] = await db.delete(gateRules)
+        .where(and(eq(gateRules.id, id), eq(gateRules.tenantId, tenantId)))
+        .returning();
+      if (!deleted) return res.status(404).json({ error: 'Rule not found' });
+      invalidateTenantRuleCache(tenantId);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message });
+    }
   });
 
   // ── Local AI Discovery ────────────────────────────────────────────────────

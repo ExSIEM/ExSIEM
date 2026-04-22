@@ -460,13 +460,19 @@ export async function investigate(query: string, context: InvestigationContext):
   let plan: Array<{ action: string; params: Record<string, any> }> = [];
   let modelUsed: string | null = null;
 
+  // Resolve the configured model name upfront so we can always report it
+  try {
+    const configuredClient = await aiModelProvider.getClientForTask(context.tenantId, "threat_analysis_high");
+    if (configuredClient?.modelName) modelUsed = configuredClient.modelName;
+  } catch { /* ignore — will remain null */ }
+
   try {
     const llm = await aiModelProvider.chat(
       [{ role: "system", content: PLAN_PROMPT }, { role: "user", content: query }],
       { tenantId: context.tenantId, taskType: "threat_analysis_high", temperature: 0.1, maxTokens: 1000 }
     );
     if (llm?.content) {
-      modelUsed = llm.modelUsed;
+      if (llm.modelUsed) modelUsed = llm.modelUsed;
       const cleaned = llm.content.replace(/```json?\s*|\s*```/g, "").trim();
       const parsed = JSON.parse(cleaned);
       if (Array.isArray(parsed)) plan = parsed.filter(p => p.action && actions.has(p.action));

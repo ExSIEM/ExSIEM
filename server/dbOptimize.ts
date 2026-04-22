@@ -109,3 +109,66 @@ export async function optimizeArtifactIndexes(): Promise<void> {
     } catch {}
   }
 }
+
+// ── BRIN index for time-range queries ─────────────────────────────────────────
+// BRIN is 100-1000x smaller than BTree for append-only timestamp columns and
+// gives fast range scans when data is physically ordered by insert time.
+const BRIN_INDEXES = [
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_ts_brin ON security_logs USING BRIN (timestamp) WITH (pages_per_range = 32)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_created_brin ON security_logs USING BRIN (created_at) WITH (pages_per_range = 32)`,
+];
+
+export async function optimizeBrinIndexes(): Promise<void> {
+  for (const stmt of BRIN_INDEXES) {
+    try { await db.execute(sql.raw(stmt)); } catch {}
+  }
+}
+
+// ── Daily partition manager ────────────────────────────────────────────────────
+// Creates child partitions for security_logs by day (if table is already partitioned).
+// Runs on startup and again every night at midnight.
+// Safely no-ops if table is not partitioned (default install).
+
+export async function ensureDailyPartitions(daysAhead = 7): Promise<void> {
+  try {
+    // Check if security_logs is a partitioned table
+    const [{ isPartitioned }] = await db.execute(sql.raw(`
+      SELECT EXISTS(
+        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relname = 'security_logs' AND c.relkind = 'p' AND n.nspname = 'public'
+      ) AS "isPartitioned"
+    `)) as any;
+    if (!isPartitioned) return; // not partitioned — nothing to do
+
+    for (let i = 0; i <= daysAhead; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      const name  = `security_logs_${d.toISOString().slice(0, 10).replace(/-/g, '_')}`;
+      const start = d.toISOString().slice(0, 10);
+      const end   = new Date(d.getTime() + 86_400_000).toISOString().slice(0, 10);
+      await db.execute(sql.raw(
+        `CREATE TABLE IF NOT EXISTS ${name} PARTITION OF security_logs FOR VALUES FROM ('${start}') TO ('${end}')`
+      )).catch(() => {}); // already exists = fine
+    }
+  } catch { /* non-partitioned or pg error — silently skip */ }
+}
+
+let _partitionTimer: NodeJS.Timeout | null = null;
+
+/** Schedule nightly partition creation. Call once on server startup. */
+export function startPartitionScheduler(): void {
+  if (_partitionTimer) return;
+  ensureDailyPartitions(7).catch(() => {});
+  const msUntilMidnight = () => {
+    const now = new Date();
+    const midnight = new Date(now); midnight.setHours(24, 0, 0, 0);
+    return midnight.getTime() - now.getTime();
+  };
+  const scheduleNext = () => {
+    _partitionTimer = setTimeout(() => {
+      ensureDailyPartitions(7).catch(() => {});
+      scheduleNext();
+    }, msUntilMidnight());
+  };
+  scheduleNext();
+}

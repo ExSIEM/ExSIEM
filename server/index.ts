@@ -16,7 +16,7 @@ import { startRealtimePipeline } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
-import { optimizeDatabase } from "./dbOptimize";
+import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
 import { startRetentionEnforcement } from "./retentionEngine";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
@@ -117,6 +117,12 @@ async function startServer(): Promise<void> {
 
     // Apply database performance optimizations (indexes, vacuum tuning)
     optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
+
+    // Apply BRIN time-range indexes (much smaller than BTree for timestamp columns)
+    optimizeBrinIndexes().catch((err: any) => startLog.error("[DB-Optimize] BRIN error:", { error: err?.message }));
+
+    // Start daily partition manager (creates child tables for next 7 days, repeats nightly)
+    startPartitionScheduler();
 
     // Detect hardware (cached) then auto-discover all local AI servers
     // (Ollama, LM Studio, Jan, vLLM, llama.cpp, GPT4All, text-gen-webui)

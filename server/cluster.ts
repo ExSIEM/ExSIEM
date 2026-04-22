@@ -33,6 +33,7 @@ import cluster from "cluster";
 import { createChildLogger } from "./logger";
 const clusterLog = createChildLogger("cluster");
 import os from "os";
+import { getRegisteredGateStats } from "./gateStatsRegistry";
 
 const isPrimary = cluster.isPrimary;
 const WORKER_COUNT = resolveWorkerCount();
@@ -164,6 +165,16 @@ interface WorkerStats {
   memoryMB: number;
   uptime: number;
   lastSeen: number;
+  // Gate stats per worker
+  gateTotal: number;
+  gateStored: number;
+  gateDroppedNoise: number;
+  gateDroppedTenantRule: number;
+  gateDroppedLowScore: number;
+  gateDroppedDuplicate: number;
+  gateDroppedRateLimit: number;
+  gateDroppedAI: number;
+  gateAiClassified: number;
 }
 
 const workerStats = new Map<number, WorkerStats>();
@@ -182,6 +193,15 @@ function setupPrimaryMetrics(): void {
         memoryMB: msg.memoryMB,
         uptime: msg.uptime,
         lastSeen: Date.now(),
+        gateTotal: msg.gateTotal ?? 0,
+        gateStored: msg.gateStored ?? 0,
+        gateDroppedNoise: msg.gateDroppedNoise ?? 0,
+        gateDroppedTenantRule: msg.gateDroppedTenantRule ?? 0,
+        gateDroppedLowScore: msg.gateDroppedLowScore ?? 0,
+        gateDroppedDuplicate: msg.gateDroppedDuplicate ?? 0,
+        gateDroppedRateLimit: msg.gateDroppedRateLimit ?? 0,
+        gateDroppedAI: msg.gateDroppedAI ?? 0,
+        gateAiClassified: msg.gateAiClassified ?? 0,
       });
     }
   });
@@ -211,9 +231,24 @@ export function reportWorkerStats(stats: {
 }): void {
   if (!cluster.worker) return; // single-process mode: no IPC needed
   const mem = process.memoryUsage();
+  // Read gate stats via registry (avoids require() on a top-level-await module)
+  let gateSnap: any = {};
+  try {
+    const g = getRegisteredGateStats() as any;
+    if (g?.total !== undefined) {
+      gateSnap = {
+        gateTotal: g.total, gateStored: g.stored,
+        gateDroppedNoise: g.droppedNoise, gateDroppedTenantRule: g.droppedTenantRule,
+        gateDroppedLowScore: g.droppedLowScore, gateDroppedDuplicate: g.droppedDuplicate,
+        gateDroppedRateLimit: g.droppedRateLimit, gateDroppedAI: g.droppedAI,
+        gateAiClassified: g.aiClassified,
+      };
+    }
+  } catch { /* gate not loaded yet */ }
   process.send?.({
     type: "WORKER_STATS",
     ...stats,
+    ...gateSnap,
     memoryMB: Math.round(mem.heapUsed / 1024 / 1024),
     uptime: Math.floor(process.uptime()),
   });
@@ -235,13 +270,25 @@ export function getClusterStats(): {
   const workers = Array.from(workerStats.values())
     .filter(w => Date.now() - w.lastSeen < 15_000); // exclude stale workers
 
+  const sum = (f: keyof WorkerStats) => workers.reduce((s, w) => s + ((w[f] as number) || 0), 0);
   return {
     workers,
-    totalEps: workers.reduce((s, w) => s + w.eps, 0),
-    totalPeakEps: workers.reduce((s, w) => s + w.peakEps, 0),
-    totalWritten: workers.reduce((s, w) => s + w.totalWritten, 0),
-    totalDropped: workers.reduce((s, w) => s + w.totalDropped, 0),
-    workerCount: workers.length,
+    totalEps:          sum('eps'),
+    totalPeakEps:      sum('peakEps'),
+    totalWritten:      sum('totalWritten'),
+    totalDropped:      sum('totalDropped'),
+    workerCount:       workers.length,
     configuredWorkers: WORKER_COUNT,
+    gate: {
+      total:              sum('gateTotal'),
+      stored:             sum('gateStored'),
+      droppedNoise:       sum('gateDroppedNoise'),
+      droppedTenantRule:  sum('gateDroppedTenantRule'),
+      droppedLowScore:    sum('gateDroppedLowScore'),
+      droppedDuplicate:   sum('gateDroppedDuplicate'),
+      droppedRateLimit:   sum('gateDroppedRateLimit'),
+      droppedAI:          sum('gateDroppedAI'),
+      aiClassified:       sum('gateAiClassified'),
+    },
   };
 }

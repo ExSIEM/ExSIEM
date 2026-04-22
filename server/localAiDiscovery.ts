@@ -293,7 +293,7 @@ export async function registerDiscoveredModels(
         description: `Auto-discovered via ${server.serverType} at ${server.endpoint}`,
         gpuAccelerated,
         gpuLayers: gpuAccelerated ? -1 : 0,
-      } as any);
+      } as any).onConflictDoNothing();
 
       registered++;
       log.info('Registered model', { model: modelName, server: server.serverType, endpoint: server.endpoint, gpuAccelerated });

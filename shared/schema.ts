@@ -141,6 +141,36 @@ export const insertCustomParserSchema = createInsertSchema(customParsers).omit({
 export type InsertCustomParser = z.infer<typeof insertCustomParserSchema>;
 export type CustomParser = typeof customParsers.$inferSelect;
 
+// ── Log Gate Rules — tenant-configurable keep/drop patterns ──────────────────
+// Analysts can add their own noise-suppression or force-keep rules that
+// run in the gate before any log reaches the database.
+export const gateRules = pgTable("gate_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description"),
+  type: text("type", { enum: ["drop", "keep"] }).notNull(), // "drop" = suppress noise, "keep" = always store
+  pattern: text("pattern").notNull(),     // Regex pattern applied to the raw log line
+  source: text("source"),                 // Optional: restrict to logs from this source
+  category: text("category"),             // Optional: restrict to this category
+  isEnabled: boolean("is_enabled").default(true),
+  priority: integer("priority").default(100), // Lower = evaluated first
+  matchCount: integer("match_count").default(0),
+  lastMatchAt: timestamp("last_match_at"),
+  createdBy: varchar("created_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_gate_rules_tenant").on(table.tenantId),
+  index("idx_gate_rules_enabled").on(table.isEnabled),
+  index("idx_gate_rules_type").on(table.type),
+  index("idx_gate_rules_priority").on(table.priority),
+]);
+
+export const insertGateRuleSchema = createInsertSchema(gateRules).omit({ id: true, createdAt: true, updatedAt: true, matchCount: true, lastMatchAt: true });
+export type InsertGateRule = z.infer<typeof insertGateRuleSchema>;
+export type GateRule = typeof gateRules.$inferSelect;
+
 // User storage table for analyst authentication
 export const users = pgTable("users", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
