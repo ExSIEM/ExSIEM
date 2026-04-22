@@ -411,7 +411,7 @@ Before=exsiem.service
 Type=simple
 User=${SERVICE_USER}
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=${node_bin} --input-type=module tools/mock-ai-server.js
+ExecStart=${node_bin} tools/mock-ai-server.js
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -440,9 +440,13 @@ EOF
         fi
     else
         # No systemd — start it directly in the background
-        sudo -u "$SERVICE_USER" nohup "$node_bin" --input-type=module "$mock_src" \
+        sudo -u "$SERVICE_USER" nohup "$node_bin" "$mock_src" \
             > /var/log/exsiem/mock-ai.log 2>&1 &
-        sleep 2
+        # Give it up to 10 seconds to start
+        for i in $(seq 1 10); do
+            curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 && break
+            sleep 1
+        done
         curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 \
             && print_success "Mock AI server running on port 11435" \
             || print_warning "Mock AI server could not be started"
