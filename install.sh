@@ -381,6 +381,11 @@ init_database() {
 
 # ── Mock AI service (pilot / air-gapped envs) ──────────────────────────────────
 setup_mock_ai() {
+    # Ensure log dir exists before anything tries to write to it
+    mkdir -p /var/log/exsiem
+    chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem 2>/dev/null || true
+    chmod 755 /var/log/exsiem
+
     # Only install if no real AI key is configured
     if grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "$INSTALL_DIR/.env" 2>/dev/null; then
         print_status "Real AI API key detected — skipping mock AI server"
