@@ -1996,7 +1996,8 @@ export const alerts = pgTable("alerts", {
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   
   // Alert identification
-  alertNumber: integer("alert_number").notNull(), // Sequential number per tenant
+  // Alert identification — auto-incremented by DB sequence, never required on insert
+  alertNumber: integer("alert_number").notNull().default(sql`nextval('alerts_alert_number_seq')`),
   title: text("title").notNull(),
   description: text("description"),
   

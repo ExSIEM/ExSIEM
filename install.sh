@@ -507,7 +507,70 @@ EOF
             print_warning "Check logs: journalctl -u exsiem -n 50"
         fi
     else
-        # No systemd — start ExSIEM directly in the background
+        # No systemd — install an init.d service for boot persistence
+        print_status "Installing init.d service for boot persistence..."
+        cat > /etc/init.d/exsiem <<INITD
+#!/bin/bash
+### BEGIN INIT INFO
+# Provides:          exsiem
+# Required-Start:    \$network postgresql
+# Required-Stop:     \$network
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: ExSIEM SIEM Platform
+### END INIT INFO
+NODE_BIN=${node_bin}
+INSTALL_DIR=${INSTALL_DIR}
+SERVICE_USER=${SERVICE_USER}
+LOG_DIR=/var/log/exsiem
+PIDFILE=/var/run/exsiem.pid
+MOCK_PIDFILE=/var/run/exsiem-mock-ai.pid
+
+start() {
+    mkdir -p "\$LOG_DIR"
+    chown "\$SERVICE_USER":"\$SERVICE_USER" "\$LOG_DIR" 2>/dev/null || true
+
+    # Start mock AI if no real AI key
+    if ! grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "\$INSTALL_DIR/.env" 2>/dev/null; then
+        if [[ -f "\$INSTALL_DIR/tools/mock-ai-server.js" ]] && ! curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1; then
+            sudo -u "\$SERVICE_USER" nohup "\$NODE_BIN" "\$INSTALL_DIR/tools/mock-ai-server.js" \
+                > "\$LOG_DIR/mock-ai.log" 2>&1 &
+            echo \$! > "\$MOCK_PIDFILE"
+        fi
+    fi
+
+    # Start ExSIEM
+    if ! curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
+        sudo -u "\$SERVICE_USER" nohup "\$NODE_BIN" \
+            --env-file="\$INSTALL_DIR/.env" "\$INSTALL_DIR/dist/index.js" \
+            > "\$LOG_DIR/exsiem.log" 2>&1 &
+        echo \$! > "\$PIDFILE"
+    fi
+}
+
+stop() {
+    [[ -f "\$PIDFILE" ]] && kill \$(cat "\$PIDFILE") 2>/dev/null; rm -f "\$PIDFILE"
+    [[ -f "\$MOCK_PIDFILE" ]] && kill \$(cat "\$MOCK_PIDFILE") 2>/dev/null; rm -f "\$MOCK_PIDFILE"
+    pkill -f "node.*dist/index.js" 2>/dev/null || true
+    pkill -f "node.*mock-ai-server.js" 2>/dev/null || true
+}
+
+case "\$1" in
+    start)   start ;;
+    stop)    stop ;;
+    restart) stop; sleep 2; start ;;
+    status)
+        curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1 \
+            && echo "ExSIEM is running" || echo "ExSIEM is stopped"
+        ;;
+    *)  echo "Usage: \$0 {start|stop|restart|status}"; exit 1 ;;
+esac
+INITD
+        chmod +x /etc/init.d/exsiem
+        update-rc.d exsiem defaults 2>/dev/null || true
+        print_success "init.d service installed (auto-starts on boot)"
+
+        # Start ExSIEM now
         print_status "Starting ExSIEM directly (no systemd)..."
         sudo -u "$SERVICE_USER" nohup "$node_bin" \
             --env-file="$INSTALL_DIR/.env" "$INSTALL_DIR/dist/index.js" \

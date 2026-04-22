@@ -349,20 +349,32 @@ stop_services() {
     log_message "SUCCESS" "All ExSIEM services and processes stopped"
 }
 
-# Remove systemd service
+# Remove systemd + init.d services
 remove_systemd_service() {
-    print_step "Removing systemd service..."
-    
+    print_step "Removing systemd/init.d service..."
+
     if [[ -f /etc/systemd/system/exsiem.service ]]; then
         print_info "Removing systemd service file..."
         rm -f /etc/systemd/system/exsiem.service
-        systemctl daemon-reload
+        systemctl daemon-reload 2>/dev/null || true
         print_success "Systemd service removed"
-    else
-        print_info "Systemd service file not found"
     fi
-    
-    log_message "SUCCESS" "Systemd service removed"
+
+    # Remove init.d service (used in containers without systemd)
+    if [[ -f /etc/init.d/exsiem ]]; then
+        print_info "Removing init.d service..."
+        update-rc.d exsiem remove 2>/dev/null || true
+        rm -f /etc/init.d/exsiem
+        print_success "init.d service removed"
+    fi
+
+    # Remove mock AI init.d (if present)
+    if [[ -f /etc/init.d/exsiem-mock-ai ]]; then
+        update-rc.d exsiem-mock-ai remove 2>/dev/null || true
+        rm -f /etc/init.d/exsiem-mock-ai
+    fi
+
+    log_message "SUCCESS" "Services removed"
 }
 
 # Remove Nginx configuration

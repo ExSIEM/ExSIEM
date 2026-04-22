@@ -1897,7 +1897,12 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createAiModel(model: InsertAiModel): Promise<AiModel> {
-    const [result] = await db.insert(aiModels).values(model).returning();
+    const [result] = await db.insert(aiModels).values(model).onConflictDoNothing().returning();
+    if (!result) {
+      // Model already exists — return the existing one
+      const [existing] = await db.select().from(aiModels).where(eq(aiModels.name, model.name)).limit(1);
+      return existing;
+    }
     return result;
   }
 
