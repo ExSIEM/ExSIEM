@@ -27,6 +27,7 @@ import net from "net";
 import { storage } from "./storage";
 import { batchLogWriter } from "./batchLogWriter";
 import { parseLogLine } from "./logParsers";
+import { gateLog } from "./logGate";
 
 const SYSLOG_PORT = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
 
@@ -147,29 +148,42 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
   const level    = SEVERITY_LEVEL[parsed.severity] ?? "info";
   const category = FACILITY_CATEGORY[parsed.facility] ?? "syslog";
 
-  if (cachedTenantId) {
-    // Hot path — tenant already resolved, enqueue synchronously (no await)
+  const doEnqueue = (tenantId: string, gate: Awaited<ReturnType<typeof gateLog>>) => {
+    if (gate.action === 'drop') return;
     batchLogWriter.enqueue({
-      tenantId:        cachedTenantId,
+      tenantId,
       source:          parsed.hostname,
-      level,
-      category,
-      message:         parsed.message,
+      level:           gate.level,
+      category:        gate.category,
+      message:         gate.message,
       timestamp:       parsed.timestamp,
-      sourceIp,
+      sourceIp:        gate.parsedFields.sourceIp ?? sourceIp,
+      destinationIp:   gate.parsedFields.destinationIp,
+      user:            gate.parsedFields.user,
+      action:          gate.parsedFields.action,
       sourceAgentType: "syslog",
       rawPayload: {
-        raw:      parsed.raw,
-        facility: parsed.facility,
-        severity: parsed.severity,
-        appName:  parsed.appName,
-        protocol: "syslog",
+        raw:        parsed.raw,
+        facility:   parsed.facility,
+        severity:   parsed.severity,
+        appName:    parsed.appName,
+        protocol:   gate.parsedFields.protocol ?? "syslog",
+        parserUsed: gate.parserUsed,
+        gateReason: gate.reason,
       },
     } as any);
+  };
+
+  if (cachedTenantId) {
+    const tid = cachedTenantId;
+    // Fire-and-forget: gate runs async, never blocks the UDP/TCP receive loop
+    gateLog(parsed.raw, parsed.hostname, level, category)
+      .then(gate => doEnqueue(tid, gate))
+      .catch(() => {});
     return;
   }
 
-  // Cold path — need to resolve tenant first (happens only on startup or after cache expiry)
+  // Cold path — need to resolve tenant first
   if (!tenantResolutionPromise) {
     tenantResolutionPromise = resolveTenantId().finally(() => {
       tenantResolutionPromise = null;
@@ -177,23 +191,8 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
   }
   tenantResolutionPromise.then(tenantId => {
     if (!tenantId) return;
-    batchLogWriter.enqueue({
-      tenantId,
-      source:          parsed.hostname,
-      level,
-      category,
-      message:         parsed.message,
-      timestamp:       parsed.timestamp,
-      sourceIp,
-      sourceAgentType: "syslog",
-      rawPayload: {
-        raw:      parsed.raw,
-        facility: parsed.facility,
-        severity: parsed.severity,
-        appName:  parsed.appName,
-        protocol: "syslog",
-      },
-    } as any);
+    return gateLog(parsed.raw, parsed.hostname, level, category)
+      .then(gate => doEnqueue(tenantId, gate));
   }).catch(() => {});
 }
 

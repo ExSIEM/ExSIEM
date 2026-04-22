@@ -41,6 +41,7 @@ import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
+import { gateLog, getGateStats } from './logGate';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { seedDemoData } from './demoSeeder';
 import { alerts as alertsTable } from '@shared/schema';
@@ -8179,24 +8180,32 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         }
       }
 
-      // High-throughput path: enqueue all logs into the batch writer.
-      // The batch writer accumulates entries and flushes to PostgreSQL in
-      // a single bulk INSERT every 10-100ms, enabling 500K+ EPS throughput.
-      const entries = logs.map((log) => ({
-        tenantId,
-        source:          log.source,
-        level:           log.level,
-        category:        log.category,
-        message:         log.message,
-        timestamp:       log.timestamp,
-        sourceIp:        log.sourceIp,
-        sourceAgentType: "direct_api",
-        ingestBatchId:   batchId,
-        rawPayload:      log.rawPayload,
+      // Gate each log (noise filter → parser → security score → AI for unknowns).
+      // Fire-and-forget: gate resolves async; caller gets accepted count immediately.
+      let gateAccepted = 0;
+      let gateDropped  = 0;
+      await Promise.all(logs.map(async (log) => {
+        const gate = await gateLog(log.message, log.source, log.level, log.category);
+        if (gate.action === 'drop') { gateDropped++; return; }
+        gateAccepted++;
+        batchLogWriter.enqueue({
+          tenantId,
+          source:          log.source,
+          level:           gate.level,
+          category:        gate.category,
+          message:         gate.message,
+          timestamp:       log.timestamp,
+          sourceIp:        gate.parsedFields.sourceIp ?? log.sourceIp,
+          destinationIp:   gate.parsedFields.destinationIp,
+          user:            gate.parsedFields.user,
+          action:          gate.parsedFields.action,
+          sourceAgentType: "direct_api",
+          ingestBatchId:   batchId,
+          rawPayload:      { ...log.rawPayload, parserUsed: gate.parserUsed, gateReason: gate.reason },
+        } as any);
       }));
-      const { accepted, dropped } = batchLogWriter.enqueueMany(entries as any);
 
-      res.json({ accepted, rejected: dropped, batchId, total: logs.length });
+      res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
     } catch (error: any) {
       routeLog.error("[Ingest] HTTP log ingestion error:", { error: error?.message });
       res.status(500).json({ message: "Log ingestion failed", error: error.message });
@@ -8213,6 +8222,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
+  });
+
+  // ── Log Gate Stats ────────────────────────────────────────────────────────
+  // Returns ingest gate counters: how many logs were stored vs. dropped,
+  // by reason (noise pattern / low security score / duplicate / AI verdict).
+  app.get("/api/system/gate-stats", isAuthenticated, (_req, res) => {
+    res.json(getGateStats());
   });
 
   // ── Local AI Discovery ────────────────────────────────────────────────────

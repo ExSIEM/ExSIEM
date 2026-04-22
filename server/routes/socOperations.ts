@@ -24,6 +24,7 @@ import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
 import { parseLogLine } from "../logParsers";
+import { gateLog } from "../logGate";
 import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
 
@@ -278,32 +279,39 @@ router.post("/response/unwatch-user", isAuthenticated, enforceTenantIsolation, a
 router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.user as any)?.tenantId;
-    const { message, source, level, category, sourceIp, destinationIp, user: logUser, timestamp } = req.body;
+    const { message, source, level, category, sourceIp, timestamp } = req.body;
 
     if (!message && !req.body.raw) return res.status(400).json({ error: "message or raw log required" });
 
     const raw = req.body.raw || message;
-    const parsed = parseLogLine(raw);
+    const lvl: "error"|"warn"|"info"|"debug" = (level as any) || "info";
+    const cat: string = category || "general";
+
+    const gate = await gateLog(raw, source || "api", lvl, cat);
+    if (gate.action === 'drop') {
+      return res.json({ success: true, action: 'dropped', reason: gate.reason, parser: gate.parserUsed || 'none' });
+    }
 
     batchLogWriter.enqueue({
-      ...parsed,
-      source: source || parsed.source || "api",
-      level: level || parsed.level || "info",
-      category: category || parsed.category || "general",
-      sourceIp: sourceIp || parsed.sourceIp,
-      destinationIp: destinationIp || parsed.destinationIp,
-      user: logUser || parsed.user,
-      timestamp: timestamp ? new Date(timestamp) : parsed.timestamp || new Date(),
       tenantId,
+      source:        source || "api",
+      level:         gate.level,
+      category:      gate.category,
+      message:       gate.message,
+      sourceIp:      gate.parsedFields.sourceIp ?? sourceIp,
+      destinationIp: gate.parsedFields.destinationIp,
+      user:          gate.parsedFields.user,
+      action:        gate.parsedFields.action,
+      timestamp:     timestamp ? new Date(timestamp) : new Date(),
     } as any);
 
-    res.json({ success: true, parser: parsed.parserUsed || "raw" });
+    res.json({ success: true, action: 'stored', parser: gate.parserUsed || 'raw', reason: gate.reason });
   } catch (error: any) {
     res.status(500).json({ error: "Ingest failed: " + error.message });
   }
 });
 
-// Ingest batch of log lines
+// Ingest batch of log lines — gate-filtered
 router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.user as any)?.tenantId;
@@ -312,26 +320,31 @@ router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async
     if (!Array.isArray(logs)) return res.status(400).json({ error: "logs array required" });
     if (logs.length > 10000) return res.status(400).json({ error: "Max 10,000 logs per batch" });
 
-    let accepted = 0;
-    for (const entry of logs) {
+    // Gate all entries in parallel (AI batch window groups them efficiently)
+    const results = await Promise.all(logs.map(async (entry: any) => {
       const raw = entry.raw || entry.message || "";
-      if (!raw) continue;
-      const parsed = parseLogLine(raw);
+      if (!raw) return 'skip';
+      const lvl: "error"|"warn"|"info"|"debug" = entry.level || "info";
+      const gate = await gateLog(raw, entry.source || "api-batch", lvl, entry.category || "general");
+      if (gate.action === 'drop') return 'drop';
       batchLogWriter.enqueue({
-        ...parsed,
-        source: entry.source || parsed.source || "api-batch",
-        level: entry.level || parsed.level || "info",
-        category: entry.category || parsed.category,
-        sourceIp: entry.sourceIp || parsed.sourceIp,
-        destinationIp: entry.destinationIp || parsed.destinationIp,
-        user: entry.user || parsed.user,
-        timestamp: entry.timestamp ? new Date(entry.timestamp) : parsed.timestamp || new Date(),
         tenantId,
+        source:        entry.source || "api-batch",
+        level:         gate.level,
+        category:      gate.category,
+        message:       gate.message,
+        sourceIp:      gate.parsedFields.sourceIp ?? entry.sourceIp,
+        destinationIp: gate.parsedFields.destinationIp ?? entry.destinationIp,
+        user:          gate.parsedFields.user ?? entry.user,
+        action:        gate.parsedFields.action,
+        timestamp:     entry.timestamp ? new Date(entry.timestamp) : new Date(),
       } as any);
-      accepted++;
-    }
+      return 'store';
+    }));
 
-    res.json({ success: true, accepted, dropped: logs.length - accepted });
+    const accepted = results.filter(r => r === 'store').length;
+    const dropped  = results.filter(r => r === 'drop').length;
+    res.json({ success: true, accepted, dropped, total: logs.length });
   } catch (error: any) {
     res.status(500).json({ error: "Batch ingest failed: " + error.message });
   }

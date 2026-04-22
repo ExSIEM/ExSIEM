@@ -189,7 +189,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
 
   if (sampled.length > 0) {
     // Process AI analysis in small parallel batches to avoid overwhelming models
-    const AI_CONCURRENCY = 5;
+    // 64 concurrent AI calls — saturates vLLM batch on GPU hardware (DGX Spark etc.)
+    // Falls back gracefully on CPU-only systems (rate-cap still applies per tenant).
+    const AI_CONCURRENCY = 64;
     for (let i = 0; i < sampled.length; i += AI_CONCURRENCY) {
       const chunk = sampled.slice(i, i + AI_CONCURRENCY);
       await Promise.allSettled(chunk.map(log => analyzeLogWithAI(log)));
