@@ -1236,6 +1236,7 @@ export class DatabaseStorage implements IStorage {
       .set({ ...offense, lastUpdated: new Date() })
       .where(eq(offenses.id, id))
       .returning();
+    if (!result) throw new Error(`Offense ${id} not found for update`);
     return result;
   }
 
@@ -1276,7 +1277,8 @@ export class DatabaseStorage implements IStorage {
   // Offense Notes operations (for case management)
   async createOffenseNote(note: InsertOffenseNote): Promise<OffenseNote> {
     const [result] = await db.insert(offenseNotes).values(note).returning();
-    
+    if (!result) throw new Error("OffenseNote creation returned no row");
+
     // Create activity log for note creation
     await db.insert(offenseActivities).values({
       offenseId: note.offenseId,
@@ -1285,7 +1287,7 @@ export class DatabaseStorage implements IStorage {
       userId: note.authorId,
       metadata: { noteId: result.id, noteType: note.noteType }
     });
-    
+
     return result;
   }
 
