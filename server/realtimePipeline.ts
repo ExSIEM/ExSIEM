@@ -219,6 +219,8 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       threatScore: rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0,
     } as any).returning();
 
+    if (!alert) return; // insert may return nothing on conflict
+
     pipelineStats.alertsCreated++;
 
     // Broadcast to WebSocket

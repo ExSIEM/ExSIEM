@@ -6508,7 +6508,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const { emergencyUnlockCode, ...securityInfo } = systemSec;
         res.json(securityInfo);
       } else {
-        res.json(null);
+        res.json({});
       }
     } catch (error: any) {
       routeLog.error("Error fetching system security:", { error: error?.message });
@@ -8261,6 +8261,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const parsed = insertGateRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
       if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
       const [created] = await db.insert(gateRules).values(parsed.data).returning();
+      if (!created) return res.status(500).json({ error: 'Insert failed' });
       invalidateTenantRuleCache(tenantId);
       res.status(201).json(created);
     } catch (error: any) {

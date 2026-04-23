@@ -134,7 +134,7 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
         quantization: model.details?.quantization_level || undefined,
         contextLength: 4096,
         gpuAccelerated: false,
-      } as any);
+      } as any).onConflictDoNothing();
 
       registered++;
       log.info(`Registered: ${model.name} (${paramSize}, priority ${priority})`);

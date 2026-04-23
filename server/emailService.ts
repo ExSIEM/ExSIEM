@@ -4,7 +4,7 @@ const emailLog = createChildLogger("email");
 import type { AiInsight, Tenant } from '@shared/schema';
 
 if (!process.env.SENDGRID_API_KEY) {
-  emailLog.warn("SENDGRID_API_KEY environment variable not set. Email notifications will be disabled.");
+  emailLog.info("SENDGRID_API_KEY not set — email notifications disabled (set to enable).");
 }
 
 const mailService = new MailService();

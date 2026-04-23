@@ -214,7 +214,7 @@ let tcpServer: net.Server | null = null;
 
 export function startSyslogServer(): void {
   // ── UDP ──────────────────────────────────────────────────────────────────
-  udpServer = dgram.createSocket({ type: "udp4", reuseAddr: true });
+  udpServer = dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
 
   udpServer.on("message", (msg, rinfo) => {
     handleRawMessage(msg, rinfo.address);
@@ -252,7 +252,8 @@ export function startSyslogServer(): void {
   });
 
   tcpServer.maxConnections = 10_000; // handle many concurrent device connections
-  tcpServer.listen(SYSLOG_PORT, "0.0.0.0", () => {
+  // reusePort: true lets all cluster workers bind the same TCP port (SO_REUSEPORT)
+  (tcpServer as any).listen({ port: SYSLOG_PORT, host: "0.0.0.0", reusePort: true }, () => {
     sysLog.info(`[Syslog] TCP listener on port ${SYSLOG_PORT}`);
   });
 

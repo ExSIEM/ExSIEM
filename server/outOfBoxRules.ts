@@ -19,7 +19,7 @@ import { db } from "./db";
 import { createChildLogger } from "./logger";
 const rulesLog = createChildLogger("rules");
 import { correlationRules, tenants } from "@shared/schema";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 // ── Out-of-Box Correlation Rules ─────────────────────────────────────────────
 
@@ -396,48 +396,54 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
   let skipped = 0;
 
   try {
-    // Get all tenants to seed rules for each one
-    const allTenants = await db.select().from(tenants);
+    // Use a PostgreSQL advisory lock so only one cluster worker runs seeding
+    // at a time. Lock key 15204669 (0xE7D36D, "ExSIEM") is arbitrary but fixed.
+    await db.execute(sql.raw(`SELECT pg_advisory_lock(15204669)`));
 
-    if (allTenants.length === 0) {
-      rulesLog.info("[Seed] No tenants found — rules will be seeded when first tenant is created");
-      return { seeded: 0, skipped: 0 };
-    }
+    try {
+      const allTenants = await db.select().from(tenants);
 
-    for (const tenant of allTenants) {
-      // Check if rules already exist for this tenant
-      const existing = await db.select().from(correlationRules)
-        .where(eq(correlationRules.tenantId, tenant.id));
-
-      if (existing.length > 0) {
-        skipped += OUT_OF_BOX_RULES.length;
-        continue; // Don't overwrite existing rules
+      if (allTenants.length === 0) {
+        rulesLog.info("[Seed] No tenants found — rules will be seeded when first tenant is created");
+        return { seeded: 0, skipped: 0 };
       }
 
-      // Seed all out-of-box rules
-      for (const rule of OUT_OF_BOX_RULES) {
-        await db.insert(correlationRules).values({
-          tenantId: tenant.id,
-          name: rule.name,
-          description: rule.description,
-          isEnabled: true,
-          ruleType: rule.ruleType,
-          conditions: rule.conditions,
-          ruleLogic: rule.ruleLogic,
-          timeWindowMinutes: rule.timeWindowMinutes,
-          outputSeverity: rule.outputSeverity,
-          outputCategory: rule.outputCategory,
-          alertTitle: rule.alertTitle,
-          mitreTactics: rule.mitreTactics,
-          mitreTechniqueIds: rule.mitreTechniqueIds,
-        });
-        seeded++;
-      }
+      for (const tenant of allTenants) {
+        const existing = await db.select().from(correlationRules)
+          .where(eq(correlationRules.tenantId, tenant.id));
 
-      rulesLog.info(`[Seed] Seeded ${OUT_OF_BOX_RULES.length} correlation rules for tenant ${tenant.name}`);
+        if (existing.length > 0) {
+          skipped += OUT_OF_BOX_RULES.length;
+          continue;
+        }
+
+        // Insert all rules — onConflictDoNothing guards against any residual race
+        for (const rule of OUT_OF_BOX_RULES) {
+          const result = await db.insert(correlationRules).values({
+            tenantId: tenant.id,
+            name: rule.name,
+            description: rule.description,
+            isEnabled: true,
+            ruleType: rule.ruleType,
+            conditions: rule.conditions,
+            ruleLogic: rule.ruleLogic,
+            timeWindowMinutes: rule.timeWindowMinutes,
+            outputSeverity: rule.outputSeverity,
+            outputCategory: rule.outputCategory,
+            alertTitle: rule.alertTitle,
+            mitreTactics: rule.mitreTactics,
+            mitreTechniqueIds: rule.mitreTechniqueIds,
+          }).onConflictDoNothing();
+          seeded++;
+        }
+
+        rulesLog.info(`[Seed] Seeded ${OUT_OF_BOX_RULES.length} correlation rules for tenant ${tenant.name}`);
+      }
+    } finally {
+      await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204669)`));
     }
   } catch (err: any) {
-    rulesLog.error("[Seed] Failed to seed rules:", { error: (err.message as any)?.message });
+    rulesLog.error("[Seed] Failed to seed rules:", { error: err?.message });
   }
 
   return { seeded, skipped };
