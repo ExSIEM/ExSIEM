@@ -160,6 +160,12 @@ import { db } from "./db";
 import { eq, desc, and, sql, gte, lte, count, isNull } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 
+// Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
+// literally. Without this, user input containing % or _ expands unexpectedly.
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, '\\$&');
+}
+
 export interface IStorage {
   // Tenant operations
   createTenant(tenant: InsertTenant): Promise<Tenant>;
@@ -1176,8 +1182,9 @@ export class DatabaseStorage implements IStorage {
       conditions.push(eq(securityLogs.level, options.level as any));
     }
     if (options.search) {
+      const s = '%' + escapeLike(options.search) + '%';
       conditions.push(
-        sql`(${securityLogs.message} ILIKE ${'%' + options.search + '%'} OR ${securityLogs.category} ILIKE ${'%' + options.search + '%'} OR ${securityLogs.source} ILIKE ${'%' + options.search + '%'})`
+        sql`(${securityLogs.message} ILIKE ${s} OR ${securityLogs.category} ILIKE ${s} OR ${securityLogs.source} ILIKE ${s})`
       );
     }
     if (options.startDate) {
@@ -1187,7 +1194,7 @@ export class DatabaseStorage implements IStorage {
       conditions.push(sql`${securityLogs.timestamp} <= ${options.endDate}`);
     }
     if (options.component) {
-      conditions.push(sql`${securityLogs.source} ILIKE ${'%' + options.component + '%'}`);
+      conditions.push(sql`${securityLogs.source} ILIKE ${'%' + escapeLike(options.component) + '%'}`);
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -1625,7 +1632,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   async searchIocEntries(query: string, tenantId?: string): Promise<IocEntry[]> {
-    let condition = sql`${iocEntries.value} ILIKE ${'%' + query + '%'} OR ${iocEntries.description} ILIKE ${'%' + query + '%'}`;
+    const q = '%' + escapeLike(query) + '%';
+    let condition = sql`${iocEntries.value} ILIKE ${q} OR ${iocEntries.description} ILIKE ${q}`;
     
     if (tenantId) {
       condition = sql`(${condition}) AND ${iocEntries.tenantId} = ${tenantId}`;

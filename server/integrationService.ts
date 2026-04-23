@@ -1,6 +1,21 @@
 import { db } from './db';
 import { createChildLogger } from "./logger";
 const intLog = createChildLogger("integrations");
+
+// Block SSRF: reject loopback, private ranges, link-local, and non-http(s) schemes
+function isAllowedWebhookUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const h = url.hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  const privateRanges = [
+    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^0\.0\.0\.0$/,
+  ];
+  if (privateRanges.some(p => p.test(h))) return false;
+  return true;
+}
 import { integrationConnectors } from '@shared/schema';
 import { eq, and } from 'drizzle-orm';
 import { MailService } from '@sendgrid/mail';
@@ -47,6 +62,9 @@ export async function sendSlackNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
+    if (!isAllowedWebhookUrl(webhookUrl)) {
+      return { success: false, provider: 'slack', error: 'Webhook URL is not allowed' };
+    }
     const color = severityColors[payload.severity] || severityColors.info;
     const emoji = severityEmoji[payload.severity] || '';
     
@@ -114,6 +132,9 @@ export async function sendDiscordNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
+    if (!isAllowedWebhookUrl(webhookUrl)) {
+      return { success: false, provider: 'discord', error: 'Webhook URL is not allowed' };
+    }
     const color = parseInt(severityColors[payload.severity]?.replace('#', '') || 'gray', 16);
     const emoji = severityEmoji[payload.severity] || '';
 
@@ -153,6 +174,9 @@ export async function sendTeamsNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
+    if (!isAllowedWebhookUrl(webhookUrl)) {
+      return { success: false, provider: 'teams', error: 'Webhook URL is not allowed' };
+    }
     const color = severityColors[payload.severity] || severityColors.info;
     const emoji = severityEmoji[payload.severity] || '';
 
@@ -280,11 +304,19 @@ export async function sendCustomWebhook(
   config: { headers?: Record<string, string>; method?: string }
 ): Promise<IntegrationResult> {
   try {
+    if (!isAllowedWebhookUrl(webhookUrl)) {
+      return { success: false, provider: 'custom_webhook', error: 'Webhook URL is not allowed (private/internal addresses blocked)' };
+    }
+    // Sanitize headers: prevent header injection via user-supplied header values
+    const safeHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(config.headers || {})) {
+      safeHeaders[k.replace(/[\r\n]/g, '')] = String(v).replace(/[\r\n]/g, '');
+    }
     const response = await fetch(webhookUrl, {
       method: config.method || 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(config.headers || {}),
+        ...safeHeaders,
       },
       body: JSON.stringify({
         event_type: 'security_alert',
