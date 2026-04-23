@@ -12,7 +12,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, securityLogs } from "@shared/schema";
 import { db } from "./db";
-import { sql, and, eq, inArray } from "drizzle-orm";
+import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import multer from "multer";
 import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared/schema";
@@ -43,7 +43,7 @@ import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { getClusterStats } from './cluster';
-import { gateRules, insertGateRuleSchema } from '@shared/schema';
+import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { seedDemoData } from './demoSeeder';
 import { alerts as alertsTable } from '@shared/schema';
@@ -1452,10 +1452,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get system metrics with authentication
-  app.get("/api/metrics", isAuthenticated, async (req, res) => {
+  app.get("/api/metrics", isAuthenticated, async (_req, res) => {
     try {
       const metrics = await storage.getLatestSystemMetrics();
-      res.json(metrics);
+      if (metrics) {
+        res.json(metrics);
+      } else {
+        // No DB record yet — return live pipeline stats as a sensible default
+        const w = batchLogWriter.getStats();
+        const p = getPipelineStats();
+        res.json({
+          id: "live",
+          eps: w.eventsPerSecond,
+          peakEps: w.peakEps,
+          totalWritten: w.totalWritten,
+          totalDropped: w.totalDropped,
+          pipeline: p,
+          recordedAt: new Date(),
+        });
+      }
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch system metrics" });
     }
@@ -3890,6 +3905,43 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error("Error fetching offense logs:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch logs" });
+    }
+  });
+
+  // Convenience sub-routes: /api/offenses/:id/artifacts and /api/offenses/:id/activities
+  app.get("/api/offenses/:offenseId/artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const tenantId = req.tenantId;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+      const artifacts = await db.select().from(offenseArtifacts)
+        .where(eq(offenseArtifacts.offenseId, offenseId))
+        .orderBy(desc(offenseArtifacts.createdAt))
+        .limit(200);
+      res.json(artifacts);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch artifacts" });
+    }
+  });
+
+  app.get("/api/offenses/:offenseId/activities", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const tenantId = req.tenantId;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+      const activities = await db.select().from(offenseActivities)
+        .where(eq(offenseActivities.offenseId, offenseId))
+        .orderBy(desc(offenseActivities.createdAt))
+        .limit(200);
+      res.json(activities);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch activities" });
     }
   });
 

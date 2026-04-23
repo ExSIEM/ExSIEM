@@ -469,6 +469,15 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
   }
 });
 
+// Get custom parser engine stats (must be before /:id to avoid route shadowing)
+router.get("/custom-parsers/stats", isAuthenticated, async (_req: Request, res: Response) => {
+  try {
+    res.json(getCustomParserStats());
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to get stats" });
+  }
+});
+
 // Get a single custom parser
 router.get("/custom-parsers/:id", isAuthenticated, async (req: Request, res: Response) => {
   try {
@@ -580,14 +589,6 @@ router.post("/custom-parsers/test", isAuthenticated, async (req: Request, res: R
   }
 });
 
-// Get custom parser engine stats
-router.get("/custom-parsers/stats", isAuthenticated, async (req: Request, res: Response) => {
-  try {
-    res.json(getCustomParserStats());
-  } catch (error: any) {
-    res.status(500).json({ error: "Failed to get stats" });
-  }
-});
 
 
 // ===== ANALYTICS ENGINE STATS =====
@@ -676,6 +677,20 @@ router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsola
 import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
 
 router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const { query } = req.body;
+    if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
+    const result = await executeExQL(query, tenantId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "ExQL execution failed: " + error.message });
+  }
+});
+
+// /api/logs/exql — UI alias for /api/exql/execute
+router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.user as any)?.tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });

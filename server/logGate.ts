@@ -128,9 +128,9 @@ async function getTenantRules(tenantId: string): Promise<CompiledGateRule[]> {
     const rows = await db.select().from(gateRules)
       .where(and(eq(gateRules.tenantId, tenantId), eq(gateRules.isEnabled, true)));
 
-    const rules: CompiledGateRule[] = rows
-      .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100))
-      .map(r => {
+    const rules: CompiledGateRule[] = (rows as any[])
+      .sort((a: any, b: any) => (a.priority ?? 100) - (b.priority ?? 100))
+      .map((r: any) => {
         try {
           return {
             id: r.id,

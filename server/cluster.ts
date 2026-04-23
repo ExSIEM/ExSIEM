@@ -266,6 +266,7 @@ export function getClusterStats(): {
   totalDropped: number;
   workerCount: number;
   configuredWorkers: number;
+  gate: Record<string, number>;
 } {
   const workers = Array.from(workerStats.values())
     .filter(w => Date.now() - w.lastSeen < 15_000); // exclude stale workers
