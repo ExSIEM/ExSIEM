@@ -292,12 +292,23 @@ export async function executePlaybook(
     let result: StepResult | null = null;
     const maxRetries = step.retryCount || 0;
 
+    // Per-step timeout: default 30 seconds, max 10 minutes
+    const stepTimeoutMs = Math.min((step.timeoutSeconds || 30) * 1000, 600_000);
+
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      result = await executeStep(step, context);
+      const stepPromise = executeStep(step, context);
+      const timeoutPromise = new Promise<StepResult>((_, reject) =>
+        setTimeout(() => reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`)), stepTimeoutMs)
+      );
+      result = await Promise.race([stepPromise, timeoutPromise]).catch((err: any) => ({
+        stepId: step.id, stepName: step.name, status: "failed" as const,
+        output: { error: err?.message || "Step timeout" }, durationMs: stepTimeoutMs,
+      }));
       if (result.status === "success") break;
 
       if (attempt < maxRetries) {
-        const delay = (step.retryDelaySeconds || 30) * 1000;
+        // Cap retry delay to 5 minutes to prevent runaway playbooks
+        const delay = Math.min((step.retryDelaySeconds || 30) * 1000, 300_000);
         await new Promise(r => setTimeout(r, delay));
       }
     }

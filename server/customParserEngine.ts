@@ -85,6 +85,30 @@ export interface NormalizedLog {
   parserUsed?: string;
 }
 
+// ── ReDoS Guard ──────────────────────────────────────────────────────────────
+// Heuristic check for catastrophically backtracking patterns.
+// Rejects patterns that contain nested quantifiers (e.g. (a+)+ or (a|a)*).
+const REDOS_PATTERNS = [
+  /(\+|\*|\{[0-9,]+\})[+*?]/, // quantifier on a quantifier: (.+)* (.*)+ etc.
+  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/, // group with quantifier, followed by quantifier
+];
+
+function isSafeRegex(pattern: string): boolean {
+  for (const check of REDOS_PATTERNS) {
+    if (check.test(pattern)) return false;
+  }
+  // Sanity check: length limit
+  if (pattern.length > 2000) return false;
+  return true;
+}
+
+function safeRegex(pattern: string, context: string): RegExp {
+  if (!isSafeRegex(pattern)) {
+    throw new Error(`Regex rejected (potential ReDoS): ${context} — ${pattern.substring(0, 80)}`);
+  }
+  return new RegExp(pattern);
+}
+
 // ── In-Memory Parser Cache ───────────────────────────────────────────────────
 
 let compiledParsers: CompiledParser[] = [];
@@ -100,11 +124,11 @@ function compileParser(row: any): CompiledParser | null {
       id: row.id,
       name: row.name,
       priority: row.priority || 100,
-      detectRegex: new RegExp(row.detectRegex),
+      detectRegex: safeRegex(row.detectRegex, `parser "${row.name}" detectRegex`),
       detectContains: row.detectContains || undefined,
       fieldRules: fieldRules.map(rule => ({
         ...rule,
-        compiledRegex: rule.regex ? new RegExp(rule.regex) : undefined,
+        compiledRegex: rule.regex ? safeRegex(rule.regex, `parser "${row.name}" field "${rule.field}"`) : undefined,
       })),
       defaultSource: row.defaultSource,
       defaultCategory: row.defaultCategory,
@@ -177,10 +201,11 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
         // Static value
         value = rule.value;
       } else if (rule.compiledRegex) {
-        // Regex extraction
+        // Regex extraction — guard group index against null match and out-of-bounds
         const match = line.match(rule.compiledRegex);
         if (match) {
-          value = match[rule.group || 1] || match[0];
+          const groupIdx = rule.group || 1;
+          value = (groupIdx < match.length ? match[groupIdx] : match[0]) ?? undefined;
         }
       }
 
@@ -299,7 +324,7 @@ export function testParser(
   // Validate and compile
   let detectRegex: RegExp;
   try {
-    detectRegex = new RegExp(config.detectRegex);
+    detectRegex = safeRegex(config.detectRegex, "detectRegex");
   } catch (e: any) {
     return { results: [], errors: [`Invalid detect regex: ${e.message}`] };
   }
@@ -308,7 +333,7 @@ export function testParser(
     let compiledRegex: RegExp | undefined;
     if (rule.regex) {
       try {
-        compiledRegex = new RegExp(rule.regex);
+        compiledRegex = safeRegex(rule.regex, `field "${rule.field}"`);
       } catch (e: any) {
         errors.push(`Invalid regex for field "${rule.field}": ${e.message}`);
       }
