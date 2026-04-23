@@ -310,6 +310,7 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now();
     const [offense] = await db.insert(offenses).values({ tenantId: ctx.tenantId, title: params.title, description: params.description, severity: params.severity || "medium", status: "open", category: "ai_investigation", createdBy: ctx.userId, source: "ai-analyst" } as any).returning();
+    if (!offense) return { actionName: "create_ticket", success: false, duration: Date.now() - t0, summary: "Failed to create offense", data: null };
     return { actionName: "create_ticket", success: true, duration: Date.now() - t0, summary: `Created "${params.title}" (${offense.id})`, data: { offenseId: offense.id } };
   },
 });

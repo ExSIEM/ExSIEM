@@ -133,8 +133,10 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
     lastUpdated: new Date(),
   } as any).returning();
 
-  // Link alert to offense
-  await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+  // Link alert to offense (both may be undefined if DB had conflicts)
+  if (alert && offense) {
+    await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+  }
 
   // Add IOC for the attacker IP
   await db.insert(iocEntries).values({
@@ -239,7 +241,9 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
     lastUpdated: new Date(),
   } as any).returning();
 
-  await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+  if (alert && offense) {
+    await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+  }
 
   await db.insert(iocEntries).values([
     {
@@ -333,7 +337,9 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
     lastUpdated: new Date(),
   } as any).returning();
 
-  await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+  if (alert && offense) {
+    await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+  }
 
   return { logs: logs.length, alerts: 1, offenses: 1 };
 }

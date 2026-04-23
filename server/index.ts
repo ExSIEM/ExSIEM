@@ -142,38 +142,42 @@ async function startServer(): Promise<void> {
     setCustomParserHook(tryCustomParsers, isBuiltInOverridden);
     startCustomParserRefresh();
 
-    // Start causality engine (attack chain discovery, 10-min cycle)
-    startCausalityEngine();
+    // Heavy background engines that write to the DB run only on worker 1 (or non-cluster).
+    // Running them on every worker wastes resources and causes duplicate writes / race conditions.
+    if (wid === 0 || wid === 1) {
+      // Start causality engine (attack chain discovery, 10-min cycle)
+      startCausalityEngine();
 
-    // Start threat intelligence hub (IOC feed polling + log correlation, 30-min cycle)
-    startThreatIntelHub();
+      // Start threat intelligence hub (IOC feed polling + log correlation, 30-min cycle)
+      startThreatIntelHub();
 
-    // Start source health monitor (detects silent/dead log sources, 5-min cycle)
-    startSourceHealthMonitor();
+      // Start source health monitor (detects silent/dead log sources, 5-min cycle)
+      startSourceHealthMonitor();
 
-    // Start saved search scheduler (runs scheduled ExQL queries every minute)
-    startSavedSearchScheduler();
+      // Start saved search scheduler (runs scheduled ExQL queries every minute)
+      startSavedSearchScheduler();
 
-    // Start adaptive AI resource manager
-    aiResourceManager.start();
+      // Start adaptive AI resource manager
+      aiResourceManager.start();
 
-    // Start UEBA behavior analysis engine (5-minute cycle)
-    startUebaEngine();
+      // Start UEBA behavior analysis engine (5-minute cycle)
+      startUebaEngine();
 
-    // Start dark web / credential monitoring (15-minute scan cycle)
-    startDarkWebMonitor();
+      // Start dark web / credential monitoring (15-minute scan cycle)
+      startDarkWebMonitor();
 
-    // Start retention enforcement (hourly — deletes expired data per policy)
-    startRetentionEnforcement();
+      // Start retention enforcement (hourly — deletes expired data per policy)
+      startRetentionEnforcement();
 
-    // Start alert stitching engine (60-second cycle — groups alerts into offenses, runs SmartScore)
-    startAlertStitching();
+      // Start alert stitching engine (60-second cycle — groups alerts into offenses, runs SmartScore)
+      startAlertStitching();
 
-    // Start storage tiering engine (hourly — hot 24h → warm 7d → cold 6mo → frozen unlimited)
-    startStorageTiering();
+      // Start storage tiering engine (hourly — hot 24h → warm 7d → cold 6mo → frozen unlimited)
+      startStorageTiering();
 
-    // Start artifact lifecycle engine (correlation 5min, relevance decay + retention hourly, max 1yr)
-    startArtifactLifecycle();
+      // Start artifact lifecycle engine (correlation 5min, relevance decay + retention hourly, max 1yr)
+      startArtifactLifecycle();
+    }
 
     // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)
     startSyslogServer();

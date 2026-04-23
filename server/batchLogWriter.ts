@@ -234,6 +234,9 @@ class BatchLogWriter {
 
   /** Register a callback for post-flush AI analysis. Called with the written batch. */
   onFlush(callback: (batch: BatchLogEntry[], priority: LogPriority) => void): void {
+    if (this.onFlushCallback) {
+      writerLog.warn("onFlushCallback overwritten — check for duplicate pipeline registrations");
+    }
     this.onFlushCallback = callback;
   }
   

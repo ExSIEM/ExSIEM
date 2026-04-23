@@ -112,6 +112,7 @@ export class AILoadBalancer {
   private latencies: number[] = [];
   private healthCheckInterval?: NodeJS.Timeout;
   private queueProcessorInterval?: NodeJS.Timeout;
+  private rateLimitResetInterval?: NodeJS.Timeout;
   
   private constructor() {
     // Start health checker
@@ -121,7 +122,7 @@ export class AILoadBalancer {
     this.queueProcessorInterval = setInterval(() => this.processQueue(), 100);
     
     // Reset rate limits every minute
-    setInterval(() => this.resetRateLimits(), 60000);
+    this.rateLimitResetInterval = setInterval(() => this.resetRateLimits(), 60000);
   }
   
   static getInstance(): AILoadBalancer {
@@ -617,6 +618,7 @@ export class AILoadBalancer {
   shutdown(): void {
     if (this.healthCheckInterval) clearInterval(this.healthCheckInterval);
     if (this.queueProcessorInterval) clearInterval(this.queueProcessorInterval);
+    if (this.rateLimitResetInterval) clearInterval(this.rateLimitResetInterval);
   }
 }
 

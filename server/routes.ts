@@ -823,7 +823,7 @@ async function createAutomaticOffense(insight: any, tenant: Tenant, uploadedFile
       severity: insight.severity,
       category: insight.category,
       source: uploadedFile.filename,
-      riskScore: parseFloat(insight.threatScore) * 10,
+      riskScore: Math.min(100, Math.max(0, (parseFloat(insight.threatScore) || 0) * 10)),
       status: "open",
       tenantId: tenant.id,
       createdBy: "system",
@@ -1392,11 +1392,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Process the log data through our AI pipeline
       await performFluentbitLogProcessing(uploadedFile, tenant, logData);
 
+      let recordsReceived = 1;
+      try {
+        const parsed = JSON.parse(logData.toString());
+        recordsReceived = Array.isArray(parsed) ? parsed.length : 1;
+      } catch { /* non-JSON body — single record */ }
+
       res.status(201).json({
         message: "Fluent Bit logs processed successfully",
         fileId: uploadedFile.id,
         tenant: tenant.name,
-        recordsReceived: Array.isArray(JSON.parse(logData.toString())) ? JSON.parse(logData.toString()).length : 1
+        recordsReceived,
       });
     } catch (error: any) {
       routeLog.error("Fluent Bit log processing error:", { error: error?.message });
@@ -3181,22 +3187,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Report download — generates CSV from stored report data
   app.get("/api/reports/download/:filename", isAuthenticated, async (req: any, res) => {
     try {
-      const filename = req.params.filename;
+      // Sanitize filename to prevent header injection (allow only safe chars)
+      const rawFilename = req.params.filename;
+      const filename = rawFilename.replace(/[^a-zA-Z0-9._\-]/g, "_").substring(0, 128) || "report.csv";
       const tenantId = req.user?.tenantId || req.user?.claims?.sub;
-      
+
       // Get recent reports for this tenant
       const reports = await storage.getReports(tenantId);
-      
+
       if (reports.length === 0) {
         return res.status(404).json({ message: "No report data available" });
       }
-      
+
       // Generate CSV content from actual report data
       const csvHeader = "id,title,type,status,severity,createdAt,summary\n";
-      const csvRows = reports.map((r: any) => 
+      const csvRows = reports.map((r: any) =>
         `"${r.id}","${(r as any).title || 'Report'}","${(r as any).reportType || 'general'}","${(r as any).status || 'completed'}","${(r as any).severity || 'info'}","${(r as any).createdAt}","${((r as any).summary || '').replace(/"/g, '""').substring(0, 200)}"`
       ).join("\n");
-      
+
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.setHeader('Content-Type', 'text/csv');
       res.send(csvHeader + csvRows);

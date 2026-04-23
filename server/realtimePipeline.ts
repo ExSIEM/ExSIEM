@@ -55,6 +55,7 @@ interface CompiledRule {
 // Cache of compiled rules — refreshed every 30 seconds
 let compiledRules: CompiledRule[] = [];
 let rulesLastRefreshed = 0;
+let rulesRefreshInProgress = false;
 const RULES_REFRESH_INTERVAL = 30_000;
 
 async function refreshCorrelationRules(): Promise<void> {
@@ -144,9 +145,12 @@ export function getPipelineStats() {
 async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority): Promise<void> {
   pipelineStats.logsProcessed += batch.length;
 
-  // Refresh rules if stale
-  if (Date.now() - rulesLastRefreshed > RULES_REFRESH_INTERVAL) {
-    refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
+  // Refresh rules if stale (lock prevents concurrent refreshes from multiple flush calls)
+  if (!rulesRefreshInProgress && Date.now() - rulesLastRefreshed > RULES_REFRESH_INTERVAL) {
+    rulesRefreshInProgress = true;
+    refreshCorrelationRules()
+      .catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }))
+      .finally(() => { rulesRefreshInProgress = false; });
   }
 
   // ── 1. Correlation rule evaluation (fast, synchronous per log) ──────────
@@ -257,6 +261,8 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
       category: alert.category || "other",
       lastUpdated: new Date(),
     } as any).returning();
+
+    if (!offense) return; // onConflictDoNothing or DB issue — no row returned
 
     pipelineStats.offensesCreated++;
 
@@ -395,7 +401,7 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
         const tenant = await storage.getTenantById(tenantId);
         const threshold = tenant?.autoOffenseThreshold || 8.0;
         if (threat.severity === "critical" || score >= threshold) {
-          await storage.createOffense({
+          const aiOffense = await storage.createOffense({
             tenantId,
             title: `AI: ${threat.title}`,
             description: `${threat.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
@@ -405,7 +411,7 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
             category: threat.category || "other",
             lastUpdated: new Date(),
           } as any);
-          pipelineStats.offensesCreated++;
+          if (aiOffense) pipelineStats.offensesCreated++;
         }
       }
 

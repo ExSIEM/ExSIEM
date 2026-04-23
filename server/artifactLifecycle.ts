@@ -178,7 +178,7 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
               linkedOffenses: otherIds,
               correlationSource: "artifact_lifecycle_engine",
             },
-          } as any);
+          } as any).onConflictDoNothing();
 
           offensesLinked++;
 
@@ -194,7 +194,7 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
       }
     }
   } catch (err: any) {
-    alog.error(" Cross-case correlation error:", err.message);
+    alog.error(" Cross-case correlation error:", { message: err.message, stack: err.stack?.split('\n')[1] });
   }
 
   return { correlated, offensesLinked };

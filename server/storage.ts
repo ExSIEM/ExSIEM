@@ -673,9 +673,10 @@ export class DatabaseStorage implements IStorage {
     // If insert didn't return (conflict), get the existing tenant
     if (!result) {
       const [existingTenant] = await db.select().from(tenants).where(eq(tenants.id, userId));
+      if (!existingTenant) throw new Error(`Tenant ${userId} could not be created or found`);
       return existingTenant;
     }
-    
+
     return result;
   }
 
@@ -767,6 +768,7 @@ export class DatabaseStorage implements IStorage {
 
   async createUser(userData: InsertUser): Promise<User> {
     const [user] = await db.insert(users).values(userData).returning();
+    if (!user) throw new Error(`User creation failed for ${userData.email}`);
     return user;
   }
 
@@ -776,6 +778,7 @@ export class DatabaseStorage implements IStorage {
       .set({ ...userData, updatedAt: new Date() })
       .where(eq(users.id, id))
       .returning();
+    if (!user) throw new Error(`User ${id} not found for update`);
     return user;
   }
 
@@ -1209,6 +1212,7 @@ export class DatabaseStorage implements IStorage {
   // Offense operations
   async createOffense(offense: InsertOffense): Promise<Offense> {
     const [result] = await db.insert(offenses).values(offense).returning();
+    if (!result) throw new Error("Offense creation returned no row");
     return result;
   }
 
