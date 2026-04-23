@@ -8,7 +8,7 @@ export const createRateLimiter = (windowMs: number, max: number, message: string
   return rateLimit({
     windowMs,
     max,
-    message: { error: message },
+    message: JSON.stringify({ error: message }),
     standardHeaders: true,
     legacyHeaders: false,
     // Skip successful requests for general API endpoints to reduce overhead
@@ -43,11 +43,25 @@ export const authLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false }
 });
 
-export const apiLimiter = createRateLimiter(
-  15 * 60 * 1000, // 15 minutes
-  100, // 100 requests per window per IP/user
-  "Too many API requests, please try again later"
-);
+// General API rate limiter — loopback IPs are exempt so that CI, monitoring agents,
+// and internal health checks don't fill up the window during test runs.
+export const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  message: JSON.stringify({ error: "Too many API requests, please try again later" }),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req: Request) => {
+    const ip = req.ip || (req.socket as any)?.remoteAddress || '';
+    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  },
+  keyGenerator: (req: Request) => {
+    const user = (req as any).user;
+    const userId = user?.claims?.sub || 'anonymous';
+    return `${req.ip}:${userId}`;
+  },
+  validate: { keyGeneratorIpFallback: false }
+});
 
 export const aiSearchLimiter = createRateLimiter(
   5 * 60 * 1000, // 5 minutes

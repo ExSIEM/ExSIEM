@@ -2995,7 +2995,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Upload files
-  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req, res) => {
+  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation,
+    (req: any, res: any, next: any) => {
+      upload.single('file')(req, res, (err: any) => {
+        if (err && err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({ message: "File too large. Maximum file size is 10MB." });
+        }
+        if (err) {
+          return res.status(400).json({ message: err.message || "File upload rejected" });
+        }
+        next();
+      });
+    },
+    async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
