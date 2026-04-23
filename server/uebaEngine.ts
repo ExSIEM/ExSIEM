@@ -118,8 +118,9 @@ function buildBaseline(values: number[]): Baseline {
 }
 
 function zScore(value: number, baseline: Baseline): number {
-  if (baseline.count < 10 || baseline.stddev === 0) return 0;
-  return Math.abs(value - baseline.mean) / baseline.stddev;
+  if (baseline.count < 10 || baseline.stddev <= 0 || !isFinite(baseline.stddev)) return 0;
+  const z = Math.abs(value - baseline.mean) / baseline.stddev;
+  return isFinite(z) ? z : 0;
 }
 
 function severityFromZScore(z: number): "critical" | "high" | "medium" | "low" {
@@ -598,7 +599,8 @@ function detectBeaconing(tenantId: string, logs: any[]): DetectedAnomaly[] {
 
     // Beaconing = low variance in inter-arrival times
     const intervalBaseline = buildBaseline(intervals);
-    const coeffOfVariation = intervalBaseline.stddev / Math.max(intervalBaseline.mean, 1);
+    const rawCoV = intervalBaseline.stddev / Math.max(intervalBaseline.mean, 1);
+    const coeffOfVariation = isFinite(rawCoV) ? rawCoV : 1; // default to high variance on invalid data
 
     // CoV < 0.3 with 5+ connections = likely beaconing
     if (coeffOfVariation < 0.3 && timestamps.length >= 5 && intervalBaseline.mean < 600000) {

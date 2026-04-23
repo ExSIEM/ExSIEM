@@ -30,22 +30,27 @@ interface RetentionResult {
 }
 
 async function enforceRetentionForTenant(tenantId: string, retentionDays: number): Promise<RetentionResult[]> {
+  if (!tenantId || typeof tenantId !== 'string') {
+    throw new Error(`enforceRetentionForTenant: invalid tenantId: ${tenantId}`);
+  }
+
   const results: RetentionResult[] = [];
   const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
 
   // security_logs — the big one, delete in batches
+  // rowCount may be undefined on some driver versions; treat that as 0 (no more to delete).
   let totalDeleted = 0;
   let batchDeleted = BATCH_SIZE;
   while (batchDeleted >= BATCH_SIZE) {
     const result = await db.execute(sql`
-      DELETE FROM security_logs 
+      DELETE FROM security_logs
       WHERE id IN (
-        SELECT id FROM security_logs 
+        SELECT id FROM security_logs
         WHERE tenant_id = ${tenantId} AND timestamp < ${cutoff}
         LIMIT ${BATCH_SIZE}
       )
     `);
-    batchDeleted = (result as any).rowCount || 0;
+    batchDeleted = Number((result as any).rowCount ?? 0);
     totalDeleted += batchDeleted;
   }
   if (totalDeleted > 0) results.push({ table: "security_logs", deletedCount: totalDeleted });

@@ -193,36 +193,43 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
       }
 
       if (matchedOffenseId) {
-        // Stitch into existing offense
+        // Stitch into existing offense — use atomic SQL to avoid lost-update race
+        // when multiple workers process alerts concurrently.
         await db.update(alerts).set({
           offenseId: matchedOffenseId,
         }).where(eq(alerts.id, alert.id));
 
-        // Update offense stats
         await db.execute(sql`
-          UPDATE offenses SET 
+          UPDATE offenses SET
             log_count = COALESCE(log_count, 0) + 1,
             last_updated = NOW()
           WHERE id = ${matchedOffenseId}
         `);
 
-        // Extract and add any new IOCs as artifacts
+        // Extract and add any new IOCs as artifacts (ignore conflicts — idempotent)
         const iocs = extractIOCs(alert.description || "");
+        const artifactInserts: Promise<any>[] = [];
         for (const [type, values] of Object.entries(iocs)) {
-          for (const value of values.slice(0, 5)) { // Cap at 5 per type
+          for (const value of (values as string[]).slice(0, 5)) {
             const artifactType = type === "ip" ? "ip_address" : type === "domain" ? "domain" : type === "url" ? "url" : type === "email" ? "email" : "file_hash";
-            await db.insert(offenseArtifacts).values({
-              offenseId: matchedOffenseId,
-              artifactType: artifactType as any,
-              value,
-              source: "alert_stitching",
-              confidence: 75,
-              tenantId: alert.tenantId,
-            } as any).onConflictDoNothing();
+            artifactInserts.push(
+              db.insert(offenseArtifacts).values({
+                offenseId: matchedOffenseId,
+                artifactType: artifactType as any,
+                value,
+                source: "alert_stitching",
+                confidence: 75,
+                tenantId: alert.tenantId,
+              } as any).onConflictDoNothing()
+            );
           }
         }
+        // Run artifact inserts in parallel — each is idempotent via onConflictDoNothing
+        if (artifactInserts.length > 0) {
+          await Promise.allSettled(artifactInserts);
+        }
 
-        // Update stitch index timestamps
+        // Update stitch index timestamps only after DB commits succeed
         for (const key of keys) {
           stitchIndex.set(key, { offenseId: matchedOffenseId, lastSeen: now });
         }
@@ -283,7 +290,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         if (severity === "critical" || severity === "high") {
           try {
             const { analyzeOffense } = await import("./causalityEngine");
-            analyzeOffense(offense.id, alert.tenantId || "").catch((e: any) => log.debug("Background task failed", { error: e?.message }));
+            analyzeOffense(offense.id, alert.tenantId || "").catch((e: any) => log.warn("Causality analysis failed for offense", { offenseId: offense.id, error: e?.message }));
           } catch {}
         }
       }
