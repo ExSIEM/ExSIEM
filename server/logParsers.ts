@@ -672,7 +672,10 @@ function parseIptables(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseSuricataEVE(obj: any): NormalizedLog | null {
+  // Require Suricata-specific fields: event_type AND (src_ip or dest_ip or alert)
+  // event_type alone is insufficient since other vendors (OneLogin, etc.) use it too
   if (!obj.event_type) return null;
+  if (!obj.src_ip && !obj.dest_ip && !obj.alert && !obj.proto && !obj.flow_id) return null;
 
   const isAlert = obj.event_type === "alert";
   const severity = obj.alert?.severity;
@@ -822,7 +825,11 @@ function parseGCPAuditLog(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseCloudflare(obj: any): NormalizedLog | null {
+  // Require Cloudflare-specific fields: uppercase Action/ClientIP plus at least one
+  // Cloudflare-exclusive field to avoid false-positive matches on Zscaler/O365 logs
   if (!obj.ClientIP && !obj.Action) return null;
+  if (!obj.EdgeStartTimestamp && !obj.ClientRequestMethod && !obj.ClientRequestHost &&
+      !obj.EdgeResponseStatus && !obj.RayID && !obj.CacheCacheStatus) return null;
 
   return {
     timestamp: obj.EdgeStartTimestamp ? new Date(obj.EdgeStartTimestamp / 1000000) :
@@ -1232,7 +1239,11 @@ function parseDuo(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseZscaler(obj: any): NormalizedLog | null {
-  if (!obj.ClientIP && !obj.event && !obj.company) return null;
+  // Zscaler logs always have ClientIP (client public IP) — use that as the primary discriminator
+  // Plus at least one Zscaler-exclusive field to avoid matching Elasticsearch/other logs
+  if (!obj.ClientIP) return null;
+  if (!obj.url && !obj.action && !obj.company && !obj.hostname && !obj.threatname &&
+      !obj.cloudname && !obj.deviceowner && !obj.login) return null;
   return {
     timestamp: obj.datetime ? new Date(obj.datetime) : new Date(),
     source: "zscaler", level: obj.action === "Blocked" || obj.action === "blocked" ? "warn" : "info",
@@ -1302,6 +1313,8 @@ function parseMessageTrace(obj: any): NormalizedLog | null {
   if (!sender && !recipient && !messageTraceId) return null;
   // Distinguish from generic O365 audit logs
   if (obj.Workload || obj.Operation) return null;
+  // Mimecast logs use lowercase camelCase fields and have a 'route' field — defer to Mimecast parser
+  if (obj.route !== undefined && !messageTraceId && !obj.Status && !obj.MessageTraceId) return null;
 
   // Determine severity from delivery status
   const statusLower = (status || "").toLowerCase();
@@ -1835,7 +1848,8 @@ function parseTrendMicro(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseESET(obj: any): NormalizedLog | null {
-  if (!obj.event_type && !obj.threat_name && !obj.scanner_id) return null;
+  // Require ESET-specific fields — 'event_type' alone is too generic (Suricata, OneLogin also use it)
+  if (!obj.scanner_id && !obj.threat_name && !obj.eset_version) return null;
   return {
     timestamp: obj.occured || obj.firstseen ? new Date(obj.occured || obj.firstseen) : new Date(),
     source: "eset", level: obj.threat_name ? "warn" : "info", category: "edr",
@@ -1945,8 +1959,8 @@ function parseJSON(line: string): NormalizedLog | null {
     const obj = JSON.parse(line);
 
     // Try specialized JSON parsers first
-    const suricata = parseSuricataEVE(obj);
-    if (suricata) return suricata;
+    // ORDER MATTERS: more-specific parsers must come before less-specific ones
+    // to avoid false-positive matches on shared field names.
 
     const cloudtrail = parseCloudTrail(obj);
     if (cloudtrail) return cloudtrail;
@@ -1975,8 +1989,16 @@ function parseJSON(line: string): NormalizedLog | null {
     const duo = parseDuo(obj);
     if (duo) return duo;
 
+    // Elasticsearch before Zscaler: Elasticsearch has an 'event' object; Zscaler needs ClientIP
+    const esAudit = parseElasticsearchAudit(obj);
+    if (esAudit) return esAudit;
+
     const zscaler = parseZscaler(obj);
     if (zscaler) return zscaler;
+
+    // Mimecast before MessageTrace: Mimecast uses lowercase camelCase sender/recipient + route field
+    const mimecast = parseMimecast(obj);
+    if (mimecast) return mimecast;
 
     const msgTrace = parseMessageTrace(obj);
     if (msgTrace) return msgTrace;
@@ -2012,11 +2034,6 @@ function parseJSON(line: string): NormalizedLog | null {
     if (akamai) return akamai;
 
 
-    const esAudit = parseElasticsearchAudit(obj);
-    if (esAudit) return esAudit;
-
-
-
     const trendmicro = parseTrendMicro(obj);
     if (trendmicro) return trendmicro;
 
@@ -2026,11 +2043,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const sophosCentral = parseSophosCentral(obj);
     if (sophosCentral) return sophosCentral;
 
+    // OneLogin must be after Suricata's stricter checks — Suricata now requires src_ip/dest_ip/alert/proto
     const onelogin = parseOneLogin(obj);
     if (onelogin) return onelogin;
 
-    const mimecast = parseMimecast(obj);
-    if (mimecast) return mimecast;
+    // Suricata comes after OneLogin — needs event_type + network context (src_ip/dest_ip)
+    const suricata = parseSuricataEVE(obj);
+    if (suricata) return suricata;
 
     const mcafeeJson = parseMcAfeeJSON(obj);
     if (mcafeeJson) return mcafeeJson;
@@ -2119,7 +2138,14 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 6. Windows Event Log (text or XML)
+  // 6a. Windows Sysmon XML — must be checked before generic Windows Event Log
+  //     because Sysmon logs ARE Windows XML but require a specialized parser
+  if (/Sysmon|Microsoft-Windows-Sysmon/i.test(trimmed)) {
+    const sysmonParsed = parseSysmon(trimmed);
+    if (sysmonParsed) return sysmonParsed;
+  }
+
+  // 6b. Windows Event Log (text or XML)
   if (/EventID|<Event |Security-Auditing/i.test(trimmed)) {
     const parsed = parseWindowsEventLog(trimmed);
     if (parsed) return parsed;
@@ -2273,11 +2299,7 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 30. Windows Sysmon
-  if (/Sysmon|Microsoft-Windows-Sysmon/i.test(trimmed)) {
-    const parsed = parseSysmon(trimmed);
-    if (parsed) return parsed;
-  }
+  // (Sysmon already handled at step 6a, before Windows Event Log)
 
   // 31. AWS S3 Access Logs
   if (/^\S+\s+\S+\s+\[\d{2}\/\w{3}\/\d{4}/.test(trimmed) && trimmed.includes("REST.")) {

@@ -1361,9 +1361,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Legacy endpoints for backward compatibility (deprecated)
   // Fluent Bit agent log endpoint - accepts JSON log streams
+  // Auth is via the agentId path param (a secret UUID provisioned per tenant agent)
   app.post("/api/fluentbit/logs/:agentId", apiLimiter, express.raw({ type: 'application/json', limit: '10mb' }), async (req, res) => {
     try {
       const { agentId } = req.params;
+      // Validate agentId is UUID-like to prevent path traversal / brute-force
+      if (!/^[0-9a-f-]{8,64}$/i.test(agentId)) {
+        return res.status(400).json({ message: "Invalid agent ID format" });
+      }
       const logData = req.body;
       
       if (!logData || logData.length === 0) {
@@ -1411,9 +1416,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // BindPlane agent endpoint for log uploads
+  // Auth is via the agentId path param (a secret UUID provisioned per tenant agent)
   app.post("/api/bindplane/logs/:agentId", apiLimiter, upload.single('logFile'), async (req, res) => {
     try {
       const { agentId } = req.params;
+      // Validate agentId is UUID-like to prevent path traversal / brute-force
+      if (!/^[0-9a-f-]{8,64}$/i.test(agentId)) {
+        return res.status(400).json({ message: "Invalid agent ID format" });
+      }
       const file = req.file;
       
       if (!file) {

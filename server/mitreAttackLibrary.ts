@@ -239,7 +239,8 @@ const execution: MitreTactic = {
       logPatterns: [
         /\bbash\b.*-c\s*['"]\s*(curl|wget|python|perl|ruby|nc|ncat).*\|.*\b(bash|sh)\b/i,
         /\b(reverse|bind)\s*shell\b/i,
-        /\b(\/dev\/tcp\/|mkfifo|nc\s+-[elp])/i,
+        /\/dev\/tcp\//i,                          // bash reverse shell: bash -i >& /dev/tcp/x/port
+        /\b(mkfifo|nc\s+-[elp])/i,
         /\bcrontab\b.*(-e|-l)\b/i,
         /\bchmod\b.*\+x\b.*\/(tmp|dev\/shm|var\/tmp)/i,
       ],

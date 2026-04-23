@@ -257,7 +257,7 @@ const feedRegistry: ThreatFeed[] = [
 ];
 
 export function getFeeds(): ThreatFeed[] {
-  return feedRegistry;
+  return [...feedRegistry]; // return a copy so callers get a stable snapshot
 }
 
 export function addFeed(feed: Omit<ThreatFeed, "id" | "iocCount" | "status">): ThreatFeed {
