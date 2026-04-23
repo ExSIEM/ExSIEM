@@ -70,11 +70,37 @@ const upload = multer({
   },
 });
 
+// Block SSRF targets: loopback, private ranges, link-local, cloud metadata
+function isAllowedFetchUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const h = url.hostname.toLowerCase();
+  // Reject loopback / localhost
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  // Reject private / link-local / metadata ranges
+  const privatePatterns = [
+    /^10\.\d+\.\d+\.\d+$/,
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,     // link-local / cloud metadata (AWS, GCP, Azure)
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // CGNAT
+    /^0\.0\.0\.0$/,
+  ];
+  if (privatePatterns.some(p => p.test(h))) return false;
+  // Reject numeric IPv6 private / loopback
+  if (h.startsWith('[') && (h.includes('::1') || h.startsWith('[fc') || h.startsWith('[fd'))) return false;
+  return true;
+}
+
 // CSV Processing function
 async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments', tenantId: string) {
   try {
+    if (!isAllowedFetchUrl(csvUrl)) {
+      throw new Error('CSV URL is not allowed (must be a public HTTPS URL)');
+    }
     // Parse CSV URL to get the actual file content
-    const response = await fetch(csvUrl);
+    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) {
       throw new Error(`Failed to fetch CSV: ${response.statusText}`);
     }
@@ -3013,16 +3039,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "No file uploaded" });
       }
 
+      const safeFilename = (req.file.originalname || 'upload').replace(/[\r\n\x00-\x1f\/\\]/g, '_').substring(0, 255);
+
       // Security audit for file upload
       auditLog(SecurityEvents.FILE_UPLOAD, {
-        filename: req.file.originalname,
+        filename: safeFilename,
         fileSize: req.file.size,
         mimeType: req.file.mimetype,
         tenantId: (req as any).tenantId
       }, req);
 
       const fileData = {
-        filename: req.file.originalname,
+        filename: safeFilename,
         fileType: req.file.mimetype,
         fileSize: req.file.size,
         tenantId: (req as any).tenantId,
@@ -3172,7 +3200,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get AI insights with tenant isolation
   app.get("/api/insights", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
       const insights = await storage.getRecentInsights(limit);
       res.json(insights);
     } catch (error: any) {
@@ -3210,10 +3238,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get reports with tenant isolation  
+  // Get reports with tenant isolation
   app.get("/api/reports", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
       const reports = await storage.getRecentReports(limit);
       res.json(reports);
     } catch (error: any) {
@@ -4302,7 +4330,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const file = req.file;
       const fileId = randomUUID();
       const filename = `${fileId}-${Date.now()}`;
-      const fileType = req.body.fileType || detectFileType(file.originalname, file.mimetype);
+      // Sanitize originalname: strip path separators and control chars to prevent
+      // header injection via Content-Disposition and path traversal if name is reused
+      const safeOriginalName = (file.originalname || 'upload').replace(/[\r\n\x00-\x1f\/\\]/g, '_').substring(0, 255);
+      const fileType = req.body.fileType || detectFileType(safeOriginalName, file.mimetype);
       const description = req.body.description || '';
 
       // Store file in object storage
@@ -4319,7 +4350,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await fileRef.save(file.buffer, {
         contentType: file.mimetype,
         metadata: {
-          originalName: file.originalname,
+          originalName: safeOriginalName,
           uploadedBy: userId,
           tenantId,
           noteId,
@@ -4332,7 +4363,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         noteId,
         offenseId: note.offenseId,
         filename,
-        originalName: file.originalname,
+        originalName: safeOriginalName,
         mimeType: file.mimetype,
         fileSize: file.size,
         storagePath,
@@ -4343,13 +4374,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const attachment = await storage.createNoteAttachment(attachmentData);
-      
-      auditLog(SecurityEvents.OFFENSE_UPDATED, { 
-        offenseId: note.offenseId, 
-        action: "attachment_added", 
-        noteId, 
+
+      auditLog(SecurityEvents.OFFENSE_UPDATED, {
+        offenseId: note.offenseId,
+        action: "attachment_added",
+        noteId,
         attachmentId: attachment.id,
-        filename: file.originalname 
+        filename: safeOriginalName,
       }, req);
 
       res.status(201).json(attachment);
@@ -4403,7 +4434,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Set download headers
       res.set({
         'Content-Type': attachment.mimeType,
-        'Content-Disposition': `attachment; filename="${attachment.originalName}"`,
+        'Content-Disposition': `attachment; filename="${(attachment.originalName || 'download').replace(/["\r\n\\]/g, '_')}"`,
         'Content-Length': attachment.fileSize
       });
       
@@ -6529,7 +6560,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = req.tenantId;
       const { limit = 50, severity, category } = req.query;
       
-      let insights = await storage.getRecentInsights(parseInt(limit as string), tenantId);
+      let insights = await storage.getRecentInsights(Math.min(parseInt(limit as string) || 50, 500), tenantId);
       
       // Filter by severity if specified
       if (severity) {
@@ -6554,7 +6585,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { limit = 100 } = req.query;
       
       const logs = await storage.getSecurityLogs(tenantId);
-      const recentLogs = logs.slice(0, parseInt(limit as string));
+      const recentLogs = logs.slice(0, Math.min(parseInt(limit as string) || 100, 1000));
       
       res.json(recentLogs);
     } catch (error: any) {
@@ -7178,7 +7209,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const webhook = await storage.createIntegrationWebhook({ ...req.body, tenantId, createdBy: userId });
+      // Whitelist allowed fields — prevents tenantId/createdBy injection from req.body
+      const { name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret } = req.body;
+      if (!name || !url) {
+        return res.status(400).json({ message: "name and url are required" });
+      }
+      const webhook = await storage.createIntegrationWebhook({
+        name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret,
+        tenantId, createdBy: userId,
+      });
       res.json(webhook);
     } catch (error: any) {
       routeLog.error("Error creating webhook:", { error: error?.message });
@@ -7188,6 +7227,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.get("/api/webhooks/:id/logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const webhook = await storage.getIntegrationWebhook(req.params.id);
+      if (!webhook || webhook.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Webhook not found" });
+      }
       const logs = await storage.getWebhookLogs(req.params.id);
       res.json(logs);
     } catch (error: any) {
