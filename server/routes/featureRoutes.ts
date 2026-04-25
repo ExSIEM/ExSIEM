@@ -157,7 +157,7 @@ router.post("/soar/playbooks/:id/execute", isAuthenticated, enforceTenantIsolati
     res.json(result);
   } catch (error: any) {
     featureLog.error("Playbook execution error", { error: error?.message });
-    res.status(500).json({ error: error.message || "Playbook execution failed" });
+    res.status(500).json({ error: "Playbook execution failed" });
   }
 });
 
@@ -269,7 +269,7 @@ router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req
     const result = await runUebaAnalysis();
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Analysis failed: " + error.message });
+    res.status(500).json({ error: "Analysis failed" });
   }
 });
 
@@ -280,7 +280,7 @@ router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceT
     const result = await scanDomainNow(req.params.id);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -310,7 +310,7 @@ router.post("/ai-analyst/investigate", isAuthenticated, enforceTenantIsolation, 
     res.json(result);
   } catch (error: any) {
     featureLog.error("AI investigation error", { error: error?.message });
-    res.status(500).json({ error: error.message || "Investigation failed" });
+    res.status(500).json({ error: "Investigation failed" });
   }
 });
 
@@ -351,7 +351,7 @@ router.post("/storage/tier-cycle", isAuthenticated, enforceTenantIsolation, asyn
     await runTieringCycle();
     res.json({ message: "Tiering cycle completed" });
   } catch (error: any) {
-    res.status(500).json({ error: "Tiering cycle failed: " + error.message });
+    res.status(500).json({ error: "Tiering cycle failed" });
   }
 });
 
@@ -386,7 +386,7 @@ router.post("/ai/ollama-discover", isAuthenticated, async (req: Request, res: Re
     const result = await handleOllamaDiscovery();
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Ollama discovery failed: " + error.message });
+    res.status(500).json({ error: "Ollama discovery failed" });
   }
 });
 
@@ -544,7 +544,7 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
 
     res.status(201).json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Failed to create parser: " + error.message });
+    res.status(500).json({ error: "Failed to create parser" });
   }
 });
 
@@ -585,7 +585,7 @@ router.post("/custom-parsers/test", isAuthenticated, async (req: Request, res: R
     const result = testParser(config, sampleLines);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Test failed: " + error.message });
+    res.status(500).json({ error: "Test failed" });
   }
 });
 
@@ -637,7 +637,7 @@ router.post("/causality/analyze", isAuthenticated, enforceTenantIsolation, async
     const result = await runCausalityAnalysis(tenantId);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Causality analysis failed: " + error.message });
+    res.status(500).json({ error: "Causality analysis failed" });
   }
 });
 
@@ -667,7 +667,7 @@ router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsola
       confidence: result.chain?.confidence || 0,
     });
   } catch (error: any) {
-    res.status(500).json({ error: "Offense analysis failed: " + error.message });
+    res.status(500).json({ error: "Offense analysis failed" });
   }
 });
 
@@ -685,7 +685,7 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
     const result = await executeExQL(query, tenantId);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "ExQL execution failed: " + error.message });
+    res.status(500).json({ error: "ExQL execution failed" });
   }
 });
 
@@ -699,7 +699,7 @@ router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: R
     const result = await executeExQL(query, tenantId);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "ExQL execution failed: " + error.message });
+    res.status(500).json({ error: "ExQL execution failed" });
   }
 });
 
@@ -720,7 +720,7 @@ router.post("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Re
     const feed = addFeed(req.body);
     res.status(201).json(feed);
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: "Internal server error" });
   }
 });
 
@@ -736,7 +736,7 @@ router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async
     const result = await runThreatIntelCycle();
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Threat intel poll failed: " + error.message });
+    res.status(500).json({ error: "Threat intel poll failed" });
   }
 });
 
@@ -776,7 +776,7 @@ router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, 
     if (!result) return res.status(404).json({ error: "Saved search not found" });
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Execution failed: " + error.message });
+    res.status(500).json({ error: "Execution failed" });
   }
 });
 

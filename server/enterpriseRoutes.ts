@@ -28,7 +28,7 @@ router.get('/queue/stats', isAuthenticated, async (req, res) => {
     const stats = eventQueue.getStats();
     return res.json(stats);
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -65,7 +65,7 @@ router.post('/queue/enqueue', isAuthenticated, async (req, res) => {
       backPressure: result.backPressure
     });
   } catch (error: any) {
-    return res.status(400).json({ error: error.message });
+    return res.status(400).json({ error: "Internal server error" });
   }
 });
 
@@ -78,7 +78,7 @@ router.get('/queue/dead-letter', isAuthenticated, async (req, res) => {
     const events = eventQueue.getDeadLetterQueue(limit);
     return res.json({ events, count: events.length });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -91,7 +91,7 @@ router.post('/queue/dead-letter/retry', isAuthenticated, async (req, res) => {
     const retried = eventQueue.retryDeadLetter(eventIds);
     return res.json({ success: true, retried });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -103,7 +103,7 @@ router.get('/ai/stats', isAuthenticated, async (req, res) => {
     const stats = aiLoadBalancer.getStats();
     return res.json(stats);
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -115,7 +115,7 @@ router.get('/ai/health', isAuthenticated, async (req, res) => {
     const health = aiLoadBalancer.getModelHealth();
     return res.json({ models: health });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -128,7 +128,7 @@ router.get('/ai/budget', isAuthenticated, async (req, res) => {
     const budget = aiLoadBalancer.getTenantBudget(tenantId);
     return res.json(budget || { message: 'No budget configured' });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -150,7 +150,7 @@ router.post('/ai/budget', isAuthenticated, async (req, res) => {
     
     return res.json({ success: true, message: 'Budget configured' });
   } catch (error: any) {
-    return res.status(400).json({ error: error.message });
+    return res.status(400).json({ error: "Internal server error" });
   }
 });
 
@@ -162,7 +162,7 @@ router.get('/ai/budgets', isAuthenticated, async (req, res) => {
     const budgets = aiLoadBalancer.getAllBudgets();
     return res.json({ budgets });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -255,7 +255,7 @@ router.get('/observability', isAuthenticated, async (req, res) => {
       }
     });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -270,7 +270,7 @@ router.get('/cache/stats', isAuthenticated, async (req, res) => {
     const stats = cache.getStats();
     return res.json(stats);
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -283,7 +283,7 @@ router.post('/cache/clear', isAuthenticated, async (req, res) => {
     const cleared = invalidateTenantCache(tenantId);
     return res.json({ success: true, cleared });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -319,7 +319,7 @@ router.get('/database/status', isAuthenticated, async (req, res) => {
       }
     });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 

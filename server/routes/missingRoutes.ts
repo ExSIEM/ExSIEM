@@ -62,7 +62,7 @@ router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reque
     const role = await storage.createRole({ permissions: [], ...parsed.data, displayName: parsed.data.name, tenantId });
     res.status(201).json(role);
   } catch (error: any) {
-    res.status(500).json({ message: "Failed to create role", error: error.message });
+    res.status(500).json({ message: "Failed to create role" });
   }
 });
 
@@ -301,7 +301,7 @@ router.post("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req:
       success: result.success,
     });
   } catch (error: any) {
-    res.status(500).json({ message: "AI analysis failed", error: error.message });
+    res.status(500).json({ message: "AI analysis failed" });
   }
 });
 

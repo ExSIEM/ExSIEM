@@ -1088,7 +1088,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(logs);
     } catch (error: any) {
       routeLog.error("Error fetching security logs:", { error: error?.message });
-      res.status(500).json({ message: "Failed to fetch security logs", error: error.message });
+      res.status(500).json({ message: "Failed to fetch security logs" });
     }
   });
 
@@ -1141,7 +1141,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(user);
     } catch (error: any) {
       routeLog.error("Error creating user:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create user", error: error.message });
+      res.status(400).json({ message: "Failed to create user" });
     }
   });
 
@@ -1218,7 +1218,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error: any) {
       routeLog.error("Error deleting user:", { error: error?.message });
-      res.status(400).json({ message: "Failed to delete user", error: error.message });
+      res.status(400).json({ message: "Failed to delete user" });
     }
   });
   
@@ -1238,18 +1238,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenant = await storage.createTenant(tenantData);
       res.status(201).json(tenant);
     } catch (error: any) {
-      res.status(400).json({ message: "Invalid tenant data", error: error.message });
+      res.status(400).json({ message: "Invalid tenant data" });
     }
   });
 
   app.patch("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
-      const updateData = req.body;
+      // Whitelist mutable fields — prevent id/createdAt injection
+      const { name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold } = req.body;
+      const updateData: Record<string, any> = {};
+      if (name                 !== undefined) updateData.name                 = name;
+      if (contactEmail         !== undefined) updateData.contactEmail         = contactEmail;
+      if (alertThreshold       !== undefined) updateData.alertThreshold       = alertThreshold;
+      if (emailEnabled         !== undefined) updateData.emailEnabled         = emailEnabled;
+      if (autoOffenseThreshold !== undefined) updateData.autoOffenseThreshold = autoOffenseThreshold;
       const tenant = await storage.updateTenant(id, updateData);
       res.json(tenant);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to update tenant", error: error.message });
+      routeLog.error("Error updating tenant:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update tenant" });
     }
   });
 
@@ -1273,7 +1281,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agents = await storage.getAgents(tenantId);
       res.json(agents);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch agents", error: error.message });
+      res.status(500).json({ message: "Failed to fetch agents" });
     }
   });
 
@@ -1287,7 +1295,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agent = await storage.createAgent(agentData);
       res.status(201).json(agent);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to create agent", error: error.message });
+      res.status(400).json({ message: "Failed to create agent" });
     }
   });
 
@@ -1304,7 +1312,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(agent);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch agent", error: error.message });
+      res.status(500).json({ message: "Failed to fetch agent" });
     }
   });
 
@@ -1326,7 +1334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const revokedAgent = await storage.revokeAgent(id, userId);
       res.json(revokedAgent);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to revoke agent", error: error.message });
+      res.status(500).json({ message: "Failed to revoke agent" });
     }
   });
 
@@ -1389,7 +1397,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     } catch (error: any) {
       routeLog.error("Agent log ingestion error:", { error: error?.message });
-      res.status(500).json({ message: "Failed to process logs", error: error.message });
+      res.status(500).json({ message: "Failed to process logs" });
     }
   });
 
@@ -1445,7 +1453,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Fluent Bit log processing error:", { error: error?.message });
-      res.status(500).json({ message: "Failed to process Fluent Bit logs", error: error.message });
+      res.status(500).json({ message: "Failed to process Fluent Bit logs" });
     }
   });
 
@@ -1491,7 +1499,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tenant: tenant.name
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to process uploaded log file", error: error.message });
+      res.status(500).json({ message: "Failed to process uploaded log file" });
     }
   });
 
@@ -1662,7 +1670,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
       res.json(dashboardMetrics);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch dashboard metrics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch dashboard metrics" });
     }
   });
 
@@ -1676,7 +1684,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
       res.json(analyticsArray);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch API performance analytics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch API performance analytics" });
     }
   });
 
@@ -1686,7 +1694,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
       res.json(systemMetrics);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to collect system metrics", error: error.message });
+      res.status(500).json({ message: "Failed to collect system metrics" });
     }
   });
 
@@ -1710,7 +1718,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch performance alerts", error: error.message });
+      res.status(500).json({ message: "Failed to fetch performance alerts" });
     }
   });
 
@@ -1725,7 +1733,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         timestamp: new Date().toISOString()
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to detect performance regressions", error: error.message });
+      res.status(500).json({ message: "Failed to detect performance regressions" });
     }
   });
 
@@ -1759,7 +1767,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         generatedAt: new Date().toISOString()
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch performance analytics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch performance analytics" });
     }
   });
 
@@ -1837,7 +1845,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         limit: parseInt(limit as string) || 50
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch logs", error: error.message });
+      res.status(500).json({ message: "Failed to fetch logs" });
     }
   });
 
@@ -1852,7 +1860,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(analytics);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch log analytics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch log analytics" });
     }
   });
 
@@ -1930,7 +1938,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
       }
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to export logs", error: error.message });
+      res.status(500).json({ message: "Failed to export logs" });
     }
   });
 
@@ -2003,7 +2011,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(config);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage config", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage config" });
     }
   });
 
@@ -2107,7 +2115,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(config);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to save storage config", error: error.message });
+      res.status(400).json({ message: "Failed to save storage config" });
     }
   });
 
@@ -2220,7 +2228,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Storage test failed", error: error.message, success: false });
+      res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
 
@@ -2268,7 +2276,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         lastCalculated: new Date().toISOString(),
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage usage", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage usage" });
     }
   });
 
@@ -2300,7 +2308,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(maskedBuckets);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage buckets", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage buckets" });
     }
   });
 
@@ -2329,7 +2337,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(maskedBucket);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage bucket", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage bucket" });
     }
   });
 
@@ -2445,7 +2453,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(maskedBucket);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to create storage bucket", error: error.message });
+      res.status(400).json({ message: "Failed to create storage bucket" });
     }
   });
 
@@ -2563,7 +2571,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(maskedBucket);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to update storage bucket", error: error.message });
+      res.status(400).json({ message: "Failed to update storage bucket" });
     }
   });
 
@@ -2591,7 +2599,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Bucket deleted successfully" });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to delete storage bucket", error: error.message });
+      res.status(500).json({ message: "Failed to delete storage bucket" });
     }
   });
 
@@ -2684,7 +2692,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Bucket test failed", error: error.message, success: false });
+      res.status(500).json({ message: "Bucket test failed", success: false });
     }
   });
 
@@ -2778,7 +2786,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Storage test failed", error: error.message, success: false });
+      res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
 
@@ -2789,7 +2797,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const models = await storage.getAiModels(tenantId);
       res.json(models);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch AI models", error: error.message });
+      res.status(500).json({ message: "Failed to fetch AI models" });
     }
   });
 
@@ -2805,7 +2813,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(model);
     } catch (error: any) {
       routeLog.error("AI model creation error:", { error: error?.message });
-      res.status(400).json({ message: "Invalid model data", error: error.message });
+      res.status(400).json({ message: "Invalid model data" });
     }
   });
 
@@ -2820,10 +2828,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Model not found" });
       }
       
-      const model = await storage.updateAiModel(id, req.body);
+      // Whitelist mutable fields — prevent tenantId/id/createdAt injection
+      const {
+        name, displayName, modelType, endpoint, apiKey, headers, maxTokens, temperature,
+        isEnabled, priority, capabilities, costPerToken, description, modelPath, modelSize,
+        quantization, gpuLayers, gpuAccelerated, contextLength, batchSize, deploymentType,
+        oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId, oriInstanceStatus,
+        oriEstimatedCost, healthCheckUrl, artifactStoragePath
+      } = req.body;
+      const updateData: Record<string, any> = {};
+      const safe = { name, displayName, modelType, endpoint, apiKey, headers, maxTokens,
+        temperature, isEnabled, priority, capabilities, costPerToken, description, modelPath,
+        modelSize, quantization, gpuLayers, gpuAccelerated, contextLength, batchSize,
+        deploymentType, oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId,
+        oriInstanceStatus, oriEstimatedCost, healthCheckUrl, artifactStoragePath };
+      for (const [k, v] of Object.entries(safe)) {
+        if (v !== undefined) updateData[k] = v;
+      }
+      const model = await storage.updateAiModel(id, updateData);
       res.json(model);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to update model", error: error.message });
+      routeLog.error("Error updating AI model:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update model" });
     }
   });
 
@@ -2843,7 +2869,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Model test failed", error: error.message });
+      res.status(500).json({ message: "Model test failed" });
     }
   });
 
@@ -2862,7 +2888,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(filteredStatuses);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch model statuses", error: error.message });
+      res.status(500).json({ message: "Failed to fetch model statuses" });
     }
   });
 
@@ -2889,7 +2915,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Ori.co access configured successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2902,7 +2929,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const instanceTypes = await oriService.getAvailableInstanceTypes(tenantId, region);
       res.json(instanceTypes);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch instance types", error: error.message });
+      res.status(500).json({ message: "Failed to fetch instance types" });
     }
   });
 
@@ -2933,7 +2960,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json({ instanceId, message: "GPU instance deployment started" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2950,7 +2978,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(status);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to get instance status", error: error.message });
+      res.status(500).json({ message: "Failed to get instance status" });
     }
   });
 
@@ -2971,7 +2999,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Instance paused successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2992,7 +3021,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Instance resumed successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -3013,7 +3043,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Instance terminated successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -3024,7 +3055,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const costSummary = await oriService.getCostSummary(tenantId);
       res.json(costSummary);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to get cost summary", error: error.message });
+      res.status(500).json({ message: "Failed to get cost summary" });
     }
   });
 
@@ -3358,7 +3389,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(searchResult);
     } catch (error: any) {
       routeLog.error("AI log search error:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform AI log search", error: error.message });
+      res.status(500).json({ message: "Failed to perform AI log search" });
     }
   });
 
@@ -3501,7 +3532,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
     } catch (error: any) {
       routeLog.error("Error testing notification channel:", { error: error?.message });
-      res.status(500).json({ message: "Failed to test notification channel", error: error.message });
+      res.status(500).json({ message: "Failed to test notification channel" });
     }
   });
 
@@ -3701,7 +3732,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Error importing network hierarchy CSV:", { error: error?.message });
-      res.status(500).json({ message: "Failed to import CSV: " + error.message });
+      res.status(500).json({ message: "Failed to import CSV" });
     }
   });
 
@@ -3854,7 +3885,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Error importing assets CSV:", { error: error?.message });
-      res.status(500).json({ message: "Failed to import CSV: " + error.message });
+      res.status(500).json({ message: "Failed to import CSV" });
     }
   });
 
@@ -3902,7 +3933,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Error processing CSV import:", { error: error?.message });
-      res.status(500).json({ message: "Failed to process CSV import", error: error.message });
+      res.status(500).json({ message: "Failed to process CSV import" });
     }
   });
 
@@ -3955,7 +3986,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(offense);
     } catch (error: any) {
       routeLog.error("Error creating offense:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create offense", error: error.message });
+      res.status(400).json({ message: "Failed to create offense" });
     }
   });
 
@@ -4099,7 +4130,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(artifact);
     } catch (error: any) {
       routeLog.error("Error creating offense artifact:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create artifact", error: error.message });
+      res.status(400).json({ message: "Failed to create artifact" });
     }
   });
 
@@ -4243,7 +4274,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(note);
     } catch (error: any) {
       routeLog.error("[Notes API] Error creating offense note:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create note", error: error.message });
+      res.status(400).json({ message: "Failed to create note" });
     }
   });
 
@@ -4430,7 +4461,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(attachment);
     } catch (error: any) {
       routeLog.error("Error uploading note attachment:", { error: error?.message });
-      res.status(400).json({ message: "Failed to upload attachment", error: error.message });
+      res.status(400).json({ message: "Failed to upload attachment" });
     }
   });
 
@@ -4835,7 +4866,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
     } catch (error: any) {
       routeLog.error("Error generating offense AI summary:", { error: error?.message });
-      res.status(500).json({ message: "Failed to generate AI summary", error: error.message });
+      res.status(500).json({ message: "Failed to generate AI summary" });
     }
   });
 
@@ -4891,30 +4922,39 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(201).json(safeConfig);
     } catch (error: any) {
       routeLog.error("Error creating MISP configuration:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create MISP configuration", error: error.message });
+      res.status(400).json({ message: "Failed to create MISP configuration" });
     }
   });
 
   app.patch("/api/misp-configs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const updateData = req.body;
-      
+
       // Check if config exists and belongs to tenant
       const existingConfig = await storage.getMispConfiguration(id);
       if (!existingConfig || existingConfig.tenantId !== (req as any).tenantId) {
         return res.status(404).json({ message: "MISP configuration not found" });
       }
-      
+
+      // Whitelist mutable fields — prevent tenantId/createdBy/id injection
+      const { name, url, apiKey, isEnabled, syncDirection, syncInterval } = req.body;
+      const updateData: Record<string, any> = {};
+      if (name         !== undefined) updateData.name         = name;
+      if (url          !== undefined) updateData.url          = url;
+      if (apiKey       !== undefined) updateData.apiKey       = apiKey;
+      if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
+      if (syncDirection !== undefined) updateData.syncDirection = syncDirection;
+      if (syncInterval !== undefined) updateData.syncInterval = syncInterval;
+
       const config = await storage.updateMispConfiguration(id, updateData);
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, changes: Object.keys(updateData) }, req);
-      
+
       // Hide API key in response
       const safeConfig = { ...config, apiKey: "***hidden***" };
       res.json(safeConfig);
     } catch (error: any) {
       routeLog.error("Error updating MISP configuration:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update MISP configuration", error: error.message });
+      res.status(400).json({ message: "Failed to update MISP configuration" });
     }
   });
 
@@ -4952,7 +4992,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(testResult);
     } catch (error: any) {
       routeLog.error("Error testing MISP connection:", { error: error?.message });
-      res.status(500).json({ message: "Failed to test MISP connection", error: error.message });
+      res.status(500).json({ message: "Failed to test MISP connection" });
     }
   });
 
@@ -4978,7 +5018,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(syncResult);
     } catch (error: any) {
       routeLog.error("Error syncing from MISP:", { error: error?.message });
-      res.status(500).json({ message: "Failed to sync from MISP", error: error.message });
+      res.status(500).json({ message: "Failed to sync from MISP" });
     }
   });
 
@@ -5007,7 +5047,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ events, total: events.length });
     } catch (error: any) {
       routeLog.error("Error browsing MISP events:", { error: error?.message });
-      res.status(500).json({ message: "Failed to browse MISP events", error: error.message });
+      res.status(500).json({ message: "Failed to browse MISP events" });
     }
   });
 
@@ -5028,7 +5068,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ event, attributes });
     } catch (error: any) {
       routeLog.error("Error getting MISP event:", { error: error?.message });
-      res.status(500).json({ message: "Failed to get MISP event", error: error.message });
+      res.status(500).json({ message: "Failed to get MISP event" });
     }
   });
 
@@ -5059,7 +5099,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ attributes, total: attributes.length });
     } catch (error: any) {
       routeLog.error("Error searching MISP attributes:", { error: error?.message });
-      res.status(500).json({ message: "Failed to search MISP attributes", error: error.message });
+      res.status(500).json({ message: "Failed to search MISP attributes" });
     }
   });
 
@@ -5146,7 +5186,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error importing MISP attributes:", { error: error?.message });
-      res.status(500).json({ message: "Failed to import attributes", error: error.message });
+      res.status(500).json({ message: "Failed to import attributes" });
     }
   });
 
@@ -5172,7 +5212,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(enrichment);
     } catch (error: any) {
       routeLog.error("Error enriching IOC with MISP:", { error: error?.message });
-      res.status(500).json({ message: "Failed to enrich IOC", error: error.message });
+      res.status(500).json({ message: "Failed to enrich IOC" });
     }
   });
 
@@ -5214,7 +5254,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(201).json(ioc);
     } catch (error: any) {
       routeLog.error("Error creating IOC:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create IOC", error: error.message });
+      res.status(400).json({ message: "Failed to create IOC" });
     }
   });
 
@@ -5296,7 +5336,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(201).json(refSet);
     } catch (error: any) {
       routeLog.error("Error creating reference set:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create reference set", error: error.message });
+      res.status(400).json({ message: "Failed to create reference set" });
     }
   });
 
@@ -5632,7 +5672,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         userId: req.user?.claims?.sub 
       }, req);
       
-      res.status(500).json({ message: "Failed to configure enterprise MFA", error: error.message });
+      res.status(500).json({ message: "Failed to configure enterprise MFA" });
     }
   });
 
@@ -5743,7 +5783,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(dashboard);
     } catch (error: any) {
       routeLog.error("Error creating custom dashboard:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create custom dashboard", error: error.message });
+      res.status(500).json({ message: "Failed to create custom dashboard" });
     }
   });
 
@@ -5783,8 +5823,17 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Access denied" });
       }
 
-      const updatedDashboard = await storage.updateCustomDashboard(id, req.body);
-      
+      // Whitelist mutable fields — prevent tenantId/createdBy/id injection
+      const { name: dName, description: dDesc, isShared, tags: dTags, layoutConfig } = req.body;
+      const dashUpdateData: Record<string, any> = {};
+      if (dName       !== undefined) dashUpdateData.name        = dName;
+      if (dDesc       !== undefined) dashUpdateData.description = dDesc;
+      if (isShared    !== undefined) dashUpdateData.isShared    = isShared;
+      if (dTags       !== undefined) dashUpdateData.tags        = dTags;
+      if (layoutConfig !== undefined) dashUpdateData.layoutConfig = layoutConfig;
+
+      const updatedDashboard = await storage.updateCustomDashboard(id, dashUpdateData);
+
       await auditLog({
         event: SecurityEvents.DASHBOARD_UPDATED,
         success: true,
@@ -6236,7 +6285,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(widget);
     } catch (error: any) {
       routeLog.error("Error creating dashboard widget:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create dashboard widget", error: error.message });
+      res.status(500).json({ message: "Failed to create dashboard widget" });
     }
   });
 
@@ -6256,8 +6305,20 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Access denied" });
       }
 
-      const updatedWidget = await storage.updateDashboardWidget(id, req.body);
-      
+      // Whitelist mutable fields — prevent dashboardId/id injection
+      const { widgetType, title, dataSource, position, configuration, filters, refreshInterval, isVisible } = req.body;
+      const widgetUpdateData: Record<string, any> = {};
+      if (widgetType      !== undefined) widgetUpdateData.widgetType      = widgetType;
+      if (title           !== undefined) widgetUpdateData.title           = title;
+      if (dataSource      !== undefined) widgetUpdateData.dataSource      = dataSource;
+      if (position        !== undefined) widgetUpdateData.position        = position;
+      if (configuration   !== undefined) widgetUpdateData.configuration   = configuration;
+      if (filters         !== undefined) widgetUpdateData.filters         = filters;
+      if (refreshInterval !== undefined) widgetUpdateData.refreshInterval = refreshInterval;
+      if (isVisible       !== undefined) widgetUpdateData.isVisible       = isVisible;
+
+      const updatedWidget = await storage.updateDashboardWidget(id, widgetUpdateData);
+
       await auditLog({
         event: SecurityEvents.WIDGET_UPDATED,
         success: true,
@@ -6339,7 +6400,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(sharedAccess);
     } catch (error: any) {
       routeLog.error("Error sharing dashboard:", { error: error?.message });
-      res.status(500).json({ message: "Failed to share dashboard", error: error.message });
+      res.status(500).json({ message: "Failed to share dashboard" });
     }
   });
 
@@ -6717,7 +6778,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error enabling system lockdown:", { error: error?.message });
-      res.status(500).json({ message: "Failed to enable system lockdown", error: error.message });
+      res.status(500).json({ message: "Failed to enable system lockdown" });
     }
   });
 
@@ -6745,7 +6806,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error disabling system lockdown:", { error: error?.message });
-      res.status(500).json({ message: "Failed to disable system lockdown", error: error.message });
+      res.status(500).json({ message: "Failed to disable system lockdown" });
     }
   });
 
@@ -6779,7 +6840,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(securityInfo);
     } catch (error: any) {
       routeLog.error("Error updating system security:", { error: error?.message });
-      res.status(500).json({ message: "Failed to update system security", error: error.message });
+      res.status(500).json({ message: "Failed to update system security" });
     }
   });
 
@@ -6797,7 +6858,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(statistics);
     } catch (error: any) {
       routeLog.error("Error fetching log statistics:", { error: error?.message });
-      res.status(500).json({ message: "Failed to fetch log statistics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch log statistics" });
     }
   });
 
@@ -6815,7 +6876,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(healthCheck);
     } catch (error: any) {
       routeLog.error("Error performing log health check:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform log health check", error: error.message });
+      res.status(500).json({ message: "Failed to perform log health check" });
     }
   });
 
@@ -6845,7 +6906,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error performing log cleanup:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform log cleanup", error: error.message });
+      res.status(500).json({ message: "Failed to perform log cleanup" });
     }
   });
 
@@ -6880,7 +6941,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error archiving logs:", { error: error?.message });
-      res.status(500).json({ message: "Failed to archive logs", error: error.message });
+      res.status(500).json({ message: "Failed to archive logs" });
     }
   });
 
@@ -6911,7 +6972,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error verifying log integrity:", { error: error?.message });
-      res.status(500).json({ message: "Failed to verify log integrity", error: error.message });
+      res.status(500).json({ message: "Failed to verify log integrity" });
     }
   });
 
@@ -6928,7 +6989,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(diskUsage);
     } catch (error: any) {
       routeLog.error("Error fetching disk usage:", { error: error?.message });
-      res.status(500).json({ message: "Failed to fetch disk usage", error: error.message });
+      res.status(500).json({ message: "Failed to fetch disk usage" });
     }
   });
 
@@ -6952,7 +7013,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error performing emergency log cleanup:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform emergency log cleanup", error: error.message });
+      res.status(500).json({ message: "Failed to perform emergency log cleanup" });
     }
   });
 
@@ -7538,15 +7599,31 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
-      const { steps, ...playbookData } = req.body;
-      
-      const playbook = await storage.updateSoarPlaybook(req.params.id, {
-        ...playbookData,
-        lastModifiedBy: userId
-      });
+      const tenantId = (req as any).tenantId;
+
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Playbook not found" });
+      }
+
+      // Whitelist mutable fields — prevent tenantId/createdBy/executionCount injection
+      const {
+        name, description, category, triggerType, triggerConditions,
+        isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags
+      } = req.body;
+      const updateData: Record<string, any> = { lastModifiedBy: userId };
+      const safe = { name, description, category, triggerType, triggerConditions,
+        isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags };
+      for (const [k, v] of Object.entries(safe)) {
+        if (v !== undefined) updateData[k] = v;
+      }
+
+      const playbook = await storage.updateSoarPlaybook(req.params.id, updateData);
       res.json(playbook);
     } catch (error: any) {
       routeLog.error("Error updating playbook:", { error: error?.message });
@@ -7554,8 +7631,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Playbook not found" });
+      }
       await storage.deleteSoarPlaybook(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -8413,7 +8495,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
     } catch (error: any) {
       routeLog.error("[Ingest] HTTP log ingestion error:", { error: error?.message });
-      res.status(500).json({ message: "Log ingestion failed", error: error.message });
+      res.status(500).json({ message: "Log ingestion failed" });
     }
   });
 
@@ -8425,7 +8507,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { detectHardware } = await import('./hardwareDetector');
       res.json(detectHardware());
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      routeLog.error("Error detecting hardware:", { error: error?.message });
+      res.status(500).json({ error: "Failed to detect hardware" });
     }
   });
 
@@ -8565,7 +8648,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         ),
       });
     } catch (error: any) {
-      res.status(500).json({ detected: false, servers: [], models: [], error: error.message });
+      res.status(500).json({ detected: false, servers: [], models: [] });
     }
   });
 
@@ -8623,7 +8706,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           : `Found ${result.models.length} model(s) at ${result.serverType}. Set autoRegister=true to add them.`,
       });
     } catch (error: any) {
-      res.status(500).json({ reachable: false, error: error.message });
+      res.status(500).json({ reachable: false });
     }
   });
 
@@ -8632,7 +8715,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       res.json(getAvailableActions());
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      routeLog.error("Error fetching AI analyst actions:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch available actions" });
     }
   });
 
