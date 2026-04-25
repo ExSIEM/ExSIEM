@@ -19,7 +19,7 @@ import {
   alerts, offenses, iocEntries, securityLogs, networkAssets,
   uebaUserProfiles, uebaAnomalies, tenants,
 } from "@shared/schema";
-import { eq, and, desc, sql, inArray, gte } from "drizzle-orm";
+import { eq, and, or, desc, sql, inArray, gte } from "drizzle-orm";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
@@ -51,7 +51,10 @@ router.post("/alerts/bulk/acknowledge", isAuthenticated, enforceTenantIsolation,
       // Acknowledge by filter: severity, status, age
       const conditions: any[] = [eq(alerts.tenantId, tenantId), eq(alerts.status, "new")];
       if (filter.severity) conditions.push(eq(alerts.severity, filter.severity));
-      if (filter.olderThanHours) conditions.push(sql`${alerts.createdAt} < NOW() - INTERVAL '${sql.raw(String(filter.olderThanHours))} hours'`);
+      if (filter.olderThanHours) {
+        const _hrs = Math.max(0, parseInt(String(filter.olderThanHours), 10) || 0);
+        conditions.push(sql`${alerts.createdAt} < NOW() - (${_hrs} * INTERVAL '1 hour')`);
+      }
       await db.update(alerts).set({ status: "acknowledged", acknowledgedAt: new Date() }).where(and(...conditions));
       const [count] = await db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(and(eq(alerts.tenantId, tenantId), eq(alerts.status, "acknowledged")));
       updated = count?.count || 0;
@@ -79,7 +82,10 @@ router.post("/alerts/bulk/close", isAuthenticated, enforceTenantIsolation, async
       const conditions: any[] = [eq(alerts.tenantId, tenantId)];
       if (filter.severity) conditions.push(eq(alerts.severity, filter.severity));
       if (filter.status) conditions.push(eq(alerts.status, filter.status));
-      if (filter.olderThanHours) conditions.push(sql`${alerts.createdAt} < NOW() - INTERVAL '${sql.raw(String(filter.olderThanHours))} hours'`);
+      if (filter.olderThanHours) {
+        const _hrs = Math.max(0, parseInt(String(filter.olderThanHours), 10) || 0);
+        conditions.push(sql`${alerts.createdAt} < NOW() - (${_hrs} * INTERVAL '1 hour')`);
+      }
       await db.update(alerts).set({ status: "closed", resolvedAt: new Date() }).where(and(...conditions));
       res.json({ success: true, filter });
     } else {
@@ -528,7 +534,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
       const anomalies = await db.select().from(uebaAnomalies)
         .where(and(
           eq(uebaAnomalies.tenantId, tenantId),
-          sql`${uebaAnomalies.sourceIp} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}])`,
+          inArray(uebaAnomalies.sourceIp, [...ips]),
           gte(uebaAnomalies.detectedAt, since),
         ))
         .orderBy(desc(uebaAnomalies.detectedAt))
@@ -555,7 +561,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
         .where(and(
           eq(iocEntries.tenantId, tenantId),
           eq(iocEntries.isActive, true),
-          sql`${iocEntries.value} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}])`,
+          inArray(iocEntries.value, [...ips]),
         ))
         .limit(20);
 
@@ -580,7 +586,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, since),
-          sql`(${securityLogs.sourceIp} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}]) OR ${securityLogs.destinationIp} = ANY(ARRAY[${sql.raw([...ips].map((ip: any) => `'${ip}'`).join(","))}]))`,
+          or(inArray(securityLogs.sourceIp, [...ips]), inArray(securityLogs.destinationIp, [...ips])),
           sql`COALESCE(${securityLogs.threatScore}, 0) >= 5`,
         ))
         .orderBy(desc(securityLogs.timestamp))
@@ -661,7 +667,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
       relatedAnomalies = await db.select().from(uebaAnomalies)
         .where(and(
           eq(uebaAnomalies.tenantId, tenantId),
-          sql`${uebaAnomalies.sourceIp} = ANY(ARRAY[${sql.raw(ipList.map((ip: any) => `'${ip}'`).join(","))}])`,
+          inArray(uebaAnomalies.sourceIp, ipList),
         ))
         .limit(100);
 
@@ -669,7 +675,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
         .where(and(
           eq(iocEntries.tenantId, tenantId),
           eq(iocEntries.isActive, true),
-          sql`${iocEntries.value} = ANY(ARRAY[${sql.raw(ipList.map((ip: any) => `'${ip}'`).join(","))}])`,
+          inArray(iocEntries.value, ipList),
         ));
     }
 
@@ -1052,7 +1058,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
         const relatedOffenses = await db.select().from(offenses)
           .where(and(
             eq(offenses.tenantId, tenantId),
-            sql`${offenses.id} = ANY(ARRAY[${sql.raw(offenseIds.map((id: any) => `'${id}'`).join(","))}])`,
+            inArray(offenses.id, offenseIds),
           ));
         dossier.offenses = {
           total: relatedOffenses.length,
