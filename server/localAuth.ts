@@ -78,7 +78,7 @@ export function setupLocalAuth(app: Express) {
       });
     } catch (error: any) {
       authLog.error("Registration error:", { error: (error as any)?.message || error });
-      res.status(500).json({ message: error.message || 'Registration failed' });
+      res.status(500).json({ message: 'Registration failed' });
     }
   });
 

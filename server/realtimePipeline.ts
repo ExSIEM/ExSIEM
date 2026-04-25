@@ -88,7 +88,17 @@ async function refreshCorrelationRules(): Promise<void> {
   }
 }
 
+// Heuristic guard: reject patterns with nested quantifiers (ReDoS risk)
+const REDOS_CHECKS = [
+  /(\+|\*|\{[0-9,]+\})[+*?]/,
+  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/,
+];
 function safeRegex(pattern: string): RegExp | undefined {
+  if (!pattern || pattern.length > 2000) return undefined;
+  if (REDOS_CHECKS.some(c => c.test(pattern))) {
+    plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: pattern.substring(0, 80) });
+    return undefined;
+  }
   try { return new RegExp(pattern, "i"); } catch { return undefined; }
 }
 
