@@ -5,6 +5,7 @@ import {
   createDatabaseBackup, getBackupHistory, downloadBackup,
   exportTableData, getStorageInfo
 } from './backupService';
+import { storage } from './storage';
 
 export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
   app.get('/api/backups', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
@@ -33,6 +34,13 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
 
   app.get('/api/backups/:id/download', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
+      const tenantId = req.tenantId;
+      // Verify backup belongs to this tenant before serving the file
+      const history = await getBackupHistory();
+      const backup = history.find((b: any) => b.id === req.params.id);
+      if (!backup || backup.tenantId !== tenantId) {
+        return res.status(404).json({ error: 'Backup not found' });
+      }
       const result = await downloadBackup(req.params.id);
       if (!result) return res.status(404).json({ error: 'Backup not found' });
 
@@ -49,8 +57,18 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
 
   app.get('/api/exports/:tableName', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      // Global tables (users, tenants) require admin role
+      const globalTables = ['users', 'tenants'];
+      if (globalTables.includes(req.params.tableName)) {
+        const currentUser = await storage.getUser(userId);
+        if (currentUser?.role !== 'admin') {
+          return res.status(403).json({ error: 'Admin access required' });
+        }
+      }
       const format = (req.query.format || 'json') as 'json' | 'csv';
-      const result = await exportTableData(req.params.tableName, format);
+      const result = await exportTableData(req.params.tableName, format, tenantId);
       if (!result) return res.status(404).json({ error: 'Table not found' });
 
       const safeFilename = (result.filename || 'export').replace(/[\r\n"\\]/g, '_');
