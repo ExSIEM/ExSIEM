@@ -1,6 +1,21 @@
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 const slog = createChildLogger("soar");
+
+// SSRF guard for SOAR api_call and send_notification webhook URLs
+function isAllowedSoarUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const h = url.hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  const privateRanges = [
+    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^0\.0\.0\.0$/,
+  ];
+  if (privateRanges.some(p => p.test(h))) return false;
+  return true;
+}
 /**
  * ExSIEM SOAR Playbook Execution Engine v0.1.0
  *
@@ -96,6 +111,9 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         } else if (channel === "teams" && config.webhookUrl) {
           output = await sendTeamsNotification(config.webhookUrl, payload);
         } else if (config.webhookUrl) {
+          if (!isAllowedSoarUrl(config.webhookUrl)) {
+            output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
+          } else {
           const resp = await fetch(config.webhookUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -103,6 +121,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             signal: AbortSignal.timeout(10000),
           });
           output = { sent: resp.ok, status: resp.status };
+          }
         } else {
           output = { sent: false, message: "No webhook URL configured" };
         }
@@ -129,11 +148,18 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       case "api_call": {
         const url = config.url;
         if (!url) throw new Error("No URL specified for API call");
+        if (!isAllowedSoarUrl(url)) throw new Error("API call URL is not allowed (private/loopback addresses blocked)");
         const method = (config.method || "GET").toUpperCase();
-        const headers: Record<string, string> = { "Content-Type": "application/json", ...(config.headers || {}) };
+        // Sanitize header names/values to prevent header injection
+        const safeHeaders: Record<string, string> = { "Content-Type": "application/json" };
+        for (const [k, v] of Object.entries(config.headers || {})) {
+          const sk = String(k).replace(/[\r\n\0]/g, '');
+          const sv = String(v).replace(/[\r\n\0]/g, '');
+          if (sk) safeHeaders[sk] = sv;
+        }
         const resp = await fetch(url, {
           method,
-          headers,
+          headers: safeHeaders,
           body: method !== "GET" ? JSON.stringify(config.body || context.triggerData || {}) : undefined,
           signal: AbortSignal.timeout(config.timeoutMs || 30000),
         });
