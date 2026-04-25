@@ -1153,19 +1153,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { id } = req.params;
-      const updateData = req.body;
-      
+      // Whitelist allowed fields — prevents mass assignment of passwordHash, tenantId,
+      // loginAttempts, lockedUntil, or other sensitive internal fields
+      const { firstName, lastName, email, role, isActive } = req.body;
+      const updateData: Record<string, any> = {};
+      if (firstName !== undefined) updateData.firstName = firstName;
+      if (lastName  !== undefined) updateData.lastName  = lastName;
+      if (email     !== undefined) updateData.email     = email;
+      if (role      !== undefined) updateData.role      = role;
+      if (isActive  !== undefined) updateData.isActive  = isActive;
+
       // Prevent self-demotion
       if (id === req.user.claims.sub && updateData.role && updateData.role !== 'admin') {
         return res.status(400).json({ message: "Cannot change your own admin role" });
       }
-      
+
       const user = await storage.updateUser(id, updateData);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
       res.json(user);
     } catch (error: any) {
       routeLog.error("Error updating user:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update user", error: error.message });
+      res.status(400).json({ message: "Failed to update user" });
     }
   });
 
@@ -4592,31 +4600,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/offenses/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const updateData = { ...req.body };
-      
-      // Convert date strings to Date objects for Drizzle ORM compatibility
-      if (updateData.resolvedAt) {
-        updateData.resolvedAt = new Date(updateData.resolvedAt);
-      }
-      if (updateData.firstSeen && typeof updateData.firstSeen === 'string') {
-        updateData.firstSeen = new Date(updateData.firstSeen);
-      }
-      if (updateData.lastUpdated && typeof updateData.lastUpdated === 'string') {
-        updateData.lastUpdated = new Date(updateData.lastUpdated);
-      }
-      
-      // Check if offense exists and belongs to tenant
+      // Check if offense exists and belongs to tenant before modifying
       const existingOffense = await storage.getOffense(id);
       if (!existingOffense || existingOffense.tenantId !== (req as any).tenantId) {
         return res.status(404).json({ message: "Offense not found" });
       }
-      
+
+      // Whitelist updatable fields — prevents tenantId/id injection via req.body
+      const { title, description, severity, status, category, source, assignedTo,
+              resolvedAt, firstSeen, lastUpdated, offenseData } = req.body;
+      const updateData: Record<string, any> = {};
+      if (title       !== undefined) updateData.title       = title;
+      if (description !== undefined) updateData.description = description;
+      if (severity    !== undefined) updateData.severity    = severity;
+      if (status      !== undefined) updateData.status      = status;
+      if (category    !== undefined) updateData.category    = category;
+      if (source      !== undefined) updateData.source      = source;
+      if (assignedTo  !== undefined) updateData.assignedTo  = assignedTo;
+      if (offenseData !== undefined) updateData.offenseData = offenseData;
+      // Convert date strings to Date objects for Drizzle ORM
+      if (resolvedAt  !== undefined) updateData.resolvedAt  = resolvedAt  ? new Date(resolvedAt)  : null;
+      if (firstSeen   !== undefined) updateData.firstSeen   = firstSeen   ? new Date(firstSeen)   : null;
+      if (lastUpdated !== undefined) updateData.lastUpdated = lastUpdated ? new Date(lastUpdated) : null;
+
       const offense = await storage.updateOffense(id, updateData);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
       res.json(offense);
     } catch (error: any) {
       routeLog.error("Error updating offense:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update offense", error: error.message });
+      res.status(400).json({ message: "Failed to update offense" });
     }
   });
 
