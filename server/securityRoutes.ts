@@ -2,7 +2,14 @@ import { Router } from 'express';
 import { createChildLogger } from "./logger";
 const secLog = createChildLogger("security-routes");
 import { isAuthenticated } from './auth';
-import { enforceTenantIsolation } from './security';
+import { enforceTenantIsolation, createRateLimiter } from './security';
+
+// Tight rate limiter for security-mutation endpoints (session revoke, account unlock)
+const securityMutationLimiter = createRateLimiter(
+  15 * 60 * 1000, // 15 minutes
+  20,             // max 20 mutations per window per IP/user
+  "Too many security management requests, please try again later"
+);
 import { storage } from './storage';
 import { getSessionStore } from './auth';
 import { z } from 'zod';
@@ -161,7 +168,7 @@ router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
   }
 });
 
-router.post('/sessions/:sessionId/revoke', isAuthenticated, async (req: any, res) => {
+router.post('/sessions/:sessionId/revoke', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
     const userId = req.user?.claims?.sub;
     const tenantId = req.tenantId;
@@ -213,7 +220,7 @@ router.post('/sessions/:sessionId/revoke', isAuthenticated, async (req: any, res
   }
 });
 
-router.post('/sessions/revoke-all', isAuthenticated, async (req: any, res) => {
+router.post('/sessions/revoke-all', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
     const userId = req.user?.claims?.sub;
     const currentSessionId = req.sessionID;
@@ -256,7 +263,7 @@ router.get('/lockouts', isAuthenticated, async (req: any, res) => {
   }
 });
 
-router.post('/lockouts/:userId/unlock', isAuthenticated, async (req: any, res) => {
+router.post('/lockouts/:userId/unlock', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
     const currentUser = await storage.getUser(req.user?.claims?.sub);
     if (currentUser?.role !== 'admin') {

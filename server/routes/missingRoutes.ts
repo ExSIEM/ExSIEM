@@ -214,6 +214,11 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
 
 router.get("/billing/tenant-usage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const currentUser = await storage.getUser((req as any).user?.claims?.sub);
+    if (currentUser?.role !== 'admin') {
+      return res.status(403).json({ message: "Admin access required" });
+    }
+
     // Get per-tenant usage breakdown
     const tenantUsage = await db.select({
       tenantId: securityLogs.tenantId,
