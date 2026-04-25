@@ -10,7 +10,8 @@ import { setupLocalAuth } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents } from "./security";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, securityLogs } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
+import { z } from "zod";
 import { db } from "./db";
 import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
@@ -1287,12 +1288,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/agents", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const userId = (req as any).user?.claims?.sub;
+      const { name, type, description, hostname, ipAddress, operatingSystem, agentVersion, logSources, tags } = req.body;
       const agentData = {
-        ...req.body,
-        tenantId: (req as any).tenantId,
-        createdBy: (req as any).user?.id,
+        name, type, description, hostname, ipAddress, operatingSystem, agentVersion,
+        logSources: Array.isArray(logSources) ? logSources : undefined,
+        tags: Array.isArray(tags) ? tags : undefined,
+        tenantId,
+        createdBy: userId,
+        apiKey: 'pending',
       };
-      const agent = await storage.createAgent(agentData);
+      const agent = await storage.createAgent(agentData as any);
       res.status(201).json(agent);
     } catch (error: any) {
       res.status(400).json({ message: "Failed to create agent" });
@@ -3416,17 +3423,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
-      
-      const channelData = {
+      const channelData = insertNotificationChannelSchema.parse({
         ...req.body,
-        tenantId: user?.tenantId
-      };
-      
+        tenantId: user?.tenantId,
+        createdBy: userId,
+      });
       const channel = await storage.createNotificationChannel(channelData);
       res.json(channel);
     } catch (error: any) {
       routeLog.error("Error creating notification channel:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create notification channel" });
+      res.status(400).json({ message: "Failed to create notification channel" });
     }
   });
 
@@ -3553,17 +3559,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
-      
-      const segmentData = {
+      const segmentData = insertNetworkSegmentSchema.parse({
         ...req.body,
-        tenantId: user?.tenantId
-      };
-      
+        tenantId: user?.tenantId,
+      });
       const segment = await storage.createNetworkSegment(segmentData);
       res.json(segment);
     } catch (error: any) {
       routeLog.error("Error creating network segment:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create network segment" });
+      res.status(400).json({ message: "Failed to create network segment" });
     }
   });
 
@@ -3753,19 +3757,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
-      
-      const assetData = {
+      const assetData = insertNetworkAssetSchema.parse({
         ...req.body,
         tenantId: user?.tenantId,
         lastSeen: new Date(),
-        discoveredAt: new Date()
-      };
-      
+        discoveredAt: new Date(),
+      });
       const asset = await storage.createNetworkAsset(assetData);
       res.json(asset);
     } catch (error: any) {
       routeLog.error("Error creating network asset:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create network asset" });
+      res.status(400).json({ message: "Failed to create network asset" });
     }
   });
 
@@ -4262,13 +4264,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Offense not found" });
       }
       
-      const noteData = {
+      const noteData = insertOffenseNoteSchema.parse({
         ...req.body,
         offenseId,
         authorId: userId,
-        tenantId: tenantId || offense.tenantId
-      };
-      
+        tenantId: tenantId || offense.tenantId,
+      });
       const note = await storage.createOffenseNote(noteData);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "note_added", noteId: note.id }, req);
       res.status(201).json(note);
@@ -7039,11 +7040,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const existing = await storage.getBrandingConfiguration(tenantId);
       
+      const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(req.body);
       let branding;
       if (existing) {
-        branding = await storage.updateBrandingConfiguration(tenantId, req.body);
+        branding = await storage.updateBrandingConfiguration(tenantId, brandingFields);
       } else {
-        branding = await storage.createBrandingConfiguration({ ...req.body, tenantId });
+        branding = await storage.createBrandingConfiguration({ ...brandingFields, tenantId });
       }
       
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'update_branding' }, req);
@@ -7069,11 +7071,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/themes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const theme = await storage.createCustomTheme({ ...req.body, tenantId });
+      const userId = req.user?.claims?.sub;
+      const themeData = insertCustomThemeSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const theme = await storage.createCustomTheme(themeData);
       res.json(theme);
     } catch (error: any) {
       routeLog.error("Error creating theme:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create theme" });
+      res.status(400).json({ message: "Failed to create theme" });
     }
   });
 
@@ -7128,12 +7132,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const rule = await storage.createDetectionRule({ ...req.body, tenantId, createdBy: userId });
+      const ruleData = insertDetectionRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const rule = await storage.createDetectionRule(ruleData);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'create_detection_rule', ruleId: rule.id }, req);
       res.json(rule);
     } catch (error: any) {
       routeLog.error("Error creating detection rule:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create detection rule" });
+      res.status(400).json({ message: "Failed to create detection rule" });
     }
   });
 
@@ -7188,11 +7193,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const template = await storage.createReportTemplate({ ...req.body, tenantId, createdBy: userId });
+      const templateData = insertReportTemplateSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const template = await storage.createReportTemplate(templateData);
       res.json(template);
     } catch (error: any) {
       routeLog.error("Error creating report template:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create report template" });
+      res.status(400).json({ message: "Failed to create report template" });
     }
   });
 
@@ -7247,11 +7253,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const playbook = await (storage as any).createAutomationPlaybook({ ...req.body, tenantId, createdBy: userId });
+      const playbookData = insertAutomationPlaybookSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const playbook = await (storage as any).createAutomationPlaybook(playbookData);
       res.json(playbook);
     } catch (error: any) {
       routeLog.error("Error creating playbook:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create playbook" });
+      res.status(400).json({ message: "Failed to create playbook" });
     }
   });
 
@@ -7881,14 +7888,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const metric = await storage.createCostMetric({
-        ...req.body,
-        tenantId
-      });
+      const metricData = insertCostMetricSchema.parse({ ...req.body, tenantId });
+      const metric = await storage.createCostMetric(metricData);
       res.status(201).json(metric);
     } catch (error: any) {
       routeLog.error("Error creating cost metric:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create cost metric" });
+      res.status(400).json({ message: "Failed to create cost metric" });
     }
   });
 
@@ -8097,16 +8102,17 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const domain = await storage.createCredentialMonitoringDomain({
+      const domainData = insertCredentialMonitoringDomainSchema.parse({
         ...req.body,
         tenantId,
         createdBy: userId,
-        verificationCode: randomBytes(8).toString('hex')
+        verificationCode: randomBytes(8).toString('hex'),
       });
+      const domain = await storage.createCredentialMonitoringDomain(domainData);
       res.status(201).json(domain);
     } catch (error: any) {
       routeLog.error("Error creating monitored domain:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create monitored domain" });
+      res.status(400).json({ message: "Failed to create monitored domain" });
     }
   });
 
@@ -8152,14 +8158,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const breach = await storage.createCredentialBreach({
-        ...req.body,
-        tenantId
-      });
+      const breachData = insertCredentialBreachSchema.parse({ ...req.body, tenantId });
+      const breach = await storage.createCredentialBreach(breachData);
       res.status(201).json(breach);
     } catch (error: any) {
       routeLog.error("Error creating credential breach:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create credential breach" });
+      res.status(400).json({ message: "Failed to create credential breach" });
     }
   });
 
@@ -8188,14 +8192,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const mention = await storage.createDarkWebMention({
-        ...req.body,
-        tenantId
-      });
+      const mentionData = insertDarkWebMentionSchema.parse({ ...req.body, tenantId });
+      const mention = await storage.createDarkWebMention(mentionData);
       res.status(201).json(mention);
     } catch (error: any) {
       routeLog.error("Error creating dark web mention:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create dark web mention" });
+      res.status(400).json({ message: "Failed to create dark web mention" });
     }
   });
 
@@ -8242,14 +8244,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const profile = await storage.createUebaUserProfile({
-        ...req.body,
-        tenantId
-      });
+      const profileData = insertUebaUserProfileSchema.parse({ ...req.body, tenantId });
+      const profile = await storage.createUebaUserProfile(profileData);
       res.status(201).json(profile);
     } catch (error: any) {
       routeLog.error("Error creating UEBA user profile:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create user profile" });
+      res.status(400).json({ message: "Failed to create user profile" });
     }
   });
 
@@ -8279,14 +8279,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const anomaly = await storage.createUebaAnomaly({
-        ...req.body,
-        tenantId
-      });
+      const anomalyData = insertUebaAnomalySchema.parse({ ...req.body, tenantId });
+      const anomaly = await storage.createUebaAnomaly(anomalyData);
       res.status(201).json(anomaly);
     } catch (error: any) {
       routeLog.error("Error creating UEBA anomaly:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create anomaly" });
+      res.status(400).json({ message: "Failed to create anomaly" });
     }
   });
 
@@ -8315,15 +8313,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const rule = await storage.createUebaRiskRule({
-        ...req.body,
-        tenantId,
-        createdBy: userId
-      });
+      const ruleData = insertUebaRiskRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const rule = await storage.createUebaRiskRule(ruleData);
       res.status(201).json(rule);
     } catch (error: any) {
       routeLog.error("Error creating UEBA risk rule:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create risk rule" });
+      res.status(400).json({ message: "Failed to create risk rule" });
     }
   });
 
