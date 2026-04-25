@@ -1,7 +1,9 @@
 import { Router } from 'express';
-import { 
-  createDatabaseBackup, getBackupHistory, downloadBackup, 
-  exportTableData, getStorageInfo 
+import { createChildLogger } from "./logger";
+const backupLog = createChildLogger("backup");
+import {
+  createDatabaseBackup, getBackupHistory, downloadBackup,
+  exportTableData, getStorageInfo
 } from './backupService';
 
 export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
@@ -12,7 +14,8 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const filtered = history.filter((b: any) => b.tenantId === tenantId);
       res.json(filtered);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      backupLog.error("Error fetching backup history:", { error: error?.message });
+      res.status(500).json({ error: 'Failed to fetch backup history' });
     }
   });
 
@@ -23,7 +26,8 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const backup = await createDatabaseBackup(userId, tenantId);
       res.json(backup);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      backupLog.error("Error creating backup:", { error: error?.message });
+      res.status(500).json({ error: 'Failed to create backup' });
     }
   });
 
@@ -31,12 +35,15 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
     try {
       const result = await downloadBackup(req.params.id);
       if (!result) return res.status(404).json({ error: 'Backup not found' });
-      
+
+      // Sanitize filename to prevent header injection via Content-Disposition
+      const safeFilename = (result.filename || 'backup.json').replace(/[\r\n"\\]/g, '_');
       res.setHeader('Content-Type', 'application/json');
-      res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.send(result.data);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      backupLog.error("Error downloading backup:", { error: error?.message });
+      res.status(500).json({ error: 'Failed to download backup' });
     }
   });
 
@@ -45,13 +52,15 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const format = (req.query.format || 'json') as 'json' | 'csv';
       const result = await exportTableData(req.params.tableName, format);
       if (!result) return res.status(404).json({ error: 'Table not found' });
-      
+
+      const safeFilename = (result.filename || 'export').replace(/[\r\n"\\]/g, '_');
       const contentType = format === 'csv' ? 'text/csv' : 'application/json';
       res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.send(result.data);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      backupLog.error("Error exporting table:", { error: error?.message });
+      res.status(500).json({ error: 'Failed to export data' });
     }
   });
 
@@ -60,7 +69,8 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const info = await getStorageInfo();
       res.json(info);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      backupLog.error("Error fetching storage info:", { error: error?.message });
+      res.status(500).json({ error: 'Failed to fetch storage info' });
     }
   });
 }
