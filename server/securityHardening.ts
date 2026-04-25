@@ -170,7 +170,11 @@ export function preventPathTraversal(req: Request, res: Response, next: NextFunc
 let requestCounter = 0;
 
 export function requestId(req: Request, res: Response, next: NextFunction): void {
-  const id = req.headers["x-request-id"] as string || `exsiem-${Date.now()}-${++requestCounter}`;
+  const raw = req.headers["x-request-id"] as string | undefined;
+  // Strip newlines and non-printable chars to prevent HTTP header injection
+  const id = raw
+    ? raw.replace(/[^\x20-\x7E]/g, '').substring(0, 64) || `exsiem-${Date.now()}-${++requestCounter}`
+    : `exsiem-${Date.now()}-${++requestCounter}`;
   (req as any).requestId = id;
   res.setHeader("X-Request-Id", id);
   next();

@@ -19,6 +19,7 @@ import { eq, and, desc, sql } from "drizzle-orm";
 import { executePlaybook } from "../soarEngine";
 import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
+import { storage } from "../storage";
 
 const router = Router();
 
@@ -328,6 +329,11 @@ router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req
 
 router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const domains = await storage.getCredentialMonitoringDomains(tenantId);
+    if (!domains.some(d => d.id === req.params.id)) {
+      return res.status(404).json({ error: "Domain not found" });
+    }
     const result = await scanDomainNow(req.params.id);
     res.json(result);
   } catch (error: any) {

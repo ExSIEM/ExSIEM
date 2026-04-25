@@ -129,8 +129,11 @@ export function setupLocalAuth(app: Express) {
         return res.json({ mfaRequired: true });
       }
 
+      // Regenerate session ID on login to prevent session fixation attacks
+      await new Promise<void>((resolve, reject) =>
+        req.session.regenerate((err) => err ? reject(err) : resolve())
+      );
       (req.session as any).nativeUserId = user.id;
-      (req.session as any).pendingMfaUserId = undefined;
       await storage.updateUser(user.id, { lastLoginAt: new Date() });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
@@ -186,8 +189,11 @@ export function setupLocalAuth(app: Express) {
         }
       }
 
+      // Regenerate session ID on login to prevent session fixation attacks
+      await new Promise<void>((resolve, reject) =>
+        req.session.regenerate((err) => err ? reject(err) : resolve())
+      );
       (req.session as any).nativeUserId = user.id;
-      (req.session as any).pendingMfaUserId = undefined;
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0 });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
