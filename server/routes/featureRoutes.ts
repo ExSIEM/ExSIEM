@@ -105,8 +105,9 @@ router.post("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (r
 
 router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
     const [playbook] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
-    if (!playbook) return res.status(404).json({ error: "Playbook not found" });
+    if (!playbook || playbook.tenantId !== tenantId) return res.status(404).json({ error: "Playbook not found" });
 
     const steps = await db.select().from(soarPlaybookSteps)
       .where(eq(soarPlaybookSteps.playbookId, playbook.id))
@@ -239,8 +240,9 @@ router.get("/ueba/user-profiles", isAuthenticated, enforceTenantIsolation, async
 
 router.get("/ueba/user-profiles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
     const [profile] = await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.id, req.params.id));
-    if (!profile) return res.status(404).json({ error: "Profile not found" });
+    if (!profile || profile.tenantId !== tenantId) return res.status(404).json({ error: "Profile not found" });
 
     // Include recent anomalies
     const anomalies = await db.select().from(uebaAnomalies)
@@ -528,10 +530,11 @@ router.get("/custom-parsers/stats", isAuthenticated, async (_req: Request, res: 
 });
 
 // Get a single custom parser
-router.get("/custom-parsers/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
     const [parser] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id));
-    if (!parser) return res.status(404).json({ error: "Parser not found" });
+    if (!parser || parser.tenantId !== tenantId) return res.status(404).json({ error: "Parser not found" });
     res.json(parser);
   } catch (error: any) {
     res.status(500).json({ error: "Failed to fetch parser" });
