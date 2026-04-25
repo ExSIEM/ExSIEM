@@ -53,6 +53,11 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
   app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId = req.user?.claims?.sub;
+      const tenantId = req.tenantId;
+      const keys = await storage.getApiKeys(tenantId);
+      if (!keys.some(k => k.id === req.params.id)) {
+        return res.status(404).json({ error: "API key not found" });
+      }
       await storage.revokeApiKey(req.params.id, userId);
       res.json({ message: "API key revoked" });
     } catch (error: any) {
@@ -99,6 +104,11 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
 
   app.patch("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
+      const tenantId = req.tenantId;
+      const existing = await storage.getIpAccessRules(tenantId);
+      if (!existing.some(r => r.id === req.params.id)) {
+        return res.status(404).json({ error: "Rule not found" });
+      }
       // Whitelist allowed fields to prevent arbitrary field injection into DB rows
       const { ruleType, ipAddress, cidrRange, description, isActive, expiresAt } = req.body;
       const rule = await storage.updateIpAccessRule(req.params.id, {
@@ -119,6 +129,11 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
 
   app.delete("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
+      const tenantId = req.tenantId;
+      const existing = await storage.getIpAccessRules(tenantId);
+      if (!existing.some(r => r.id === req.params.id)) {
+        return res.status(404).json({ error: "Rule not found" });
+      }
       await storage.deleteIpAccessRule(req.params.id);
       res.json({ message: "Rule deleted" });
     } catch (error: any) {
