@@ -395,9 +395,11 @@ export class LogStorageService {
   }
 
   private async writeToLocal(config: LogStorageConfig, objectKey: string, data: Buffer): Promise<void> {
-    const basePath = config.basePath || this.localBasePath;
-    const fullPath = path.join(basePath, objectKey);
-    
+    const basePath = path.resolve(config.basePath || this.localBasePath);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
+      throw new Error("Path traversal detected in objectKey");
+    }
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, data);
   }
@@ -571,9 +573,11 @@ export class LogStorageService {
   }
 
   private async writeToLocalBucket(bucket: LogStorageBucket, objectKey: string, data: Buffer): Promise<void> {
-    const basePath = bucket.basePath || this.localBasePath;
-    const fullPath = path.join(basePath, objectKey);
-    
+    const basePath = path.resolve(bucket.basePath || this.localBasePath);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
+      throw new Error("Path traversal detected in objectKey");
+    }
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, data);
   }
@@ -718,8 +722,11 @@ export class LogStorageService {
   }
 
   private async readFromLocalBucket(bucket: LogStorageBucket, objectKey: string): Promise<Buffer> {
-    const basePath = bucket.basePath || this.localBasePath;
-    const fullPath = path.join(basePath, objectKey);
+    const basePath = path.resolve(bucket.basePath || this.localBasePath);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
+      throw new Error("Path traversal detected in objectKey");
+    }
     return await fs.readFile(fullPath);
   }
 
@@ -824,8 +831,11 @@ export class LogStorageService {
   }
 
   private async readFromLocal(config: LogStorageConfig, objectKey: string): Promise<Buffer> {
-    const basePath = config.basePath || this.localBasePath;
-    const fullPath = path.join(basePath, objectKey);
+    const basePath = path.resolve(config.basePath || this.localBasePath);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
+      throw new Error("Path traversal detected in objectKey");
+    }
     return await fs.readFile(fullPath);
   }
 
@@ -964,8 +974,11 @@ export class LogStorageService {
   }
 
   private async deleteFromLocal(config: LogStorageConfig, objectKey: string): Promise<void> {
-    const basePath = config.basePath || this.localBasePath;
-    const fullPath = path.join(basePath, objectKey);
+    const basePath = path.resolve(config.basePath || this.localBasePath);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
+      throw new Error("Path traversal detected in objectKey");
+    }
     await fs.unlink(fullPath);
   }
 
