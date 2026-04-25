@@ -66,27 +66,59 @@ router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reque
   }
 });
 
-router.get("/roles/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
     const role = await storage.getRole(req.params.id);
     if (!role) return res.status(404).json({ message: "Role not found" });
+    // Allow access if role belongs to tenant or is a system role (isSystemRole)
+    if (role.tenantId && role.tenantId !== tenantId) {
+      return res.status(404).json({ message: "Role not found" });
+    }
     res.json(role);
   } catch (error: any) {
     res.status(500).json({ message: "Failed to fetch role" });
   }
 });
 
-router.patch("/roles/:id", isAuthenticated, async (req: Request, res: Response) => {
+const roleUpdateSchema = z.object({
+  name: z.string().min(1).max(100).optional(),
+  description: z.string().max(500).optional(),
+  permissions: z.any().optional(),
+  displayName: z.string().max(100).optional(),
+}).strict();
+
+router.patch("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const role = await storage.updateRole(req.params.id, req.body);
+    const tenantId = (req as any).tenantId;
+    const existing = await storage.getRole(req.params.id);
+    if (!existing || (existing.tenantId && existing.tenantId !== tenantId)) {
+      return res.status(404).json({ message: "Role not found" });
+    }
+    if (existing.isSystemRole) {
+      return res.status(403).json({ message: "System roles cannot be modified" });
+    }
+    const parsed = roleUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
+    }
+    const role = await storage.updateRole(req.params.id, parsed.data);
     res.json(role);
   } catch (error: any) {
     res.status(500).json({ message: "Failed to update role" });
   }
 });
 
-router.delete("/roles/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.delete("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const existing = await storage.getRole(req.params.id);
+    if (!existing || (existing.tenantId && existing.tenantId !== tenantId)) {
+      return res.status(404).json({ message: "Role not found" });
+    }
+    if (existing.isSystemRole) {
+      return res.status(403).json({ message: "System roles cannot be deleted" });
+    }
     await storage.deleteRole(req.params.id);
     res.json({ message: "Role deleted" });
   } catch (error: any) {

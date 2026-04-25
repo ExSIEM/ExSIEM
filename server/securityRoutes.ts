@@ -164,11 +164,27 @@ router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
 router.post('/sessions/:sessionId/revoke', isAuthenticated, async (req: any, res) => {
   try {
     const userId = req.user?.claims?.sub;
+    const tenantId = req.tenantId;
     const { sessionId } = req.params;
     const { reason } = req.body;
 
     if (sessionId === req.sessionID) {
       return res.status(400).json({ error: 'Cannot revoke your current session. Use logout instead.' });
+    }
+
+    // Verify the session belongs to the requesting user (or admin can revoke within their tenant)
+    const userSessions = await storage.getActiveSessions(userId);
+    const currentUser = await storage.getUser(userId);
+    let isOwned = userSessions.some(s => s.sessionId === sessionId);
+
+    if (!isOwned && currentUser?.role === 'admin') {
+      // Admins can revoke sessions within their own tenant
+      const tenantSessions = await storage.getSessionAuditByTenant(tenantId);
+      isOwned = tenantSessions.some(s => s.sessionId === sessionId);
+    }
+
+    if (!isOwned) {
+      return res.status(404).json({ error: 'Session not found' });
     }
 
     await storage.revokeSession(sessionId, userId, reason || 'Manual revocation');

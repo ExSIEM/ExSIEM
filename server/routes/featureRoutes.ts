@@ -118,23 +118,56 @@ router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
+const playbookUpdateSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  description: z.string().max(1000).optional(),
+  category: z.string().optional(),
+  triggerType: z.string().optional(),
+  triggerConditions: z.any().optional(),
+  isEnabled: z.boolean().optional(),
+  isTemplate: z.boolean().optional(),
+  priority: z.number().int().min(1).max(10).optional(),
+  estimatedDuration: z.number().int().optional(),
+  requiresApproval: z.boolean().optional(),
+  approvalTimeoutMinutes: z.number().int().optional(),
+  maxConcurrentExecutions: z.number().int().optional(),
+  cooldownMinutes: z.number().int().optional(),
+  tags: z.array(z.string()).optional(),
+}).strict();
+
 router.patch("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id)).limit(1);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Playbook not found" });
+    }
+    const parsed = playbookUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid input", details: parsed.error.errors });
+    }
     const [updated] = await db.update(soarPlaybooks)
-      .set({ ...req.body, updatedAt: new Date() })
+      .set({ ...parsed.data, updatedAt: new Date() })
       .where(eq(soarPlaybooks.id, req.params.id)).returning();
     res.json(updated);
   } catch (error: any) {
+    featureLog.error("Error updating playbook:", { error: error?.message });
     res.status(500).json({ error: "Failed to update playbook" });
   }
 });
 
 router.delete("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id)).limit(1);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Playbook not found" });
+    }
     await db.delete(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, req.params.id));
     await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
     res.json({ message: "Playbook deleted" });
   } catch (error: any) {
+    featureLog.error("Error deleting playbook:", { error: error?.message });
     res.status(500).json({ error: "Failed to delete playbook" });
   }
 });
@@ -236,13 +269,29 @@ router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (re
   }
 });
 
+const anomalyUpdateSchema = z.object({
+  status: z.enum(["open", "investigating", "resolved", "false_positive"]).optional(),
+  assignedTo: z.string().optional(),
+  notes: z.string().optional(),
+}).strict();
+
 router.patch("/ueba/anomalies/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Anomaly not found" });
+    }
+    const parsed = anomalyUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid input", details: parsed.error.errors });
+    }
     const [updated] = await db.update(uebaAnomalies)
-      .set(req.body)
+      .set(parsed.data)
       .where(eq(uebaAnomalies.id, req.params.id)).returning();
     res.json(updated);
   } catch (error: any) {
+    featureLog.error("Error updating anomaly:", { error: error?.message });
     res.status(500).json({ error: "Failed to update anomaly" });
   }
 });
@@ -551,8 +600,15 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
 // Update a custom parser
 router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
+    if (!existing || (existing as any).tenantId !== tenantId) {
+      return res.status(404).json({ error: "Parser not found" });
+    }
+    const parsed = customParserSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
     const [result] = await db.update(customParsers)
-      .set({ ...req.body, updatedAt: new Date() })
+      .set({ ...parsed.data, updatedAt: new Date() })
       .where(eq(customParsers.id, req.params.id))
       .returning();
     if (!result) return res.status(404).json({ error: "Parser not found" });
@@ -560,6 +616,7 @@ router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, asy
     await refreshCustomParsers();
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Error updating custom parser:", { error: error?.message });
     res.status(500).json({ error: "Failed to update parser" });
   }
 });
@@ -567,6 +624,11 @@ router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, asy
 // Delete a custom parser
 router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
+    if (!existing || (existing as any).tenantId !== tenantId) {
+      return res.status(404).json({ error: "Parser not found" });
+    }
     await db.delete(customParsers).where(eq(customParsers.id, req.params.id));
     await refreshCustomParsers();
     res.json({ deleted: true });
@@ -759,13 +821,35 @@ router.post("/saved-searches", isAuthenticated, enforceTenantIsolation, async (r
   res.status(201).json(search);
 });
 
-router.patch("/saved-searches/:id", isAuthenticated, async (req: Request, res: Response) => {
-  const result = updateSavedSearch(req.params.id, req.body);
+router.patch("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req as any).tenantId;
+  const existing = getSavedSearch(req.params.id);
+  if (!existing || existing.tenantId !== tenantId) {
+    return res.status(404).json({ error: "Not found" });
+  }
+  // Whitelist mutable fields — prevent tenantId/createdBy injection
+  const { name, description, query, schedule, isEnabled, tags, alertOnResults, alertSeverity, alertMinResults } = req.body;
+  const updates: Partial<any> = {};
+  if (name              !== undefined) updates.name              = name;
+  if (description       !== undefined) updates.description       = description;
+  if (query             !== undefined) updates.query             = query;
+  if (schedule          !== undefined) updates.schedule          = schedule;
+  if (isEnabled         !== undefined) updates.isEnabled         = isEnabled;
+  if (tags              !== undefined) updates.tags              = tags;
+  if (alertOnResults    !== undefined) updates.alertOnResults    = alertOnResults;
+  if (alertSeverity     !== undefined) updates.alertSeverity     = alertSeverity;
+  if (alertMinResults   !== undefined) updates.alertMinResults   = alertMinResults;
+  const result = updateSavedSearch(req.params.id, updates);
   if (!result) return res.status(404).json({ error: "Not found" });
   res.json(result);
 });
 
-router.delete("/saved-searches/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.delete("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req as any).tenantId;
+  const existing = getSavedSearch(req.params.id);
+  if (!existing || existing.tenantId !== tenantId) {
+    return res.status(404).json({ error: "Not found" });
+  }
   deleteSavedSearch(req.params.id);
   res.json({ success: true });
 });
