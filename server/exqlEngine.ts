@@ -259,6 +259,18 @@ function normalizeField(field: string): string {
   return map[field.toLowerCase()] || field;
 }
 
+// Whitelist of allowed column names for ExQL field references
+const ALLOWED_EXQL_FIELDS = new Set([
+  "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
+  "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
+  "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
+  "username", "severity", "hostname", "status",
+]);
+
+function safeField(field: string, fallback = "timestamp"): string {
+  return ALLOWED_EXQL_FIELDS.has(field) ? field : fallback;
+}
+
 // ── Query Executor ───────────────────────────────────────────────────────────
 
 export async function executeExQL(query: string, tenantId: string): Promise<ExQLResult> {
@@ -314,8 +326,9 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         // Determine sort
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
+        const sortField = sortPipe?.args.field ? safeField(sortPipe.args.field) : "timestamp";
         const orderCol = sortPipe?.type === "timeline" ? desc(securityLogs.timestamp) :
-          sortPipe ? (sortPipe.args.direction === "asc" ? asc(sql.raw(sortPipe.args.field)) : desc(sql.raw(sortPipe.args.field))) :
+          sortPipe ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${sortField}"`)) : desc(sql.raw(`"${sortField}"`))) :
           desc(securityLogs.timestamp);
 
         // Determine limit
@@ -434,7 +447,8 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function buildCondition(table: any, filter: Filter): any {
-  const col = table[filter.field] || sql.raw(`"${filter.field}"`);
+  const validField = safeField(filter.field);
+  const col = table[validField] || sql.raw(`"${validField}"`);
   switch (filter.operator) {
     case "=": return eq(col, filter.value);
     case "!=": return ne(col, filter.value);
@@ -457,7 +471,7 @@ function buildAlertCondition(filter: Filter): any {
 }
 
 async function executeAggregation(query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number): Promise<ExQLResult> {
-  const field = pipe.args.field || "source";
+  const field = safeField(pipe.args.field || "source", "source");
   const limit = pipe.args.n || 20;
 
   const results = await db.select({
