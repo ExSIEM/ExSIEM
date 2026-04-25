@@ -3399,10 +3399,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const channel = await storage.updateNotificationChannel(id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNotificationChannel(id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Notification channel not found" });
+      }
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const channel = await storage.updateNotificationChannel(id, updateData);
       res.json(channel);
     } catch (error: any) {
       routeLog.error("Error updating notification channel:", { error: error?.message });
@@ -3410,9 +3416,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/notification-channels/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNotificationChannel(id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Notification channel not found" });
+      }
       await storage.deleteNotificationChannel(id);
       res.json({ message: "Notification channel deleted successfully" });
     } catch (error: any) {
@@ -3525,10 +3536,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const segment = await storage.updateNetworkSegment(id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkSegment(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network segment not found" });
+      }
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const segment = await storage.updateNetworkSegment(id, updateData);
       res.json(segment);
     } catch (error: any) {
       routeLog.error("Error updating network segment:", { error: error?.message });
@@ -3536,9 +3553,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/network-segments/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkSegment(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network segment not found" });
+      }
       await storage.deleteNetworkSegment(id);
       res.json({ message: "Network segment deleted successfully" });
     } catch (error: any) {
@@ -3716,10 +3738,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const asset = await storage.updateNetworkAsset(id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkAsset(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network asset not found" });
+      }
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const asset = await storage.updateNetworkAsset(id, updateData);
       res.json(asset);
     } catch (error: any) {
       routeLog.error("Error updating network asset:", { error: error?.message });
@@ -3727,9 +3755,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/network-assets/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkAsset(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network asset not found" });
+      }
       await storage.deleteNetworkAsset(id);
       res.json({ message: "Network asset deleted successfully" });
     } catch (error: any) {
@@ -5188,20 +5221,29 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.patch("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const updateData = req.body;
-      
-      // Check if IOC exists and belongs to tenant
+      // Verify ownership before updating
       const existingIoc = await storage.getIocEntry(id);
       if (!existingIoc || existingIoc.tenantId !== (req as any).tenantId) {
         return res.status(404).json({ message: "IOC not found" });
       }
-      
+      // Whitelist mutable fields — prevent tenantId/id injection
+      const { type, value, description, severity, confidence, tags, expiresAt, isActive } = req.body;
+      const updateData: Record<string, any> = {};
+      if (type        !== undefined) updateData.type        = type;
+      if (value       !== undefined) updateData.value       = value;
+      if (description !== undefined) updateData.description = description;
+      if (severity    !== undefined) updateData.severity    = severity;
+      if (confidence  !== undefined) updateData.confidence  = confidence;
+      if (tags        !== undefined) updateData.tags        = tags;
+      if (isActive    !== undefined) updateData.isActive    = isActive;
+      if (expiresAt   !== undefined) updateData.expiresAt   = expiresAt ? new Date(expiresAt) : null;
+
       const ioc = await storage.updateIocEntry(id, updateData);
       auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
       res.json(ioc);
     } catch (error: any) {
       routeLog.error("Error updating IOC:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update IOC", error: error.message });
+      res.status(400).json({ message: "Failed to update IOC" });
     }
   });
 
@@ -7572,9 +7614,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/soar/executions/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/soar/executions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const execution = await storage.updateSoarPlaybookExecution(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      // Verify execution belongs to this tenant before updating
+      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
+      if (!executions.find((e: any) => e.id === req.params.id)) {
+        return res.status(404).json({ message: "Execution not found" });
+      }
+      const { tenantId: _, playbookId: __, ...updateData } = req.body;
+      const execution = await storage.updateSoarPlaybookExecution(req.params.id, updateData);
       res.json(execution);
     } catch (error: any) {
       routeLog.error("Error updating execution:", { error: error?.message });
@@ -7705,9 +7754,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/attack-paths/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const path = await storage.updateAttackPath(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getAttackPath(req.params.id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Attack path not found" });
+      }
+      const { tenantId: _, ...updateData } = req.body;
+      const path = await storage.updateAttackPath(req.params.id, updateData);
       res.json(path);
     } catch (error: any) {
       routeLog.error("Error updating attack path:", { error: error?.message });
@@ -7973,9 +8028,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const domain = await storage.updateCredentialMonitoringDomain(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      // Verify the domain belongs to this tenant before allowing update
+      const domains = await storage.getCredentialMonitoringDomains(tenantId);
+      if (!domains.find((d: any) => d.id === req.params.id)) {
+        return res.status(404).json({ message: "Domain not found" });
+      }
+      const { tenantId: _, ...updateData } = req.body;
+      const domain = await storage.updateCredentialMonitoringDomain(req.params.id, updateData);
       res.json(domain);
     } catch (error: any) {
       routeLog.error("Error updating monitored domain:", { error: error?.message });
