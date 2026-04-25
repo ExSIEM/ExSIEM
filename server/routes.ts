@@ -4018,12 +4018,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { offenseId } = req.params;
       
-      // Verify offense exists
+      const tenantId = (req as any).tenantId;
       const offense = await storage.getOffense(offenseId);
-      if (!offense) {
+      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
         return res.status(404).json({ message: "Offense not found" });
       }
-      
+
       const logs = await storage.getLogsByOffense(offenseId);
       res.json(logs);
     } catch (error: any) {
