@@ -2870,7 +2870,8 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
     const tenantId = (req as any).tenantId;
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
     
-    const assignment = await aiModelProvider.updateTaskAssignment(id, req.body);
+    const updates = insertAiTaskAssignmentSchema.partial().omit({ tenantId: true } as any).parse(req.body);
+    const assignment = await aiModelProvider.updateTaskAssignment(id, updates);
     
     await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
       userId, tenantId,
@@ -3174,7 +3175,7 @@ router.get("/data-fields/categories/summary", isAuthenticated, async (req: Reque
 });
 
 // Seed data fields with comprehensive SIEM log field definitions
-router.post("/data-fields/seed", isAuthenticated, async (req: Request, res: Response) => {
+router.post("/data-fields/seed", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.session as any).user?.tenantId || null;
     

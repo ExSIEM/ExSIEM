@@ -705,8 +705,9 @@ export class DatabaseStorage implements IStorage {
         tenantId: users.tenantId,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
-        // Include role information
-        role: roles.name,
+        // Include role information — prefer the roles table name; fall back to
+        // the direct users.role text column for users without a roleId set.
+        role: sql<string>`COALESCE(${roles.name}, ${users.role})`,
         roleDisplayName: roles.displayName,
         rolePermissions: roles.permissions,
       })
