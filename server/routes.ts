@@ -3444,7 +3444,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existing || (existing as any).tenantId !== tenantId) {
         return res.status(404).json({ message: "Notification channel not found" });
       }
-      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(req.body);
       const channel = await storage.updateNotificationChannel(id, updateData);
       res.json(channel);
     } catch (error: any) {
@@ -3579,7 +3579,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existing || existing.tenantId !== tenantId) {
         return res.status(404).json({ message: "Network segment not found" });
       }
-      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse(req.body);
       const segment = await storage.updateNetworkSegment(id, updateData);
       res.json(segment);
     } catch (error: any) {
@@ -3779,7 +3779,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existing || existing.tenantId !== tenantId) {
         return res.status(404).json({ message: "Network asset not found" });
       }
-      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updateData = insertNetworkAssetSchema.partial().omit({ tenantId: true }).parse(req.body);
       const asset = await storage.updateNetworkAsset(id, updateData);
       res.json(asset);
     } catch (error: any) {
@@ -8124,7 +8124,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       if (!domains.find((d: any) => d.id === req.params.id)) {
         return res.status(404).json({ message: "Domain not found" });
       }
-      const { tenantId: _, ...updateData } = req.body;
+      const updateData = insertCredentialMonitoringDomainSchema.partial().omit({ tenantId: true, createdBy: true, verificationCode: true }).parse(req.body);
       const domain = await storage.updateCredentialMonitoringDomain(req.params.id, updateData);
       res.json(domain);
     } catch (error: any) {
@@ -8201,9 +8201,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/dark-web-mentions/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/dark-web-mentions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const mention = await storage.updateDarkWebMention(req.params.id, req.body);
+      const updateData = insertDarkWebMentionSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const mention = await storage.updateDarkWebMention(req.params.id, updateData);
       res.json(mention);
     } catch (error: any) {
       routeLog.error("Error updating dark web mention:", { error: error?.message });
@@ -8253,9 +8254,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const profile = await storage.updateUebaUserProfile(req.params.id, req.body);
+      const updateData = insertUebaUserProfileSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
       res.json(profile);
     } catch (error: any) {
       routeLog.error("Error updating UEBA user profile:", { error: error?.message });
@@ -8288,9 +8290,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const anomaly = await storage.updateUebaAnomaly(req.params.id, req.body);
+      const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
+      const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
       res.json(anomaly);
     } catch (error: any) {
       routeLog.error("Error updating UEBA anomaly:", { error: error?.message });
