@@ -12,6 +12,10 @@ import { seedOutOfBoxRules } from './outOfBoxRules';
 
 const SALT_ROUNDS = 12;
 
+// Pre-computed dummy hash used to run bcrypt.compare() even when user not found,
+// preventing timing-based email enumeration attacks.
+const DUMMY_HASH = '$2b$12$invalidhashfortimingXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, SALT_ROUNDS);
 }
@@ -91,6 +95,7 @@ export function setupLocalAuth(app: Express) {
 
       const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
       if (!user) {
+        await bcrypt.compare(password, DUMMY_HASH); // constant-time: prevent email enumeration
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 

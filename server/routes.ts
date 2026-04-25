@@ -3379,6 +3379,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
       }
+      if (query.length > 2000) {
+        return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      }
 
       // Security audit for AI search
       auditLog(SecurityEvents.AI_SEARCH_QUERY, { 
