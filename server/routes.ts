@@ -4250,14 +4250,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Note not found" });
       }
       
-      const updateData = { ...req.body, editedBy: userId };
+      const { content, isPrivate } = req.body;
+      const updateData: Record<string, any> = { editedBy: userId };
+      if (content    !== undefined) updateData.content    = content;
+      if (isPrivate  !== undefined) updateData.isPrivate  = isPrivate;
       const note = await storage.updateOffenseNote(id, updateData);
-      
+
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_updated", noteId: id }, req);
       res.json(note);
     } catch (error: any) {
       routeLog.error("Error updating offense note:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update note", error: error.message });
+      res.status(400).json({ message: "Failed to update note" });
     }
   });
 
