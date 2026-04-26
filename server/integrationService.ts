@@ -28,13 +28,37 @@ function isAllowedWebhookUrl(raw: string): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  const h = url.hostname.toLowerCase();
+  const h = url.hostname.toLowerCase().replace(/^\[|\]$/g, ''); // strip IPv6 brackets
+
+  // Block loopback and well-known local names
   if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
-  const privateRanges = [
-    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^0\.0\.0\.0$/,
+
+  // Block alternative decimal/hex/octal IP notations that bypass string checks:
+  //   "2130706433" == 127.0.0.1, "0x7f000001" == 127.0.0.1, "0177.0.0.1" (octal)
+  if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false;
+  // Octal notation: 0177.0.0.1 or mixed
+  if (/^0\d+\.\d+\.\d+\.\d+$/.test(h)) return false;
+
+  // IPv4 private ranges
+  const ipv4Private = [
+    /^10\.\d+\.\d+\.\d+$/,
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,  // link-local
+    /^0\.0\.0\.0$/,
+    /^127\./,                  // full 127.0.0.0/8 loopback block
   ];
-  if (privateRanges.some(p => p.test(h))) return false;
+  if (ipv4Private.some(p => p.test(h))) return false;
+
+  // IPv6 private/loopback/link-local ranges
+  if (h === '::' || h === '0:0:0:0:0:0:0:0' || h === '0:0:0:0:0:0:0:1') return false;
+  if (h.startsWith('fe80:') || h.startsWith('fc00:') || h.startsWith('fd')) return false;
+  // IPv6-mapped IPv4 (::ffff:127.0.0.1 or ::ffff:c0a8:...)
+  if (h.startsWith('::ffff:')) {
+    const mapped = h.slice(7);
+    if (ipv4Private.some(p => p.test(mapped)) || mapped === '127.0.0.1' || mapped.startsWith('127.')) return false;
+  }
+
   return true;
 }
 import { integrationConnectors } from '@shared/schema';
