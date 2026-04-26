@@ -787,6 +787,10 @@ router.get("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Res
 });
 
 router.post("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Response) => {
+  const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+  if (userRole !== 'admin') {
+    return res.status(403).json({ error: "Admin access required" });
+  }
   try {
     const feed = addFeed(req.body);
     res.status(201).json(feed);
@@ -796,6 +800,10 @@ router.post("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Re
 });
 
 router.delete("/threat-intel/feeds/:id", isAuthenticated, async (req: Request, res: Response) => {
+  const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+  if (userRole !== 'admin') {
+    return res.status(403).json({ error: "Admin access required" });
+  }
   const removed = removeFeed(req.params.id);
   res.json({ success: removed });
 });
@@ -873,7 +881,12 @@ router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, 
   }
 });
 
-router.get("/saved-searches/:id/history", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req as any).tenantId;
+  const existing = getSavedSearch(req.params.id);
+  if (!existing || existing.tenantId !== tenantId) {
+    return res.status(404).json({ error: "Not found" });
+  }
   res.json(getRunHistory(req.params.id));
 });
 
