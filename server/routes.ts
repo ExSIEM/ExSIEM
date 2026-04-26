@@ -47,7 +47,7 @@ import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { seedDemoData } from './demoSeeder';
-import { alerts as alertsTable } from '@shared/schema';
+import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -7576,10 +7576,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
-      if (!playbook) {
+      if (!playbook || (playbook as any).tenantId !== tenantId) {
         return res.status(404).json({ message: "Playbook not found" });
       }
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
@@ -7799,10 +7800,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/attack-paths/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
       const path = await storage.getAttackPath(req.params.id);
-      if (!path) {
+      if (!path || (path as any).tenantId !== tenantId) {
         return res.status(404).json({ message: "Attack path not found" });
       }
       const nodes = await storage.getAttackPathNodes(req.params.id);
@@ -7871,8 +7873,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/attack-paths/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getAttackPath(req.params.id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Attack path not found" });
+      }
       await storage.deleteAttackPath(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -8145,8 +8152,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: credentialMonitoringDomains.tenantId })
+        .from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Domain not found" });
+      }
       await storage.deleteCredentialMonitoringDomain(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -8179,9 +8192,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/credential-breaches/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/credential-breaches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const breach = await storage.updateCredentialBreach(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: credentialBreaches.tenantId })
+        .from(credentialBreaches).where(eq(credentialBreaches.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Breach not found" });
+      }
+      const { tenantId: _, ...updateData } = req.body;
+      const breach = await storage.updateCredentialBreach(req.params.id, updateData);
       res.json(breach);
     } catch (error: any) {
       routeLog.error("Error updating credential breach:", { error: error?.message });
@@ -8215,6 +8235,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.patch("/api/dark-web-mentions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: darkWebMentions.tenantId })
+        .from(darkWebMentions).where(eq(darkWebMentions.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Mention not found" });
+      }
       const updateData = insertDarkWebMentionSchema.partial().omit({ tenantId: true }).parse(req.body);
       const mention = await storage.updateDarkWebMention(req.params.id, updateData);
       res.json(mention);
@@ -8310,6 +8336,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaAnomalies.tenantId })
+        .from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Anomaly not found" });
+      }
       const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
       const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
       res.json(anomaly);
@@ -8343,9 +8375,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const rule = await storage.updateUebaRiskRule(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
+        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Risk rule not found" });
+      }
+      const { tenantId: _, ...updateData } = req.body;
+      const rule = await storage.updateUebaRiskRule(req.params.id, updateData);
       res.json(rule);
     } catch (error: any) {
       routeLog.error("Error updating UEBA risk rule:", { error: error?.message });
@@ -8353,8 +8392,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
+        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Risk rule not found" });
+      }
       await storage.deleteUebaRiskRule(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
