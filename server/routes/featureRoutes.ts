@@ -511,7 +511,7 @@ router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
 // ===== CUSTOM PARSER EDITOR (QRadar DSM Editor equivalent) =====
 
 import { customParsers } from "@shared/schema";
-import { testParser, getCustomParserStats, refreshCustomParsers } from "../customParserEngine";
+import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
 
 // List all custom parsers for this tenant
 router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -579,12 +579,18 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
     const parsed = customParserSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
 
-    // Validate regex compiles
+    // Validate regex safety (ReDoS + compilation)
+    if (!isSafeRegex(parsed.data.detectRegex)) {
+      return res.status(400).json({ error: "detectRegex rejected: potential ReDoS pattern or too complex" });
+    }
     try { new RegExp(parsed.data.detectRegex); } catch (e: any) {
       return res.status(400).json({ error: `Invalid detect regex: ${e.message}` });
     }
     for (const rule of parsed.data.fieldRules) {
       if (rule.regex) {
+        if (!isSafeRegex(rule.regex)) {
+          return res.status(400).json({ error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` });
+        }
         try { new RegExp(rule.regex); } catch (e: any) {
           return res.status(400).json({ error: `Invalid regex for field "${rule.field}": ${e.message}` });
         }
@@ -616,6 +622,17 @@ router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, asy
     }
     const parsed = customParserSchema.partial().safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+
+    // Validate regex safety on update (same as create)
+    if (parsed.data.detectRegex && !isSafeRegex(parsed.data.detectRegex)) {
+      return res.status(400).json({ error: "detectRegex rejected: potential ReDoS pattern or too complex" });
+    }
+    for (const rule of (parsed.data.fieldRules || [])) {
+      if (rule.regex && !isSafeRegex(rule.regex)) {
+        return res.status(400).json({ error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` });
+      }
+    }
+
     const [result] = await db.update(customParsers)
       .set({ ...parsed.data, updatedAt: new Date() })
       .where(eq(customParsers.id, req.params.id))
@@ -653,7 +670,11 @@ router.post("/custom-parsers/test", isAuthenticated, async (req: Request, res: R
     if (!config || !sampleLines || !Array.isArray(sampleLines)) {
       return res.status(400).json({ error: "Requires 'config' object and 'sampleLines' string array" });
     }
-    const result = testParser(config, sampleLines);
+    if (sampleLines.length > 20) {
+      return res.status(400).json({ error: "Maximum 20 sample lines per test" });
+    }
+    const sanitizedLines = sampleLines.map((l: any) => String(l).substring(0, 2000));
+    const result = testParser(config, sanitizedLines);
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ error: "Test failed" });

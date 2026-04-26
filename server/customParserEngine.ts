@@ -97,7 +97,7 @@ const REDOS_PATTERNS = [
   /\(\?=.*\)\+/,                        // quantified lookahead
 ];
 
-function isSafeRegex(pattern: string): boolean {
+export function isSafeRegex(pattern: string): boolean {
   // Hard length cap — complex alternation can be catastrophic well below 2000 chars
   if (pattern.length > 500) return false;
   for (const check of REDOS_PATTERNS) {
