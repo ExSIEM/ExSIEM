@@ -17,15 +17,23 @@ const log = createChildLogger("security-middleware");
 // ── Security Headers ─────────────────────────────────────────────────────────
 
 export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
-  // Prevent clickjacking
+  // Prevent clickjacking + comprehensive CSP restrictions
   res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+  res.setHeader(
+    "Content-Security-Policy",
+    [
+      "frame-ancestors 'none'",  // clickjacking protection
+      "object-src 'none'",       // no Flash/Java plugins
+      "base-uri 'self'",         // prevent <base> tag injection
+      "form-action 'self'",      // prevent form submission hijacking
+    ].join("; ")
+  );
 
   // Prevent MIME type sniffing
   res.setHeader("X-Content-Type-Options", "nosniff");
 
-  // XSS protection (legacy browsers)
-  res.setHeader("X-XSS-Protection", "1; mode=block");
+  // Disable legacy XSS auditor (removed in Chrome/Edge; can introduce vulnerabilities)
+  res.setHeader("X-XSS-Protection", "0");
 
   // Referrer policy
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");

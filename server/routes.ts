@@ -5395,7 +5395,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-generate', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-generate', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -5433,7 +5433,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-enable', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-enable', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -5485,7 +5485,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-disable', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-disable', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -5529,7 +5529,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-backup-codes', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-backup-codes', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
