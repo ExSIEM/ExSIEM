@@ -5365,9 +5365,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       const mfaStatus: any = {
         enabled: user.mfaEnabled || false,
-        secret: user.mfaSecret || null,
+        // Never return the raw TOTP secret or stored backup code hashes in API responses
+        hasSecret: !!user.mfaSecret,
         qrCodeUrl: null,
-        backupCodes: user.backupCodes || null,
+        backupCodesCount: Array.isArray(user.backupCodes) ? user.backupCodes.length : 0,
         providers: {
           okta: { available: true, configured: false },
           duo: { available: true, configured: false },
@@ -5464,7 +5465,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       const plainCodes = Array.from({ length: 8 }, () =>
-        randomBytes(4).toString('hex').toUpperCase()
+        randomBytes(8).toString('hex').toUpperCase()
       );
       const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
@@ -5541,7 +5542,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       const plainCodes = Array.from({ length: 8 }, () =>
-        randomBytes(4).toString('hex').toUpperCase()
+        randomBytes(8).toString('hex').toUpperCase()
       );
       const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
@@ -8239,10 +8240,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
       const profile = await storage.getUebaUserProfile(req.params.id);
-      if (!profile) {
+      if (!profile || (tenantId && (profile as any).tenantId !== tenantId)) {
         return res.status(404).json({ message: "User profile not found" });
       }
       const anomalies = await storage.getUebaAnomalies(req.params.id);
@@ -8267,6 +8269,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getUebaUserProfile(req.params.id);
+      if (!existing || (tenantId && (existing as any).tenantId !== tenantId)) {
+        return res.status(404).json({ message: "User profile not found" });
+      }
       const updateData = insertUebaUserProfileSchema.partial().omit({ tenantId: true }).parse(req.body);
       const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
       res.json(profile);
