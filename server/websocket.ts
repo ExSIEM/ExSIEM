@@ -26,6 +26,8 @@ type SessionData = {
     id?: string;
     tenantId?: string;
   };
+  // Native (username/password) auth stores the user ID here instead of user.id
+  nativeUserId?: string;
 };
 
 class WebSocketManager {
@@ -125,9 +127,12 @@ class WebSocketManager {
           if (err || !session) { resolve(); return; }
 
           const sessionData = session as SessionData;
-          if (sessionData?.user?.id) {
-            ws.userId = sessionData.user.id;
-            ws.tenantId = sessionData.user.tenantId || sessionData.user.id;
+          // Support both OIDC (user.id) and native username/password (nativeUserId) auth
+          const userId = sessionData?.user?.id || sessionData?.nativeUserId;
+          const tenantId = sessionData?.user?.tenantId || userId;
+          if (userId) {
+            ws.userId = userId;
+            ws.tenantId = tenantId;
             ws.authenticated = true;
             this.addClient(ws);
 
@@ -158,7 +163,7 @@ class WebSocketManager {
         this.sessionStore!.get(sessionId, (err: any, session: any) => {
           if (err || !session) { resolve(false); return; }
           const sessionData = session as SessionData;
-          resolve(Boolean(sessionData?.user?.id));
+          resolve(Boolean(sessionData?.user?.id || sessionData?.nativeUserId));
         });
       });
     } catch {

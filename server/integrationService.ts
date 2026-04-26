@@ -2,6 +2,27 @@ import { db } from './db';
 import { createChildLogger } from "./logger";
 const intLog = createChildLogger("integrations");
 
+// Escape HTML special chars to prevent XSS when embedding in email templates
+function escapeHtml(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;');
+}
+
+// Sanitize a URL for use in href attributes — only allow http(s) schemes
+function safeHref(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '#';
+    return url;
+  } catch {
+    return '#';
+  }
+}
+
 // Block SSRF: reject loopback, private ranges, link-local, and non-http(s) schemes
 function isAllowedWebhookUrl(raw: string): boolean {
   let url: URL;
@@ -593,16 +614,16 @@ export async function sendEmailNotification(
     const htmlBody = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <div style="background-color: ${severityColors[payload.severity]}; color: white; padding: 20px; border-radius: 8px 8px 0 0;">
-          <h1 style="margin: 0;">${emoji} ${payload.title}</h1>
+          <h1 style="margin: 0;">${emoji} ${escapeHtml(payload.title)}</h1>
         </div>
         <div style="padding: 20px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-          <p style="font-size: 16px; line-height: 1.6;">${payload.message}</p>
+          <p style="font-size: 16px; line-height: 1.6;">${escapeHtml(payload.message)}</p>
           <table style="width: 100%; margin-top: 20px; border-collapse: collapse;">
-            <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;"><strong>Source:</strong></td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${payload.source}</td></tr>
-            <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;"><strong>Severity:</strong></td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${payload.severity.toUpperCase()}</td></tr>
-            <tr><td style="padding: 8px;"><strong>Time:</strong></td><td style="padding: 8px;">${new Date(payload.timestamp).toLocaleString()}</td></tr>
+            <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;"><strong>Source:</strong></td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${escapeHtml(payload.source)}</td></tr>
+            <tr><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;"><strong>Severity:</strong></td><td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${escapeHtml(payload.severity.toUpperCase())}</td></tr>
+            <tr><td style="padding: 8px;"><strong>Time:</strong></td><td style="padding: 8px;">${escapeHtml(new Date(payload.timestamp).toLocaleString())}</td></tr>
           </table>
-          ${payload.link ? `<p style="margin-top: 20px;"><a href="${payload.link}" style="background-color: #2563eb; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">View Details</a></p>` : ''}
+          ${payload.link ? `<p style="margin-top: 20px;"><a href="${safeHref(payload.link)}" style="background-color: #2563eb; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">View Details</a></p>` : ''}
         </div>
         <p style="color: #6b7280; font-size: 12px; text-align: center; margin-top: 20px;">Sent by ExSIEM Security Platform</p>
       </div>
@@ -611,7 +632,7 @@ export async function sendEmailNotification(
     await mailService.send({
       to: toAddresses,
       from: config.from || 'alerts@exsiem.io',
-      subject: `[${payload.severity.toUpperCase()}] ${payload.title}`,
+      subject: `[${payload.severity.toUpperCase()}] ${payload.title.replace(/[\r\n]/g, ' ').substring(0, 200)}`,
       html: htmlBody,
     });
     

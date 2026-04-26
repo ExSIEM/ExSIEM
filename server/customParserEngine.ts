@@ -87,18 +87,25 @@ export interface NormalizedLog {
 
 // ── ReDoS Guard ──────────────────────────────────────────────────────────────
 // Heuristic check for catastrophically backtracking patterns.
-// Rejects patterns that contain nested quantifiers (e.g. (a+)+ or (a|a)*).
 const REDOS_PATTERNS = [
-  /(\+|\*|\{[0-9,]+\})[+*?]/, // quantifier on a quantifier: (.+)* (.*)+ etc.
-  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/, // group with quantifier, followed by quantifier
+  /(\+|\*|\{[0-9,]+\})[+*?]/,          // quantifier-on-quantifier: (.+)* (.*)+ etc.
+  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/,   // (q+) followed by another quantifier
+  /\(\?:[^)]*\|[^)]*\)(\+|\*|\{)/,     // non-capture group alternation + quantifier: (?:a|b)*
+  /\([^)]*\|[^)]*\)(\+|\*|\{)/,        // alternation group + quantifier: (a|b)+
+  /(\([^)]+\)){3,}/,                    // three or more consecutive groups: (a)(b)(c)...
+  /(\.\*){2,}/,                         // multiple .* (catastrophic with long input)
+  /\(\?=.*\)\+/,                        // quantified lookahead
 ];
 
 function isSafeRegex(pattern: string): boolean {
+  // Hard length cap — complex alternation can be catastrophic well below 2000 chars
+  if (pattern.length > 500) return false;
   for (const check of REDOS_PATTERNS) {
     if (check.test(pattern)) return false;
   }
-  // Sanity check: length limit
-  if (pattern.length > 2000) return false;
+  // Count total quantifiers — excessive quantifiers increase backtracking risk
+  const quantifierCount = (pattern.match(/[+*?]/g) || []).length;
+  if (quantifierCount > 10) return false;
   return true;
 }
 
