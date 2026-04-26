@@ -248,13 +248,18 @@ router.post('/sessions/revoke-all', securityMutationLimiter, isAuthenticated, as
 
 router.get('/lockouts', isAuthenticated, async (req: any, res) => {
   try {
-    const currentUser = await storage.getUser(req.user?.claims?.sub);
-    if (currentUser?.role !== 'admin') {
+    if (req.user?.role !== 'admin') {
       return res.status(403).json({ error: 'Admin access required' });
     }
 
     const { userId } = req.query;
     if (!userId) return res.status(400).json({ error: 'userId required' });
+
+    // Verify the target user belongs to this admin's tenant
+    const targetUser = await storage.getUser(userId as string);
+    if (!targetUser || (req.tenantId && (targetUser as any).tenantId !== req.tenantId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
 
     const lockout = await storage.getAccountLockout(userId as string);
     res.json(lockout || null);
@@ -265,12 +270,18 @@ router.get('/lockouts', isAuthenticated, async (req: any, res) => {
 
 router.post('/lockouts/:userId/unlock', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
-    const currentUser = await storage.getUser(req.user?.claims?.sub);
-    if (currentUser?.role !== 'admin') {
+    if (req.user?.role !== 'admin') {
       return res.status(403).json({ error: 'Admin access required' });
     }
 
     const { userId } = req.params;
+
+    // Verify the target user belongs to this admin's tenant
+    const targetUser = await storage.getUser(userId);
+    if (!targetUser || (req.tenantId && (targetUser as any).tenantId !== req.tenantId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
     const result = await storage.unlockAccount(userId, req.user.claims.sub);
 
     await storage.createSecurityAuditEvent({
