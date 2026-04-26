@@ -63,7 +63,7 @@ const upload = multer({
       file.originalname.toLowerCase().endsWith(ext)
     );
     
-    if (hasValidMimeType || hasValidExtension) {
+    if (hasValidMimeType && hasValidExtension) {
       cb(null, true);
     } else {
       cb(new Error('Invalid file type. Only CSV, TXT, and JSON files are allowed.'));
@@ -3310,10 +3310,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "No report data available" });
       }
 
+      // Sanitize a CSV cell: escape quotes and strip leading formula chars (CSV injection)
+      const csvCell = (val: any): string => {
+        const s = String(val ?? '').replace(/"/g, '""');
+        return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      };
+
       // Generate CSV content from actual report data
       const csvHeader = "id,title,type,status,severity,createdAt,summary\n";
       const csvRows = reports.map((r: any) =>
-        `"${r.id}","${(r as any).title || 'Report'}","${(r as any).reportType || 'general'}","${(r as any).status || 'completed'}","${(r as any).severity || 'info'}","${(r as any).createdAt}","${((r as any).summary || '').replace(/"/g, '""').substring(0, 200)}"`
+        `"${csvCell(r.id)}","${csvCell((r as any).title || 'Report')}","${csvCell((r as any).reportType || 'general')}","${csvCell((r as any).status || 'completed')}","${csvCell((r as any).severity || 'info')}","${csvCell((r as any).createdAt)}","${csvCell(((r as any).summary || '').substring(0, 200))}"`
       ).join("\n");
 
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
