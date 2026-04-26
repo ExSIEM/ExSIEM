@@ -5463,18 +5463,19 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(400).json({ message: "Invalid verification code" });
       }
 
-      const backupCodes = Array.from({ length: 8 }, () =>
+      const plainCodes = Array.from({ length: 8 }, () =>
         randomBytes(4).toString('hex').toUpperCase()
       );
+      const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
       await storage.updateUser(userId, {
         mfaEnabled: true,
-        backupCodes,
+        backupCodes: hashedCodes,
       });
 
       res.json({
         enabled: true,
-        backupCodes,
+        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
         message: "MFA enabled successfully"
       });
     } catch (error: any) {
@@ -5539,14 +5540,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(400).json({ message: "MFA is not enabled" });
       }
 
-      const backupCodes = Array.from({ length: 8 }, () =>
+      const plainCodes = Array.from({ length: 8 }, () =>
         randomBytes(4).toString('hex').toUpperCase()
       );
+      const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
-      await storage.updateUser(userId, { backupCodes });
+      await storage.updateUser(userId, { backupCodes: hashedCodes });
 
       res.json({
-        backupCodes,
+        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
         message: "Backup codes regenerated successfully"
       });
     } catch (error: any) {

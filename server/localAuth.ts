@@ -3,6 +3,7 @@ import { createChildLogger } from "./logger";
 const authLog = createChildLogger("local-auth");
 import bcrypt from 'bcrypt';
 import * as OTPAuth from 'otpauth';
+import { createHash } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
 import { users } from '../shared/schema';
@@ -178,7 +179,12 @@ export function setupLocalAuth(app: Express) {
       let backupCodeUsed = false;
       if (delta === null) {
         const backupCodes: string[] = (user.backupCodes as string[]) || [];
-        const idx = backupCodes.indexOf(code.trim());
+        const trimmed = code.trim();
+        const hashed = createHash('sha256').update(trimmed).digest('hex');
+        // Support both hashed codes (new) and plaintext (legacy users who haven't regenerated)
+        const idx = backupCodes.findIndex(stored =>
+          stored === hashed || (stored.length !== 64 && stored === trimmed)
+        );
         if (idx !== -1) {
           backupCodeUsed = true;
           const newCodes = [...backupCodes];
