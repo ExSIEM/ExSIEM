@@ -3334,7 +3334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get threat detection chart data — real monthly counts
-  app.get("/api/chart/cost-reduction", isAuthenticated, async (req: any, res) => {
+  app.get("/api/chart/cost-reduction", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       
@@ -3617,7 +3617,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Hierarchy CSV Import
-  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3817,7 +3817,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Assets CSV Import
-  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -8747,6 +8747,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { url, autoRegister = false } = req.body || {};
       if (!url || typeof url !== 'string') {
         return res.status(400).json({ error: 'url is required' });
+      }
+
+      // SSRF protection — reuse the same validation applied to webhook URLs
+      const { isAllowedWebhookUrl } = await import('./integrationService');
+      if (!isAllowedWebhookUrl(url)) {
+        return res.status(400).json({ error: 'URL targets a private or disallowed network address' });
       }
 
       // Basic URL validation — must be http/https

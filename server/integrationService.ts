@@ -24,7 +24,7 @@ function safeHref(url: string): string {
 }
 
 // Block SSRF: reject loopback, private ranges, link-local, and non-http(s) schemes
-function isAllowedWebhookUrl(raw: string): boolean {
+export function isAllowedWebhookUrl(raw: string): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
