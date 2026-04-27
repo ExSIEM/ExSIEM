@@ -7416,7 +7416,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // Retention Policy Routes - Global platform settings for data lifecycle management
-  app.get("/api/retention-policies", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/retention-policies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const policies = await storage.getRetentionPolicies(tenantId);
@@ -7568,7 +7568,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // SOAR PLAYBOOKS API
   // ==========================================
 
-  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbooks = await storage.getSoarPlaybooks(tenantId);
@@ -7707,7 +7707,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/soar/executions", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/soar/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbookId = req.query.playbookId as string | undefined;
@@ -7791,7 +7791,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // ATTACK PATH VISUALIZATION API
   // ==========================================
 
-  app.get("/api/attack-paths", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/attack-paths", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const offenseId = req.query.offenseId as string | undefined;
@@ -7895,7 +7895,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // COST & ROI DASHBOARD API
   // ==========================================
 
-  app.get("/api/cost-metrics", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const periodType = req.query.periodType as string | undefined;
@@ -7939,7 +7939,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/calculated-roi-metrics", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/calculated-roi-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const periodType = (req.query.periodType as string) || "monthly";
@@ -8109,7 +8109,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // DARK WEB & CREDENTIAL MONITORING API
   // ==========================================
 
-  app.get("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const domains = await storage.getCredentialMonitoringDomains(tenantId);
@@ -8171,7 +8171,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/credential-breaches", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
@@ -8212,7 +8212,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/dark-web-mentions", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
@@ -8257,7 +8257,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // UEBA (User & Entity Behavior Analytics) API
   // ==========================================
 
-  app.get("/api/ueba/user-profiles", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const riskLevel = req.query.riskLevel as string | undefined;
@@ -8312,7 +8312,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/ueba/anomalies", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
@@ -8354,7 +8354,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/ueba/risk-rules", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/risk-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const rules = await storage.getUebaRiskRules(tenantId);
