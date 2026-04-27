@@ -1,0 +1,233 @@
+/**
+ * ExSIEM Kafka/Redpanda Client
+ *
+ * Wraps kafkajs with ExSIEM-specific topic conventions and error handling.
+ *
+ * Topics:
+ *   exsiem.raw-logs        — raw log lines from all ingest sources (produced by Node.js)
+ *   exsiem.parsed-logs     — parsed + field-extracted logs (produced by Go workers)
+ *   exsiem.detections      — threat detections / correlation hits (produced by Go workers)
+ *   exsiem.ai-results      — AI enrichment results (produced by AI classifier)
+ *   exsiem.alerts          — final alerts for WebSocket push (consumed by Node.js)
+ *
+ * Disabled gracefully when KAFKA_BROKERS is not set (falls back to direct PostgreSQL path).
+ */
+
+import { Kafka, type Producer, type Consumer, type Admin, Partitioners, logLevel } from "kafkajs";
+import { createChildLogger } from "./logger";
+
+const kLog = createChildLogger("kafka");
+
+// ── Topic Names ───────────────────────────────────────────────────────────────
+
+export const TOPICS = {
+  RAW_LOGS:    "exsiem.raw-logs",
+  PARSED_LOGS: "exsiem.parsed-logs",
+  DETECTIONS:  "exsiem.detections",
+  AI_RESULTS:  "exsiem.ai-results",
+  ALERTS:      "exsiem.alerts",
+} as const;
+
+// ── Message Schemas ───────────────────────────────────────────────────────────
+
+export interface RawLogMessage {
+  tenantId: string;
+  line: string;
+  receivedAt: string;       // ISO timestamp
+  ingestSource: string;     // "syslog_udp" | "syslog_tcp" | "http" | "file" | "agent"
+  priority?: "critical" | "high" | "medium" | "low";
+}
+
+export interface ParsedLogMessage {
+  tenantId: string;
+  id: string;
+  timestamp: string;
+  source: string;
+  level: string;
+  category: string;
+  message: string;
+  sourceIp?: string;
+  destIp?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  user?: string;
+  hostname?: string;
+  application?: string;
+  rawLine: string;
+  parserUsed: string;
+}
+
+export interface DetectionMessage {
+  tenantId: string;
+  ruleId: string;
+  ruleName: string;
+  severity: "critical" | "high" | "medium" | "low";
+  mitreTag: string;
+  description: string;
+  involvedLogs: string[];   // log IDs
+  sourceIps: string[];
+  triggeredAt: string;
+}
+
+export interface AIResultMessage {
+  logId: string;
+  tenantId: string;
+  threatScore: number;
+  category: string;
+  mitreTechnique: string;
+  confidence: number;
+  recommendedAction: string;
+}
+
+// ── Client ────────────────────────────────────────────────────────────────────
+
+class KafkaService {
+  private kafka: Kafka | null = null;
+  private producer: Producer | null = null;
+  private consumers: Map<string, Consumer> = new Map();
+  private admin: Admin | null = null;
+  private enabled = false;
+
+  constructor() {
+    const brokers = process.env.KAFKA_BROKERS;
+    if (!brokers) {
+      kLog.info("KAFKA_BROKERS not set — Kafka/Redpanda disabled, using synchronous path");
+      return;
+    }
+    this.kafka = new Kafka({
+      clientId: "exsiem-api",
+      brokers: brokers.split(",").map(b => b.trim()),
+      logLevel: logLevel.WARN,
+      retry: { initialRetryTime: 100, retries: 8 },
+    });
+    this.enabled = true;
+    kLog.info("Kafka client initialized", { brokers });
+  }
+
+  get isEnabled(): boolean { return this.enabled; }
+
+  async connect(): Promise<void> {
+    if (!this.kafka) return;
+    this.producer = this.kafka.producer({
+      createPartitioner: Partitioners.DefaultPartitioner,
+      idempotent: true,
+      transactionTimeout: 30_000,
+      retry: { initialRetryTime: 100, retries: 5 },
+    });
+    await this.producer.connect();
+    this.admin = this.kafka.admin();
+    await this.admin.connect();
+    await this.ensureTopics();
+    kLog.info("Kafka producer connected");
+  }
+
+  private async ensureTopics(): Promise<void> {
+    if (!this.admin) return;
+    const existing = new Set(await this.admin.listTopics());
+    const toCreate = Object.values(TOPICS)
+      .filter(t => !existing.has(t))
+      .map(topic => ({
+        topic,
+        numPartitions: topic === TOPICS.RAW_LOGS ? 16 : 4,   // more partitions for raw ingest
+        replicationFactor: 1,
+        configEntries: [
+          { name: "retention.ms", value: "86400000" },         // 24 h
+          { name: "compression.type", value: "lz4" },
+          { name: "min.insync.replicas", value: "1" },
+        ],
+      }));
+    if (toCreate.length > 0) {
+      await this.admin.createTopics({ topics: toCreate });
+      kLog.info("Created Kafka topics", { topics: toCreate.map(t => t.topic) });
+    }
+  }
+
+  async publishRawLog(msg: RawLogMessage): Promise<void> {
+    if (!this.producer) return;
+    await this.producer.send({
+      topic: TOPICS.RAW_LOGS,
+      messages: [{
+        key: msg.tenantId,               // partition by tenant for ordered processing
+        value: JSON.stringify(msg),
+        timestamp: Date.now().toString(),
+      }],
+    });
+  }
+
+  async publishRawLogBatch(msgs: RawLogMessage[]): Promise<void> {
+    if (!this.producer || !msgs.length) return;
+    await this.producer.send({
+      topic: TOPICS.RAW_LOGS,
+      messages: msgs.map(msg => ({
+        key: msg.tenantId,
+        value: JSON.stringify(msg),
+        timestamp: Date.now().toString(),
+      })),
+    });
+  }
+
+  async publishAIResult(result: AIResultMessage): Promise<void> {
+    if (!this.producer) return;
+    await this.producer.send({
+      topic: TOPICS.AI_RESULTS,
+      messages: [{ key: result.tenantId, value: JSON.stringify(result) }],
+    });
+  }
+
+  createConsumer(groupId: string): Consumer | null {
+    if (!this.kafka) return null;
+    const consumer = this.kafka.consumer({
+      groupId,
+      sessionTimeout: 30_000,
+      heartbeatInterval: 3_000,
+      maxBytesPerPartition: 10_485_760,   // 10 MB
+      retry: { initialRetryTime: 100, retries: 8 },
+    });
+    this.consumers.set(groupId, consumer);
+    return consumer;
+  }
+
+  async subscribeAndConsume(
+    groupId: string,
+    topic: string,
+    handler: (value: any, key: string) => Promise<void>,
+  ): Promise<void> {
+    const consumer = this.createConsumer(groupId);
+    if (!consumer) return;
+    await consumer.connect();
+    await consumer.subscribe({ topic, fromBeginning: false });
+    await consumer.run({
+      partitionsConsumedConcurrently: 4,
+      eachMessage: async ({ message }) => {
+        try {
+          const value = JSON.parse(message.value?.toString() || "{}");
+          const key   = message.key?.toString() || "";
+          await handler(value, key);
+        } catch (err: any) {
+          kLog.error("Consumer handler error", { topic, error: err.message });
+        }
+      },
+    });
+    kLog.info("Kafka consumer started", { groupId, topic });
+  }
+
+  async disconnect(): Promise<void> {
+    if (this.producer) await this.producer.disconnect();
+    for (const [, consumer] of this.consumers) await consumer.disconnect();
+    if (this.admin) await this.admin.disconnect();
+    kLog.info("Kafka client disconnected");
+  }
+
+  async ping(): Promise<boolean> {
+    if (!this.admin) return false;
+    try {
+      await this.admin.listTopics();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export const kafka = new KafkaService();

@@ -1,0 +1,289 @@
+/**
+ * ExSIEM AI Stream Classifier
+ *
+ * Classifies security logs in real-time using local or cloud AI models.
+ * Designed for 500K+ EPS with:
+ *   - Micro-batching (100–500 logs per inference call)
+ *   - Dual-track: fast heuristics (free) + deep AI (sampled)
+ *   - Async queue: never blocks the ingestion path
+ *   - Results written back to ClickHouse + Kafka
+ *   - Circuit breaker: falls back to heuristics on AI errors
+ *
+ * Output per log:
+ *   threatScore      0.0–1.0 (higher = more suspicious)
+ *   category         "brute_force" | "malware" | "exfiltration" | "lateral_movement" | ...
+ *   mitreTechnique   "T1110.001" | "T1055" | ...
+ *   confidence       0.0–1.0
+ *   recommendedAction "investigate" | "block" | "escalate" | "monitor" | "ignore"
+ */
+
+import { createChildLogger } from "./logger";
+import { clickhouse, type CHSecurityLog } from "./clickhouseClient";
+import { kafka, TOPICS, type AIResultMessage } from "./kafkaClient";
+
+const aiLog = createChildLogger("ai-classifier");
+
+// ── Heuristic fast-path (zero AI cost, <1ms per log) ─────────────────────────
+
+interface HeuristicResult {
+  threatScore: number;
+  category: string;
+  mitreTechnique: string;
+  confidence: number;
+  recommendedAction: string;
+}
+
+const HEURISTIC_RULES: Array<{
+  pattern: RegExp;
+  score: number;
+  category: string;
+  mitre: string;
+  action: string;
+}> = [
+  { pattern: /\b(mimikatz|lsass|sekurlsa|wce\.exe|fgdump)\b/i,         score: 0.95, category: "credential_dump",    mitre: "T1003",     action: "escalate" },
+  { pattern: /\b(ransomware|vssadmin delete|shadow\s+cop(y|ies))\b/i,  score: 0.93, category: "ransomware",          mitre: "T1490",     action: "escalate" },
+  { pattern: /\b(reverse.?shell|bind.?shell|\/dev\/tcp)\b/i,           score: 0.90, category: "c2",                  mitre: "T1059",     action: "block" },
+  { pattern: /\b(psexec|wmiexec|smbexec|atexec)\b/i,                   score: 0.88, category: "lateral_movement",   mitre: "T1021",     action: "investigate" },
+  { pattern: /\b(pass.the.hash|pass.the.ticket|golden.ticket)\b/i,     score: 0.90, category: "credential_theft",   mitre: "T1550",     action: "escalate" },
+  { pattern: /\b(sql\s*injection|union\s+select|' or '1'='1)\b/i,      score: 0.85, category: "web_attack",         mitre: "T1190",     action: "block" },
+  { pattern: /\b(base64|encodedcommand|-enc\b|-e\s+[A-Za-z0-9+/=]{20,})\b/i, score: 0.70, category: "obfuscation", mitre: "T1027",     action: "investigate" },
+  { pattern: /\bfailed\s+(password|auth|login)\b/i,                    score: 0.35, category: "brute_force",        mitre: "T1110",     action: "monitor" },
+  { pattern: /\b(nmap|masscan|port.?scan|host\s+discovery)\b/i,        score: 0.60, category: "reconnaissance",     mitre: "T1046",     action: "investigate" },
+  { pattern: /\b(malware|trojan|backdoor|rootkit|spyware)\b/i,          score: 0.80, category: "malware",            mitre: "T1204",     action: "block" },
+  { pattern: /\b(data.?exfil|exfiltrat|curl\s.*-F|wget\s.*--post)\b/i, score: 0.78, category: "exfiltration",      mitre: "T1041",     action: "investigate" },
+  { pattern: /\bprivilege.?escalat|sudo\s+su|pkexec|pwnkit\b/i,        score: 0.75, category: "privilege_escalation", mitre: "T1068",  action: "investigate" },
+  { pattern: /\b(cve-\d{4}-\d{4,}|exploit\s+kit)\b/i,                  score: 0.82, category: "exploit",            mitre: "T1203",     action: "investigate" },
+  { pattern: /\b(dns.?tunnel|iodine|dnscat|base32.encode)\b/i,         score: 0.70, category: "c2",                  mitre: "T1071.004", action: "investigate" },
+];
+
+function heuristicClassify(message: string, level: string): HeuristicResult {
+  // Start from level-based baseline
+  let score = level === "error" ? 0.15 : level === "warn" ? 0.08 : 0.02;
+  let category = "informational";
+  let mitre = "";
+  let action = "ignore";
+  let confidence = 0.5;
+
+  for (const rule of HEURISTIC_RULES) {
+    if (rule.pattern.test(message)) {
+      if (rule.score > score) {
+        score = rule.score;
+        category = rule.category;
+        mitre = rule.mitre;
+        action = rule.action;
+        confidence = 0.75;
+      }
+    }
+  }
+  return { threatScore: score, category, mitreTechnique: mitre, confidence, recommendedAction: action };
+}
+
+// ── AI Batch Classifier ───────────────────────────────────────────────────────
+
+interface LogForClassification {
+  id: string;
+  tenantId: string;
+  message: string;
+  level: string;
+  source: string;
+  category: string;
+  sourceIp?: string;
+  user?: string;
+}
+
+interface ClassificationResult extends HeuristicResult {
+  logId: string;
+  tenantId: string;
+  aiUsed: boolean;
+}
+
+async function callOllamaClassify(logs: LogForClassification[]): Promise<HeuristicResult[]> {
+  const ollamaUrl = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
+  const model = process.env.OLLAMA_CLASSIFIER_MODEL || "llama3.2:3b";
+
+  const systemPrompt = `You are a cybersecurity threat classifier for a SIEM system.
+Analyze each log entry and return JSON with these fields per log:
+- threatScore: float 0.0-1.0 (0=benign, 1=critical threat)
+- category: one of: brute_force|credential_dump|lateral_movement|exfiltration|c2|malware|reconnaissance|web_attack|privilege_escalation|exploit|obfuscation|ransomware|informational
+- mitreTechnique: MITRE ATT&CK technique ID (e.g. "T1110.001") or empty string
+- confidence: float 0.0-1.0
+- recommendedAction: one of: ignore|monitor|investigate|block|escalate
+
+Return ONLY a JSON array with one object per log, in the same order as input.`;
+
+  const userPrompt = logs.map((l, i) =>
+    `[${i}] level=${l.level} source=${l.source} ip=${l.sourceIp || "-"} user=${l.user || "-"}: ${l.message.substring(0, 300)}`
+  ).join("\n");
+
+  const response = await fetch(`${ollamaUrl}/api/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      prompt: `${systemPrompt}\n\nLogs to classify:\n${userPrompt}\n\nReturn JSON array:`,
+      stream: false,
+      options: { temperature: 0.1, top_p: 0.9, num_predict: 2000 },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (!response.ok) throw new Error(`Ollama HTTP ${response.status}`);
+
+  const data = await response.json() as { response: string };
+  const jsonMatch = data.response.match(/\[[\s\S]*\]/);
+  if (!jsonMatch) throw new Error("No JSON array in Ollama response");
+  const parsed = JSON.parse(jsonMatch[0]) as any[];
+
+  return logs.map((_, i) => {
+    const r = parsed[i] || {};
+    return {
+      threatScore:       Math.min(1, Math.max(0, Number(r.threatScore) || 0)),
+      category:          String(r.category || "informational"),
+      mitreTechnique:    String(r.mitreTechnique || ""),
+      confidence:        Math.min(1, Math.max(0, Number(r.confidence) || 0)),
+      recommendedAction: String(r.recommendedAction || "ignore"),
+    };
+  });
+}
+
+// ── Async Classification Queue ────────────────────────────────────────────────
+
+interface QueuedBatch {
+  logs: LogForClassification[];
+  resolve: (results: ClassificationResult[]) => void;
+  reject: (err: Error) => void;
+}
+
+class AIStreamClassifier {
+  private queue: LogForClassification[] = [];
+  private pendingResolvers: Map<string, { resolve: Function; reject: Function }> = new Map();
+  private batchTimer: NodeJS.Timeout | null = null;
+  private readonly batchSize = 100;
+  private readonly batchMaxWaitMs = 500;
+  private circuitOpen = false;
+  private circuitResetAt = 0;
+  private readonly circuitCooldownMs = 30_000;
+  private stats = { processed: 0, aiCalls: 0, heuristicOnly: 0, errors: 0 };
+
+  enqueue(log: LogForClassification): Promise<ClassificationResult> {
+    return new Promise((resolve, reject) => {
+      this.pendingResolvers.set(log.id, { resolve, reject });
+      this.queue.push(log);
+      if (this.queue.length >= this.batchSize) {
+        this.flush();
+      } else if (!this.batchTimer) {
+        this.batchTimer = setTimeout(() => this.flush(), this.batchMaxWaitMs);
+      }
+    });
+  }
+
+  enqueueFireAndForget(log: LogForClassification): void {
+    // Non-blocking: heuristic immediately, AI async
+    const heuristic = heuristicClassify(log.message, log.level);
+    this.emitResult({
+      logId: log.id,
+      tenantId: log.tenantId,
+      aiUsed: false,
+      ...heuristic,
+    });
+
+    // Queue for AI enrichment async
+    this.queue.push(log);
+    if (this.queue.length >= this.batchSize) {
+      setImmediate(() => this.flush());
+    } else if (!this.batchTimer) {
+      this.batchTimer = setTimeout(() => this.flush(), this.batchMaxWaitMs);
+    }
+  }
+
+  private async flush(): Promise<void> {
+    if (this.batchTimer) { clearTimeout(this.batchTimer); this.batchTimer = null; }
+    if (!this.queue.length) return;
+
+    const batch = this.queue.splice(0, this.batchSize);
+    const useAI = !this.circuitOpen && !!process.env.OLLAMA_BASE_URL;
+
+    let results: HeuristicResult[];
+    try {
+      if (useAI) {
+        results = await callOllamaClassify(batch);
+        this.stats.aiCalls++;
+        // Close circuit if it was previously open
+        this.circuitOpen = false;
+      } else {
+        results = batch.map(l => heuristicClassify(l.message, l.level));
+        this.stats.heuristicOnly++;
+      }
+    } catch (err: any) {
+      aiLog.warn("AI classification failed, using heuristics", { error: err.message });
+      results = batch.map(l => heuristicClassify(l.message, l.level));
+      this.stats.errors++;
+      // Open circuit breaker
+      this.circuitOpen = true;
+      this.circuitResetAt = Date.now() + this.circuitCooldownMs;
+      setTimeout(() => { this.circuitOpen = false; }, this.circuitCooldownMs);
+    }
+
+    this.stats.processed += batch.length;
+
+    // Resolve promises + emit results
+    for (let i = 0; i < batch.length; i++) {
+      const log = batch[i];
+      const result: ClassificationResult = {
+        logId: log.id,
+        tenantId: log.tenantId,
+        aiUsed: useAI,
+        ...results[i],
+      };
+      const pending = this.pendingResolvers.get(log.id);
+      if (pending) {
+        pending.resolve(result);
+        this.pendingResolvers.delete(log.id);
+      }
+      this.emitResult(result);
+    }
+  }
+
+  private async emitResult(result: ClassificationResult): Promise<void> {
+    if (result.threatScore < 0.1) return; // skip benign, save I/O
+
+    const msg: AIResultMessage = {
+      logId:              result.logId,
+      tenantId:           result.tenantId,
+      threatScore:        result.threatScore,
+      category:           result.category,
+      mitreTechnique:     result.mitreTechnique,
+      confidence:         result.confidence,
+      recommendedAction:  result.recommendedAction,
+    };
+
+    // Write to Kafka for downstream consumers
+    if (kafka.isEnabled) {
+      kafka.publishAIResult(msg).catch(err =>
+        aiLog.error("Kafka AI result publish failed", { error: err.message })
+      );
+    }
+
+    // Write directly to ClickHouse for high-confidence threats
+    if (clickhouse.isEnabled && result.threatScore >= 0.5) {
+      clickhouse.updateAIEnrichment([result.logId], {
+        ai_threat_score:    result.threatScore,
+        ai_category:        result.category,
+        ai_mitre_technique: result.mitreTechnique,
+        ai_confidence:      result.confidence,
+        ai_action:          result.recommendedAction,
+      }).catch(err =>
+        aiLog.error("ClickHouse AI enrichment write failed", { error: err.message })
+      );
+    }
+  }
+
+  classifySync(message: string, level: string): HeuristicResult {
+    return heuristicClassify(message, level);
+  }
+
+  getStats() { return { ...this.stats, circuitOpen: this.circuitOpen }; }
+}
+
+export const aiClassifier = new AIStreamClassifier();
+export { heuristicClassify };

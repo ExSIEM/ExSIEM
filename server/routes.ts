@@ -48,6 +48,8 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } 
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { seedDemoData } from './demoSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
+import { kafka } from './kafkaClient';
+import { aiClassifier } from './aiStreamClassifier';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -8532,6 +8534,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       // Fire-and-forget: gate resolves async; caller gets accepted count immediately.
       let gateAccepted = 0;
       let gateDropped  = 0;
+      const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
       await Promise.all(logs.map(async (log) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category);
         if (gate.action === 'drop') { gateDropped++; return; }
@@ -8551,7 +8554,28 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           ingestBatchId:   batchId,
           rawPayload:      { ...log.rawPayload, parserUsed: gate.parserUsed, gateReason: gate.reason },
         } as any);
+        // Publish to Kafka for Go processor → ClickHouse high-throughput path
+        kafkaBatch.push({
+          tenantId:     tenantId as string,
+          line:         gate.message,
+          receivedAt:   log.timestamp.toISOString(),
+          ingestSource: "http-ingest",
+        });
+        // AI classification (heuristic fast-path + async Ollama)
+        aiClassifier.enqueueFireAndForget({
+          id:       batchId + "-" + gateAccepted,
+          tenantId: tenantId as string,
+          message:  gate.message,
+          level:    gate.level,
+          source:   log.source,
+          category: gate.category,
+          sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+        });
       }));
+      // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
+      if (kafkaBatch.length > 0) {
+        kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+      }
 
       res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
     } catch (error: any) {

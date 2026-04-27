@@ -1,0 +1,265 @@
+// Package writer provides a high-throughput ClickHouse batch writer.
+// Accumulates parsed logs into batches and flushes via a single INSERT.
+// Target: >500K rows/sec throughput with low memory overhead.
+package writer
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+)
+
+// LogRow is one row to insert into ClickHouse security_logs.
+type LogRow struct {
+	ID              string
+	TenantID        string
+	Timestamp       time.Time
+	Source          string
+	Level           string
+	Category        string
+	Message         string
+	SourceIP        string
+	DestIP          string
+	Port            uint16
+	Protocol        string
+	Action          string
+	User            string
+	Hostname        string
+	Application     string
+	RawLine         string
+	ParserUsed      string
+	AIThreatScore   float32
+	AICategory      string
+	AIMitreTechnique string
+	AIConfidence    float32
+	AIAction        string
+}
+
+// BatchWriter accumulates rows and flushes to ClickHouse in batches.
+type BatchWriter struct {
+	conn         driver.Conn
+	batch        []LogRow
+	mu           sync.Mutex
+	flushSize    int
+	flushTimeout time.Duration
+	timer        *time.Timer
+	// stats
+	inserted  atomic.Int64
+	dropped   atomic.Int64
+	flushes   atomic.Int64
+	lastFlush time.Time
+}
+
+func NewBatchWriter(dsn string, flushSize int, flushTimeoutMs int) (*BatchWriter, error) {
+	conn, err := clickhouse.Open(&clickhouse.Options{
+		Addr: []string{parseDSNAddr(dsn)},
+		Auth: clickhouse.Auth{
+			Database: parseDSNDB(dsn),
+			Username: parseDSNUser(dsn),
+			Password: parseDSNPass(dsn),
+		},
+		Settings: clickhouse.Settings{
+			"async_insert":              1,
+			"wait_for_async_insert":     0,
+			"async_insert_max_data_size": 10_000_000,
+			"async_insert_busy_timeout_ms": 200,
+		},
+		Compression: &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
+		MaxOpenConns:     8,
+		MaxIdleConns:     4,
+		ConnMaxLifetime:  time.Hour,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("clickhouse open: %w", err)
+	}
+	if err := conn.Ping(context.Background()); err != nil {
+		return nil, fmt.Errorf("clickhouse ping: %w", err)
+	}
+
+	w := &BatchWriter{
+		conn:         conn,
+		batch:        make([]LogRow, 0, flushSize),
+		flushSize:    flushSize,
+		flushTimeout: time.Duration(flushTimeoutMs) * time.Millisecond,
+		lastFlush:    time.Now(),
+	}
+	w.resetTimer()
+	return w, nil
+}
+
+func (w *BatchWriter) Write(row LogRow) {
+	w.mu.Lock()
+	w.batch = append(w.batch, row)
+	shouldFlush := len(w.batch) >= w.flushSize
+	w.mu.Unlock()
+
+	if shouldFlush {
+		w.Flush()
+	}
+}
+
+func (w *BatchWriter) WriteBatch(rows []LogRow) {
+	w.mu.Lock()
+	w.batch = append(w.batch, rows...)
+	shouldFlush := len(w.batch) >= w.flushSize
+	w.mu.Unlock()
+
+	if shouldFlush {
+		w.Flush()
+	}
+}
+
+func (w *BatchWriter) Flush() {
+	w.mu.Lock()
+	if len(w.batch) == 0 {
+		w.mu.Unlock()
+		return
+	}
+	rows := w.batch
+	w.batch = make([]LogRow, 0, w.flushSize)
+	w.mu.Unlock()
+
+	w.resetTimer()
+
+	if err := w.insertBatch(rows); err != nil {
+		fmt.Printf("[clickhouse-writer] insert error (dropped %d rows): %v\n", len(rows), err)
+		w.dropped.Add(int64(len(rows)))
+		return
+	}
+	w.inserted.Add(int64(len(rows)))
+	w.flushes.Add(1)
+	w.lastFlush = time.Now()
+}
+
+func (w *BatchWriter) insertBatch(rows []LogRow) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	batch, err := w.conn.PrepareBatch(ctx,
+		`INSERT INTO security_logs (
+			id, tenant_id, timestamp, source, level, category, message,
+			source_ip, dest_ip, port, protocol, action, user, hostname,
+			application, raw_line, parser_used,
+			ai_threat_score, ai_category, ai_mitre_technique, ai_confidence, ai_action
+		)`,
+	)
+	if err != nil {
+		return fmt.Errorf("prepare batch: %w", err)
+	}
+
+	for _, r := range rows {
+		if err := batch.Append(
+			r.ID, r.TenantID, r.Timestamp, r.Source, r.Level, r.Category, r.Message,
+			r.SourceIP, r.DestIP, r.Port, r.Protocol, r.Action, r.User, r.Hostname,
+			r.Application, r.RawLine, r.ParserUsed,
+			r.AIThreatScore, r.AICategory, r.AIMitreTechnique, r.AIConfidence, r.AIAction,
+		); err != nil {
+			return fmt.Errorf("batch append: %w", err)
+		}
+	}
+	return batch.Send()
+}
+
+func (w *BatchWriter) resetTimer() {
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	w.timer = time.AfterFunc(w.flushTimeout, func() {
+		w.Flush()
+	})
+}
+
+func (w *BatchWriter) Stats() map[string]int64 {
+	return map[string]int64{
+		"inserted": w.inserted.Load(),
+		"dropped":  w.dropped.Load(),
+		"flushes":  w.flushes.Load(),
+	}
+}
+
+func (w *BatchWriter) Close() error {
+	w.Flush()
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	return w.conn.Close()
+}
+
+// ── DSN Parsing (clickhouse://user:pass@host:port/db) ────────────────────────
+
+func parseDSNAddr(dsn string) string {
+	// Extract host:port from clickhouse://user:pass@host:port/db
+	after := dsn
+	if idx := indexOf(dsn, "@"); idx >= 0 {
+		after = dsn[idx+1:]
+	} else if idx := indexOf(dsn, "://"); idx >= 0 {
+		after = dsn[idx+3:]
+	}
+	if idx := indexOf(after, "/"); idx >= 0 {
+		after = after[:idx]
+	}
+	if after == "" {
+		return "localhost:9000"
+	}
+	return after
+}
+
+func parseDSNDB(dsn string) string {
+	if idx := lastIndexOf(dsn, "/"); idx >= 0 && idx < len(dsn)-1 {
+		return dsn[idx+1:]
+	}
+	return "exsiem"
+}
+
+func parseDSNUser(dsn string) string {
+	after := dsn
+	if idx := indexOf(dsn, "://"); idx >= 0 {
+		after = dsn[idx+3:]
+	}
+	if idx := indexOf(after, "@"); idx >= 0 {
+		creds := after[:idx]
+		if cidx := indexOf(creds, ":"); cidx >= 0 {
+			return creds[:cidx]
+		}
+		return creds
+	}
+	return "default"
+}
+
+func parseDSNPass(dsn string) string {
+	after := dsn
+	if idx := indexOf(dsn, "://"); idx >= 0 {
+		after = dsn[idx+3:]
+	}
+	if idx := indexOf(after, "@"); idx >= 0 {
+		creds := after[:idx]
+		if cidx := indexOf(creds, ":"); cidx >= 0 {
+			return creds[cidx+1:]
+		}
+	}
+	return ""
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
+func lastIndexOf(s, sub string) int {
+	result := -1
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if s[i:i+len(sub)] == sub {
+			result = i
+		}
+	}
+	return result
+}

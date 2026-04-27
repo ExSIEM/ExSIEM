@@ -7,6 +7,12 @@
  * These validate that the detection, scoring, and parsing logic works correctly.
  */
 
+// Provide a stub DATABASE_URL so modules that import `db` at the top level
+// don't crash during smoke tests (which run without a live database).
+if (!process.env.DATABASE_URL) {
+  process.env.DATABASE_URL = "postgresql://smoke:smoke@localhost:5432/smoke_test";
+}
+
 // ── Test Framework (minimal, zero dependencies) ──────────────────────────────
 
 let passed = 0;
