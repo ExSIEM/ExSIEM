@@ -83,7 +83,7 @@ router.post('/queue/enqueue', requireAdmin, async (req, res) => {
  */
 router.get('/queue/dead-letter', requireAdmin, async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit as string) || 100;
+    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 100, 1), 1000);
     const events = eventQueue.getDeadLetterQueue(limit);
     return res.json({ events, count: events.length });
   } catch (error: any) {

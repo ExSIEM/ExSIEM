@@ -99,7 +99,7 @@ router.get('/offenses', isAuthenticated, async (req: Request, res: Response) => 
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
-    const offset = parseInt(req.query.offset as string) || 0;
+    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
 
     const results = await db.select({
       id: offenses.id,
@@ -206,7 +206,7 @@ router.get('/alerts', isAuthenticated, async (req: Request, res: Response) => {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
-    const offset = parseInt(req.query.offset as string) || 0;
+    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
 
     const results = await db.select({
       id: alerts.id,
