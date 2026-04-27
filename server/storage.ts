@@ -860,12 +860,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getReports(tenantId?: string): Promise<Report[]> {
-    if (tenantId) {
-      return await db.select().from(reports)
-        .where(eq(reports.tenantId, tenantId))
-        .orderBy(desc(reports.generatedAt));
-    }
-    return await db.select().from(reports).orderBy(desc(reports.generatedAt));
+    if (!tenantId) throw new Error("tenantId required for getReports");
+    return await db.select().from(reports)
+      .where(eq(reports.tenantId, tenantId))
+      .orderBy(desc(reports.generatedAt));
   }
 
   async getRecentReports(limit: number = 10, tenantId?: string): Promise<Report[]> {
@@ -990,12 +988,10 @@ export class DatabaseStorage implements IStorage {
 
   // Notification Channels operations
   async getNotificationChannels(tenantId?: string): Promise<NotificationChannel[]> {
-    if (tenantId) {
-      return await db.select().from(notificationChannels)
-        .where(eq(notificationChannels.tenantId, tenantId))
-        .orderBy(desc(notificationChannels.createdAt));
-    }
-    return await db.select().from(notificationChannels).orderBy(desc(notificationChannels.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getNotificationChannels");
+    return await db.select().from(notificationChannels)
+      .where(eq(notificationChannels.tenantId, tenantId))
+      .orderBy(desc(notificationChannels.createdAt));
   }
 
   async getNotificationChannel(id: string): Promise<NotificationChannel | undefined> {
@@ -1026,12 +1022,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAlertRules(tenantId?: string): Promise<AlertRule[]> {
-    if (tenantId) {
-      return await db.select().from(alertRules)
-        .where(eq(alertRules.tenantId, tenantId))
-        .orderBy(desc(alertRules.createdAt));
-    }
-    return await db.select().from(alertRules).orderBy(desc(alertRules.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getAlertRules");
+    return await db.select().from(alertRules)
+      .where(eq(alertRules.tenantId, tenantId))
+      .orderBy(desc(alertRules.createdAt));
   }
 
   async getAlertRule(id: string): Promise<AlertRule | undefined> {
@@ -2213,10 +2207,10 @@ export class DatabaseStorage implements IStorage {
 
   // Compliance Frameworks
   async getComplianceFrameworks(tenantId?: string): Promise<ComplianceFramework[]> {
-    if (tenantId) {
-      return await db.select().from(complianceFrameworks).where(eq(complianceFrameworks.tenantId, tenantId)).orderBy(desc(complianceFrameworks.createdAt));
-    }
-    return await db.select().from(complianceFrameworks).orderBy(desc(complianceFrameworks.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getComplianceFrameworks");
+    return await db.select().from(complianceFrameworks)
+      .where(eq(complianceFrameworks.tenantId, tenantId))
+      .orderBy(desc(complianceFrameworks.createdAt));
   }
 
   async createComplianceFramework(framework: InsertComplianceFramework): Promise<ComplianceFramework> {
@@ -2225,10 +2219,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getComplianceReports(tenantId?: string): Promise<ComplianceReport[]> {
-    if (tenantId) {
-      return await db.select().from(complianceReports).where(eq(complianceReports.tenantId, tenantId)).orderBy(desc(complianceReports.createdAt));
-    }
-    return await db.select().from(complianceReports).orderBy(desc(complianceReports.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getComplianceReports");
+    return await db.select().from(complianceReports)
+      .where(eq(complianceReports.tenantId, tenantId))
+      .orderBy(desc(complianceReports.createdAt));
   }
 
   async createComplianceReport(report: InsertComplianceReport): Promise<ComplianceReport> {

@@ -143,7 +143,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
   });
 
   // Compliance Framework and Report routes
-  app.get("/api/compliance/frameworks", apiLimiter, isAuthenticated, async (req: any, res: any) => {
+  app.get("/api/compliance/frameworks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const frameworks = await storage.getComplianceFrameworks(tenantId);
@@ -168,7 +168,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.get("/api/compliance/reports", apiLimiter, isAuthenticated, async (req: any, res: any) => {
+  app.get("/api/compliance/reports", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const reports = await storage.getComplianceReports(tenantId);

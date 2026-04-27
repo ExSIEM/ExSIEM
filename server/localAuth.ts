@@ -124,8 +124,12 @@ export function setupLocalAuth(app: Express) {
       await storage.updateUser(user.id, { loginAttempts: 0, lockedUntil: null as any, updatedAt: new Date() });
 
       if (user.mfaEnabled && user.mfaSecret) {
+        // Regenerate session ID BEFORE storing pending state to prevent session fixation
+        await new Promise<void>((resolve, reject) =>
+          req.session.regenerate((err) => err ? reject(err) : resolve())
+        );
         (req.session as any).pendingMfaUserId = user.id;
-        (req.session as any).nativeUserId = undefined;
+        (req.session as any).pendingMfaAt = Date.now();
         await new Promise<void>((resolve) => req.session.save(() => resolve()));
         return res.json({ mfaRequired: true });
       }
@@ -151,8 +155,14 @@ export function setupLocalAuth(app: Express) {
   app.post('/api/auth/mfa-login-verify', authRateLimiter, async (req: Request, res: Response) => {
     try {
       const pendingUserId = (req.session as any).pendingMfaUserId;
-      if (!pendingUserId) {
+      const pendingAt: number | undefined = (req.session as any).pendingMfaAt;
+      if (!pendingUserId || !pendingAt) {
         return res.status(401).json({ message: 'No pending authentication. Please log in first.' });
+      }
+      if (Date.now() - pendingAt > 5 * 60 * 1000) {
+        // Destroy the session to force re-login rather than leaving it dangling
+        await new Promise<void>((resolve) => req.session.destroy(() => resolve()));
+        return res.status(401).json({ message: 'MFA session expired. Please log in again.' });
       }
 
       const { code } = req.body;
