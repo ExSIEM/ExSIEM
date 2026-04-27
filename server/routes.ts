@@ -3412,7 +3412,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Notification Channels API
-  app.get('/api/notification-channels', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3430,7 +3430,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/notification-channels', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3480,11 +3480,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/notification-channels/:id/test', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/notification-channels/:id/test', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = req.tenantId;
       const { id } = req.params;
       const channel = await storage.getNotificationChannel(id);
-      if (!channel) {
+      if (!channel || channel.tenantId !== tenantId) {
         return res.status(404).json({ message: "Channel not found" });
       }
 
@@ -3554,7 +3555,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Segments API
-  app.get('/api/network-segments', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3566,7 +3567,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-segments', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3752,7 +3753,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Assets API
-  app.get('/api/network-assets', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3764,7 +3765,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-assets', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);

@@ -795,7 +795,7 @@ router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: R
   }
 });
 
-router.get("/exql/syntax", async (req: Request, res: Response) => {
+router.get("/exql/syntax", isAuthenticated, async (req: Request, res: Response) => {
   res.json(EXQL_SYNTAX_HELP);
 });
 
