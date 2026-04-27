@@ -256,7 +256,7 @@ router.get("/billing/invoices", isAuthenticated, async (req: Request, res: Respo
 router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.user as any)?.tenantId;
-    const limit = parseInt(req.query.limit as string) || 50;
+    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 500);
 
     // Return recent AI insights as "analyses"
     const analyses = await db.select().from(aiInsights)

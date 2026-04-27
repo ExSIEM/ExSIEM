@@ -28,8 +28,8 @@ router.get('/login-events', isAuthenticated, async (req: any, res) => {
       userId: userId as string,
       success: success !== undefined ? success === 'true' : undefined,
       suspicious: suspicious !== undefined ? suspicious === 'true' : undefined,
-      limit: limit ? parseInt(limit as string) : 100,
-      offset: offset ? parseInt(offset as string) : 0,
+      limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
+      offset: Math.max(parseInt(offset as string) || 0, 0),
     });
 
     res.json(events);
@@ -75,8 +75,8 @@ router.get('/audit-events', isAuthenticated, async (req: any, res) => {
       eventType: eventType as string,
       severity: severity as string,
       userId: userId as string,
-      limit: limit ? parseInt(limit as string) : 100,
-      offset: offset ? parseInt(offset as string) : 0,
+      limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
+      offset: Math.max(parseInt(offset as string) || 0, 0),
       startDate: startDate ? new Date(startDate as string) : undefined,
       endDate: endDate ? new Date(endDate as string) : undefined,
     });
