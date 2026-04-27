@@ -3298,12 +3298,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Report download — generates CSV from stored report data
-  app.get("/api/reports/download/:filename", isAuthenticated, async (req: any, res) => {
+  app.get("/api/reports/download/:filename", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Sanitize filename to prevent header injection (allow only safe chars)
       const rawFilename = req.params.filename;
       const filename = rawFilename.replace(/[^a-zA-Z0-9._\-]/g, "_").substring(0, 128) || "report.csv";
-      const tenantId = req.user?.tenantId || req.user?.claims?.sub;
+      const tenantId = (req as any).tenantId;
 
       // Get recent reports for this tenant
       const reports = await storage.getReports(tenantId);
@@ -6935,12 +6935,20 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       const { logManager } = await import('./lib/log-management');
       const { archivePath, olderThanDays } = req.body;
-      
+
       if (!archivePath) {
         return res.status(400).json({ message: "Archive path is required" });
       }
 
-      const archived = await logManager.archiveLogs(archivePath, olderThanDays || 180);
+      // Sanitize path: resolve to absolute, reject traversal outside /var/log and /tmp
+      const { resolve } = await import('path');
+      const resolvedPath = resolve(String(archivePath));
+      const ALLOWED_PREFIXES = ['/var/log', '/tmp', '/app/logs', '/var/backups'];
+      if (!ALLOWED_PREFIXES.some(p => resolvedPath.startsWith(p + '/') || resolvedPath === p)) {
+        return res.status(400).json({ message: "Archive path must be under /var/log, /tmp, /app/logs, or /var/backups" });
+      }
+
+      const archived = await logManager.archiveLogs(resolvedPath, olderThanDays || 180);
       
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {
         operation: 'log_archive',
