@@ -16,9 +16,18 @@ import { z } from 'zod';
 
 const router = Router();
 
-// Apply authentication to all routes
+// Apply authentication and tenant isolation to all routes
 router.use(isAuthenticated);
 router.use(enforceTenantIsolation);
+
+// Middleware: require admin role for destructive / cross-tenant operations
+function requireAdmin(req: any, res: any, next: any) {
+  const role = req.user?.role ?? req.user?.claims?.role;
+  if (role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+  next();
+}
 
 /**
  * Event Queue Stats
@@ -35,7 +44,7 @@ router.get('/queue/stats', isAuthenticated, async (req, res) => {
 /**
  * Enqueue events (for testing/manual ingestion)
  */
-router.post('/queue/enqueue', isAuthenticated, async (req, res) => {
+router.post('/queue/enqueue', requireAdmin, async (req, res) => {
   try {
     const schema = z.object({
       events: z.array(z.object({
@@ -72,7 +81,7 @@ router.post('/queue/enqueue', isAuthenticated, async (req, res) => {
 /**
  * Dead letter queue
  */
-router.get('/queue/dead-letter', isAuthenticated, async (req, res) => {
+router.get('/queue/dead-letter', requireAdmin, async (req, res) => {
   try {
     const limit = parseInt(req.query.limit as string) || 100;
     const events = eventQueue.getDeadLetterQueue(limit);
@@ -85,7 +94,7 @@ router.get('/queue/dead-letter', isAuthenticated, async (req, res) => {
 /**
  * Retry dead letter events
  */
-router.post('/queue/dead-letter/retry', isAuthenticated, async (req, res) => {
+router.post('/queue/dead-letter/retry', requireAdmin, async (req, res) => {
   try {
     const { eventIds } = req.body;
     const retried = eventQueue.retryDeadLetter(eventIds);
@@ -157,7 +166,7 @@ router.post('/ai/budget', isAuthenticated, async (req, res) => {
 /**
  * All budgets (admin only)
  */
-router.get('/ai/budgets', isAuthenticated, async (req, res) => {
+router.get('/ai/budgets', requireAdmin, async (req, res) => {
   try {
     const budgets = aiLoadBalancer.getAllBudgets();
     return res.json({ budgets });
@@ -277,7 +286,7 @@ router.get('/cache/stats', isAuthenticated, async (req, res) => {
 /**
  * Clear cache for tenant
  */
-router.post('/cache/clear', isAuthenticated, async (req, res) => {
+router.post('/cache/clear', requireAdmin, async (req, res) => {
   try {
     const tenantId = (req as any).tenantId;
     const cleared = invalidateTenantCache(tenantId);
@@ -290,7 +299,7 @@ router.post('/cache/clear', isAuthenticated, async (req, res) => {
 /**
  * Database optimization info
  */
-router.get('/database/status', isAuthenticated, async (req, res) => {
+router.get('/database/status', requireAdmin, async (req, res) => {
   try {
     return res.json({
       partitioning: {

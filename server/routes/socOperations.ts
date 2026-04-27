@@ -759,6 +759,8 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
     const tenantId = (req.user as any)?.tenantId;
     const { type, value } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    // Escape LIKE wildcards so user-supplied value is treated as a literal pattern
+    const likeValue = value.replace(/[%_\\]/g, c => `\\${c}`);
 
     const result: any = {
       type,
@@ -785,7 +787,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
     const alertsByValue = await db.select({ count: sql<number>`count(*)::int` }).from(alerts)
       .where(and(
         eq(alerts.tenantId, tenantId),
-        sql`${alerts.description} ILIKE ${`%${value}%`}`,
+        sql`${alerts.description} ILIKE ${'%' + likeValue + '%'}`,
       ));
     result.enrichments.alertCount = alertsByValue[0]?.count || 0;
 
@@ -1016,6 +1018,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
     const tenantId = (req.user as any)?.tenantId;
     const { type, value } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const likeValue = value.replace(/[%_\\]/g, c => `\\${c}`);
 
     const since = new Date(Date.now() - 30 * 24 * 3600000); // Last 30 days
 
@@ -1030,7 +1033,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
       const relatedAlerts = await db.select().from(alerts)
         .where(and(
           eq(alerts.tenantId, tenantId),
-          sql`(${(alerts as any).sourceIp} = ${value} OR ${(alerts as any).destinationIp} = ${value} OR ${alerts.description} ILIKE ${`%${value}%`})`,
+          sql`(${(alerts as any).sourceIp} = ${value} OR ${(alerts as any).destinationIp} = ${value} OR ${alerts.description} ILIKE ${'%' + likeValue + '%'})`,
         ))
         .orderBy(desc(alerts.createdAt))
         .limit(50);
@@ -1148,7 +1151,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
       const relatedAlerts = await db.select().from(alerts)
         .where(and(
           eq(alerts.tenantId, tenantId),
-          sql`${alerts.description} ILIKE ${`%${value}%`}`,
+          sql`${alerts.description} ILIKE ${'%' + likeValue + '%'}`,
         ))
         .orderBy(desc(alerts.createdAt))
         .limit(50);
