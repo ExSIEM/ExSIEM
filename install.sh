@@ -737,23 +737,51 @@ display_summary() {
     [[ -z "$ip" ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     [[ -z "$ip" ]] && ip="your-server-ip"
 
+    # Determine the actual port the UI is reachable on.
+    # Probe nginx first (port 80), then fall back to the direct app port (5000).
+    local ui_url app_url
+    if curl -sf --max-time 3 "http://127.0.0.1/api/health" >/dev/null 2>&1; then
+        ui_url="http://${ip}"
+        app_url="http://${ip}/api/logs/ingest"
+    elif curl -sf --max-time 3 "http://127.0.0.1:5000/api/health" >/dev/null 2>&1; then
+        ui_url="http://${ip}:5000"
+        app_url="http://${ip}:5000/api/logs/ingest"
+    else
+        # Neither responded in time — default to nginx URL; nginx may still be starting.
+        ui_url="http://${ip}"
+        app_url="http://${ip}/api/logs/ingest"
+    fi
+
+    # Choose the right log-viewing command: journal when systemd is available,
+    # flat file otherwise.
+    local log_cmd
+    if _has_systemd; then
+        log_cmd="journalctl -u exsiem -f"
+    else
+        log_cmd="tail -f /var/log/exsiem/exsiem.log"
+    fi
+
     echo ""
     echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}${BOLD}║      ExSIEM installed successfully!              ║${NC}"
     echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
     echo ""
-    echo -e "  Web UI    →  ${BOLD}http://${ip}${NC}"
+    echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}"
     echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
     echo ""
     echo -e "${BOLD}Next steps:${NC}"
     echo ""
-    echo "  1. Open http://${ip} in a browser"
-    echo "     Register your admin account (first user = admin)"
+    echo "  1. Open ${ui_url} in a browser"
+    echo "     Register your admin account (first user becomes admin)"
     echo ""
     echo "  2. AI is pre-configured with a local mock server on port 11435."
     echo "     For production AI, add a real key to $INSTALL_DIR/.env:"
     echo "     OPENAI_API_KEY=sk-...   or   ANTHROPIC_API_KEY=sk-ant-..."
-    echo "     systemctl restart exsiem exsiem-mock-ai"
+    if _has_systemd; then
+        echo "     systemctl restart exsiem"
+    else
+        echo "     /etc/init.d/exsiem restart"
+    fi
     echo ""
     echo "  3. Enable SSL/TLS with a free certificate:"
     echo "     apt install certbot python3-certbot-nginx"
@@ -761,13 +789,15 @@ display_summary() {
     echo ""
     echo "  4. Point your devices to ExSIEM:"
     echo "     Syslog → ${ip}:5514 (UDP or TCP)"
-    echo "     HTTP   → http://${ip}/api/logs/ingest"
+    echo "     HTTP   → ${app_url}"
     echo ""
     echo -e "${BOLD}Useful commands:${NC}"
-    echo "  systemctl status exsiem      → check status"
-    echo "  journalctl -u exsiem -f      → live logs"
-    echo "  cat /var/log/exsiem/ExSIEM.log   → app logs"
-    echo "  cat /var/log/exsiem/ExSIEM.error → app error log"
+    if _has_systemd; then
+        echo "  systemctl status exsiem      → check status"
+    else
+        echo "  /etc/init.d/exsiem status    → check status"
+    fi
+    echo "  ${log_cmd}"
     echo "  cat /var/log/exsiem-installer/install.log → installer log"
     echo "  exsiem-update                → update to latest version"
     echo "  /opt/exsiem-backup/backup.sh → manual backup"
