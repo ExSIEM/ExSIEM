@@ -197,20 +197,23 @@ class BatchLogWriter {
           else sourceCounts.set(key, { tenantId: tid, source: src, count: 1 });
         }
 
-        for (const { tenantId, source, count } of sourceCounts.values()) {
-          await db.update(logIngestionSources)
-            .set({
-              lastEventAt: new Date(),
-              eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
-              status: "active",
-              errorMessage: null,
-              updatedAt: new Date(),
-            })
-            .where(and(
-              eq(logIngestionSources.tenantId, tenantId),
-              eq(logIngestionSources.name, source),
-            ));
-        }
+        // Run all source-health updates in parallel — avoids N sequential round-trips
+        await Promise.all(
+          Array.from(sourceCounts.values()).map(({ tenantId, source, count }) =>
+            db.update(logIngestionSources)
+              .set({
+                lastEventAt: new Date(),
+                eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
+                status: "active",
+                errorMessage: null,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(logIngestionSources.tenantId, tenantId),
+                eq(logIngestionSources.name, source),
+              ))
+          )
+        );
       } catch (healthErr: any) {
         // Don't fail the flush if health tracking errors
       }

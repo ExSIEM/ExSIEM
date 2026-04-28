@@ -333,18 +333,23 @@ setup_application() {
 create_env_config() {
     print_step "Configuration"
 
-    local session_secret
+    local session_secret field_enc_key cpu_count db_pool_max
     session_secret=$(openssl rand -base64 64 | tr -d '\n')
+    field_enc_key=$(openssl rand -base64 32 | tr -d '\n')
+    cpu_count=$(nproc 2>/dev/null || echo 4)
+    # 12 pool connections per worker; minimum 40
+    db_pool_max=$(( cpu_count * 12 > 40 ? cpu_count * 12 : 40 ))
 
     cat > "$INSTALL_DIR/.env" <<EOF
 NODE_ENV=production
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}
 SESSION_SECRET=${session_secret}
+FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=5000
 HOST=0.0.0.0
 COOKIE_SECURE=false
-CLUSTER_WORKERS=4
-DB_POOL_MAX=40
+CLUSTER_WORKERS=auto
+DB_POOL_MAX=${db_pool_max}
 
 # ── AI (add at least one key or local server to enable AI analysis) ───────────
 # Cloud API keys (optional — one is enough):
@@ -378,7 +383,7 @@ EOF
 
     chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"
     chmod 600 "$INSTALL_DIR/.env"
-    print_success "Config written to $INSTALL_DIR/.env"
+    print_success "Config written to $INSTALL_DIR/.env (CLUSTER_WORKERS=auto, DB_POOL_MAX=${db_pool_max})"
 }
 
 # ── Database schema ────────────────────────────────────────────────────────────
@@ -462,6 +467,12 @@ EOF
         curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 \
             && print_success "Mock AI server running on port 11435" \
             || print_warning "Mock AI server could not be started"
+    fi
+
+    # Wire the mock AI server into the app config so the AI pipeline uses it
+    if grep -q "^# OLLAMA_BASE_URL=" "$INSTALL_DIR/.env" 2>/dev/null; then
+        sed -i 's|^# OLLAMA_BASE_URL=.*|OLLAMA_BASE_URL=http://127.0.0.1:11435|' "$INSTALL_DIR/.env"
+        print_success "OLLAMA_BASE_URL set to mock server (port 11435)"
     fi
 }
 
@@ -810,6 +821,67 @@ display_summary() {
     echo ""
 }
 
+# ── OS kernel tuning (network + file-descriptor limits for 500K+ EPS) ─────────
+tune_os() {
+    print_step "OS kernel tuning (high-throughput SIEM)"
+
+    # Idempotent — skip if already applied
+    if [[ -f /etc/sysctl.d/99-exsiem.conf ]]; then
+        print_success "OS tuning already applied — skipping"
+        return 0
+    fi
+
+    cat > /etc/sysctl.d/99-exsiem.conf <<'SYSCTL'
+# ExSIEM — kernel tuning for high-throughput SIEM (500K+ EPS)
+net.core.somaxconn          = 32768
+net.core.netdev_max_backlog = 5000
+net.core.rmem_max           = 16777216
+net.core.wmem_max           = 16777216
+net.ipv4.tcp_rmem           = 4096 65536 16777216
+net.ipv4.tcp_wmem           = 4096 65536 16777216
+net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_fastopen       = 3
+net.ipv4.udp_mem            = 102400 873800 16777216
+vm.swappiness               = 10
+vm.dirty_ratio              = 15
+vm.dirty_background_ratio   = 5
+fs.file-max                 = 2097152
+fs.nr_open                  = 1048576
+SYSCTL
+
+    sysctl -p /etc/sysctl.d/99-exsiem.conf >/dev/null 2>&1 || true
+
+    # File-descriptor limits for the exsiem service user
+    if ! grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
+        cat >> /etc/security/limits.conf <<'LIMITS'
+
+# ExSIEM SIEM high-throughput limits
+exsiem soft nofile 1048576
+exsiem hard nofile 1048576
+exsiem soft nproc  65536
+exsiem hard nproc  65536
+LIMITS
+    fi
+
+    print_success "OS kernel tuning applied"
+}
+
+# ── PostgreSQL performance tuning ──────────────────────────────────────────────
+tune_postgresql() {
+    print_step "PostgreSQL performance tuning"
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local tune_script="$script_dir/scripts/pg-tune.sh"
+    if [[ ! -f "$tune_script" ]]; then
+        tune_script="$INSTALL_DIR/scripts/pg-tune.sh"
+    fi
+    if [[ -f "$tune_script" ]]; then
+        bash "$tune_script" || print_warning "pg-tune.sh encountered a non-fatal error"
+    else
+        print_warning "scripts/pg-tune.sh not found — skipping PostgreSQL tuning"
+    fi
+}
+
 # ── Entry point ────────────────────────────────────────────────────────────────
 main() {
     clear
@@ -825,8 +897,10 @@ main() {
     preflight_checks
 
     update_system
+    tune_os
     install_nodejs
     install_postgresql
+    tune_postgresql
     install_nginx
     create_system_user
     setup_database

@@ -378,6 +378,15 @@ remove_systemd_service() {
         print_success "init.d service removed"
     fi
 
+    # Remove mock AI systemd service (if present)
+    if [[ -f /etc/systemd/system/exsiem-mock-ai.service ]]; then
+        systemctl stop    exsiem-mock-ai 2>/dev/null || true
+        systemctl disable exsiem-mock-ai 2>/dev/null || true
+        rm -f /etc/systemd/system/exsiem-mock-ai.service
+        systemctl daemon-reload 2>/dev/null || true
+        print_info "Removed systemd service: exsiem-mock-ai"
+    fi
+
     # Remove mock AI init.d (if present)
     if [[ -f /etc/init.d/exsiem-mock-ai ]]; then
         update-rc.d exsiem-mock-ai remove 2>/dev/null || true
@@ -520,12 +529,24 @@ remove_database() {
         print_info "Removed /root/.exsiem_db_password credential file"
     fi
     
-    # Remove GPU/AI sysctl entries if they were added by the installer
-    if [[ -f /etc/sysctl.conf ]] && grep -q "GPU/AI workload optimizations" /etc/sysctl.conf 2>/dev/null; then
-        print_info "Removing ExSIEM sysctl entries..."
-        sed -i '/# GPU\/AI workload optimizations/,/^$/d' /etc/sysctl.conf
+    # Remove ExSIEM sysctl tuning file (written by tune_os in installer)
+    if [[ -f /etc/sysctl.d/99-exsiem.conf ]]; then
+        rm -f /etc/sysctl.d/99-exsiem.conf
+        sysctl --system >/dev/null 2>&1 || true
+        print_info "Removed /etc/sysctl.d/99-exsiem.conf and reverted kernel tuning"
+    fi
+
+    # Remove legacy inline sysctl entries if they were added by old installer
+    if [[ -f /etc/sysctl.conf ]] && grep -q "GPU/AI workload optimizations\|ExSIEM" /etc/sysctl.conf 2>/dev/null; then
+        print_info "Removing ExSIEM sysctl entries from /etc/sysctl.conf..."
+        sed -i '/# GPU\/AI workload optimizations/,/^$/d;/# ExSIEM/,/^$/d' /etc/sysctl.conf
         sysctl -p 2>/dev/null || true
-        print_info "Removed sysctl tuning entries"
+    fi
+
+    # Remove ExSIEM limits.conf entries
+    if [[ -f /etc/security/limits.conf ]] && grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
+        sed -i '/# ExSIEM SIEM/,/^$/d' /etc/security/limits.conf
+        print_info "Removed ExSIEM limits from /etc/security/limits.conf"
     fi
     
     log_message "SUCCESS" "Database removal completed"

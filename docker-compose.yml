@@ -32,6 +32,7 @@ services:
       NODE_ENV: production
       DATABASE_URL: postgresql://exsiem:${DB_PASSWORD:-exsiem_default_change_me}@db:5432/exsiem_db
       SESSION_SECRET: ${SESSION_SECRET:-change_this_to_a_random_64_char_string_before_production}
+      FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:-change_this_to_a_random_32_char_string_before_production}
       PORT: "5000"
       HOST: "0.0.0.0"
       CLUSTER_WORKERS: "auto"

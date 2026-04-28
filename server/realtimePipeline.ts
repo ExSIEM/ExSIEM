@@ -149,6 +149,31 @@ function nextAlertNumber(tenantId: string): number {
   return next;
 }
 
+// ── In-process caches to avoid per-log DB round-trips at 500K+ EPS ───────────
+// AI model list changes rarely — refresh every 60 s
+let _aiModelCache: any[] | null = null;
+let _aiModelCacheAt = 0;
+const AI_MODEL_TTL = 60_000;
+
+async function getCachedAiModels(): Promise<any[]> {
+  if (_aiModelCache && Date.now() - _aiModelCacheAt < AI_MODEL_TTL) return _aiModelCache;
+  _aiModelCache = await storage.getAiModels();
+  _aiModelCacheAt = Date.now();
+  return _aiModelCache;
+}
+
+// Tenant config (autoOffenseThreshold etc.) — refresh every 120 s per tenant
+const _tenantCache = new Map<string, { data: any; at: number }>();
+const TENANT_TTL = 120_000;
+
+async function getCachedTenant(tenantId: string): Promise<any> {
+  const cached = _tenantCache.get(tenantId);
+  if (cached && Date.now() - cached.at < TENANT_TTL) return cached.data;
+  const data = await storage.getTenantById(tenantId);
+  _tenantCache.set(tenantId, { data, at: Date.now() });
+  return data;
+}
+
 // ── Pipeline stats ───────────────────────────────────────────────────────────
 
 const pipelineStats = {
@@ -305,8 +330,8 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
 
 async function analyzeLogWithAI(log: BatchLogEntry): Promise<void> {
   try {
-    // Get active AI models
-    const models = await storage.getAiModels();
+    // Get active AI models (cached — avoids a DB round-trip per sampled log)
+    const models = await getCachedAiModels();
     const activeModel = models.find(m => m.isEnabled);
 
     if (!activeModel) {
@@ -423,7 +448,7 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
       // Auto-create offense for high-severity threats
       const score = parseFloat(threat.threatScore || "0");
       if (threat.severity === "critical" || score >= 8.0) {
-        const tenant = await storage.getTenantById(tenantId);
+        const tenant = await getCachedTenant(tenantId);
         const threshold = tenant?.autoOffenseThreshold || 8.0;
         if (threat.severity === "critical" || score >= threshold) {
           const aiOffense = await storage.createOffense({
