@@ -7,7 +7,7 @@ const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter } from "../security";
 import { claudeService } from "../claudeService";
 import { aiModelProvider, AI_TASK_TYPES, type AITaskType } from "../aiModelProvider";
-import { 
+import {
   logIngestionSources,
   alerts,
   alertNotes,
@@ -19,6 +19,7 @@ import {
   mitreAttackTechniques,
   securityLogs,
   aiTaskAssignments,
+  aiModels,
   dataFields,
   tenants,
   logOffenseMapping,
@@ -175,7 +176,7 @@ async function verifyAlertTenantOwnership(alertId: string, tenantId: string): Pr
 
 router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -189,7 +190,7 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
 
 router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -227,7 +228,7 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
 
 router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -262,7 +263,7 @@ router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async 
 
 router.delete("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -376,7 +377,7 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
 
 router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -464,7 +465,7 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
 
 router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -505,7 +506,7 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
 
 router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -541,7 +542,7 @@ router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, asy
 
 router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -574,7 +575,7 @@ router.get("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: R
 
 router.post("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -648,7 +649,7 @@ router.post("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Requ
 
 router.patch("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -710,7 +711,7 @@ router.patch("/alerts/:id", isAuthenticated, enforceTenantIsolation, async (req:
 
 router.post("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -749,7 +750,7 @@ router.post("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async 
 
 router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -773,7 +774,7 @@ router.get("/alerts/:id/notes", isAuthenticated, enforceTenantIsolation, async (
 
 router.post("/alerts/:id/escalate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -825,7 +826,7 @@ router.post("/alerts/:id/escalate", isAuthenticated, enforceTenantIsolation, asy
 // Quick acknowledge endpoint
 router.post("/alerts/:id/acknowledge", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -881,7 +882,7 @@ const alertResolveSchema = z.object({
 
 router.post("/alerts/:id/resolve", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -938,7 +939,7 @@ router.post("/alerts/:id/resolve", isAuthenticated, enforceTenantIsolation, asyn
 // SLA breach checking endpoint
 router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1040,7 +1041,7 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
 // SLA metrics and compliance reporting
 router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1132,7 +1133,7 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
 
 router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1159,7 +1160,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
 // AI-powered correlation rule generation
 router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId || (req as any).tenantId;
+    const tenantId = (req as any).tenantId || (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1197,7 +1198,7 @@ router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsol
 
 router.post("/correlation-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1229,7 +1230,7 @@ router.post("/correlation-rules", isAuthenticated, enforceTenantIsolation, async
 
 router.patch("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1264,7 +1265,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, 
 
 router.delete("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1391,7 +1392,7 @@ router.get("/mitre/tactics", isAuthenticated, async (req: Request, res: Response
 // Get correlation rules by MITRE technique
 router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1412,7 +1413,7 @@ router.get("/mitre/techniques/:techniqueId/rules", isAuthenticated, enforceTenan
 // Get alerts by MITRE technique
 router.get("/mitre/techniques/:techniqueId/alerts", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1437,7 +1438,7 @@ router.get("/mitre/techniques/:techniqueId/alerts", isAuthenticated, enforceTena
 // MITRE ATT&CK coverage analysis
 router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1667,7 +1668,7 @@ router.get("/compliance-frameworks/:framework/controls", isAuthenticated, async 
 // Create a compliance report from a framework template
 router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1719,7 +1720,7 @@ router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantI
 
 router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -1735,7 +1736,7 @@ router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async
 
 router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1767,7 +1768,7 @@ router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, asyn
 
 router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -1836,7 +1837,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
 
 router.get("/compliance-reports/:id/runs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2032,7 +2033,7 @@ router.get("/integration-providers", isAuthenticated, async (req: Request, res: 
 // Create integration from provider template
 router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2078,7 +2079,7 @@ router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolati
 
 router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2094,7 +2095,7 @@ router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req:
 
 router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2127,7 +2128,7 @@ router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req
 
 router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2165,7 +2166,7 @@ router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, a
 
 router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2200,7 +2201,7 @@ router.patch("/integrations/:id", isAuthenticated, enforceTenantIsolation, async
 
 router.delete("/integrations/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2231,7 +2232,7 @@ router.delete("/integrations/:id", isAuthenticated, enforceTenantIsolation, asyn
 
 router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2246,7 +2247,7 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
 
 router.post("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
@@ -2279,7 +2280,7 @@ router.post("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req:
 router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   // Forward to the real handler by calling the same logic
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     
     const days = parseInt(req.query.days as string) || 30;
@@ -2349,11 +2350,13 @@ router.get("/system-health", isAuthenticated, async (req: Request, res: Response
     const { batchLogWriter } = await import("../batchLogWriter");
     const batchStats = batchLogWriter.getStats();
     
-    const ruleRows = await db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(eq(correlationRules.isEnabled, true));
+    const [ruleRows, aiModelRows] = await Promise.all([
+      db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(eq(correlationRules.isEnabled, true)),
+      db.select({ count: sql<number>`count(*)::int` }).from(aiModels).where(eq(aiModels.isEnabled, true)),
+    ]);
     const correlationRuleCount = ruleRows[0]?.count || 0;
-    
-    const aiModelsActive = 0; // Would need storage.getAiModels() but this is a public endpoint
-    
+    const aiModelsActive = aiModelRows[0]?.count || 0;
+
     const health = {
       status: 'healthy',
       timestamp: new Date().toISOString(),
@@ -2386,63 +2389,74 @@ router.get("/system-health", isAuthenticated, async (req: Request, res: Response
 // Real-time operational metrics
 router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    // Get real metrics from database
+    // All counts done in SQL — never pull all rows into JS
     const now = new Date();
-    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
-    const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-    
-    // Alert counts
-    const allAlerts = await db.select().from(alerts).where(eq(alerts.tenantId, tenantId));
-    const recentAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneHourAgo);
-    const todayAlerts = allAlerts.filter((a: any) => a.createdAt && new Date(a.createdAt) > oneDayAgo);
-    
-    // Active rules count
-    const activeRules = await db.select().from(correlationRules)
-      .where(and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true)));
-    
-    // Active log sources
-    const activeSources = await db.select().from(logIngestionSources)
-      .where(and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, 'active')));
-    
-    // Active integrations
-    const activeIntegrations = await db.select().from(integrationConnectors)
-      .where(and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.status, 'active')));
-    
+    const oneHourAgo  = new Date(now.getTime() -      60 * 60 * 1000);
+    const oneDayAgo   = new Date(now.getTime() -  24 * 60 * 60 * 1000);
+
+    const countWhere = (extra: any) =>
+      db.select({ n: sql<number>`count(*)::int` }).from(alerts)
+        .where(and(eq(alerts.tenantId, tenantId), extra));
+
+    const [
+      [{ n: totalAlerts }],
+      [{ n: lastHour }],
+      [{ n: last24h }],
+      [{ n: newAlerts }],
+      [{ n: investigating }],
+      [{ n: escalated }],
+      [{ n: resolved }],
+      [{ n: critAlerts }],
+      [{ n: highAlerts }],
+      [{ n: medAlerts }],
+      [{ n: lowAlerts }],
+      [{ n: infoAlerts }],
+      activeRulesRows,
+      activeSourcesRows,
+      activeIntegRows,
+    ] = await Promise.all([
+      countWhere(sql`1=1`),
+      countWhere(sql`${alerts.createdAt} >= ${oneHourAgo}`),
+      countWhere(sql`${alerts.createdAt} >= ${oneDayAgo}`),
+      countWhere(eq(alerts.status, 'new')),
+      countWhere(eq(alerts.status, 'investigating')),
+      countWhere(eq(alerts.status, 'escalated')),
+      countWhere(eq(alerts.status, 'resolved')),
+      countWhere(eq(alerts.severity, 'critical')),
+      countWhere(eq(alerts.severity, 'high')),
+      countWhere(eq(alerts.severity, 'medium')),
+      countWhere(eq(alerts.severity, 'low')),
+      countWhere(eq(alerts.severity, 'informational')),
+      db.select({ n: sql<number>`count(*)::int` }).from(correlationRules)
+        .where(and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))),
+      db.select({ n: sql<number>`count(*)::int` }).from(logIngestionSources)
+        .where(and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, 'active'))),
+      db.select({ n: sql<number>`count(*)::int` }).from(integrationConnectors)
+        .where(and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.status, 'active'))),
+    ]);
+
+    const { batchLogWriter } = await import("../batchLogWriter");
+
     res.json({
       timestamp: now.toISOString(),
       alerts: {
-        total: allAlerts.length,
-        lastHour: recentAlerts.length,
-        last24Hours: todayAlerts.length,
-        byStatus: {
-          new: allAlerts.filter((a: any) => a.status === 'new').length,
-          investigating: allAlerts.filter((a: any) => a.status === 'investigating').length,
-          escalated: allAlerts.filter((a: any) => a.status === 'escalated').length,
-          resolved: allAlerts.filter((a: any) => a.status === 'resolved').length
-        },
-        bySeverity: {
-          critical: allAlerts.filter((a: any) => a.severity === 'critical').length,
-          high: allAlerts.filter((a: any) => a.severity === 'high').length,
-          medium: allAlerts.filter((a: any) => a.severity === 'medium').length,
-          low: allAlerts.filter((a: any) => a.severity === 'low').length,
-          informational: allAlerts.filter((a: any) => a.severity === 'informational').length
-        }
+        total:       totalAlerts,
+        lastHour:    lastHour,
+        last24Hours: last24h,
+        byStatus:   { new: newAlerts, investigating, escalated, resolved },
+        bySeverity: { critical: critAlerts, high: highAlerts, medium: medAlerts, low: lowAlerts, informational: infoAlerts },
       },
-      correlationRules: {
-        active: activeRules.length
-      },
+      correlationRules: { active: activeRulesRows[0]?.n || 0 },
       logIngestion: {
-        activeSources: activeSources.length,
-        eventsPerSecond: (await import("../batchLogWriter")).batchLogWriter.getStats().eventsPerSecond || 0
+        activeSources:    activeSourcesRows[0]?.n || 0,
+        eventsPerSecond:  batchLogWriter.getStats().eventsPerSecond || 0,
       },
-      integrations: {
-        active: activeIntegrations.length
-      }
+      integrations: { active: activeIntegRows[0]?.n || 0 },
     });
   } catch (error: any) {
     siemLog.error("Error fetching realtime metrics:", { error: error?.message });
@@ -2453,7 +2467,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
 // Alert trend analysis over time
 router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2544,7 +2558,7 @@ router.get("/metrics/performance", isAuthenticated, async (req: Request, res: Re
 // Operational dashboard summary
 router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
@@ -2640,7 +2654,7 @@ router.get("/mitre-techniques/:id", isAuthenticated, async (req: Request, res: R
 
 router.post("/ai-log-search", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }

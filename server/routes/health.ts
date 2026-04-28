@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { createChildLogger } from "../logger";
 const healthLog = createChildLogger("health");
 import { db } from '../db';
+import { sql } from 'drizzle-orm';
 
 /**
  * Health check endpoint for monitoring and load balancers
@@ -17,7 +18,7 @@ export async function healthCheck(req: Request, res: Response) {
     
     try {
       const dbStart = Date.now();
-      await db.execute('SELECT 1');
+      await db.execute(sql`SELECT 1`);
       dbResponseTime = Date.now() - dbStart;
     } catch (error) {
       dbStatus = 'unhealthy';
@@ -70,7 +71,7 @@ export async function healthCheck(req: Request, res: Response) {
 export async function readinessCheck(req: Request, res: Response) {
   try {
     // Test critical dependencies
-    await db.execute('SELECT 1');
+    await db.execute(sql`SELECT 1`);
     
     res.status(200).json({
       status: 'ready',
