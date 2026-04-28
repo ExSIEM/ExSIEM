@@ -32,9 +32,9 @@ const router = Router();
 // ROLES CRUD
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/roles", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/roles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const allRoles = await storage.getRoles(tenantId);
     res.json(allRoles);
   } catch (error: any) {
@@ -134,7 +134,7 @@ router.delete("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req:
 
 router.get("/billing/info", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const [tenant] = tenantId
       ? await db.select().from(tenants).where(eq(tenants.id, tenantId))
       : [];
@@ -164,7 +164,7 @@ router.get("/billing/info", isAuthenticated, enforceTenantIsolation, async (req:
 
 router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
@@ -257,7 +257,7 @@ router.get("/billing/invoices", isAuthenticated, async (req: Request, res: Respo
 
 router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 500);
 
     // Return recent AI insights as "analyses"
@@ -287,7 +287,7 @@ router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: 
 
 router.post("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const parsed = aiAnalysisSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
@@ -375,7 +375,7 @@ export default router;
 // AI-accessible offense notes (for AI analyst context)
 router.get("/ai/offense-notes", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const notes = await db.select().from(offenseNotes)
       .where(and(
         tenantId ? eq(offenseNotes.tenantId, tenantId) : sql`1=1`,
@@ -392,7 +392,7 @@ router.get("/ai/offense-notes", isAuthenticated, enforceTenantIsolation, async (
 // Network hierarchy for AI context
 router.get("/ai/network-hierarchy", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const assets = await db.select().from(networkAssets)
       .where(tenantId ? eq(networkAssets.tenantId, tenantId) : sql`1=1`)
       .limit(500);
@@ -413,7 +413,7 @@ router.get("/ai/network-hierarchy", isAuthenticated, enforceTenantIsolation, asy
 // AI insights (file analysis results)
 router.get("/insights", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const insights = await db.select().from(aiInsights)
       .where(tenantId ? eq(aiInsights.tenantId, tenantId) : sql`1=1`)
       .orderBy(desc(aiInsights.createdAt))
@@ -430,7 +430,7 @@ router.get("/insights", isAuthenticated, enforceTenantIsolation, async (req: Req
 
 router.get("/audit-events", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const limit = Math.min(parseInt(String(req.query.limit || "100"), 10), 500);
     const events = await db.select().from(securityAuditEvents)
       .where(tenantId ? eq(securityAuditEvents.tenantId, tenantId) : sql`1=1`)
@@ -446,10 +446,11 @@ router.get("/audit-events", isAuthenticated, enforceTenantIsolation, async (req:
 // NOTIFICATIONS (user-facing notification list)
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/notifications", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/notifications", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   // Derive notifications from recent high-severity alerts for this user's tenant
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
     const recentAlerts = await db.select({
       id: alerts.id,
       title: alerts.title,
@@ -457,10 +458,10 @@ router.get("/notifications", isAuthenticated, async (req: Request, res: Response
       createdAt: alerts.createdAt,
       status: alerts.status,
     }).from(alerts)
-      .where(tenantId ? and(
+      .where(and(
         eq(alerts.tenantId, tenantId),
         gte(alerts.createdAt, new Date(Date.now() - 24 * 60 * 60 * 1000)),
-      ) : sql`1=1`)
+      ))
       .orderBy(desc(alerts.createdAt))
       .limit(50);
 
@@ -524,7 +525,7 @@ router.get("/storage/stats", isAuthenticated, async (req: Request, res: Response
 
 router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const configs = await db.select().from(slaConfigurations)
       .where(tenantId ? eq(slaConfigurations.tenantId, tenantId) : sql`1=1`)
       .orderBy(desc(slaConfigurations.createdAt))
@@ -541,7 +542,7 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
 
 router.get("/soc/overview", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const allOffenses = await db.select({
       id: offenses.id,
       status: offenses.status,
@@ -616,7 +617,7 @@ router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Respo
 router.get("/source-health", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // Summarize health from the log-sources table via storage (best available)
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const sources: any[] = await (storage as any).getLogSources?.(tenantId) || [];
     const now = Date.now();
     const enriched = sources.map((s: any) => {
@@ -677,7 +678,7 @@ router.get("/compliance/frameworks", isAuthenticated, enforceTenantIsolation, as
 
 router.get("/compliance/assessments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     // Derive assessment coverage from actual offense data (best-effort)
     const openCount = await db.select({ n: count() }).from(offenses)
       .where(tenantId

@@ -6895,7 +6895,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       
       auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
         operation: 'view_statistics',
-        tenantId: req.user?.tenantId
+        tenantId: (req as any).tenantId
       }, req);
 
       res.json(statistics);

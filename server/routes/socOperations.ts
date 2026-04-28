@@ -38,7 +38,7 @@ const log = createChildLogger("soc-api");
 // Bulk acknowledge alerts
 router.post("/alerts/bulk/acknowledge", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { alertIds, filter } = req.body;
 
     let updated = 0;
@@ -70,7 +70,7 @@ router.post("/alerts/bulk/acknowledge", isAuthenticated, enforceTenantIsolation,
 // Bulk close alerts
 router.post("/alerts/bulk/close", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { alertIds, filter, resolution } = req.body;
 
     if (alertIds && Array.isArray(alertIds)) {
@@ -99,7 +99,7 @@ router.post("/alerts/bulk/close", isAuthenticated, enforceTenantIsolation, async
 // Bulk escalate alerts
 router.post("/alerts/bulk/escalate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { alertIds, escalateTo } = req.body;
 
     if (!alertIds || !Array.isArray(alertIds)) return res.status(400).json({ error: "alertIds array required" });
@@ -121,7 +121,7 @@ router.post("/alerts/bulk/escalate", isAuthenticated, enforceTenantIsolation, as
 // Bulk update offense status
 router.post("/offenses/bulk/update", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { offenseIds, status, assignedTo, severity } = req.body;
 
     if (!offenseIds || !Array.isArray(offenseIds)) return res.status(400).json({ error: "offenseIds array required" });
@@ -143,7 +143,7 @@ router.post("/offenses/bulk/update", isAuthenticated, enforceTenantIsolation, as
 // Bulk close offenses
 router.post("/offenses/bulk/close", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { offenseIds, resolution } = req.body;
 
     if (!offenseIds || !Array.isArray(offenseIds)) return res.status(400).json({ error: "offenseIds array required" });
@@ -165,7 +165,7 @@ router.post("/offenses/bulk/close", isAuthenticated, enforceTenantIsolation, asy
 // Block IP — adds to IOC blocklist
 router.post("/response/block-ip", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { ip, reason, duration, source } = req.body;
 
     if (!ip) return res.status(400).json({ error: "ip required" });
@@ -195,7 +195,7 @@ router.post("/response/block-ip", isAuthenticated, enforceTenantIsolation, async
 // Unblock IP — deactivates IOC
 router.post("/response/unblock-ip", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { ip } = req.body;
     if (!ip) return res.status(400).json({ error: "ip required" });
 
@@ -213,7 +213,7 @@ router.post("/response/unblock-ip", isAuthenticated, enforceTenantIsolation, asy
 // Isolate host — creates containment alert + marks asset
 router.post("/response/isolate-host", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { hostname, ip, reason } = req.body;
     if (!hostname && !ip) return res.status(400).json({ error: "hostname or ip required" });
 
@@ -233,7 +233,7 @@ router.post("/response/isolate-host", isAuthenticated, enforceTenantIsolation, a
 // Watch user — flags for enhanced BLADE monitoring
 router.post("/response/watch-user", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
     const { username, reason } = req.body;
     if (!username) return res.status(400).json({ error: "username required" });
@@ -264,7 +264,7 @@ router.post("/response/watch-user", isAuthenticated, enforceTenantIsolation, asy
 // Unwatch user
 router.post("/response/unwatch-user", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { username } = req.body;
     if (!username) return res.status(400).json({ error: "username required" });
 
@@ -284,7 +284,7 @@ router.post("/response/unwatch-user", isAuthenticated, enforceTenantIsolation, a
 // Ingest a single log line (parsed automatically)
 router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { message, source, level, category, sourceIp, timestamp } = req.body;
 
     if (!message && !req.body.raw) return res.status(400).json({ error: "message or raw log required" });
@@ -320,7 +320,7 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
 // Ingest batch of log lines — gate-filtered
 router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { logs } = req.body;
 
     if (!Array.isArray(logs)) return res.status(400).json({ error: "logs array required" });
@@ -363,7 +363,7 @@ router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async
 // Bulk import IOCs
 router.post("/iocs/bulk/import", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { iocs } = req.body;
 
     if (!Array.isArray(iocs)) return res.status(400).json({ error: "iocs array required" });
@@ -395,7 +395,7 @@ router.post("/iocs/bulk/import", isAuthenticated, enforceTenantIsolation, async 
 // Export all active IOCs
 router.get("/iocs/export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const format = req.query.format as string || "json";
 
     const iocs = await db.select().from(iocEntries)
@@ -490,7 +490,7 @@ export default router;
 // GET /api/offenses/:id/timeline — unified timeline from ALL sources
 router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const offenseId = req.params.id;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
@@ -641,7 +641,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
 
 router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const offenseId = req.params.id;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
@@ -756,7 +756,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
 
 router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { type, value } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     // Escape LIKE wildcards so user-supplied value is treated as a literal pattern
@@ -829,7 +829,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
 
 router.post("/iocs/quick-import", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { text, source, threatLevel } = req.body;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     if (!text || typeof text !== "string") return res.status(400).json({ error: "text is required" });
@@ -902,7 +902,7 @@ router.post("/iocs/quick-import", isAuthenticated, enforceTenantIsolation, async
 
 router.post("/demo/seed", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
     const { seedDemoData } = await import("../demoSeeder");
@@ -929,7 +929,7 @@ router.post("/demo/seed", isAuthenticated, enforceTenantIsolation, async (req: R
 
 router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
 
     const { logIngestionSources } = await import("@shared/schema");
@@ -1015,7 +1015,7 @@ router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async
 
 router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const { type, value } = req.params;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const likeValue = value.replace(/[%_\\]/g, c => `\\${c}`);

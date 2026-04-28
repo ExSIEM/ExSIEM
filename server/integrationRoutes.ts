@@ -11,7 +11,7 @@ import { testIntegrationConnection, sendNotificationToAllIntegrations } from './
 const router = Router();
 
 const getTenantId = (req: Request): string => {
-  return (req as any).tenantId || (req.user as any)?.tenantId || (req.user as any)?.id || '';
+  return (req as any).tenantId || '';
 };
 
 router.get('/', isAuthenticated, async (req: Request, res: Response) => {
@@ -193,19 +193,12 @@ router.post('/:id/test', isAuthenticated, async (req: Request, res: Response) =>
 
     if (result.success) {
       await db.update(integrationConnectors)
-        .set({ 
-          status: 'active',
-          lastSyncAt: new Date(),
-          lastError: null,
-        })
-        .where(eq(integrationConnectors.id, id));
+        .set({ status: 'active', lastSyncAt: new Date(), lastError: null })
+        .where(and(eq(integrationConnectors.id, id), eq(integrationConnectors.tenantId, tenantId)));
     } else {
       await db.update(integrationConnectors)
-        .set({ 
-          status: 'error',
-          lastError: result.error,
-        })
-        .where(eq(integrationConnectors.id, id));
+        .set({ status: 'error', lastError: result.error })
+        .where(and(eq(integrationConnectors.id, id), eq(integrationConnectors.tenantId, tenantId)));
     }
 
     return res.json(result);
@@ -233,11 +226,8 @@ router.post('/:id/toggle', isAuthenticated, async (req: Request, res: Response) 
     }
 
     const [updated] = await db.update(integrationConnectors)
-      .set({ 
-        isEnabled: !connector.isEnabled,
-        updatedAt: new Date(),
-      })
-      .where(eq(integrationConnectors.id, id))
+      .set({ isEnabled: !connector.isEnabled, updatedAt: new Date() })
+      .where(and(eq(integrationConnectors.id, id), eq(integrationConnectors.tenantId, tenantId)))
       .returning();
 
     return res.json(updated);
