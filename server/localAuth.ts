@@ -7,7 +7,7 @@ import { createHash } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
 import { users } from '../shared/schema';
-import { eq, count } from 'drizzle-orm';
+import { eq, count, sql } from 'drizzle-orm';
 import { authLimiter as authRateLimiter } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 
@@ -46,11 +46,6 @@ export function setupLocalAuth(app: Express) {
 
   app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Response) => {
     try {
-      const firstInstall = await isFirstInstall();
-      if (!firstInstall) {
-        return res.status(403).json({ message: 'Registration is closed. Contact your administrator.' });
-      }
-
       const { email, password, firstName, lastName } = req.body;
       if (!email || !password) {
         return res.status(400).json({ message: 'Email and password are required' });
@@ -62,14 +57,25 @@ export function setupLocalAuth(app: Express) {
       const passwordHash = await hashPassword(password);
       const userId = crypto.randomUUID();
 
-      const user = await storage.upsertUser({
-        id: userId,
-        email,
-        firstName: firstName || null,
-        lastName: lastName || null,
-        passwordHash,
-        role: 'admin',
-      } as any);
+      // Acquire a PostgreSQL advisory lock so that two concurrent first-install
+      // requests cannot both pass the "no users yet" check and both become admins.
+      let user: any;
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(7389274910)`);
+        const [result] = await tx.select({ total: count() }).from(users);
+        if (Number(result?.total || 0) !== 0) {
+          throw Object.assign(new Error('Registration is closed'), { code: 'CLOSED' });
+        }
+        user = await storage.upsertUser({
+          id: userId,
+          email,
+          firstName: firstName || null,
+          lastName: lastName || null,
+          passwordHash,
+          role: 'admin',
+        } as any);
+      });
+      if (!user) throw new Error('User creation failed');
 
       (req.session as any).nativeUserId = user.id;
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
@@ -82,6 +88,9 @@ export function setupLocalAuth(app: Express) {
         user: { id: user.id, email: user.email, role: (user as any).role || 'admin' },
       });
     } catch (error: any) {
+      if (error?.code === 'CLOSED') {
+        return res.status(403).json({ message: 'Registration is closed. Contact your administrator.' });
+      }
       authLog.error("Registration error:", { error: (error as any)?.message || error });
       res.status(500).json({ message: 'Registration failed' });
     }

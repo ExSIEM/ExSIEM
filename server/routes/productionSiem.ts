@@ -2328,7 +2328,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
 
 // ===== SYSTEM HEALTH (Public endpoint for monitoring) =====
 
-router.get("/system-health", async (req: Request, res: Response) => {
+router.get("/system-health", isAuthenticated, async (req: Request, res: Response) => {
   try {
     // Gather real metrics
     const mem = process.memoryUsage();
