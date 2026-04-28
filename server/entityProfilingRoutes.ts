@@ -1,4 +1,5 @@
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { Router, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 const entityLog = createChildLogger("entity");
@@ -7,8 +8,12 @@ import { z } from "zod";
 
 const router = Router();
 
-function getTenantId(req: Request): string {
-  return (req as any).tenantId || (req as any).user?.tenantId || "default";
+// Apply auth + tenant isolation to all entity profiling routes
+router.use(isAuthenticated);
+router.use(enforceTenantIsolation);
+
+function getTenantId(req: Request): string | null {
+  return (req as any).tenantId || (req as any).user?.tenantId || null;
 }
 
 const updateProfileSchema = z.object({
@@ -36,6 +41,7 @@ const updateConfigSchema = createConfigSchema.partial().strict();
 router.get("/entity-profiles", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { entityType, riskLevel, status } = req.query;
     const profiles = await storage.getEntityProfiles(tenantId, {
       entityType: entityType as string,
@@ -44,26 +50,28 @@ router.get("/entity-profiles", isAuthenticated, async (req: Request, res: Respon
     });
     res.json(profiles);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.get("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const profile = await storage.getEntityProfile(req.params.id);
     if (!profile || profile.tenantId !== tenantId) {
       return res.status(404).json({ error: "Entity profile not found" });
     }
     res.json(profile);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.get("/entity-profiles/:id/sightings", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const profile = await storage.getEntityProfile(req.params.id);
     if (!profile || profile.tenantId !== tenantId) {
       return res.status(404).json({ error: "Entity profile not found" });
@@ -71,13 +79,14 @@ router.get("/entity-profiles/:id/sightings", isAuthenticated, async (req: Reques
     const sightings = await storage.getEntitySightings(req.params.id);
     res.json(sightings);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.delete("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const profile = await storage.getEntityProfile(req.params.id);
     if (!profile || profile.tenantId !== tenantId) {
       return res.status(404).json({ error: "Entity profile not found" });
@@ -85,13 +94,14 @@ router.delete("/entity-profiles/:id", isAuthenticated, async (req: Request, res:
     await storage.deleteEntityProfile(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.patch("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const profile = await storage.getEntityProfile(req.params.id);
     if (!profile || profile.tenantId !== tenantId) {
       return res.status(404).json({ error: "Entity profile not found" });
@@ -103,23 +113,25 @@ router.patch("/entity-profiles/:id", isAuthenticated, async (req: Request, res: 
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: "Invalid input", details: error.errors });
     }
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.get("/entity-profiling-configs", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const configs = await storage.getEntityProfilingConfigs(tenantId);
     res.json(configs);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.post("/entity-profiling-configs", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const validated = createConfigSchema.parse(req.body);
     const config = await storage.createEntityProfilingConfig({ ...validated, tenantId });
     res.json(config);
@@ -127,13 +139,14 @@ router.post("/entity-profiling-configs", isAuthenticated, async (req: Request, r
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: "Invalid input", details: error.errors });
     }
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.patch("/entity-profiling-configs/:id", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const existing = await storage.getEntityProfilingConfig(req.params.id);
     if (!existing || existing.tenantId !== tenantId) {
       return res.status(404).json({ error: "Config not found" });
@@ -146,13 +159,14 @@ router.patch("/entity-profiling-configs/:id", isAuthenticated, async (req: Reque
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: "Invalid input", details: error.errors });
     }
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.delete("/entity-profiling-configs/:id", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const existing = await storage.getEntityProfilingConfig(req.params.id);
     if (!existing || existing.tenantId !== tenantId) {
       return res.status(404).json({ error: "Config not found" });
@@ -160,13 +174,14 @@ router.delete("/entity-profiling-configs/:id", isAuthenticated, async (req: Requ
     await storage.deleteEntityProfilingConfig(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { entityTypes } = req.body;
     const typesToProcess = entityTypes || ["ip_address", "domain", "email", "file_hash", "user_account", "url"];
 
@@ -292,13 +307,14 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
     res.json(results);
   } catch (error: any) {
     entityLog.error("Entity aggregation error:", { error: (error as any)?.message });
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.get("/entity-profiling/stats", isAuthenticated, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const profiles = await storage.getEntityProfiles(tenantId);
 
     const stats = {
@@ -322,7 +338,7 @@ router.get("/entity-profiling/stats", isAuthenticated, async (req: Request, res:
 
     res.json(stats);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 

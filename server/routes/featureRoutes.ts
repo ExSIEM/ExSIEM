@@ -19,6 +19,7 @@ import { eq, and, desc, sql } from "drizzle-orm";
 import { executePlaybook } from "../soarEngine";
 import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
+import { storage } from "../storage";
 
 const router = Router();
 
@@ -105,8 +106,9 @@ router.post("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (r
 
 router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
     const [playbook] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
-    if (!playbook) return res.status(404).json({ error: "Playbook not found" });
+    if (!playbook || playbook.tenantId !== tenantId) return res.status(404).json({ error: "Playbook not found" });
 
     const steps = await db.select().from(soarPlaybookSteps)
       .where(eq(soarPlaybookSteps.playbookId, playbook.id))
@@ -118,23 +120,56 @@ router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
+const playbookUpdateSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  description: z.string().max(1000).optional(),
+  category: z.string().optional(),
+  triggerType: z.string().optional(),
+  triggerConditions: z.any().optional(),
+  isEnabled: z.boolean().optional(),
+  isTemplate: z.boolean().optional(),
+  priority: z.number().int().min(1).max(10).optional(),
+  estimatedDuration: z.number().int().optional(),
+  requiresApproval: z.boolean().optional(),
+  approvalTimeoutMinutes: z.number().int().optional(),
+  maxConcurrentExecutions: z.number().int().optional(),
+  cooldownMinutes: z.number().int().optional(),
+  tags: z.array(z.string()).optional(),
+}).strict();
+
 router.patch("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id)).limit(1);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Playbook not found" });
+    }
+    const parsed = playbookUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid input", details: parsed.error.errors });
+    }
     const [updated] = await db.update(soarPlaybooks)
-      .set({ ...req.body, updatedAt: new Date() })
+      .set({ ...parsed.data, updatedAt: new Date() })
       .where(eq(soarPlaybooks.id, req.params.id)).returning();
     res.json(updated);
   } catch (error: any) {
+    featureLog.error("Error updating playbook:", { error: error?.message });
     res.status(500).json({ error: "Failed to update playbook" });
   }
 });
 
 router.delete("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id)).limit(1);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Playbook not found" });
+    }
     await db.delete(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, req.params.id));
     await db.delete(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
     res.json({ message: "Playbook deleted" });
   } catch (error: any) {
+    featureLog.error("Error deleting playbook:", { error: error?.message });
     res.status(500).json({ error: "Failed to delete playbook" });
   }
 });
@@ -157,7 +192,7 @@ router.post("/soar/playbooks/:id/execute", isAuthenticated, enforceTenantIsolati
     res.json(result);
   } catch (error: any) {
     featureLog.error("Playbook execution error", { error: error?.message });
-    res.status(500).json({ error: error.message || "Playbook execution failed" });
+    res.status(500).json({ error: "Playbook execution failed" });
   }
 });
 
@@ -206,8 +241,9 @@ router.get("/ueba/user-profiles", isAuthenticated, enforceTenantIsolation, async
 
 router.get("/ueba/user-profiles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
     const [profile] = await db.select().from(uebaUserProfiles).where(eq(uebaUserProfiles.id, req.params.id));
-    if (!profile) return res.status(404).json({ error: "Profile not found" });
+    if (!profile || profile.tenantId !== tenantId) return res.status(404).json({ error: "Profile not found" });
 
     // Include recent anomalies
     const anomalies = await db.select().from(uebaAnomalies)
@@ -236,13 +272,29 @@ router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (re
   }
 });
 
+const anomalyUpdateSchema = z.object({
+  status: z.enum(["open", "investigating", "resolved", "false_positive"]).optional(),
+  assignedTo: z.string().optional(),
+  notes: z.string().optional(),
+}).strict();
+
 router.patch("/ueba/anomalies/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
+    if (!existing || existing.tenantId !== tenantId) {
+      return res.status(404).json({ error: "Anomaly not found" });
+    }
+    const parsed = anomalyUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid input", details: parsed.error.errors });
+    }
     const [updated] = await db.update(uebaAnomalies)
-      .set(req.body)
+      .set(parsed.data)
       .where(eq(uebaAnomalies.id, req.params.id)).returning();
     res.json(updated);
   } catch (error: any) {
+    featureLog.error("Error updating anomaly:", { error: error?.message });
     res.status(500).json({ error: "Failed to update anomaly" });
   }
 });
@@ -269,7 +321,7 @@ router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req
     const result = await runUebaAnalysis();
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Analysis failed: " + error.message });
+    res.status(500).json({ error: "Analysis failed" });
   }
 });
 
@@ -277,10 +329,15 @@ router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req
 
 router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const domains = await storage.getCredentialMonitoringDomains(tenantId);
+    if (!domains.some(d => d.id === req.params.id)) {
+      return res.status(404).json({ error: "Domain not found" });
+    }
     const result = await scanDomainNow(req.params.id);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -310,7 +367,7 @@ router.post("/ai-analyst/investigate", isAuthenticated, enforceTenantIsolation, 
     res.json(result);
   } catch (error: any) {
     featureLog.error("AI investigation error", { error: error?.message });
-    res.status(500).json({ error: error.message || "Investigation failed" });
+    res.status(500).json({ error: "Investigation failed" });
   }
 });
 
@@ -351,7 +408,7 @@ router.post("/storage/tier-cycle", isAuthenticated, enforceTenantIsolation, asyn
     await runTieringCycle();
     res.json({ message: "Tiering cycle completed" });
   } catch (error: any) {
-    res.status(500).json({ error: "Tiering cycle failed: " + error.message });
+    res.status(500).json({ error: "Tiering cycle failed" });
   }
 });
 
@@ -386,7 +443,7 @@ router.post("/ai/ollama-discover", isAuthenticated, async (req: Request, res: Re
     const result = await handleOllamaDiscovery();
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Ollama discovery failed: " + error.message });
+    res.status(500).json({ error: "Ollama discovery failed" });
   }
 });
 
@@ -454,7 +511,7 @@ router.get("/parsers", isAuthenticated, async (req: Request, res: Response) => {
 // ===== CUSTOM PARSER EDITOR (QRadar DSM Editor equivalent) =====
 
 import { customParsers } from "@shared/schema";
-import { testParser, getCustomParserStats, refreshCustomParsers } from "../customParserEngine";
+import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } from "../customParserEngine";
 
 // List all custom parsers for this tenant
 router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -469,11 +526,21 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
   }
 });
 
-// Get a single custom parser
-router.get("/custom-parsers/:id", isAuthenticated, async (req: Request, res: Response) => {
+// Get custom parser engine stats (must be before /:id to avoid route shadowing)
+router.get("/custom-parsers/stats", isAuthenticated, async (_req: Request, res: Response) => {
   try {
+    res.json(getCustomParserStats());
+  } catch (error: any) {
+    res.status(500).json({ error: "Failed to get stats" });
+  }
+});
+
+// Get a single custom parser
+router.get("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
     const [parser] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id));
-    if (!parser) return res.status(404).json({ error: "Parser not found" });
+    if (!parser || parser.tenantId !== tenantId) return res.status(404).json({ error: "Parser not found" });
     res.json(parser);
   } catch (error: any) {
     res.status(500).json({ error: "Failed to fetch parser" });
@@ -512,12 +579,18 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
     const parsed = customParserSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
 
-    // Validate regex compiles
+    // Validate regex safety (ReDoS + compilation)
+    if (!isSafeRegex(parsed.data.detectRegex)) {
+      return res.status(400).json({ error: "detectRegex rejected: potential ReDoS pattern or too complex" });
+    }
     try { new RegExp(parsed.data.detectRegex); } catch (e: any) {
       return res.status(400).json({ error: `Invalid detect regex: ${e.message}` });
     }
     for (const rule of parsed.data.fieldRules) {
       if (rule.regex) {
+        if (!isSafeRegex(rule.regex)) {
+          return res.status(400).json({ error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` });
+        }
         try { new RegExp(rule.regex); } catch (e: any) {
           return res.status(400).json({ error: `Invalid regex for field "${rule.field}": ${e.message}` });
         }
@@ -535,15 +608,33 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
 
     res.status(201).json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Failed to create parser: " + error.message });
+    res.status(500).json({ error: "Failed to create parser" });
   }
 });
 
 // Update a custom parser
 router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
+    if (!existing || (existing as any).tenantId !== tenantId) {
+      return res.status(404).json({ error: "Parser not found" });
+    }
+    const parsed = customParserSchema.partial().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
+
+    // Validate regex safety on update (same as create)
+    if (parsed.data.detectRegex && !isSafeRegex(parsed.data.detectRegex)) {
+      return res.status(400).json({ error: "detectRegex rejected: potential ReDoS pattern or too complex" });
+    }
+    for (const rule of (parsed.data.fieldRules || [])) {
+      if (rule.regex && !isSafeRegex(rule.regex)) {
+        return res.status(400).json({ error: `Field "${rule.field}" regex rejected: potential ReDoS pattern or too complex` });
+      }
+    }
+
     const [result] = await db.update(customParsers)
-      .set({ ...req.body, updatedAt: new Date() })
+      .set({ ...parsed.data, updatedAt: new Date() })
       .where(eq(customParsers.id, req.params.id))
       .returning();
     if (!result) return res.status(404).json({ error: "Parser not found" });
@@ -551,6 +642,7 @@ router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, asy
     await refreshCustomParsers();
     res.json(result);
   } catch (error: any) {
+    featureLog.error("Error updating custom parser:", { error: error?.message });
     res.status(500).json({ error: "Failed to update parser" });
   }
 });
@@ -558,6 +650,11 @@ router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, asy
 // Delete a custom parser
 router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
+    const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
+    if (!existing || (existing as any).tenantId !== tenantId) {
+      return res.status(404).json({ error: "Parser not found" });
+    }
     await db.delete(customParsers).where(eq(customParsers.id, req.params.id));
     await refreshCustomParsers();
     res.json({ deleted: true });
@@ -573,21 +670,17 @@ router.post("/custom-parsers/test", isAuthenticated, async (req: Request, res: R
     if (!config || !sampleLines || !Array.isArray(sampleLines)) {
       return res.status(400).json({ error: "Requires 'config' object and 'sampleLines' string array" });
     }
-    const result = testParser(config, sampleLines);
+    if (sampleLines.length > 20) {
+      return res.status(400).json({ error: "Maximum 20 sample lines per test" });
+    }
+    const sanitizedLines = sampleLines.map((l: any) => String(l).substring(0, 2000));
+    const result = testParser(config, sanitizedLines);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Test failed: " + error.message });
+    res.status(500).json({ error: "Test failed" });
   }
 });
 
-// Get custom parser engine stats
-router.get("/custom-parsers/stats", isAuthenticated, async (req: Request, res: Response) => {
-  try {
-    res.json(getCustomParserStats());
-  } catch (error: any) {
-    res.status(500).json({ error: "Failed to get stats" });
-  }
-});
 
 
 // ===== ANALYTICS ENGINE STATS =====
@@ -636,7 +729,7 @@ router.post("/causality/analyze", isAuthenticated, enforceTenantIsolation, async
     const result = await runCausalityAnalysis(tenantId);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Causality analysis failed: " + error.message });
+    res.status(500).json({ error: "Causality analysis failed" });
   }
 });
 
@@ -666,7 +759,7 @@ router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsola
       confidence: result.chain?.confidence || 0,
     });
   } catch (error: any) {
-    res.status(500).json({ error: "Offense analysis failed: " + error.message });
+    res.status(500).json({ error: "Offense analysis failed" });
   }
 });
 
@@ -684,11 +777,25 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
     const result = await executeExQL(query, tenantId);
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "ExQL execution failed: " + error.message });
+    res.status(500).json({ error: "ExQL execution failed" });
   }
 });
 
-router.get("/exql/syntax", async (req: Request, res: Response) => {
+// /api/logs/exql — UI alias for /api/exql/execute
+router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req.user as any)?.tenantId;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const { query } = req.body;
+    if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
+    const result = await executeExQL(query, tenantId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: "ExQL execution failed" });
+  }
+});
+
+router.get("/exql/syntax", isAuthenticated, async (req: Request, res: Response) => {
   res.json(EXQL_SYNTAX_HELP);
 });
 
@@ -701,15 +808,23 @@ router.get("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Res
 });
 
 router.post("/threat-intel/feeds", isAuthenticated, async (req: Request, res: Response) => {
+  const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+  if (userRole !== 'admin') {
+    return res.status(403).json({ error: "Admin access required" });
+  }
   try {
     const feed = addFeed(req.body);
     res.status(201).json(feed);
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: "Internal server error" });
   }
 });
 
 router.delete("/threat-intel/feeds/:id", isAuthenticated, async (req: Request, res: Response) => {
+  const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+  if (userRole !== 'admin') {
+    return res.status(403).json({ error: "Admin access required" });
+  }
   const removed = removeFeed(req.params.id);
   res.json({ success: removed });
 });
@@ -721,7 +836,7 @@ router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async
     const result = await runThreatIntelCycle();
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Threat intel poll failed: " + error.message });
+    res.status(500).json({ error: "Threat intel poll failed" });
   }
 });
 
@@ -744,13 +859,35 @@ router.post("/saved-searches", isAuthenticated, enforceTenantIsolation, async (r
   res.status(201).json(search);
 });
 
-router.patch("/saved-searches/:id", isAuthenticated, async (req: Request, res: Response) => {
-  const result = updateSavedSearch(req.params.id, req.body);
+router.patch("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req as any).tenantId;
+  const existing = getSavedSearch(req.params.id);
+  if (!existing || existing.tenantId !== tenantId) {
+    return res.status(404).json({ error: "Not found" });
+  }
+  // Whitelist mutable fields — prevent tenantId/createdBy injection
+  const { name, description, query, schedule, isEnabled, tags, alertOnResults, alertSeverity, alertMinResults } = req.body;
+  const updates: Partial<any> = {};
+  if (name              !== undefined) updates.name              = name;
+  if (description       !== undefined) updates.description       = description;
+  if (query             !== undefined) updates.query             = query;
+  if (schedule          !== undefined) updates.schedule          = schedule;
+  if (isEnabled         !== undefined) updates.isEnabled         = isEnabled;
+  if (tags              !== undefined) updates.tags              = tags;
+  if (alertOnResults    !== undefined) updates.alertOnResults    = alertOnResults;
+  if (alertSeverity     !== undefined) updates.alertSeverity     = alertSeverity;
+  if (alertMinResults   !== undefined) updates.alertMinResults   = alertMinResults;
+  const result = updateSavedSearch(req.params.id, updates);
   if (!result) return res.status(404).json({ error: "Not found" });
   res.json(result);
 });
 
-router.delete("/saved-searches/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.delete("/saved-searches/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req as any).tenantId;
+  const existing = getSavedSearch(req.params.id);
+  if (!existing || existing.tenantId !== tenantId) {
+    return res.status(404).json({ error: "Not found" });
+  }
   deleteSavedSearch(req.params.id);
   res.json({ success: true });
 });
@@ -761,11 +898,16 @@ router.post("/saved-searches/:id/run", isAuthenticated, enforceTenantIsolation, 
     if (!result) return res.status(404).json({ error: "Saved search not found" });
     res.json(result);
   } catch (error: any) {
-    res.status(500).json({ error: "Execution failed: " + error.message });
+    res.status(500).json({ error: "Execution failed" });
   }
 });
 
-router.get("/saved-searches/:id/history", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  const tenantId = (req as any).tenantId;
+  const existing = getSavedSearch(req.params.id);
+  if (!existing || existing.tenantId !== tenantId) {
+    return res.status(404).json({ error: "Not found" });
+  }
   res.json(getRunHistory(req.params.id));
 });
 

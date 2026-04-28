@@ -26,6 +26,8 @@ type SessionData = {
     id?: string;
     tenantId?: string;
   };
+  // Native (username/password) auth stores the user ID here instead of user.id
+  nativeUserId?: string;
 };
 
 class WebSocketManager {
@@ -42,35 +44,43 @@ class WebSocketManager {
     
     server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
       const url = new URL(request.url || "", `http://${request.headers.host}`);
-      
-      if (url.pathname === "/ws") {
+
+      if (url.pathname !== "/ws") {
+        socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+
+      // Authenticate BEFORE completing the WebSocket handshake.
+      // Reject the upgrade with 401 so unauthenticated clients never get a
+      // WebSocket connection (prevents information leakage via WS messages).
+      this.checkSessionAuth(request).then((authenticated) => {
+        if (!authenticated) {
+          socket.write(
+            "HTTP/1.1 401 Unauthorized\r\n" +
+            "Content-Type: text/plain\r\n" +
+            "Connection: close\r\n\r\n" +
+            "Authentication required"
+          );
+          socket.destroy();
+          return;
+        }
+
         this.wss!.handleUpgrade(request, socket, head, (ws) => {
           this.wss!.emit("connection", ws, request);
         });
-      }
+      }).catch(() => {
+        socket.write("HTTP/1.1 500 Internal Server Error\r\n\r\n");
+        socket.destroy();
+      });
     });
 
     this.wss.on("connection", async (ws: WebSocketClient, req) => {
+      // The upgrade handler already verified authentication; populate client metadata.
       ws.isAlive = true;
       ws.authenticated = false;
 
-      ws.send(JSON.stringify({
-        type: "connected",
-        payload: { message: "WebSocket connection established", authenticated: false },
-        timestamp: new Date().toISOString()
-      }));
-
       await this.authenticateFromSession(ws, req);
-
-      if (!ws.authenticated) {
-        ws.send(JSON.stringify({
-          type: "auth_required",
-          payload: { message: "Session authentication required. Please log in." },
-          timestamp: new Date().toISOString()
-        }));
-        ws.close(4401, "Authentication required");
-        return;
-      }
 
       ws.on("pong", () => {
         ws.isAlive = true;
@@ -98,6 +108,7 @@ class WebSocketManager {
     this.startHeartbeat();
   }
 
+  // Checks session auth and populates the ws client — called after upgrade is accepted.
   private async authenticateFromSession(ws: WebSocketClient, req: IncomingMessage): Promise<void> {
     if (!this.sessionStore || !req.headers.cookie) {
       return;
@@ -106,30 +117,25 @@ class WebSocketManager {
     try {
       const cookies = cookie.parse(req.headers.cookie);
       const sessionCookie = cookies["connect.sid"];
-      
-      if (!sessionCookie) {
-        return;
-      }
+      if (!sessionCookie) return;
 
       const sessionId = this.extractSessionId(sessionCookie);
-      if (!sessionId) {
-        return;
-      }
+      if (!sessionId) return;
 
       return new Promise((resolve) => {
         this.sessionStore!.get(sessionId, (err: any, session: any) => {
-          if (err || !session) {
-            resolve();
-            return;
-          }
+          if (err || !session) { resolve(); return; }
 
           const sessionData = session as SessionData;
-          if (sessionData?.user?.id) {
-            ws.userId = sessionData.user.id;
-            ws.tenantId = sessionData.user.tenantId || sessionData.user.id;
+          // Support both OIDC (user.id) and native username/password (nativeUserId) auth
+          const userId = sessionData?.user?.id || sessionData?.nativeUserId;
+          const tenantId = sessionData?.user?.tenantId || userId;
+          if (userId) {
+            ws.userId = userId;
+            ws.tenantId = tenantId;
             ws.authenticated = true;
             this.addClient(ws);
-            
+
             ws.send(JSON.stringify({
               type: "authenticated",
               payload: { userId: ws.userId, tenantId: ws.tenantId },
@@ -141,6 +147,27 @@ class WebSocketManager {
       });
     } catch (error) {
       wsLog.error("WebSocket session auth error:", { error: (error as any)?.message });
+    }
+  }
+
+  // Used by the upgrade handler to reject unauthenticated HTTP upgrades.
+  private async checkSessionAuth(req: IncomingMessage): Promise<boolean> {
+    if (!this.sessionStore || !req.headers.cookie) return false;
+    try {
+      const cookies = cookie.parse(req.headers.cookie);
+      const sessionCookie = cookies["connect.sid"];
+      if (!sessionCookie) return false;
+      const sessionId = this.extractSessionId(sessionCookie);
+      if (!sessionId) return false;
+      return new Promise((resolve) => {
+        this.sessionStore!.get(sessionId, (err: any, session: any) => {
+          if (err || !session) { resolve(false); return; }
+          const sessionData = session as SessionData;
+          resolve(Boolean(sessionData?.user?.id || sessionData?.nativeUserId));
+        });
+      });
+    } catch {
+      return false;
     }
   }
 

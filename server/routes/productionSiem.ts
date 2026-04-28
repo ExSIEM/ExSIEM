@@ -469,8 +469,8 @@ router.get("/alerts", isAuthenticated, enforceTenantIsolation, async (req: Reque
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
-    const offset = parseInt(req.query.offset as string) || 0;
+    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
+    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
     
     const result = await db.select().from(alerts)
       .where(eq(alerts.tenantId, tenantId))
@@ -2870,7 +2870,8 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
     const tenantId = (req as any).tenantId;
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
     
-    const assignment = await aiModelProvider.updateTaskAssignment(id, req.body);
+    const updates = insertAiTaskAssignmentSchema.partial().omit({ tenantId: true } as any).parse(req.body);
+    const assignment = await aiModelProvider.updateTaskAssignment(id, updates);
     
     await auditLog(SecurityEvents.AI_CONFIG_CHANGE, {
       userId, tenantId,
@@ -3174,7 +3175,7 @@ router.get("/data-fields/categories/summary", isAuthenticated, async (req: Reque
 });
 
 // Seed data fields with comprehensive SIEM log field definitions
-router.post("/data-fields/seed", isAuthenticated, async (req: Request, res: Response) => {
+router.post("/data-fields/seed", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req.session as any).user?.tenantId || null;
     

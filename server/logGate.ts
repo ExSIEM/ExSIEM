@@ -128,18 +128,25 @@ async function getTenantRules(tenantId: string): Promise<CompiledGateRule[]> {
     const rows = await db.select().from(gateRules)
       .where(and(eq(gateRules.tenantId, tenantId), eq(gateRules.isEnabled, true)));
 
-    const rules: CompiledGateRule[] = rows
-      .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100))
-      .map(r => {
-        try {
-          return {
-            id: r.id,
-            type: r.type as 'keep' | 'drop',
-            pattern: new RegExp(r.pattern, 'i'),
-            sourceFilter:   r.source   ? new RegExp(r.source,   'i') : undefined,
-            categoryFilter: r.category ? new RegExp(r.category, 'i') : undefined,
-          };
-        } catch { return null; }
+    // Heuristic: reject patterns with nested quantifiers to prevent ReDoS on
+    // the hot log-gate path (runs on every ingested message).
+    const REDOS_CHECKS = [/(\+|\*|\{[0-9,]+\})[+*?]/, /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/];
+    const safeGateRegex = (p: string): RegExp | undefined => {
+      if (!p || p.length > 2000 || REDOS_CHECKS.some(c => c.test(p))) return undefined;
+      try { return new RegExp(p, 'i'); } catch { return undefined; }
+    };
+    const rules: CompiledGateRule[] = (rows as any[])
+      .sort((a: any, b: any) => (a.priority ?? 100) - (b.priority ?? 100))
+      .map((r: any) => {
+        const pattern = safeGateRegex(r.pattern);
+        if (!pattern) return null;
+        return {
+          id: r.id,
+          type: r.type as 'keep' | 'drop',
+          pattern,
+          sourceFilter:   r.source   ? safeGateRegex(r.source)   : undefined,
+          categoryFilter: r.category ? safeGateRegex(r.category) : undefined,
+        };
       })
       .filter(Boolean) as CompiledGateRule[];
 

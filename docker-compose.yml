@@ -1,16 +1,29 @@
-# ExSIEM — One-Command Deploy
+# ExSIEM — One-Command Deploy (Enterprise Edition)
 # Usage:  docker compose up -d
-# Access: http://localhost:5000
+# Access: http://localhost:5000  (Web UI)
+#         http://localhost:8080  (Redpanda Console)
+#
+# Stack:
+#   • ExSIEM API + UI (Node.js)
+#   • PostgreSQL 16   — metadata, users, rules, config
+#   • ClickHouse 24   — security_logs (500K+ EPS)
+#   • Redpanda        — Kafka-compatible streaming bus
+#   • Redpanda Console — stream explorer UI
+#   • Go Processor    — high-throughput log pipeline (4 replicas × 8 goroutines)
+#   • Ollama          — local LLM for AI threat classification
 #
 # First run will:
 #   1. Build the app image
-#   2. Start PostgreSQL
+#   2. Start all backing services
 #   3. Auto-initialize database schema
 #   4. Redirect you to account creation
 #
-# That's it. No config files needed.
+# Environment overrides:
+#   DB_PASSWORD, SESSION_SECRET, OLLAMA_MODEL (default llama3.2:3b)
 
 services:
+
+  # ── ExSIEM API / Web UI ────────────────────────────────────────────────────
   exsiem:
     build: .
     container_name: exsiem
@@ -23,8 +36,23 @@ services:
       HOST: "0.0.0.0"
       CLUSTER_WORKERS: "auto"
       DB_POOL_MAX: "50"
+      # ClickHouse
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DB: exsiem
+      # Kafka / Redpanda
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_GROUP_ID: exsiem-api
+      # AI
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_CLASSIFIER_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      AI_SAMPLE_RATE: "0.05"
     depends_on:
       db:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      redpanda:
         condition: service_healthy
     ports:
       - "5000:5000"       # Web UI + API
@@ -40,6 +68,38 @@ services:
       retries: 3
       start_period: 60s
 
+  # ── Go Log Processor (4 replicas × 8 goroutines = 32 parallel consumers) ──
+  go-processor:
+    build: ./go-processor
+    restart: unless-stopped
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_GROUP_ID: exsiem-processor
+      CLICKHOUSE_URL: clickhouse://default:@clickhouse:9000/exsiem
+      PROCESSOR_WORKERS: "8"
+      PROCESSOR_BATCH_SIZE: "5000"
+      PROCESSOR_BATCH_FLUSH_MS: "100"
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_CLASSIFIER_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+      AI_SAMPLE_RATE: "0.05"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    deploy:
+      replicas: 4
+      restart_policy:
+        condition: on-failure
+        max_attempts: 5
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8090/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ── PostgreSQL ─────────────────────────────────────────────────────────────
   db:
     image: postgres:16-alpine
     container_name: exsiem-db
@@ -50,11 +110,15 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-exsiem_default_change_me}
     command: >
       postgres
-        -c shared_buffers=256MB
-        -c effective_cache_size=768MB
-        -c work_mem=16MB
-        -c maintenance_work_mem=128MB
+        -c shared_buffers=512MB
+        -c effective_cache_size=1536MB
+        -c work_mem=32MB
+        -c maintenance_work_mem=256MB
         -c max_connections=200
+        -c wal_buffers=16MB
+        -c checkpoint_completion_target=0.9
+        -c random_page_cost=1.1
+        -c effective_io_concurrency=200
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -64,7 +128,109 @@ services:
       retries: 10
       start_period: 10s
 
+  # ── ClickHouse ─────────────────────────────────────────────────────────────
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: exsiem-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: exsiem
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - chdata:/var/lib/clickhouse
+      - ./clickhouse:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "8123:8123"   # HTTP interface
+      - "9000:9000"   # Native protocol
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ── Redpanda (Kafka-compatible) ────────────────────────────────────────────
+  redpanda:
+    image: redpandadata/redpanda:v24.2.18
+    container_name: exsiem-redpanda
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --smp=2
+      - --memory=2G
+      - --reserve-memory=200M
+      - --overprovisioned
+      - --node-id=0
+      - --kafka-addr=PLAINTEXT://0.0.0.0:29092,OUTSIDE://0.0.0.0:9092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:29092,OUTSIDE://localhost:9092
+      - --pandaproxy-addr=0.0.0.0:8082
+      - --advertise-pandaproxy-addr=localhost:8082
+      - --set=redpanda.auto_create_topics_enabled=true
+      - --set=redpanda.log_compression_type=lz4
+      - --set=redpanda.log_retention_ms=86400000
+      - --set=redpanda.group_initial_rebalance_delay=0
+    ports:
+      - "9092:9092"   # Kafka API (external)
+      - "8082:8082"   # HTTP Proxy
+      - "9644:9644"   # Admin API
+    volumes:
+      - rpdata:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "info", "--brokers=localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ── Redpanda Console ───────────────────────────────────────────────────────
+  redpanda-console:
+    image: redpandadata/console:v2.7.2
+    container_name: exsiem-redpanda-console
+    restart: unless-stopped
+    environment:
+      CONFIG_FILEPATH: /etc/redpanda-console/config.yaml
+    volumes:
+      - ./deploy/redpanda-console.yaml:/etc/redpanda-console/config.yaml:ro
+    ports:
+      - "8080:8080"   # Redpanda Console UI
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  # ── Ollama (local LLM for AI classification) ───────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: exsiem-ollama
+    restart: unless-stopped
+    volumes:
+      - ollamadata:/root/.ollama
+    ports:
+      - "11434:11434"
+    # GPU support (uncomment if NVIDIA GPU available):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
 volumes:
   pgdata:
+  chdata:
+  rpdata:
+  ollamadata:
   uploads:
   logs:

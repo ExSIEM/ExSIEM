@@ -13,7 +13,8 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const safeKeys = keys.map(k => ({ ...k, keyHash: undefined }));
       res.json(safeKeys);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error fetching API keys:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch API keys" });
     }
   });
 
@@ -23,11 +24,11 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const tenantId = req.tenantId;
       const { name, scopes, expiresAt } = req.body;
       if (!name) return res.status(400).json({ error: "Name is required" });
-      
+
       const rawKey = `exsiem_${randomBytes(32).toString('hex')}`;
       const keyHash = createHash('sha256').update(rawKey).digest('hex');
       const keyPrefix = rawKey.substring(0, 12) + '...';
-      
+
       const apiKey = await storage.createApiKey({
         tenantId,
         userId,
@@ -41,20 +42,27 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         revokedAt: null,
         revokedBy: null,
       });
-      
+
       res.json({ ...apiKey, rawKey, keyHash: undefined });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error creating API key:", { error: error?.message });
+      res.status(500).json({ error: "Failed to create API key" });
     }
   });
 
   app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId = req.user?.claims?.sub;
+      const tenantId = req.tenantId;
+      const keys = await storage.getApiKeys(tenantId);
+      if (!keys.some(k => k.id === req.params.id)) {
+        return res.status(404).json({ error: "API key not found" });
+      }
       await storage.revokeApiKey(req.params.id, userId);
       res.json({ message: "API key revoked" });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error revoking API key:", { error: error?.message });
+      res.status(500).json({ error: "Failed to revoke API key" });
     }
   });
 
@@ -65,7 +73,8 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const rules = await storage.getIpAccessRules(tenantId);
       res.json(rules);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error fetching IP access rules:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch IP access rules" });
     }
   });
 
@@ -75,7 +84,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const userId = req.user?.claims?.sub;
       const { ruleType, ipAddress, cidrRange, description, expiresAt } = req.body;
       if (!ruleType || !ipAddress) return res.status(400).json({ error: "Rule type and IP address are required" });
-      
+
       const rule = await storage.createIpAccessRule({
         tenantId,
         ruleType,
@@ -88,57 +97,85 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       });
       res.json(rule);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error creating IP access rule:", { error: error?.message });
+      res.status(500).json({ error: "Failed to create IP access rule" });
     }
   });
 
   app.patch("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const rule = await storage.updateIpAccessRule(req.params.id, req.body);
+      const tenantId = req.tenantId;
+      const existing = await storage.getIpAccessRules(tenantId);
+      if (!existing.some(r => r.id === req.params.id)) {
+        return res.status(404).json({ error: "Rule not found" });
+      }
+      // Whitelist allowed fields to prevent arbitrary field injection into DB rows
+      const { ruleType, ipAddress, cidrRange, description, isActive, expiresAt } = req.body;
+      const rule = await storage.updateIpAccessRule(req.params.id, {
+        ...(ruleType !== undefined && { ruleType }),
+        ...(ipAddress !== undefined && { ipAddress }),
+        ...(cidrRange !== undefined && { cidrRange }),
+        ...(description !== undefined && { description }),
+        ...(isActive !== undefined && { isActive }),
+        ...(expiresAt !== undefined && { expiresAt: expiresAt ? new Date(expiresAt) : null }),
+      });
       if (!rule) return res.status(404).json({ error: "Rule not found" });
       res.json(rule);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error updating IP access rule:", { error: error?.message });
+      res.status(500).json({ error: "Failed to update IP access rule" });
     }
   });
 
   app.delete("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
+      const tenantId = req.tenantId;
+      const existing = await storage.getIpAccessRules(tenantId);
+      if (!existing.some(r => r.id === req.params.id)) {
+        return res.status(404).json({ error: "Rule not found" });
+      }
       await storage.deleteIpAccessRule(req.params.id);
       res.json({ message: "Rule deleted" });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error deleting IP access rule:", { error: error?.message });
+      res.status(500).json({ error: "Failed to delete IP access rule" });
     }
   });
 
   // Compliance Framework and Report routes
-  app.get("/api/compliance/frameworks", apiLimiter, isAuthenticated, async (req: any, res: any) => {
+  app.get("/api/compliance/frameworks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const frameworks = await storage.getComplianceFrameworks(tenantId);
       res.json(frameworks);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error fetching compliance frameworks:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch compliance frameworks" });
     }
   });
 
   app.post("/api/compliance/frameworks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
-      const framework = await storage.createComplianceFramework({ ...req.body, tenantId });
+      // Whitelist fields to prevent tenantId/id injection from req.body
+      const { name, description, version, controls } = req.body;
+      if (!name) return res.status(400).json({ error: "Framework name is required" });
+      const framework = await storage.createComplianceFramework({ name, description, version, controls, tenantId });
       res.json(framework);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error creating compliance framework:", { error: error?.message });
+      res.status(500).json({ error: "Failed to create compliance framework" });
     }
   });
 
-  app.get("/api/compliance/reports", apiLimiter, isAuthenticated, async (req: any, res: any) => {
+  app.get("/api/compliance/reports", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
       const reports = await storage.getComplianceReports(tenantId);
       res.json(reports);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error fetching compliance reports:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch compliance reports" });
     }
   });
 
@@ -162,9 +199,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
 
       setTimeout(async () => {
         try {
-          await storage.updateComplianceReport(report.id, {
-            updatedAt: new Date(),
-          } as any);
+          await storage.updateComplianceReport(report.id, { updatedAt: new Date() } as any);
           apiKeyLog.info(`Compliance report ${report.id} queued for processing`);
         } catch (e) {
           apiKeyLog.error("Error completing compliance report:", { error: (e as any)?.message });
@@ -173,7 +208,8 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
 
       res.json(report);
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      apiKeyLog.error("Error generating compliance report:", { error: error?.message });
+      res.status(500).json({ error: "Failed to generate compliance report" });
     }
   });
 }

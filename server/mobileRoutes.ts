@@ -1,4 +1,5 @@
 import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import { Router, Request, Response } from 'express';
 import { createChildLogger } from "./logger";
 const mobileLog = createChildLogger("mobile");
@@ -9,12 +10,17 @@ import { z } from 'zod';
 
 const router = Router();
 
+// Enforce authentication and tenant isolation on all mobile routes
+router.use(isAuthenticated);
+router.use(enforceTenantIsolation);
+
 const getMobileUser = (req: Request) => {
   return req.user as { id: string; tenantId?: string } | undefined;
 };
 
-const getTenantId = (req: Request): string => {
-  return (req as any).tenantId || getMobileUser(req)?.tenantId || getMobileUser(req)?.id || '';
+const getTenantId = (req: Request): string | null => {
+  const tid = (req as any).tenantId || getMobileUser(req)?.tenantId;
+  return tid || null;
 };
 
 const statusUpdateSchema = z.object({
@@ -35,6 +41,7 @@ router.get('/dashboard', isAuthenticated, async (req: Request, res: Response) =>
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const [offenseStats, alertStats, threatStats] = await Promise.all([
@@ -90,8 +97,9 @@ router.get('/offenses', isAuthenticated, async (req: Request, res: Response) => 
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
-    const offset = parseInt(req.query.offset as string) || 0;
+    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
 
     const results = await db.select({
       id: offenses.id,
@@ -135,6 +143,7 @@ router.get('/offenses/:id', isAuthenticated, async (req: Request, res: Response)
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { id } = req.params;
 
     const offense = await db.select()
@@ -161,6 +170,7 @@ router.patch('/offenses/:id/status', isAuthenticated, async (req: Request, res: 
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { id } = req.params;
     
     const validation = statusUpdateSchema.safeParse(req.body);
@@ -194,8 +204,9 @@ router.get('/alerts', isAuthenticated, async (req: Request, res: Response) => {
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
-    const offset = parseInt(req.query.offset as string) || 0;
+    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
 
     const results = await db.select({
       id: alerts.id,
@@ -238,6 +249,7 @@ router.patch('/alerts/:id/acknowledge', isAuthenticated, async (req: Request, re
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { id } = req.params;
 
     const updated = await db.update(alerts)
@@ -267,6 +279,7 @@ router.get('/ueba-anomalies', isAuthenticated, async (req: Request, res: Respons
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
 
     const results = await db.select({
@@ -299,6 +312,7 @@ router.get('/playbooks', isAuthenticated, async (req: Request, res: Response) =>
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
 
     const results = await db.select({
       id: soarPlaybooks.id,
@@ -328,6 +342,7 @@ router.post('/playbooks/:id/execute', isAuthenticated, async (req: Request, res:
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { id } = req.params;
 
     const playbook = await db.select()
@@ -369,6 +384,7 @@ router.get('/quick-stats', isAuthenticated, async (req: Request, res: Response) 
     }
 
     const tenantId = getTenantId(req);
+    if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const [offenseCount24h, alertCount24h, uebaCount] = await Promise.all([

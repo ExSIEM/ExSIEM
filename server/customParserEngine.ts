@@ -85,6 +85,37 @@ export interface NormalizedLog {
   parserUsed?: string;
 }
 
+// ── ReDoS Guard ──────────────────────────────────────────────────────────────
+// Heuristic check for catastrophically backtracking patterns.
+const REDOS_PATTERNS = [
+  /(\+|\*|\{[0-9,]+\})[+*?]/,          // quantifier-on-quantifier: (.+)* (.*)+ etc.
+  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/,   // (q+) followed by another quantifier
+  /\(\?:[^)]*\|[^)]*\)(\+|\*|\{)/,     // non-capture group alternation + quantifier: (?:a|b)*
+  /\([^)]*\|[^)]*\)(\+|\*|\{)/,        // alternation group + quantifier: (a|b)+
+  /(\([^)]+\)){3,}/,                    // three or more consecutive groups: (a)(b)(c)...
+  /(\.\*){2,}/,                         // multiple .* (catastrophic with long input)
+  /\(\?=.*\)\+/,                        // quantified lookahead
+];
+
+export function isSafeRegex(pattern: string): boolean {
+  // Hard length cap — complex alternation can be catastrophic well below 2000 chars
+  if (pattern.length > 500) return false;
+  for (const check of REDOS_PATTERNS) {
+    if (check.test(pattern)) return false;
+  }
+  // Count total quantifiers — excessive quantifiers increase backtracking risk
+  const quantifierCount = (pattern.match(/[+*?]/g) || []).length;
+  if (quantifierCount > 10) return false;
+  return true;
+}
+
+function safeRegex(pattern: string, context: string): RegExp {
+  if (!isSafeRegex(pattern)) {
+    throw new Error(`Regex rejected (potential ReDoS): ${context} — ${pattern.substring(0, 80)}`);
+  }
+  return new RegExp(pattern);
+}
+
 // ── In-Memory Parser Cache ───────────────────────────────────────────────────
 
 let compiledParsers: CompiledParser[] = [];
@@ -100,11 +131,11 @@ function compileParser(row: any): CompiledParser | null {
       id: row.id,
       name: row.name,
       priority: row.priority || 100,
-      detectRegex: new RegExp(row.detectRegex),
+      detectRegex: safeRegex(row.detectRegex, `parser "${row.name}" detectRegex`),
       detectContains: row.detectContains || undefined,
       fieldRules: fieldRules.map(rule => ({
         ...rule,
-        compiledRegex: rule.regex ? new RegExp(rule.regex) : undefined,
+        compiledRegex: rule.regex ? safeRegex(rule.regex, `parser "${row.name}" field "${rule.field}"`) : undefined,
       })),
       defaultSource: row.defaultSource,
       defaultCategory: row.defaultCategory,
@@ -177,10 +208,11 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
         // Static value
         value = rule.value;
       } else if (rule.compiledRegex) {
-        // Regex extraction
+        // Regex extraction — guard group index against null match and out-of-bounds
         const match = line.match(rule.compiledRegex);
         if (match) {
-          value = match[rule.group || 1] || match[0];
+          const groupIdx = rule.group || 1;
+          value = (groupIdx < match.length ? match[groupIdx] : match[0]) ?? undefined;
         }
       }
 
@@ -299,7 +331,7 @@ export function testParser(
   // Validate and compile
   let detectRegex: RegExp;
   try {
-    detectRegex = new RegExp(config.detectRegex);
+    detectRegex = safeRegex(config.detectRegex, "detectRegex");
   } catch (e: any) {
     return { results: [], errors: [`Invalid detect regex: ${e.message}`] };
   }
@@ -308,7 +340,7 @@ export function testParser(
     let compiledRegex: RegExp | undefined;
     if (rule.regex) {
       try {
-        compiledRegex = new RegExp(rule.regex);
+        compiledRegex = safeRegex(rule.regex, `field "${rule.field}"`);
       } catch (e: any) {
         errors.push(`Invalid regex for field "${rule.field}": ${e.message}`);
       }

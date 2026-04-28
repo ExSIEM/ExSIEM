@@ -17,15 +17,23 @@ const log = createChildLogger("security-middleware");
 // ── Security Headers ─────────────────────────────────────────────────────────
 
 export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
-  // Prevent clickjacking
+  // Prevent clickjacking + comprehensive CSP restrictions
   res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+  res.setHeader(
+    "Content-Security-Policy",
+    [
+      "frame-ancestors 'none'",  // clickjacking protection
+      "object-src 'none'",       // no Flash/Java plugins
+      "base-uri 'self'",         // prevent <base> tag injection
+      "form-action 'self'",      // prevent form submission hijacking
+    ].join("; ")
+  );
 
   // Prevent MIME type sniffing
   res.setHeader("X-Content-Type-Options", "nosniff");
 
-  // XSS protection (legacy browsers)
-  res.setHeader("X-XSS-Protection", "1; mode=block");
+  // Disable legacy XSS auditor (removed in Chrome/Edge; can introduce vulnerabilities)
+  res.setHeader("X-XSS-Protection", "0");
 
   // Referrer policy
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -170,7 +178,11 @@ export function preventPathTraversal(req: Request, res: Response, next: NextFunc
 let requestCounter = 0;
 
 export function requestId(req: Request, res: Response, next: NextFunction): void {
-  const id = req.headers["x-request-id"] as string || `exsiem-${Date.now()}-${++requestCounter}`;
+  const raw = req.headers["x-request-id"] as string | undefined;
+  // Strip newlines and non-printable chars to prevent HTTP header injection
+  const id = raw
+    ? raw.replace(/[^\x20-\x7E]/g, '').substring(0, 64) || `exsiem-${Date.now()}-${++requestCounter}`
+    : `exsiem-${Date.now()}-${++requestCounter}`;
   (req as any).requestId = id;
   res.setHeader("X-Request-Id", id);
   next();

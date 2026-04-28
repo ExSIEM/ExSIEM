@@ -34,6 +34,21 @@ import { createChildLogger } from "./logger";
 
 const plog = createChildLogger("pipeline");
 
+// SSRF guard for outbound webhook calls
+function isAllowedWebhookTarget(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const h = url.hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  const privateRanges = [
+    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^0\.0\.0\.0$/,
+  ];
+  if (privateRanges.some(p => p.test(h))) return false;
+  return true;
+}
+
 // ── Correlation Rule Engine ──────────────────────────────────────────────────
 
 interface CompiledRule {
@@ -88,7 +103,17 @@ async function refreshCorrelationRules(): Promise<void> {
   }
 }
 
+// Heuristic guard: reject patterns with nested quantifiers (ReDoS risk)
+const REDOS_CHECKS = [
+  /(\+|\*|\{[0-9,]+\})[+*?]/,
+  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/,
+];
 function safeRegex(pattern: string): RegExp | undefined {
+  if (!pattern || pattern.length > 2000) return undefined;
+  if (REDOS_CHECKS.some(c => c.test(pattern))) {
+    plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: pattern.substring(0, 80) });
+    return undefined;
+  }
   try { return new RegExp(pattern, "i"); } catch { return undefined; }
 }
 
@@ -512,7 +537,7 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
           }
           case "webhook": {
             const url = config.webhookUrl || config.url || (channel as any).webhookUrl;
-            if (url) {
+            if (url && isAllowedWebhookTarget(url)) {
               await fetch(url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },

@@ -4,6 +4,14 @@ const onboardLog = createChildLogger("onboarding");
 import { storage } from "../storage";
 import { isAuthenticated } from "../auth";
 import type { Router } from "express";
+import { z } from "zod";
+
+const onboardingProgressUpdateSchema = z.object({
+  currentStep: z.number().int().min(1).max(20).optional(),
+  completedSteps: z.array(z.number().int()).optional(),
+  stepData: z.record(z.unknown()).optional(),
+  isCompleted: z.boolean().optional(),
+});
 
 export function registerOnboardingRoutes(router: Router) {
   // Get onboarding progress for current user
@@ -70,7 +78,7 @@ export function registerOnboardingRoutes(router: Router) {
         return res.status(401).json({ message: "User not authenticated" });
       }
 
-      const updates = req.body;
+      const updates = onboardingProgressUpdateSchema.parse(req.body);
       const progress = await storage.updateOnboardingProgress(userId, updates);
       res.json(progress);
     } catch (error) {

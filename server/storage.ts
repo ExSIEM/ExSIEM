@@ -160,6 +160,12 @@ import { db } from "./db";
 import { eq, desc, and, sql, gte, lte, count, isNull } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 
+// Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
+// literally. Without this, user input containing % or _ expands unexpectedly.
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, '\\$&');
+}
+
 export interface IStorage {
   // Tenant operations
   createTenant(tenant: InsertTenant): Promise<Tenant>;
@@ -699,8 +705,9 @@ export class DatabaseStorage implements IStorage {
         tenantId: users.tenantId,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
-        // Include role information
-        role: roles.name,
+        // Include role information — prefer the roles table name; fall back to
+        // the direct users.role text column for users without a roleId set.
+        role: sql<string>`COALESCE(${roles.name}, ${users.role})`,
         roleDisplayName: roles.displayName,
         rolePermissions: roles.permissions,
       })
@@ -853,12 +860,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getReports(tenantId?: string): Promise<Report[]> {
-    if (tenantId) {
-      return await db.select().from(reports)
-        .where(eq(reports.tenantId, tenantId))
-        .orderBy(desc(reports.generatedAt));
-    }
-    return await db.select().from(reports).orderBy(desc(reports.generatedAt));
+    if (!tenantId) throw new Error("tenantId required for getReports");
+    return await db.select().from(reports)
+      .where(eq(reports.tenantId, tenantId))
+      .orderBy(desc(reports.generatedAt));
   }
 
   async getRecentReports(limit: number = 10, tenantId?: string): Promise<Report[]> {
@@ -983,12 +988,10 @@ export class DatabaseStorage implements IStorage {
 
   // Notification Channels operations
   async getNotificationChannels(tenantId?: string): Promise<NotificationChannel[]> {
-    if (tenantId) {
-      return await db.select().from(notificationChannels)
-        .where(eq(notificationChannels.tenantId, tenantId))
-        .orderBy(desc(notificationChannels.createdAt));
-    }
-    return await db.select().from(notificationChannels).orderBy(desc(notificationChannels.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getNotificationChannels");
+    return await db.select().from(notificationChannels)
+      .where(eq(notificationChannels.tenantId, tenantId))
+      .orderBy(desc(notificationChannels.createdAt));
   }
 
   async getNotificationChannel(id: string): Promise<NotificationChannel | undefined> {
@@ -1019,12 +1022,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAlertRules(tenantId?: string): Promise<AlertRule[]> {
-    if (tenantId) {
-      return await db.select().from(alertRules)
-        .where(eq(alertRules.tenantId, tenantId))
-        .orderBy(desc(alertRules.createdAt));
-    }
-    return await db.select().from(alertRules).orderBy(desc(alertRules.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getAlertRules");
+    return await db.select().from(alertRules)
+      .where(eq(alertRules.tenantId, tenantId))
+      .orderBy(desc(alertRules.createdAt));
   }
 
   async getAlertRule(id: string): Promise<AlertRule | undefined> {
@@ -1176,8 +1177,9 @@ export class DatabaseStorage implements IStorage {
       conditions.push(eq(securityLogs.level, options.level as any));
     }
     if (options.search) {
+      const s = '%' + escapeLike(options.search) + '%';
       conditions.push(
-        sql`(${securityLogs.message} ILIKE ${'%' + options.search + '%'} OR ${securityLogs.category} ILIKE ${'%' + options.search + '%'} OR ${securityLogs.source} ILIKE ${'%' + options.search + '%'})`
+        sql`(${securityLogs.message} ILIKE ${s} OR ${securityLogs.category} ILIKE ${s} OR ${securityLogs.source} ILIKE ${s})`
       );
     }
     if (options.startDate) {
@@ -1187,7 +1189,7 @@ export class DatabaseStorage implements IStorage {
       conditions.push(sql`${securityLogs.timestamp} <= ${options.endDate}`);
     }
     if (options.component) {
-      conditions.push(sql`${securityLogs.source} ILIKE ${'%' + options.component + '%'}`);
+      conditions.push(sql`${securityLogs.source} ILIKE ${'%' + escapeLike(options.component) + '%'}`);
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -1625,7 +1627,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   async searchIocEntries(query: string, tenantId?: string): Promise<IocEntry[]> {
-    let condition = sql`${iocEntries.value} ILIKE ${'%' + query + '%'} OR ${iocEntries.description} ILIKE ${'%' + query + '%'}`;
+    const q = '%' + escapeLike(query) + '%';
+    let condition = sql`${iocEntries.value} ILIKE ${q} OR ${iocEntries.description} ILIKE ${q}`;
     
     if (tenantId) {
       condition = sql`(${condition}) AND ${iocEntries.tenantId} = ${tenantId}`;
@@ -2204,10 +2207,10 @@ export class DatabaseStorage implements IStorage {
 
   // Compliance Frameworks
   async getComplianceFrameworks(tenantId?: string): Promise<ComplianceFramework[]> {
-    if (tenantId) {
-      return await db.select().from(complianceFrameworks).where(eq(complianceFrameworks.tenantId, tenantId)).orderBy(desc(complianceFrameworks.createdAt));
-    }
-    return await db.select().from(complianceFrameworks).orderBy(desc(complianceFrameworks.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getComplianceFrameworks");
+    return await db.select().from(complianceFrameworks)
+      .where(eq(complianceFrameworks.tenantId, tenantId))
+      .orderBy(desc(complianceFrameworks.createdAt));
   }
 
   async createComplianceFramework(framework: InsertComplianceFramework): Promise<ComplianceFramework> {
@@ -2216,10 +2219,10 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getComplianceReports(tenantId?: string): Promise<ComplianceReport[]> {
-    if (tenantId) {
-      return await db.select().from(complianceReports).where(eq(complianceReports.tenantId, tenantId)).orderBy(desc(complianceReports.createdAt));
-    }
-    return await db.select().from(complianceReports).orderBy(desc(complianceReports.createdAt));
+    if (!tenantId) throw new Error("tenantId required for getComplianceReports");
+    return await db.select().from(complianceReports)
+      .where(eq(complianceReports.tenantId, tenantId))
+      .orderBy(desc(complianceReports.createdAt));
   }
 
   async createComplianceReport(report: InsertComplianceReport): Promise<ComplianceReport> {

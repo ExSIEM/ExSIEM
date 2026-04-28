@@ -10,9 +10,10 @@ import { setupLocalAuth } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents } from "./security";
-import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, securityLogs } from "@shared/schema";
+import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
+import { z } from "zod";
 import { db } from "./db";
-import { sql, and, eq, inArray } from "drizzle-orm";
+import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import multer from "multer";
 import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared/schema";
@@ -43,10 +44,12 @@ import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { getClusterStats } from './cluster';
-import { gateRules, insertGateRuleSchema } from '@shared/schema';
+import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { seedDemoData } from './demoSeeder';
-import { alerts as alertsTable } from '@shared/schema';
+import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
+import { kafka } from './kafkaClient';
+import { aiClassifier } from './aiStreamClassifier';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -62,7 +65,7 @@ const upload = multer({
       file.originalname.toLowerCase().endsWith(ext)
     );
     
-    if (hasValidMimeType || hasValidExtension) {
+    if (hasValidMimeType && hasValidExtension) {
       cb(null, true);
     } else {
       cb(new Error('Invalid file type. Only CSV, TXT, and JSON files are allowed.'));
@@ -70,11 +73,37 @@ const upload = multer({
   },
 });
 
+// Block SSRF targets: loopback, private ranges, link-local, cloud metadata
+function isAllowedFetchUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const h = url.hostname.toLowerCase();
+  // Reject loopback / localhost
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  // Reject private / link-local / metadata ranges
+  const privatePatterns = [
+    /^10\.\d+\.\d+\.\d+$/,
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,     // link-local / cloud metadata (AWS, GCP, Azure)
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // CGNAT
+    /^0\.0\.0\.0$/,
+  ];
+  if (privatePatterns.some(p => p.test(h))) return false;
+  // Reject numeric IPv6 private / loopback
+  if (h.startsWith('[') && (h.includes('::1') || h.startsWith('[fc') || h.startsWith('[fd'))) return false;
+  return true;
+}
+
 // CSV Processing function
 async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments', tenantId: string) {
   try {
+    if (!isAllowedFetchUrl(csvUrl)) {
+      throw new Error('CSV URL is not allowed (must be a public HTTPS URL)');
+    }
     // Parse CSV URL to get the actual file content
-    const response = await fetch(csvUrl);
+    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) {
       throw new Error(`Failed to fetch CSV: ${response.statusText}`);
     }
@@ -1062,7 +1091,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(logs);
     } catch (error: any) {
       routeLog.error("Error fetching security logs:", { error: error?.message });
-      res.status(500).json({ message: "Failed to fetch security logs", error: error.message });
+      res.status(500).json({ message: "Failed to fetch security logs" });
     }
   });
 
@@ -1115,7 +1144,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(user);
     } catch (error: any) {
       routeLog.error("Error creating user:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create user", error: error.message });
+      res.status(400).json({ message: "Failed to create user" });
     }
   });
 
@@ -1127,19 +1156,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { id } = req.params;
-      const updateData = req.body;
-      
+      // Whitelist allowed fields — prevents mass assignment of passwordHash, tenantId,
+      // loginAttempts, lockedUntil, or other sensitive internal fields
+      const { firstName, lastName, email, role, isActive } = req.body;
+      const updateData: Record<string, any> = {};
+      if (firstName !== undefined) updateData.firstName = firstName;
+      if (lastName  !== undefined) updateData.lastName  = lastName;
+      if (email     !== undefined) updateData.email     = email;
+      if (role      !== undefined) updateData.role      = role;
+      if (isActive  !== undefined) updateData.isActive  = isActive;
+
       // Prevent self-demotion
       if (id === req.user.claims.sub && updateData.role && updateData.role !== 'admin') {
         return res.status(400).json({ message: "Cannot change your own admin role" });
       }
-      
+
       const user = await storage.updateUser(id, updateData);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
       res.json(user);
     } catch (error: any) {
       routeLog.error("Error updating user:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update user", error: error.message });
+      res.status(400).json({ message: "Failed to update user" });
     }
   });
 
@@ -1184,7 +1221,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(204).send();
     } catch (error: any) {
       routeLog.error("Error deleting user:", { error: error?.message });
-      res.status(400).json({ message: "Failed to delete user", error: error.message });
+      res.status(400).json({ message: "Failed to delete user" });
     }
   });
   
@@ -1204,18 +1241,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenant = await storage.createTenant(tenantData);
       res.status(201).json(tenant);
     } catch (error: any) {
-      res.status(400).json({ message: "Invalid tenant data", error: error.message });
+      res.status(400).json({ message: "Invalid tenant data" });
     }
   });
 
   app.patch("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
-      const updateData = req.body;
+      // Whitelist mutable fields — prevent id/createdAt injection
+      const { name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold } = req.body;
+      const updateData: Record<string, any> = {};
+      if (name                 !== undefined) updateData.name                 = name;
+      if (contactEmail         !== undefined) updateData.contactEmail         = contactEmail;
+      if (alertThreshold       !== undefined) updateData.alertThreshold       = alertThreshold;
+      if (emailEnabled         !== undefined) updateData.emailEnabled         = emailEnabled;
+      if (autoOffenseThreshold !== undefined) updateData.autoOffenseThreshold = autoOffenseThreshold;
       const tenant = await storage.updateTenant(id, updateData);
       res.json(tenant);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to update tenant", error: error.message });
+      routeLog.error("Error updating tenant:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update tenant" });
     }
   });
 
@@ -1239,21 +1284,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const agents = await storage.getAgents(tenantId);
       res.json(agents);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch agents", error: error.message });
+      res.status(500).json({ message: "Failed to fetch agents" });
     }
   });
 
   app.post("/api/agents", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const userId = (req as any).user?.claims?.sub;
+      const { name, type, description, hostname, ipAddress, operatingSystem, agentVersion, logSources, tags } = req.body;
       const agentData = {
-        ...req.body,
-        tenantId: (req as any).tenantId,
-        createdBy: (req as any).user?.id,
+        name, type, description, hostname, ipAddress, operatingSystem, agentVersion,
+        logSources: Array.isArray(logSources) ? logSources : undefined,
+        tags: Array.isArray(tags) ? tags : undefined,
+        tenantId,
+        createdBy: userId,
+        apiKey: 'pending',
       };
-      const agent = await storage.createAgent(agentData);
+      const agent = await storage.createAgent(agentData as any);
       res.status(201).json(agent);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to create agent", error: error.message });
+      res.status(400).json({ message: "Failed to create agent" });
     }
   });
 
@@ -1270,7 +1321,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       res.json(agent);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch agent", error: error.message });
+      res.status(500).json({ message: "Failed to fetch agent" });
     }
   });
 
@@ -1292,7 +1343,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const revokedAgent = await storage.revokeAgent(id, userId);
       res.json(revokedAgent);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to revoke agent", error: error.message });
+      res.status(500).json({ message: "Failed to revoke agent" });
     }
   });
 
@@ -1355,15 +1406,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     } catch (error: any) {
       routeLog.error("Agent log ingestion error:", { error: error?.message });
-      res.status(500).json({ message: "Failed to process logs", error: error.message });
+      res.status(500).json({ message: "Failed to process logs" });
     }
   });
 
   // Legacy endpoints for backward compatibility (deprecated)
   // Fluent Bit agent log endpoint - accepts JSON log streams
+  // Auth is via the agentId path param (a secret UUID provisioned per tenant agent)
   app.post("/api/fluentbit/logs/:agentId", apiLimiter, express.raw({ type: 'application/json', limit: '10mb' }), async (req, res) => {
     try {
       const { agentId } = req.params;
+      // Validate agentId is UUID-like to prevent path traversal / brute-force
+      if (!/^[0-9a-f-]{8,64}$/i.test(agentId)) {
+        return res.status(400).json({ message: "Invalid agent ID format" });
+      }
       const logData = req.body;
       
       if (!logData || logData.length === 0) {
@@ -1406,14 +1462,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Fluent Bit log processing error:", { error: error?.message });
-      res.status(500).json({ message: "Failed to process Fluent Bit logs", error: error.message });
+      res.status(500).json({ message: "Failed to process Fluent Bit logs" });
     }
   });
 
   // BindPlane agent endpoint for log uploads
+  // Auth is via the agentId path param (a secret UUID provisioned per tenant agent)
   app.post("/api/bindplane/logs/:agentId", apiLimiter, upload.single('logFile'), async (req, res) => {
     try {
       const { agentId } = req.params;
+      // Validate agentId is UUID-like to prevent path traversal / brute-force
+      if (!/^[0-9a-f-]{8,64}$/i.test(agentId)) {
+        return res.status(400).json({ message: "Invalid agent ID format" });
+      }
       const file = req.file;
       
       if (!file) {
@@ -1447,15 +1508,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
         tenant: tenant.name
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to process uploaded log file", error: error.message });
+      res.status(500).json({ message: "Failed to process uploaded log file" });
     }
   });
 
   // Get system metrics with authentication
-  app.get("/api/metrics", isAuthenticated, async (req, res) => {
+  app.get("/api/metrics", isAuthenticated, async (_req, res) => {
     try {
       const metrics = await storage.getLatestSystemMetrics();
-      res.json(metrics);
+      if (metrics) {
+        res.json(metrics);
+      } else {
+        // No DB record yet — return live pipeline stats as a sensible default
+        const w = batchLogWriter.getStats();
+        const p = getPipelineStats();
+        res.json({
+          id: "live",
+          eps: w.eventsPerSecond,
+          peakEps: w.peakEps,
+          totalWritten: w.totalWritten,
+          totalDropped: w.totalDropped,
+          pipeline: p,
+          recordedAt: new Date(),
+        });
+      }
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch system metrics" });
     }
@@ -1603,7 +1679,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
       res.json(dashboardMetrics);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch dashboard metrics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch dashboard metrics" });
     }
   });
 
@@ -1617,7 +1693,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }));
       res.json(analyticsArray);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch API performance analytics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch API performance analytics" });
     }
   });
 
@@ -1627,7 +1703,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
       res.json(systemMetrics);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to collect system metrics", error: error.message });
+      res.status(500).json({ message: "Failed to collect system metrics" });
     }
   });
 
@@ -1651,7 +1727,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch performance alerts", error: error.message });
+      res.status(500).json({ message: "Failed to fetch performance alerts" });
     }
   });
 
@@ -1666,7 +1742,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         timestamp: new Date().toISOString()
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to detect performance regressions", error: error.message });
+      res.status(500).json({ message: "Failed to detect performance regressions" });
     }
   });
 
@@ -1700,7 +1776,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         generatedAt: new Date().toISOString()
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch performance analytics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch performance analytics" });
     }
   });
 
@@ -1778,7 +1854,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         limit: parseInt(limit as string) || 50
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch logs", error: error.message });
+      res.status(500).json({ message: "Failed to fetch logs" });
     }
   });
 
@@ -1793,7 +1869,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(analytics);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch log analytics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch log analytics" });
     }
   });
 
@@ -1871,7 +1947,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
       }
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to export logs", error: error.message });
+      res.status(500).json({ message: "Failed to export logs" });
     }
   });
 
@@ -1944,7 +2020,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(config);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage config", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage config" });
     }
   });
 
@@ -2048,7 +2124,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(config);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to save storage config", error: error.message });
+      res.status(400).json({ message: "Failed to save storage config" });
     }
   });
 
@@ -2161,7 +2237,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Storage test failed", error: error.message, success: false });
+      res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
 
@@ -2209,7 +2285,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         lastCalculated: new Date().toISOString(),
       });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage usage", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage usage" });
     }
   });
 
@@ -2241,7 +2317,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(maskedBuckets);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage buckets", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage buckets" });
     }
   });
 
@@ -2270,7 +2346,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(maskedBucket);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch storage bucket", error: error.message });
+      res.status(500).json({ message: "Failed to fetch storage bucket" });
     }
   });
 
@@ -2386,7 +2462,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(maskedBucket);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to create storage bucket", error: error.message });
+      res.status(400).json({ message: "Failed to create storage bucket" });
     }
   });
 
@@ -2504,7 +2580,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(maskedBucket);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to update storage bucket", error: error.message });
+      res.status(400).json({ message: "Failed to update storage bucket" });
     }
   });
 
@@ -2532,7 +2608,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Bucket deleted successfully" });
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to delete storage bucket", error: error.message });
+      res.status(500).json({ message: "Failed to delete storage bucket" });
     }
   });
 
@@ -2625,7 +2701,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Bucket test failed", error: error.message, success: false });
+      res.status(500).json({ message: "Bucket test failed", success: false });
     }
   });
 
@@ -2719,7 +2795,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Storage test failed", error: error.message, success: false });
+      res.status(500).json({ message: "Storage test failed", success: false });
     }
   });
 
@@ -2730,7 +2806,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const models = await storage.getAiModels(tenantId);
       res.json(models);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch AI models", error: error.message });
+      res.status(500).json({ message: "Failed to fetch AI models" });
     }
   });
 
@@ -2746,7 +2822,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(model);
     } catch (error: any) {
       routeLog.error("AI model creation error:", { error: error?.message });
-      res.status(400).json({ message: "Invalid model data", error: error.message });
+      res.status(400).json({ message: "Invalid model data" });
     }
   });
 
@@ -2761,10 +2837,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Model not found" });
       }
       
-      const model = await storage.updateAiModel(id, req.body);
+      // Whitelist mutable fields — prevent tenantId/id/createdAt injection
+      const {
+        name, displayName, modelType, endpoint, apiKey, headers, maxTokens, temperature,
+        isEnabled, priority, capabilities, costPerToken, description, modelPath, modelSize,
+        quantization, gpuLayers, gpuAccelerated, contextLength, batchSize, deploymentType,
+        oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId, oriInstanceStatus,
+        oriEstimatedCost, healthCheckUrl, artifactStoragePath
+      } = req.body;
+      const updateData: Record<string, any> = {};
+      const safe = { name, displayName, modelType, endpoint, apiKey, headers, maxTokens,
+        temperature, isEnabled, priority, capabilities, costPerToken, description, modelPath,
+        modelSize, quantization, gpuLayers, gpuAccelerated, contextLength, batchSize,
+        deploymentType, oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId,
+        oriInstanceStatus, oriEstimatedCost, healthCheckUrl, artifactStoragePath };
+      for (const [k, v] of Object.entries(safe)) {
+        if (v !== undefined) updateData[k] = v;
+      }
+      const model = await storage.updateAiModel(id, updateData);
       res.json(model);
     } catch (error: any) {
-      res.status(400).json({ message: "Failed to update model", error: error.message });
+      routeLog.error("Error updating AI model:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update model" });
     }
   });
 
@@ -2784,7 +2878,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(testResult);
     } catch (error: any) {
-      res.status(500).json({ message: "Model test failed", error: error.message });
+      res.status(500).json({ message: "Model test failed" });
     }
   });
 
@@ -2803,7 +2897,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       res.json(filteredStatuses);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch model statuses", error: error.message });
+      res.status(500).json({ message: "Failed to fetch model statuses" });
     }
   });
 
@@ -2830,7 +2924,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Ori.co access configured successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2843,7 +2938,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const instanceTypes = await oriService.getAvailableInstanceTypes(tenantId, region);
       res.json(instanceTypes);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to fetch instance types", error: error.message });
+      res.status(500).json({ message: "Failed to fetch instance types" });
     }
   });
 
@@ -2874,7 +2969,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json({ instanceId, message: "GPU instance deployment started" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2891,7 +2987,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(status);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to get instance status", error: error.message });
+      res.status(500).json({ message: "Failed to get instance status" });
     }
   });
 
@@ -2912,7 +3008,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Instance paused successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2933,7 +3030,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Instance resumed successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2954,7 +3052,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ message: "Instance terminated successfully" });
     } catch (error: any) {
-      res.status(400).json({ message: error.message });
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
     }
   });
 
@@ -2965,27 +3064,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const costSummary = await oriService.getCostSummary(tenantId);
       res.json(costSummary);
     } catch (error: any) {
-      res.status(500).json({ message: "Failed to get cost summary", error: error.message });
+      res.status(500).json({ message: "Failed to get cost summary" });
     }
   });
 
   // Upload files
-  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req, res) => {
+  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation,
+    (req: any, res: any, next: any) => {
+      upload.single('file')(req, res, (err: any) => {
+        if (err && err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({ message: "File too large. Maximum file size is 10MB." });
+        }
+        if (err) {
+          return res.status(400).json({ message: err.message || "File upload rejected" });
+        }
+        next();
+      });
+    },
+    async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
       }
 
+      const safeFilename = (req.file.originalname || 'upload').replace(/[\r\n\x00-\x1f\/\\]/g, '_').substring(0, 255);
+
       // Security audit for file upload
       auditLog(SecurityEvents.FILE_UPLOAD, {
-        filename: req.file.originalname,
+        filename: safeFilename,
         fileSize: req.file.size,
         mimeType: req.file.mimetype,
         tenantId: (req as any).tenantId
       }, req);
 
       const fileData = {
-        filename: req.file.originalname,
+        filename: safeFilename,
         fileType: req.file.mimetype,
         fileSize: req.file.size,
         tenantId: (req as any).tenantId,
@@ -3135,7 +3248,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get AI insights with tenant isolation
   app.get("/api/insights", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
       const insights = await storage.getRecentInsights(limit);
       res.json(insights);
     } catch (error: any) {
@@ -3173,10 +3286,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get reports with tenant isolation  
+  // Get reports with tenant isolation
   app.get("/api/reports", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
       const reports = await storage.getRecentReports(limit);
       res.json(reports);
     } catch (error: any) {
@@ -3185,12 +3298,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Report download — generates CSV from stored report data
-  app.get("/api/reports/download/:filename", isAuthenticated, async (req: any, res) => {
+  app.get("/api/reports/download/:filename", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       // Sanitize filename to prevent header injection (allow only safe chars)
       const rawFilename = req.params.filename;
       const filename = rawFilename.replace(/[^a-zA-Z0-9._\-]/g, "_").substring(0, 128) || "report.csv";
-      const tenantId = req.user?.tenantId || req.user?.claims?.sub;
+      const tenantId = (req as any).tenantId;
 
       // Get recent reports for this tenant
       const reports = await storage.getReports(tenantId);
@@ -3199,10 +3312,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "No report data available" });
       }
 
+      // Sanitize a CSV cell: escape quotes and strip leading formula chars (CSV injection)
+      const csvCell = (val: any): string => {
+        const s = String(val ?? '').replace(/"/g, '""');
+        return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      };
+
       // Generate CSV content from actual report data
       const csvHeader = "id,title,type,status,severity,createdAt,summary\n";
       const csvRows = reports.map((r: any) =>
-        `"${r.id}","${(r as any).title || 'Report'}","${(r as any).reportType || 'general'}","${(r as any).status || 'completed'}","${(r as any).severity || 'info'}","${(r as any).createdAt}","${((r as any).summary || '').replace(/"/g, '""').substring(0, 200)}"`
+        `"${csvCell(r.id)}","${csvCell((r as any).title || 'Report')}","${csvCell((r as any).reportType || 'general')}","${csvCell((r as any).status || 'completed')}","${csvCell((r as any).severity || 'info')}","${csvCell((r as any).createdAt)}","${csvCell(((r as any).summary || '').substring(0, 200))}"`
       ).join("\n");
 
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -3215,7 +3334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get threat detection chart data — real monthly counts
-  app.get("/api/chart/cost-reduction", isAuthenticated, async (req: any, res) => {
+  app.get("/api/chart/cost-reduction", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       
@@ -3268,6 +3387,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
       }
+      if (query.length > 2000) {
+        return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      }
 
       // Security audit for AI search
       auditLog(SecurityEvents.AI_SEARCH_QUERY, { 
@@ -3285,12 +3407,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(searchResult);
     } catch (error: any) {
       routeLog.error("AI log search error:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform AI log search", error: error.message });
+      res.status(500).json({ message: "Failed to perform AI log search" });
     }
   });
 
   // Notification Channels API
-  app.get('/api/notification-channels', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3308,28 +3430,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/notification-channels', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
-      
-      const channelData = {
+      const channelData = insertNotificationChannelSchema.parse({
         ...req.body,
-        tenantId: user?.tenantId
-      };
-      
+        tenantId: user?.tenantId,
+        createdBy: userId,
+      });
       const channel = await storage.createNotificationChannel(channelData);
       res.json(channel);
     } catch (error: any) {
       routeLog.error("Error creating notification channel:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create notification channel" });
+      res.status(400).json({ message: "Failed to create notification channel" });
     }
   });
 
-  app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const channel = await storage.updateNotificationChannel(id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNotificationChannel(id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Notification channel not found" });
+      }
+      const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(req.body);
+      const channel = await storage.updateNotificationChannel(id, updateData);
       res.json(channel);
     } catch (error: any) {
       routeLog.error("Error updating notification channel:", { error: error?.message });
@@ -3337,9 +3464,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/notification-channels/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNotificationChannel(id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Notification channel not found" });
+      }
       await storage.deleteNotificationChannel(id);
       res.json({ message: "Notification channel deleted successfully" });
     } catch (error: any) {
@@ -3348,11 +3480,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/notification-channels/:id/test', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/notification-channels/:id/test', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = req.tenantId;
       const { id } = req.params;
       const channel = await storage.getNotificationChannel(id);
-      if (!channel) {
+      if (!channel || channel.tenantId !== tenantId) {
         return res.status(404).json({ message: "Channel not found" });
       }
 
@@ -3417,12 +3550,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
     } catch (error: any) {
       routeLog.error("Error testing notification channel:", { error: error?.message });
-      res.status(500).json({ message: "Failed to test notification channel", error: error.message });
+      res.status(500).json({ message: "Failed to test notification channel" });
     }
   });
 
   // Network Segments API
-  app.get('/api/network-segments', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3434,28 +3567,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-segments', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
-      
-      const segmentData = {
+      const segmentData = insertNetworkSegmentSchema.parse({
         ...req.body,
-        tenantId: user?.tenantId
-      };
-      
+        tenantId: user?.tenantId,
+      });
       const segment = await storage.createNetworkSegment(segmentData);
       res.json(segment);
     } catch (error: any) {
       routeLog.error("Error creating network segment:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create network segment" });
+      res.status(400).json({ message: "Failed to create network segment" });
     }
   });
 
-  app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const segment = await storage.updateNetworkSegment(id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkSegment(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network segment not found" });
+      }
+      const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const segment = await storage.updateNetworkSegment(id, updateData);
       res.json(segment);
     } catch (error: any) {
       routeLog.error("Error updating network segment:", { error: error?.message });
@@ -3463,9 +3600,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/network-segments/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkSegment(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network segment not found" });
+      }
       await storage.deleteNetworkSegment(id);
       res.json({ message: "Network segment deleted successfully" });
     } catch (error: any) {
@@ -3475,7 +3617,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Hierarchy CSV Import
-  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3606,12 +3748,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Error importing network hierarchy CSV:", { error: error?.message });
-      res.status(500).json({ message: "Failed to import CSV: " + error.message });
+      res.status(500).json({ message: "Failed to import CSV" });
     }
   });
 
   // Network Assets API
-  app.get('/api/network-assets', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3623,30 +3765,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-assets', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
-      
-      const assetData = {
+      const assetData = insertNetworkAssetSchema.parse({
         ...req.body,
         tenantId: user?.tenantId,
         lastSeen: new Date(),
-        discoveredAt: new Date()
-      };
-      
+        discoveredAt: new Date(),
+      });
       const asset = await storage.createNetworkAsset(assetData);
       res.json(asset);
     } catch (error: any) {
       routeLog.error("Error creating network asset:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create network asset" });
+      res.status(400).json({ message: "Failed to create network asset" });
     }
   });
 
-  app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const asset = await storage.updateNetworkAsset(id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkAsset(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network asset not found" });
+      }
+      const updateData = insertNetworkAssetSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const asset = await storage.updateNetworkAsset(id, updateData);
       res.json(asset);
     } catch (error: any) {
       routeLog.error("Error updating network asset:", { error: error?.message });
@@ -3654,9 +3800,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/network-assets/:id', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkAsset(id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Network asset not found" });
+      }
       await storage.deleteNetworkAsset(id);
       res.json({ message: "Network asset deleted successfully" });
     } catch (error: any) {
@@ -3666,7 +3817,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Assets CSV Import
-  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, upload.single('file'), async (req: any, res) => {
+  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3748,7 +3899,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Error importing assets CSV:", { error: error?.message });
-      res.status(500).json({ message: "Failed to import CSV: " + error.message });
+      res.status(500).json({ message: "Failed to import CSV" });
     }
   });
 
@@ -3796,7 +3947,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Error processing CSV import:", { error: error?.message });
-      res.status(500).json({ message: "Failed to process CSV import", error: error.message });
+      res.status(500).json({ message: "Failed to process CSV import" });
     }
   });
 
@@ -3849,7 +4000,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(offense);
     } catch (error: any) {
       routeLog.error("Error creating offense:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create offense", error: error.message });
+      res.status(400).json({ message: "Failed to create offense" });
     }
   });
 
@@ -3879,17 +4030,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { offenseId } = req.params;
       
-      // Verify offense exists
+      const tenantId = (req as any).tenantId;
       const offense = await storage.getOffense(offenseId);
-      if (!offense) {
+      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
         return res.status(404).json({ message: "Offense not found" });
       }
-      
+
       const logs = await storage.getLogsByOffense(offenseId);
       res.json(logs);
     } catch (error: any) {
       routeLog.error("Error fetching offense logs:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch logs" });
+    }
+  });
+
+  // Convenience sub-routes: /api/offenses/:id/artifacts and /api/offenses/:id/activities
+  app.get("/api/offenses/:offenseId/artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const tenantId = req.tenantId;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+      const artifacts = await db.select().from(offenseArtifacts)
+        .where(eq(offenseArtifacts.offenseId, offenseId))
+        .orderBy(desc(offenseArtifacts.createdAt))
+        .limit(200);
+      res.json(artifacts);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch artifacts" });
+    }
+  });
+
+  app.get("/api/offenses/:offenseId/activities", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const tenantId = req.tenantId;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+      const activities = await db.select().from(offenseActivities)
+        .where(eq(offenseActivities.offenseId, offenseId))
+        .orderBy(desc(offenseActivities.createdAt))
+        .limit(200);
+      res.json(activities);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch activities" });
     }
   });
 
@@ -3956,7 +4144,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(artifact);
     } catch (error: any) {
       routeLog.error("Error creating offense artifact:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create artifact", error: error.message });
+      res.status(400).json({ message: "Failed to create artifact" });
     }
   });
 
@@ -4088,19 +4276,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Offense not found" });
       }
       
-      const noteData = {
+      const noteData = insertOffenseNoteSchema.parse({
         ...req.body,
         offenseId,
         authorId: userId,
-        tenantId: tenantId || offense.tenantId
-      };
-      
+        tenantId: tenantId || offense.tenantId,
+      });
       const note = await storage.createOffenseNote(noteData);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "note_added", noteId: note.id }, req);
       res.status(201).json(note);
     } catch (error: any) {
       routeLog.error("[Notes API] Error creating offense note:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create note", error: error.message });
+      res.status(400).json({ message: "Failed to create note" });
     }
   });
 
@@ -4140,14 +4327,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Note not found" });
       }
       
-      const updateData = { ...req.body, editedBy: userId };
+      const { content, isPrivate } = req.body;
+      const updateData: Record<string, any> = { editedBy: userId };
+      if (content    !== undefined) updateData.content    = content;
+      if (isPrivate  !== undefined) updateData.isPrivate  = isPrivate;
       const note = await storage.updateOffenseNote(id, updateData);
-      
+
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_updated", noteId: id }, req);
       res.json(note);
     } catch (error: any) {
       routeLog.error("Error updating offense note:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update note", error: error.message });
+      res.status(400).json({ message: "Failed to update note" });
     }
   });
 
@@ -4228,7 +4418,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const file = req.file;
       const fileId = randomUUID();
       const filename = `${fileId}-${Date.now()}`;
-      const fileType = req.body.fileType || detectFileType(file.originalname, file.mimetype);
+      // Sanitize originalname: strip path separators and control chars to prevent
+      // header injection via Content-Disposition and path traversal if name is reused
+      const safeOriginalName = (file.originalname || 'upload').replace(/[\r\n\x00-\x1f\/\\]/g, '_').substring(0, 255);
+      const fileType = req.body.fileType || detectFileType(safeOriginalName, file.mimetype);
       const description = req.body.description || '';
 
       // Store file in object storage
@@ -4245,7 +4438,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await fileRef.save(file.buffer, {
         contentType: file.mimetype,
         metadata: {
-          originalName: file.originalname,
+          originalName: safeOriginalName,
           uploadedBy: userId,
           tenantId,
           noteId,
@@ -4258,7 +4451,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         noteId,
         offenseId: note.offenseId,
         filename,
-        originalName: file.originalname,
+        originalName: safeOriginalName,
         mimeType: file.mimetype,
         fileSize: file.size,
         storagePath,
@@ -4269,19 +4462,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
 
       const attachment = await storage.createNoteAttachment(attachmentData);
-      
-      auditLog(SecurityEvents.OFFENSE_UPDATED, { 
-        offenseId: note.offenseId, 
-        action: "attachment_added", 
-        noteId, 
+
+      auditLog(SecurityEvents.OFFENSE_UPDATED, {
+        offenseId: note.offenseId,
+        action: "attachment_added",
+        noteId,
         attachmentId: attachment.id,
-        filename: file.originalname 
+        filename: safeOriginalName,
       }, req);
 
       res.status(201).json(attachment);
     } catch (error: any) {
       routeLog.error("Error uploading note attachment:", { error: error?.message });
-      res.status(400).json({ message: "Failed to upload attachment", error: error.message });
+      res.status(400).json({ message: "Failed to upload attachment" });
     }
   });
 
@@ -4329,7 +4522,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Set download headers
       res.set({
         'Content-Type': attachment.mimeType,
-        'Content-Disposition': `attachment; filename="${attachment.originalName}"`,
+        'Content-Disposition': `attachment; filename="${(attachment.originalName || 'download').replace(/["\r\n\\]/g, '_')}"`,
         'Content-Length': attachment.fileSize
       });
       
@@ -4487,31 +4680,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/offenses/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const updateData = { ...req.body };
-      
-      // Convert date strings to Date objects for Drizzle ORM compatibility
-      if (updateData.resolvedAt) {
-        updateData.resolvedAt = new Date(updateData.resolvedAt);
-      }
-      if (updateData.firstSeen && typeof updateData.firstSeen === 'string') {
-        updateData.firstSeen = new Date(updateData.firstSeen);
-      }
-      if (updateData.lastUpdated && typeof updateData.lastUpdated === 'string') {
-        updateData.lastUpdated = new Date(updateData.lastUpdated);
-      }
-      
-      // Check if offense exists and belongs to tenant
+      // Check if offense exists and belongs to tenant before modifying
       const existingOffense = await storage.getOffense(id);
       if (!existingOffense || existingOffense.tenantId !== (req as any).tenantId) {
         return res.status(404).json({ message: "Offense not found" });
       }
-      
+
+      // Whitelist updatable fields — prevents tenantId/id injection via req.body
+      const { title, description, severity, status, category, source, assignedTo,
+              resolvedAt, firstSeen, lastUpdated, offenseData } = req.body;
+      const updateData: Record<string, any> = {};
+      if (title       !== undefined) updateData.title       = title;
+      if (description !== undefined) updateData.description = description;
+      if (severity    !== undefined) updateData.severity    = severity;
+      if (status      !== undefined) updateData.status      = status;
+      if (category    !== undefined) updateData.category    = category;
+      if (source      !== undefined) updateData.source      = source;
+      if (assignedTo  !== undefined) updateData.assignedTo  = assignedTo;
+      if (offenseData !== undefined) updateData.offenseData = offenseData;
+      // Convert date strings to Date objects for Drizzle ORM
+      if (resolvedAt  !== undefined) updateData.resolvedAt  = resolvedAt  ? new Date(resolvedAt)  : null;
+      if (firstSeen   !== undefined) updateData.firstSeen   = firstSeen   ? new Date(firstSeen)   : null;
+      if (lastUpdated !== undefined) updateData.lastUpdated = lastUpdated ? new Date(lastUpdated) : null;
+
       const offense = await storage.updateOffense(id, updateData);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
       res.json(offense);
     } catch (error: any) {
       routeLog.error("Error updating offense:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update offense", error: error.message });
+      res.status(400).json({ message: "Failed to update offense" });
     }
   });
 
@@ -4682,7 +4879,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
     } catch (error: any) {
       routeLog.error("Error generating offense AI summary:", { error: error?.message });
-      res.status(500).json({ message: "Failed to generate AI summary", error: error.message });
+      res.status(500).json({ message: "Failed to generate AI summary" });
     }
   });
 
@@ -4738,30 +4935,39 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(201).json(safeConfig);
     } catch (error: any) {
       routeLog.error("Error creating MISP configuration:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create MISP configuration", error: error.message });
+      res.status(400).json({ message: "Failed to create MISP configuration" });
     }
   });
 
   app.patch("/api/misp-configs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const updateData = req.body;
-      
+
       // Check if config exists and belongs to tenant
       const existingConfig = await storage.getMispConfiguration(id);
       if (!existingConfig || existingConfig.tenantId !== (req as any).tenantId) {
         return res.status(404).json({ message: "MISP configuration not found" });
       }
-      
+
+      // Whitelist mutable fields — prevent tenantId/createdBy/id injection
+      const { name, url, apiKey, isEnabled, syncDirection, syncInterval } = req.body;
+      const updateData: Record<string, any> = {};
+      if (name         !== undefined) updateData.name         = name;
+      if (url          !== undefined) updateData.url          = url;
+      if (apiKey       !== undefined) updateData.apiKey       = apiKey;
+      if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
+      if (syncDirection !== undefined) updateData.syncDirection = syncDirection;
+      if (syncInterval !== undefined) updateData.syncInterval = syncInterval;
+
       const config = await storage.updateMispConfiguration(id, updateData);
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, changes: Object.keys(updateData) }, req);
-      
+
       // Hide API key in response
       const safeConfig = { ...config, apiKey: "***hidden***" };
       res.json(safeConfig);
     } catch (error: any) {
       routeLog.error("Error updating MISP configuration:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update MISP configuration", error: error.message });
+      res.status(400).json({ message: "Failed to update MISP configuration" });
     }
   });
 
@@ -4799,7 +5005,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(testResult);
     } catch (error: any) {
       routeLog.error("Error testing MISP connection:", { error: error?.message });
-      res.status(500).json({ message: "Failed to test MISP connection", error: error.message });
+      res.status(500).json({ message: "Failed to test MISP connection" });
     }
   });
 
@@ -4825,7 +5031,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(syncResult);
     } catch (error: any) {
       routeLog.error("Error syncing from MISP:", { error: error?.message });
-      res.status(500).json({ message: "Failed to sync from MISP", error: error.message });
+      res.status(500).json({ message: "Failed to sync from MISP" });
     }
   });
 
@@ -4854,7 +5060,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ events, total: events.length });
     } catch (error: any) {
       routeLog.error("Error browsing MISP events:", { error: error?.message });
-      res.status(500).json({ message: "Failed to browse MISP events", error: error.message });
+      res.status(500).json({ message: "Failed to browse MISP events" });
     }
   });
 
@@ -4875,7 +5081,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ event, attributes });
     } catch (error: any) {
       routeLog.error("Error getting MISP event:", { error: error?.message });
-      res.status(500).json({ message: "Failed to get MISP event", error: error.message });
+      res.status(500).json({ message: "Failed to get MISP event" });
     }
   });
 
@@ -4906,7 +5112,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ attributes, total: attributes.length });
     } catch (error: any) {
       routeLog.error("Error searching MISP attributes:", { error: error?.message });
-      res.status(500).json({ message: "Failed to search MISP attributes", error: error.message });
+      res.status(500).json({ message: "Failed to search MISP attributes" });
     }
   });
 
@@ -4993,7 +5199,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error importing MISP attributes:", { error: error?.message });
-      res.status(500).json({ message: "Failed to import attributes", error: error.message });
+      res.status(500).json({ message: "Failed to import attributes" });
     }
   });
 
@@ -5019,7 +5225,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(enrichment);
     } catch (error: any) {
       routeLog.error("Error enriching IOC with MISP:", { error: error?.message });
-      res.status(500).json({ message: "Failed to enrich IOC", error: error.message });
+      res.status(500).json({ message: "Failed to enrich IOC" });
     }
   });
 
@@ -5061,27 +5267,36 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(201).json(ioc);
     } catch (error: any) {
       routeLog.error("Error creating IOC:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create IOC", error: error.message });
+      res.status(400).json({ message: "Failed to create IOC" });
     }
   });
 
   app.patch("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const updateData = req.body;
-      
-      // Check if IOC exists and belongs to tenant
+      // Verify ownership before updating
       const existingIoc = await storage.getIocEntry(id);
       if (!existingIoc || existingIoc.tenantId !== (req as any).tenantId) {
         return res.status(404).json({ message: "IOC not found" });
       }
-      
+      // Whitelist mutable fields — prevent tenantId/id injection
+      const { type, value, description, severity, confidence, tags, expiresAt, isActive } = req.body;
+      const updateData: Record<string, any> = {};
+      if (type        !== undefined) updateData.type        = type;
+      if (value       !== undefined) updateData.value       = value;
+      if (description !== undefined) updateData.description = description;
+      if (severity    !== undefined) updateData.severity    = severity;
+      if (confidence  !== undefined) updateData.confidence  = confidence;
+      if (tags        !== undefined) updateData.tags        = tags;
+      if (isActive    !== undefined) updateData.isActive    = isActive;
+      if (expiresAt   !== undefined) updateData.expiresAt   = expiresAt ? new Date(expiresAt) : null;
+
       const ioc = await storage.updateIocEntry(id, updateData);
       auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
       res.json(ioc);
     } catch (error: any) {
       routeLog.error("Error updating IOC:", { error: error?.message });
-      res.status(400).json({ message: "Failed to update IOC", error: error.message });
+      res.status(400).json({ message: "Failed to update IOC" });
     }
   });
 
@@ -5134,7 +5349,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(201).json(refSet);
     } catch (error: any) {
       routeLog.error("Error creating reference set:", { error: error?.message });
-      res.status(400).json({ message: "Failed to create reference set", error: error.message });
+      res.status(400).json({ message: "Failed to create reference set" });
     }
   });
 
@@ -5153,9 +5368,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       const mfaStatus: any = {
         enabled: user.mfaEnabled || false,
-        secret: user.mfaSecret || null,
+        // Never return the raw TOTP secret or stored backup code hashes in API responses
+        hasSecret: !!user.mfaSecret,
         qrCodeUrl: null,
-        backupCodes: user.backupCodes || null,
+        backupCodesCount: Array.isArray(user.backupCodes) ? user.backupCodes.length : 0,
         providers: {
           okta: { available: true, configured: false },
           duo: { available: true, configured: false },
@@ -5182,7 +5398,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-generate', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-generate', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -5220,7 +5436,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-enable', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-enable', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -5251,18 +5467,19 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(400).json({ message: "Invalid verification code" });
       }
 
-      const backupCodes = Array.from({ length: 8 }, () =>
-        randomBytes(4).toString('hex').toUpperCase()
+      const plainCodes = Array.from({ length: 8 }, () =>
+        randomBytes(8).toString('hex').toUpperCase()
       );
+      const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
       await storage.updateUser(userId, {
         mfaEnabled: true,
-        backupCodes,
+        backupCodes: hashedCodes,
       });
 
       res.json({
         enabled: true,
-        backupCodes,
+        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
         message: "MFA enabled successfully"
       });
     } catch (error: any) {
@@ -5271,7 +5488,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-disable', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-disable', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -5315,7 +5532,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post('/api/auth/mfa-backup-codes', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-backup-codes', authLimiter, isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       if (!userId) {
@@ -5327,14 +5544,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(400).json({ message: "MFA is not enabled" });
       }
 
-      const backupCodes = Array.from({ length: 8 }, () =>
-        randomBytes(4).toString('hex').toUpperCase()
+      const plainCodes = Array.from({ length: 8 }, () =>
+        randomBytes(8).toString('hex').toUpperCase()
       );
+      const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
-      await storage.updateUser(userId, { backupCodes });
+      await storage.updateUser(userId, { backupCodes: hashedCodes });
 
       res.json({
-        backupCodes,
+        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
         message: "Backup codes regenerated successfully"
       });
     } catch (error: any) {
@@ -5470,7 +5688,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         userId: req.user?.claims?.sub 
       }, req);
       
-      res.status(500).json({ message: "Failed to configure enterprise MFA", error: error.message });
+      res.status(500).json({ message: "Failed to configure enterprise MFA" });
     }
   });
 
@@ -5581,7 +5799,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(dashboard);
     } catch (error: any) {
       routeLog.error("Error creating custom dashboard:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create custom dashboard", error: error.message });
+      res.status(500).json({ message: "Failed to create custom dashboard" });
     }
   });
 
@@ -5621,8 +5839,17 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Access denied" });
       }
 
-      const updatedDashboard = await storage.updateCustomDashboard(id, req.body);
-      
+      // Whitelist mutable fields — prevent tenantId/createdBy/id injection
+      const { name: dName, description: dDesc, isShared, tags: dTags, layoutConfig } = req.body;
+      const dashUpdateData: Record<string, any> = {};
+      if (dName       !== undefined) dashUpdateData.name        = dName;
+      if (dDesc       !== undefined) dashUpdateData.description = dDesc;
+      if (isShared    !== undefined) dashUpdateData.isShared    = isShared;
+      if (dTags       !== undefined) dashUpdateData.tags        = dTags;
+      if (layoutConfig !== undefined) dashUpdateData.layoutConfig = layoutConfig;
+
+      const updatedDashboard = await storage.updateCustomDashboard(id, dashUpdateData);
+
       await auditLog({
         event: SecurityEvents.DASHBOARD_UPDATED,
         success: true,
@@ -6074,7 +6301,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(widget);
     } catch (error: any) {
       routeLog.error("Error creating dashboard widget:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create dashboard widget", error: error.message });
+      res.status(500).json({ message: "Failed to create dashboard widget" });
     }
   });
 
@@ -6094,8 +6321,20 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(403).json({ message: "Access denied" });
       }
 
-      const updatedWidget = await storage.updateDashboardWidget(id, req.body);
-      
+      // Whitelist mutable fields — prevent dashboardId/id injection
+      const { widgetType, title, dataSource, position, configuration, filters, refreshInterval, isVisible } = req.body;
+      const widgetUpdateData: Record<string, any> = {};
+      if (widgetType      !== undefined) widgetUpdateData.widgetType      = widgetType;
+      if (title           !== undefined) widgetUpdateData.title           = title;
+      if (dataSource      !== undefined) widgetUpdateData.dataSource      = dataSource;
+      if (position        !== undefined) widgetUpdateData.position        = position;
+      if (configuration   !== undefined) widgetUpdateData.configuration   = configuration;
+      if (filters         !== undefined) widgetUpdateData.filters         = filters;
+      if (refreshInterval !== undefined) widgetUpdateData.refreshInterval = refreshInterval;
+      if (isVisible       !== undefined) widgetUpdateData.isVisible       = isVisible;
+
+      const updatedWidget = await storage.updateDashboardWidget(id, widgetUpdateData);
+
       await auditLog({
         event: SecurityEvents.WIDGET_UPDATED,
         success: true,
@@ -6177,7 +6416,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(sharedAccess);
     } catch (error: any) {
       routeLog.error("Error sharing dashboard:", { error: error?.message });
-      res.status(500).json({ message: "Failed to share dashboard", error: error.message });
+      res.status(500).json({ message: "Failed to share dashboard" });
     }
   });
 
@@ -6455,7 +6694,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = req.tenantId;
       const { limit = 50, severity, category } = req.query;
       
-      let insights = await storage.getRecentInsights(parseInt(limit as string), tenantId);
+      let insights = await storage.getRecentInsights(Math.min(parseInt(limit as string) || 50, 500), tenantId);
       
       // Filter by severity if specified
       if (severity) {
@@ -6480,7 +6719,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { limit = 100 } = req.query;
       
       const logs = await storage.getSecurityLogs(tenantId);
-      const recentLogs = logs.slice(0, parseInt(limit as string));
+      const recentLogs = logs.slice(0, Math.min(parseInt(limit as string) || 100, 1000));
       
       res.json(recentLogs);
     } catch (error: any) {
@@ -6555,7 +6794,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error enabling system lockdown:", { error: error?.message });
-      res.status(500).json({ message: "Failed to enable system lockdown", error: error.message });
+      res.status(500).json({ message: "Failed to enable system lockdown" });
     }
   });
 
@@ -6583,7 +6822,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error disabling system lockdown:", { error: error?.message });
-      res.status(500).json({ message: "Failed to disable system lockdown", error: error.message });
+      res.status(500).json({ message: "Failed to disable system lockdown" });
     }
   });
 
@@ -6617,7 +6856,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(securityInfo);
     } catch (error: any) {
       routeLog.error("Error updating system security:", { error: error?.message });
-      res.status(500).json({ message: "Failed to update system security", error: error.message });
+      res.status(500).json({ message: "Failed to update system security" });
     }
   });
 
@@ -6635,7 +6874,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(statistics);
     } catch (error: any) {
       routeLog.error("Error fetching log statistics:", { error: error?.message });
-      res.status(500).json({ message: "Failed to fetch log statistics", error: error.message });
+      res.status(500).json({ message: "Failed to fetch log statistics" });
     }
   });
 
@@ -6653,7 +6892,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(healthCheck);
     } catch (error: any) {
       routeLog.error("Error performing log health check:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform log health check", error: error.message });
+      res.status(500).json({ message: "Failed to perform log health check" });
     }
   });
 
@@ -6683,7 +6922,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error performing log cleanup:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform log cleanup", error: error.message });
+      res.status(500).json({ message: "Failed to perform log cleanup" });
     }
   });
 
@@ -6696,12 +6935,20 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       const { logManager } = await import('./lib/log-management');
       const { archivePath, olderThanDays } = req.body;
-      
+
       if (!archivePath) {
         return res.status(400).json({ message: "Archive path is required" });
       }
 
-      const archived = await logManager.archiveLogs(archivePath, olderThanDays || 180);
+      // Sanitize path: resolve to absolute, reject traversal outside /var/log and /tmp
+      const { resolve } = await import('path');
+      const resolvedPath = resolve(String(archivePath));
+      const ALLOWED_PREFIXES = ['/var/log', '/tmp', '/app/logs', '/var/backups'];
+      if (!ALLOWED_PREFIXES.some(p => resolvedPath.startsWith(p + '/') || resolvedPath === p)) {
+        return res.status(400).json({ message: "Archive path must be under /var/log, /tmp, /app/logs, or /var/backups" });
+      }
+
+      const archived = await logManager.archiveLogs(resolvedPath, olderThanDays || 180);
       
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {
         operation: 'log_archive',
@@ -6718,7 +6965,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error archiving logs:", { error: error?.message });
-      res.status(500).json({ message: "Failed to archive logs", error: error.message });
+      res.status(500).json({ message: "Failed to archive logs" });
     }
   });
 
@@ -6749,7 +6996,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error verifying log integrity:", { error: error?.message });
-      res.status(500).json({ message: "Failed to verify log integrity", error: error.message });
+      res.status(500).json({ message: "Failed to verify log integrity" });
     }
   });
 
@@ -6766,7 +7013,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(diskUsage);
     } catch (error: any) {
       routeLog.error("Error fetching disk usage:", { error: error?.message });
-      res.status(500).json({ message: "Failed to fetch disk usage", error: error.message });
+      res.status(500).json({ message: "Failed to fetch disk usage" });
     }
   });
 
@@ -6790,7 +7037,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       });
     } catch (error: any) {
       routeLog.error("Error performing emergency log cleanup:", { error: error?.message });
-      res.status(500).json({ message: "Failed to perform emergency log cleanup", error: error.message });
+      res.status(500).json({ message: "Failed to perform emergency log cleanup" });
     }
   });
 
@@ -6816,11 +7063,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const existing = await storage.getBrandingConfiguration(tenantId);
       
+      const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(req.body);
       let branding;
       if (existing) {
-        branding = await storage.updateBrandingConfiguration(tenantId, req.body);
+        branding = await storage.updateBrandingConfiguration(tenantId, brandingFields);
       } else {
-        branding = await storage.createBrandingConfiguration({ ...req.body, tenantId });
+        branding = await storage.createBrandingConfiguration({ ...brandingFields, tenantId });
       }
       
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'update_branding' }, req);
@@ -6846,11 +7094,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/themes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const theme = await storage.createCustomTheme({ ...req.body, tenantId });
+      const userId = req.user?.claims?.sub;
+      const themeData = insertCustomThemeSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const theme = await storage.createCustomTheme(themeData);
       res.json(theme);
     } catch (error: any) {
       routeLog.error("Error creating theme:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create theme" });
+      res.status(400).json({ message: "Failed to create theme" });
     }
   });
 
@@ -6905,12 +7155,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const rule = await storage.createDetectionRule({ ...req.body, tenantId, createdBy: userId });
+      const ruleData = insertDetectionRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const rule = await storage.createDetectionRule(ruleData);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'create_detection_rule', ruleId: rule.id }, req);
       res.json(rule);
     } catch (error: any) {
       routeLog.error("Error creating detection rule:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create detection rule" });
+      res.status(400).json({ message: "Failed to create detection rule" });
     }
   });
 
@@ -6965,11 +7216,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const template = await storage.createReportTemplate({ ...req.body, tenantId, createdBy: userId });
+      const templateData = insertReportTemplateSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const template = await storage.createReportTemplate(templateData);
       res.json(template);
     } catch (error: any) {
       routeLog.error("Error creating report template:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create report template" });
+      res.status(400).json({ message: "Failed to create report template" });
     }
   });
 
@@ -7024,11 +7276,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const playbook = await (storage as any).createAutomationPlaybook({ ...req.body, tenantId, createdBy: userId });
+      const playbookData = insertAutomationPlaybookSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const playbook = await (storage as any).createAutomationPlaybook(playbookData);
       res.json(playbook);
     } catch (error: any) {
       routeLog.error("Error creating playbook:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create playbook" });
+      res.status(400).json({ message: "Failed to create playbook" });
     }
   });
 
@@ -7104,7 +7357,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
-      const webhook = await storage.createIntegrationWebhook({ ...req.body, tenantId, createdBy: userId });
+      // Whitelist allowed fields — prevents tenantId/createdBy injection from req.body
+      const { name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret } = req.body;
+      if (!name || !url) {
+        return res.status(400).json({ message: "name and url are required" });
+      }
+      const webhook = await storage.createIntegrationWebhook({
+        name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret,
+        tenantId, createdBy: userId,
+      });
       res.json(webhook);
     } catch (error: any) {
       routeLog.error("Error creating webhook:", { error: error?.message });
@@ -7114,6 +7375,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.get("/api/webhooks/:id/logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const webhook = await storage.getIntegrationWebhook(req.params.id);
+      if (!webhook || webhook.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Webhook not found" });
+      }
       const logs = await storage.getWebhookLogs(req.params.id);
       res.json(logs);
     } catch (error: any) {
@@ -7158,7 +7424,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // Retention Policy Routes - Global platform settings for data lifecycle management
-  app.get("/api/retention-policies", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/retention-policies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const policies = await storage.getRetentionPolicies(tenantId);
@@ -7310,7 +7576,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // SOAR PLAYBOOKS API
   // ==========================================
 
-  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbooks = await storage.getSoarPlaybooks(tenantId);
@@ -7321,10 +7587,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
-      if (!playbook) {
+      if (!playbook || (playbook as any).tenantId !== tenantId) {
         return res.status(404).json({ message: "Playbook not found" });
       }
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
@@ -7363,15 +7630,31 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
-      const { steps, ...playbookData } = req.body;
-      
-      const playbook = await storage.updateSoarPlaybook(req.params.id, {
-        ...playbookData,
-        lastModifiedBy: userId
-      });
+      const tenantId = (req as any).tenantId;
+
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Playbook not found" });
+      }
+
+      // Whitelist mutable fields — prevent tenantId/createdBy/executionCount injection
+      const {
+        name, description, category, triggerType, triggerConditions,
+        isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags
+      } = req.body;
+      const updateData: Record<string, any> = { lastModifiedBy: userId };
+      const safe = { name, description, category, triggerType, triggerConditions,
+        isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags };
+      for (const [k, v] of Object.entries(safe)) {
+        if (v !== undefined) updateData[k] = v;
+      }
+
+      const playbook = await storage.updateSoarPlaybook(req.params.id, updateData);
       res.json(playbook);
     } catch (error: any) {
       routeLog.error("Error updating playbook:", { error: error?.message });
@@ -7379,8 +7662,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Playbook not found" });
+      }
       await storage.deleteSoarPlaybook(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -7427,7 +7715,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/soar/executions", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/soar/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbookId = req.query.playbookId as string | undefined;
@@ -7439,9 +7727,16 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/soar/executions/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/soar/executions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const execution = await storage.updateSoarPlaybookExecution(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      // Verify execution belongs to this tenant before updating
+      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
+      if (!executions.find((e: any) => e.id === req.params.id)) {
+        return res.status(404).json({ message: "Execution not found" });
+      }
+      const { tenantId: _, playbookId: __, ...updateData } = req.body;
+      const execution = await storage.updateSoarPlaybookExecution(req.params.id, updateData);
       res.json(execution);
     } catch (error: any) {
       routeLog.error("Error updating execution:", { error: error?.message });
@@ -7504,7 +7799,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // ATTACK PATH VISUALIZATION API
   // ==========================================
 
-  app.get("/api/attack-paths", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/attack-paths", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const offenseId = req.query.offenseId as string | undefined;
@@ -7516,10 +7811,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/attack-paths/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
       const path = await storage.getAttackPath(req.params.id);
-      if (!path) {
+      if (!path || (path as any).tenantId !== tenantId) {
         return res.status(404).json({ message: "Attack path not found" });
       }
       const nodes = await storage.getAttackPathNodes(req.params.id);
@@ -7572,9 +7868,15 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/attack-paths/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const path = await storage.updateAttackPath(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getAttackPath(req.params.id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Attack path not found" });
+      }
+      const { tenantId: _, ...updateData } = req.body;
+      const path = await storage.updateAttackPath(req.params.id, updateData);
       res.json(path);
     } catch (error: any) {
       routeLog.error("Error updating attack path:", { error: error?.message });
@@ -7582,8 +7884,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/attack-paths/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getAttackPath(req.params.id);
+      if (!existing || (existing as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Attack path not found" });
+      }
       await storage.deleteAttackPath(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -7596,7 +7903,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // COST & ROI DASHBOARD API
   // ==========================================
 
-  app.get("/api/cost-metrics", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const periodType = req.query.periodType as string | undefined;
@@ -7611,14 +7918,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const metric = await storage.createCostMetric({
-        ...req.body,
-        tenantId
-      });
+      const metricData = insertCostMetricSchema.parse({ ...req.body, tenantId });
+      const metric = await storage.createCostMetric(metricData);
       res.status(201).json(metric);
     } catch (error: any) {
       routeLog.error("Error creating cost metric:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create cost metric" });
+      res.status(400).json({ message: "Failed to create cost metric" });
     }
   });
 
@@ -7642,7 +7947,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/calculated-roi-metrics", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/calculated-roi-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const periodType = (req.query.periodType as string) || "monthly";
@@ -7812,7 +8117,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // DARK WEB & CREDENTIAL MONITORING API
   // ==========================================
 
-  app.get("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const domains = await storage.getCredentialMonitoringDomains(tenantId);
@@ -7827,22 +8132,30 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const domain = await storage.createCredentialMonitoringDomain({
+      const domainData = insertCredentialMonitoringDomainSchema.parse({
         ...req.body,
         tenantId,
         createdBy: userId,
-        verificationCode: randomBytes(8).toString('hex')
+        verificationCode: randomBytes(8).toString('hex'),
       });
+      const domain = await storage.createCredentialMonitoringDomain(domainData);
       res.status(201).json(domain);
     } catch (error: any) {
       routeLog.error("Error creating monitored domain:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create monitored domain" });
+      res.status(400).json({ message: "Failed to create monitored domain" });
     }
   });
 
-  app.patch("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const domain = await storage.updateCredentialMonitoringDomain(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      // Verify the domain belongs to this tenant before allowing update
+      const domains = await storage.getCredentialMonitoringDomains(tenantId);
+      if (!domains.find((d: any) => d.id === req.params.id)) {
+        return res.status(404).json({ message: "Domain not found" });
+      }
+      const updateData = insertCredentialMonitoringDomainSchema.partial().omit({ tenantId: true, createdBy: true, verificationCode: true }).parse(req.body);
+      const domain = await storage.updateCredentialMonitoringDomain(req.params.id, updateData);
       res.json(domain);
     } catch (error: any) {
       routeLog.error("Error updating monitored domain:", { error: error?.message });
@@ -7850,8 +8163,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: credentialMonitoringDomains.tenantId })
+        .from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Domain not found" });
+      }
       await storage.deleteCredentialMonitoringDomain(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -7860,7 +8179,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/credential-breaches", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
@@ -7875,20 +8194,25 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const breach = await storage.createCredentialBreach({
-        ...req.body,
-        tenantId
-      });
+      const breachData = insertCredentialBreachSchema.parse({ ...req.body, tenantId });
+      const breach = await storage.createCredentialBreach(breachData);
       res.status(201).json(breach);
     } catch (error: any) {
       routeLog.error("Error creating credential breach:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create credential breach" });
+      res.status(400).json({ message: "Failed to create credential breach" });
     }
   });
 
-  app.patch("/api/credential-breaches/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/credential-breaches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const breach = await storage.updateCredentialBreach(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: credentialBreaches.tenantId })
+        .from(credentialBreaches).where(eq(credentialBreaches.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Breach not found" });
+      }
+      const { tenantId: _, ...updateData } = req.body;
+      const breach = await storage.updateCredentialBreach(req.params.id, updateData);
       res.json(breach);
     } catch (error: any) {
       routeLog.error("Error updating credential breach:", { error: error?.message });
@@ -7896,7 +8220,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/dark-web-mentions", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
@@ -7911,20 +8235,25 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const mention = await storage.createDarkWebMention({
-        ...req.body,
-        tenantId
-      });
+      const mentionData = insertDarkWebMentionSchema.parse({ ...req.body, tenantId });
+      const mention = await storage.createDarkWebMention(mentionData);
       res.status(201).json(mention);
     } catch (error: any) {
       routeLog.error("Error creating dark web mention:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create dark web mention" });
+      res.status(400).json({ message: "Failed to create dark web mention" });
     }
   });
 
-  app.patch("/api/dark-web-mentions/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/dark-web-mentions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const mention = await storage.updateDarkWebMention(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: darkWebMentions.tenantId })
+        .from(darkWebMentions).where(eq(darkWebMentions.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Mention not found" });
+      }
+      const updateData = insertDarkWebMentionSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const mention = await storage.updateDarkWebMention(req.params.id, updateData);
       res.json(mention);
     } catch (error: any) {
       routeLog.error("Error updating dark web mention:", { error: error?.message });
@@ -7936,7 +8265,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // UEBA (User & Entity Behavior Analytics) API
   // ==========================================
 
-  app.get("/api/ueba/user-profiles", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const riskLevel = req.query.riskLevel as string | undefined;
@@ -7948,10 +8277,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
       const profile = await storage.getUebaUserProfile(req.params.id);
-      if (!profile) {
+      if (!profile || (tenantId && (profile as any).tenantId !== tenantId)) {
         return res.status(404).json({ message: "User profile not found" });
       }
       const anomalies = await storage.getUebaAnomalies(req.params.id);
@@ -7965,20 +8295,24 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const profile = await storage.createUebaUserProfile({
-        ...req.body,
-        tenantId
-      });
+      const profileData = insertUebaUserProfileSchema.parse({ ...req.body, tenantId });
+      const profile = await storage.createUebaUserProfile(profileData);
       res.status(201).json(profile);
     } catch (error: any) {
       routeLog.error("Error creating UEBA user profile:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create user profile" });
+      res.status(400).json({ message: "Failed to create user profile" });
     }
   });
 
-  app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const profile = await storage.updateUebaUserProfile(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getUebaUserProfile(req.params.id);
+      if (!existing || (tenantId && (existing as any).tenantId !== tenantId)) {
+        return res.status(404).json({ message: "User profile not found" });
+      }
+      const updateData = insertUebaUserProfileSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
       res.json(profile);
     } catch (error: any) {
       routeLog.error("Error updating UEBA user profile:", { error: error?.message });
@@ -7986,7 +8320,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/ueba/anomalies", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const status = req.query.status as string | undefined;
@@ -8002,20 +8336,25 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const anomaly = await storage.createUebaAnomaly({
-        ...req.body,
-        tenantId
-      });
+      const anomalyData = insertUebaAnomalySchema.parse({ ...req.body, tenantId });
+      const anomaly = await storage.createUebaAnomaly(anomalyData);
       res.status(201).json(anomaly);
     } catch (error: any) {
       routeLog.error("Error creating UEBA anomaly:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create anomaly" });
+      res.status(400).json({ message: "Failed to create anomaly" });
     }
   });
 
-  app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const anomaly = await storage.updateUebaAnomaly(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaAnomalies.tenantId })
+        .from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Anomaly not found" });
+      }
+      const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
+      const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
       res.json(anomaly);
     } catch (error: any) {
       routeLog.error("Error updating UEBA anomaly:", { error: error?.message });
@@ -8023,7 +8362,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/ueba/risk-rules", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/ueba/risk-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const rules = await storage.getUebaRiskRules(tenantId);
@@ -8038,21 +8377,25 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const rule = await storage.createUebaRiskRule({
-        ...req.body,
-        tenantId,
-        createdBy: userId
-      });
+      const ruleData = insertUebaRiskRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const rule = await storage.createUebaRiskRule(ruleData);
       res.status(201).json(rule);
     } catch (error: any) {
       routeLog.error("Error creating UEBA risk rule:", { error: error?.message });
-      res.status(500).json({ message: "Failed to create risk rule" });
+      res.status(400).json({ message: "Failed to create risk rule" });
     }
   });
 
-  app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const rule = await storage.updateUebaRiskRule(req.params.id, req.body);
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
+        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Risk rule not found" });
+      }
+      const { tenantId: _, ...updateData } = req.body;
+      const rule = await storage.updateUebaRiskRule(req.params.id, updateData);
       res.json(rule);
     } catch (error: any) {
       routeLog.error("Error updating UEBA risk rule:", { error: error?.message });
@@ -8060,8 +8403,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.delete("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
+        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
+      if (!existing || existing.tenantId !== tenantId) {
+        return res.status(404).json({ message: "Risk rule not found" });
+      }
       await storage.deleteUebaRiskRule(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -8194,6 +8543,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       // Fire-and-forget: gate resolves async; caller gets accepted count immediately.
       let gateAccepted = 0;
       let gateDropped  = 0;
+      const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
       await Promise.all(logs.map(async (log) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category);
         if (gate.action === 'drop') { gateDropped++; return; }
@@ -8213,12 +8563,33 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           ingestBatchId:   batchId,
           rawPayload:      { ...log.rawPayload, parserUsed: gate.parserUsed, gateReason: gate.reason },
         } as any);
+        // Publish to Kafka for Go processor → ClickHouse high-throughput path
+        kafkaBatch.push({
+          tenantId:     tenantId as string,
+          line:         gate.message,
+          receivedAt:   log.timestamp.toISOString(),
+          ingestSource: "http-ingest",
+        });
+        // AI classification (heuristic fast-path + async Ollama)
+        aiClassifier.enqueueFireAndForget({
+          id:       batchId + "-" + gateAccepted,
+          tenantId: tenantId as string,
+          message:  gate.message,
+          level:    gate.level,
+          source:   log.source,
+          category: gate.category,
+          sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+        });
       }));
+      // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
+      if (kafkaBatch.length > 0) {
+        kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+      }
 
       res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
     } catch (error: any) {
       routeLog.error("[Ingest] HTTP log ingestion error:", { error: error?.message });
-      res.status(500).json({ message: "Log ingestion failed", error: error.message });
+      res.status(500).json({ message: "Log ingestion failed" });
     }
   });
 
@@ -8230,7 +8601,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { detectHardware } = await import('./hardwareDetector');
       res.json(detectHardware());
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      routeLog.error("Error detecting hardware:", { error: error?.message });
+      res.status(500).json({ error: "Failed to detect hardware" });
     }
   });
 
@@ -8370,7 +8742,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         ),
       });
     } catch (error: any) {
-      res.status(500).json({ detected: false, servers: [], models: [], error: error.message });
+      res.status(500).json({ detected: false, servers: [], models: [] });
     }
   });
 
@@ -8383,6 +8755,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { url, autoRegister = false } = req.body || {};
       if (!url || typeof url !== 'string') {
         return res.status(400).json({ error: 'url is required' });
+      }
+
+      // SSRF protection — reuse the same validation applied to webhook URLs
+      const { isAllowedWebhookUrl } = await import('./integrationService');
+      if (!isAllowedWebhookUrl(url)) {
+        return res.status(400).json({ error: 'URL targets a private or disallowed network address' });
       }
 
       // Basic URL validation — must be http/https
@@ -8428,7 +8806,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           : `Found ${result.models.length} model(s) at ${result.serverType}. Set autoRegister=true to add them.`,
       });
     } catch (error: any) {
-      res.status(500).json({ reachable: false, error: error.message });
+      res.status(500).json({ reachable: false });
     }
   });
 
@@ -8437,7 +8815,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       res.json(getAvailableActions());
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      routeLog.error("Error fetching AI analyst actions:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch available actions" });
     }
   });
 

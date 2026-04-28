@@ -2,7 +2,14 @@ import { Router } from 'express';
 import { createChildLogger } from "./logger";
 const secLog = createChildLogger("security-routes");
 import { isAuthenticated } from './auth';
-import { enforceTenantIsolation } from './security';
+import { enforceTenantIsolation, createRateLimiter } from './security';
+
+// Tight rate limiter for security-mutation endpoints (session revoke, account unlock)
+const securityMutationLimiter = createRateLimiter(
+  15 * 60 * 1000, // 15 minutes
+  20,             // max 20 mutations per window per IP/user
+  "Too many security management requests, please try again later"
+);
 import { storage } from './storage';
 import { getSessionStore } from './auth';
 import { z } from 'zod';
@@ -21,13 +28,13 @@ router.get('/login-events', isAuthenticated, async (req: any, res) => {
       userId: userId as string,
       success: success !== undefined ? success === 'true' : undefined,
       suspicious: suspicious !== undefined ? suspicious === 'true' : undefined,
-      limit: limit ? parseInt(limit as string) : 100,
-      offset: offset ? parseInt(offset as string) : 0,
+      limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
+      offset: Math.max(parseInt(offset as string) || 0, 0),
     });
 
     res.json(events);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -43,7 +50,7 @@ router.get('/login-events/count', isAuthenticated, async (req: any, res) => {
 
     res.json({ count });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -55,7 +62,7 @@ router.get('/login-events/my-history', isAuthenticated, async (req: any, res) =>
     const events = await storage.getRecentLoginsByUser(userId, 20);
     res.json(events);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -68,15 +75,15 @@ router.get('/audit-events', isAuthenticated, async (req: any, res) => {
       eventType: eventType as string,
       severity: severity as string,
       userId: userId as string,
-      limit: limit ? parseInt(limit as string) : 100,
-      offset: offset ? parseInt(offset as string) : 0,
+      limit: Math.min(Math.max(parseInt(limit as string) || 100, 1), 1000),
+      offset: Math.max(parseInt(offset as string) || 0, 0),
       startDate: startDate ? new Date(startDate as string) : undefined,
       endDate: endDate ? new Date(endDate as string) : undefined,
     });
 
     res.json(events);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -93,7 +100,7 @@ router.get('/audit-events/count', isAuthenticated, async (req: any, res) => {
 
     res.json({ count });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -123,7 +130,7 @@ router.get('/audit-events/summary', isAuthenticated, async (req: any, res) => {
       eventBreakdown: summary,
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -142,7 +149,7 @@ router.get('/sessions/active', isAuthenticated, async (req: any, res) => {
 
     res.json(enriched);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -157,18 +164,34 @@ router.get('/sessions/tenant', isAuthenticated, async (req: any, res) => {
     const sessions = await storage.getSessionAuditByTenant(tenantId);
     res.json(sessions);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
-router.post('/sessions/:sessionId/revoke', isAuthenticated, async (req: any, res) => {
+router.post('/sessions/:sessionId/revoke', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
     const userId = req.user?.claims?.sub;
+    const tenantId = req.tenantId;
     const { sessionId } = req.params;
     const { reason } = req.body;
 
     if (sessionId === req.sessionID) {
       return res.status(400).json({ error: 'Cannot revoke your current session. Use logout instead.' });
+    }
+
+    // Verify the session belongs to the requesting user (or admin can revoke within their tenant)
+    const userSessions = await storage.getActiveSessions(userId);
+    const currentUser = await storage.getUser(userId);
+    let isOwned = userSessions.some(s => s.sessionId === sessionId);
+
+    if (!isOwned && currentUser?.role === 'admin') {
+      // Admins can revoke sessions within their own tenant
+      const tenantSessions = await storage.getSessionAuditByTenant(tenantId);
+      isOwned = tenantSessions.some(s => s.sessionId === sessionId);
+    }
+
+    if (!isOwned) {
+      return res.status(404).json({ error: 'Session not found' });
     }
 
     await storage.revokeSession(sessionId, userId, reason || 'Manual revocation');
@@ -193,11 +216,11 @@ router.post('/sessions/:sessionId/revoke', isAuthenticated, async (req: any, res
 
     res.json({ success: true, message: 'Session revoked successfully' });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
-router.post('/sessions/revoke-all', isAuthenticated, async (req: any, res) => {
+router.post('/sessions/revoke-all', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
     const userId = req.user?.claims?.sub;
     const currentSessionId = req.sessionID;
@@ -219,35 +242,46 @@ router.post('/sessions/revoke-all', isAuthenticated, async (req: any, res) => {
 
     res.json({ success: true, revokedCount: count });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
 router.get('/lockouts', isAuthenticated, async (req: any, res) => {
   try {
-    const currentUser = await storage.getUser(req.user?.claims?.sub);
-    if (currentUser?.role !== 'admin') {
+    if (req.user?.role !== 'admin') {
       return res.status(403).json({ error: 'Admin access required' });
     }
 
     const { userId } = req.query;
     if (!userId) return res.status(400).json({ error: 'userId required' });
 
+    // Verify the target user belongs to this admin's tenant
+    const targetUser = await storage.getUser(userId as string);
+    if (!targetUser || (req.tenantId && (targetUser as any).tenantId !== req.tenantId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
     const lockout = await storage.getAccountLockout(userId as string);
     res.json(lockout || null);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
-router.post('/lockouts/:userId/unlock', isAuthenticated, async (req: any, res) => {
+router.post('/lockouts/:userId/unlock', securityMutationLimiter, isAuthenticated, async (req: any, res) => {
   try {
-    const currentUser = await storage.getUser(req.user?.claims?.sub);
-    if (currentUser?.role !== 'admin') {
+    if (req.user?.role !== 'admin') {
       return res.status(403).json({ error: 'Admin access required' });
     }
 
     const { userId } = req.params;
+
+    // Verify the target user belongs to this admin's tenant
+    const targetUser = await storage.getUser(userId);
+    if (!targetUser || (req.tenantId && (targetUser as any).tenantId !== req.tenantId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
     const result = await storage.unlockAccount(userId, req.user.claims.sub);
 
     await storage.createSecurityAuditEvent({
@@ -265,7 +299,7 @@ router.post('/lockouts/:userId/unlock', isAuthenticated, async (req: any, res) =
 
     res.json({ success: true, lockout: result });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -311,7 +345,7 @@ router.get('/dashboard-summary', isAuthenticated, async (req: any, res) => {
       eventSummary: summary24h,
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 

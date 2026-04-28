@@ -3,6 +3,7 @@ import { createChildLogger } from "./logger";
 const authLog = createChildLogger("local-auth");
 import bcrypt from 'bcrypt';
 import * as OTPAuth from 'otpauth';
+import { createHash } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
 import { users } from '../shared/schema';
@@ -11,6 +12,10 @@ import { authLimiter as authRateLimiter } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 
 const SALT_ROUNDS = 12;
+
+// Pre-computed dummy hash used to run bcrypt.compare() even when user not found,
+// preventing timing-based email enumeration attacks.
+const DUMMY_HASH = '$2b$12$invalidhashfortimingXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
 
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, SALT_ROUNDS);
@@ -78,7 +83,7 @@ export function setupLocalAuth(app: Express) {
       });
     } catch (error: any) {
       authLog.error("Registration error:", { error: (error as any)?.message || error });
-      res.status(500).json({ message: error.message || 'Registration failed' });
+      res.status(500).json({ message: 'Registration failed' });
     }
   });
 
@@ -91,6 +96,7 @@ export function setupLocalAuth(app: Express) {
 
       const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
       if (!user) {
+        await bcrypt.compare(password, DUMMY_HASH); // constant-time: prevent email enumeration
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
@@ -118,14 +124,21 @@ export function setupLocalAuth(app: Express) {
       await storage.updateUser(user.id, { loginAttempts: 0, lockedUntil: null as any, updatedAt: new Date() });
 
       if (user.mfaEnabled && user.mfaSecret) {
+        // Regenerate session ID BEFORE storing pending state to prevent session fixation
+        await new Promise<void>((resolve, reject) =>
+          req.session.regenerate((err) => err ? reject(err) : resolve())
+        );
         (req.session as any).pendingMfaUserId = user.id;
-        (req.session as any).nativeUserId = undefined;
+        (req.session as any).pendingMfaAt = Date.now();
         await new Promise<void>((resolve) => req.session.save(() => resolve()));
         return res.json({ mfaRequired: true });
       }
 
+      // Regenerate session ID on login to prevent session fixation attacks
+      await new Promise<void>((resolve, reject) =>
+        req.session.regenerate((err) => err ? reject(err) : resolve())
+      );
       (req.session as any).nativeUserId = user.id;
-      (req.session as any).pendingMfaUserId = undefined;
       await storage.updateUser(user.id, { lastLoginAt: new Date() });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
@@ -142,8 +155,14 @@ export function setupLocalAuth(app: Express) {
   app.post('/api/auth/mfa-login-verify', authRateLimiter, async (req: Request, res: Response) => {
     try {
       const pendingUserId = (req.session as any).pendingMfaUserId;
-      if (!pendingUserId) {
+      const pendingAt: number | undefined = (req.session as any).pendingMfaAt;
+      if (!pendingUserId || !pendingAt) {
         return res.status(401).json({ message: 'No pending authentication. Please log in first.' });
+      }
+      if (Date.now() - pendingAt > 5 * 60 * 1000) {
+        // Destroy the session to force re-login rather than leaving it dangling
+        await new Promise<void>((resolve) => req.session.destroy(() => resolve()));
+        return res.status(401).json({ message: 'MFA session expired. Please log in again.' });
       }
 
       const { code } = req.body;
@@ -170,7 +189,12 @@ export function setupLocalAuth(app: Express) {
       let backupCodeUsed = false;
       if (delta === null) {
         const backupCodes: string[] = (user.backupCodes as string[]) || [];
-        const idx = backupCodes.indexOf(code.trim());
+        const trimmed = code.trim();
+        const hashed = createHash('sha256').update(trimmed).digest('hex');
+        // Support both hashed codes (new) and plaintext (legacy users who haven't regenerated)
+        const idx = backupCodes.findIndex(stored =>
+          stored === hashed || (stored.length !== 64 && stored === trimmed)
+        );
         if (idx !== -1) {
           backupCodeUsed = true;
           const newCodes = [...backupCodes];
@@ -181,8 +205,11 @@ export function setupLocalAuth(app: Express) {
         }
       }
 
+      // Regenerate session ID on login to prevent session fixation attacks
+      await new Promise<void>((resolve, reject) =>
+        req.session.regenerate((err) => err ? reject(err) : resolve())
+      );
       (req.session as any).nativeUserId = user.id;
-      (req.session as any).pendingMfaUserId = undefined;
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0 });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 

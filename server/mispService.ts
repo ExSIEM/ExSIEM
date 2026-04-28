@@ -60,6 +60,21 @@ interface MispResponse<T> {
   response: T;
 }
 
+// Validate MISP URL to prevent SSRF via admin-configured instance URL
+function isAllowedMispUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const h = url.hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  const privateRanges = [
+    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^0\.0\.0\.0$/,
+  ];
+  if (privateRanges.some(p => p.test(h))) return false;
+  return true;
+}
+
 export class MispService {
   private config: MispConfiguration;
 
@@ -67,11 +82,18 @@ export class MispService {
     this.config = config;
   }
 
+  private validateUrl(): void {
+    if (!isAllowedMispUrl(this.config.url)) {
+      throw new Error(`MISP URL is not allowed: ${this.config.url}`);
+    }
+  }
+
   /**
    * Test connection to MISP instance
    */
   async testConnection() {
     try {
+      this.validateUrl();
       const response = await fetch(`${this.config.url}/servers/getPyMISPVersion.json`, {
         method: 'GET',
         headers: {
@@ -107,6 +129,7 @@ export class MispService {
    */
   async searchAttributes(params: MispSearchParams): Promise<MispAttribute[]> {
     try {
+      this.validateUrl();
       const response = await fetch(`${this.config.url}/attributes/restSearch`, {
         method: 'POST',
         headers: {
@@ -149,6 +172,7 @@ export class MispService {
    */
   async searchEvents(params: MispSearchParams): Promise<MispEvent[]> {
     try {
+      this.validateUrl();
       const response = await fetch(`${this.config.url}/events/restSearch`, {
         method: 'POST',
         headers: {
@@ -187,6 +211,7 @@ export class MispService {
    */
   async getEvent(eventId: string): Promise<MispEvent | null> {
     try {
+      this.validateUrl();
       const response = await fetch(`${this.config.url}/events/view/${eventId}`, {
         method: 'GET',
         headers: {
@@ -213,6 +238,7 @@ export class MispService {
    */
   async getEventAttributes(eventId: string): Promise<MispAttribute[]> {
     try {
+      this.validateUrl();
       const response = await fetch(`${this.config.url}/attributes/restSearch`, {
         method: 'POST',
         headers: {
@@ -312,6 +338,7 @@ export class MispService {
    */
   async enrichIoc(iocValue: string, iocType: string): Promise<any> {
     try {
+      this.validateUrl();
       const typeMapping: Record<string, string[]> = {
         'IP': ['ip-src', 'ip-dst'],
         'Domain': ['domain', 'hostname'],

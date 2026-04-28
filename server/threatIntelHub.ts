@@ -20,7 +20,7 @@
 
 import { db } from "./db";
 import { iocEntries, securityLogs, alerts, tenants } from "@shared/schema";
-import { eq, and, desc, sql, gte, inArray } from "drizzle-orm";
+import { eq, and, or, desc, sql, gte, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 
@@ -193,7 +193,7 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, recentWindow),
-          sql`(${securityLogs.sourceIp} = ANY(ARRAY[${sql.raw(batch.map(ip => `'${ip}'`).join(","))}]) OR ${securityLogs.destinationIp} = ANY(ARRAY[${sql.raw(batch.map(ip => `'${ip}'`).join(","))}]))`
+          or(inArray(securityLogs.sourceIp, batch), inArray(securityLogs.destinationIp, batch))
         ));
 
       const count = matches[0]?.count || 0;
@@ -257,7 +257,7 @@ const feedRegistry: ThreatFeed[] = [
 ];
 
 export function getFeeds(): ThreatFeed[] {
-  return feedRegistry;
+  return [...feedRegistry]; // return a copy so callers get a stable snapshot
 }
 
 export function addFeed(feed: Omit<ThreatFeed, "id" | "iocCount" | "status">): ThreatFeed {

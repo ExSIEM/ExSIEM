@@ -198,12 +198,16 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
 
 // ── UDP / TCP handlers ───────────────────────────────────────────────────────
 
+const MAX_MSG_BYTES = 65536; // 64 KB — generous for structured syslog, caps DoS
+
 function handleRawMessage(data: Buffer, sourceIp: string): void {
   const text = data.toString("utf8");
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
+    // Silently drop oversized messages to prevent DoS via huge payloads
+    if (line.length > MAX_MSG_BYTES) continue;
     const parsed = parseSyslogMessage(line);
     if (parsed) enqueueSyslogEntry(parsed, sourceIp);
   }
@@ -238,10 +242,17 @@ export function startSyslogServer(): void {
 
     socket.on("data", (chunk) => {
       buf += chunk.toString("utf8");
+      // Drop connection if a single "line" grows beyond the message cap —
+      // indicates a misbehaving client trying to exhaust server memory
+      if (buf.length > MAX_MSG_BYTES * 2) {
+        socket.destroy();
+        return;
+      }
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {
         if (!line.trim()) continue;
+        if (line.length > MAX_MSG_BYTES) continue;
         const parsed = parseSyslogMessage(line);
         if (parsed) enqueueSyslogEntry(parsed, clientIp);
       }

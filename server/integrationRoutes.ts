@@ -132,7 +132,10 @@ router.patch('/:id', isAuthenticated, async (req: Request, res: Response) => {
         ...validation.data,
         updatedAt: new Date(),
       })
-      .where(eq(integrationConnectors.id, id))
+      .where(and(
+        eq(integrationConnectors.id, id),
+        eq(integrationConnectors.tenantId, tenantId)
+      ))
       .returning();
 
     return res.json(updated);

@@ -8,7 +8,7 @@ export const createRateLimiter = (windowMs: number, max: number, message: string
   return rateLimit({
     windowMs,
     max,
-    message: { error: message },
+    message: JSON.stringify({ error: message }),
     standardHeaders: true,
     legacyHeaders: false,
     // Skip successful requests for general API endpoints to reduce overhead
@@ -43,11 +43,25 @@ export const authLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false }
 });
 
-export const apiLimiter = createRateLimiter(
-  15 * 60 * 1000, // 15 minutes
-  100, // 100 requests per window per IP/user
-  "Too many API requests, please try again later"
-);
+// General API rate limiter — loopback IPs are exempt so that CI, monitoring agents,
+// and internal health checks don't fill up the window during test runs.
+export const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  message: JSON.stringify({ error: "Too many API requests, please try again later" }),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req: Request) => {
+    const ip = req.ip || (req.socket as any)?.remoteAddress || '';
+    return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  },
+  keyGenerator: (req: Request) => {
+    const user = (req as any).user;
+    const userId = user?.claims?.sub || 'anonymous';
+    return `${req.ip}:${userId}`;
+  },
+  validate: { keyGeneratorIpFallback: false }
+});
 
 export const aiSearchLimiter = createRateLimiter(
   5 * 60 * 1000, // 5 minutes
@@ -148,14 +162,23 @@ export const setupSecurity = (app: Express) => {
     ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
     : [];
 
+  const devOrigins = ['http://localhost:5000', 'http://127.0.0.1:5000', 'http://0.0.0.0:5000'];
   app.use(cors({
     origin: process.env.NODE_ENV === 'production'
       ? (allowedOrigins.length > 0 ? allowedOrigins : false)
-      : true,
+      : devOrigins,   // dev: restrict to localhost only (not wildcard true)
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
   }));
+
+  // Block dangerous HTTP methods (TRACE enables XST attacks, TRACK is non-standard)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'TRACE' || req.method === 'TRACK') {
+      return res.status(405).set('Allow', 'GET, POST, PUT, PATCH, DELETE, OPTIONS').json({ error: 'Method not allowed' });
+    }
+    next();
+  });
 
   // Input validation on all routes
   app.use(validateInput);
@@ -299,7 +322,15 @@ export const SecurityEvents = {
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
 
-const ENCRYPTION_KEY = process.env.FIELD_ENCRYPTION_KEY || process.env.SESSION_SECRET || 'default-encryption-key-change-me';
+const _rawEncKey = process.env.FIELD_ENCRYPTION_KEY || process.env.SESSION_SECRET;
+if (!_rawEncKey) {
+  // Fail at startup rather than silently using a weak default that ships in source code
+  throw new Error(
+    "FIELD_ENCRYPTION_KEY (or SESSION_SECRET) env var must be set. " +
+    "Generate with: openssl rand -base64 32"
+  );
+}
+const ENCRYPTION_KEY = _rawEncKey;
 
 export function encryptField(plaintext: string): string {
   const salt = randomBytes(16);

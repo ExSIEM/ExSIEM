@@ -94,7 +94,7 @@ async function checkPublicBreachDatabases(domain: string): Promise<BreachResult[
   const sources = [
     {
       name: "Firefox Monitor",
-      url: `https://monitor.firefox.com/api/v1/breaches?domain=${domain}`,
+      url: `https://monitor.firefox.com/api/v1/breaches?domain=${encodeURIComponent(domain)}`,
     },
   ];
 

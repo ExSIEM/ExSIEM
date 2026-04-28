@@ -8,7 +8,7 @@ import {
   iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
   apiKeys, ipAccessRules, integrationConnectors
 } from '@shared/schema';
-import { desc } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 // Object storage client — uses local filesystem when no cloud storage configured
@@ -163,20 +163,33 @@ export async function downloadBackup(backupId: string): Promise<{ data: string; 
   }
 }
 
-export async function exportTableData(tableName: string, format: 'json' | 'csv' = 'json'): Promise<{ data: string; filename: string } | null> {
-  const tableMap: Record<string, any> = {
-    users, offenses, alerts, correlation_rules: correlationRules,
-    ioc_entries: iocEntries, soar_playbooks: soarPlaybooks, 
+export async function exportTableData(tableName: string, format: 'json' | 'csv' = 'json', tenantId?: string): Promise<{ data: string; filename: string } | null> {
+  // Tables that have a tenant_id column and should be filtered
+  const tenantedTableMap: Record<string, any> = {
+    offenses, alerts, correlation_rules: correlationRules,
+    ioc_entries: iocEntries, soar_playbooks: soarPlaybooks,
     compliance_reports: complianceReports, login_events: loginEvents,
     security_audit_events: securityAuditEvents, integration_connectors: integrationConnectors,
   };
-  
-  const table = tableMap[tableName];
-  if (!table) return null;
-  
+  // Tables accessible only to super-admins (no tenant filter possible)
+  const globalTableMap: Record<string, any> = { users, tenants };
+
+  const isTenanted = tableName in tenantedTableMap;
+  const isGlobal = tableName in globalTableMap;
+  if (!isTenanted && !isGlobal) return null;
+
   try {
-    const records = await db.select().from(table).limit(50000);
-    
+    let records: any[];
+    if (isTenanted && tenantId) {
+      const table = tenantedTableMap[tableName];
+      records = await db.select().from(table).where(eq(table.tenantId, tenantId)).limit(50000);
+    } else if (isGlobal) {
+      const table = globalTableMap[tableName];
+      records = await db.select().from(table).limit(50000);
+    } else {
+      return null;
+    }
+
     if (format === 'csv' && records.length > 0) {
       const headers = Object.keys(records[0]);
       const csvRows = [headers.join(',')];

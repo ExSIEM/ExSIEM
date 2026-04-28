@@ -452,6 +452,36 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     (req.session as any).nativeUserId = undefined;
   }
 
+  // Check API key authentication via x-api-key header or Authorization: Bearer <key>
+  const apiKeyHeader = req.headers['x-api-key'] as string | undefined;
+  const authHeader = req.headers['authorization'] as string | undefined;
+  const bearerKey = authHeader?.startsWith('Bearer exsiem_') ? authHeader.substring(7) : undefined;
+  const rawApiKey = apiKeyHeader || bearerKey;
+  if (rawApiKey) {
+    try {
+      const { createHash } = await import('crypto');
+      const hash = createHash('sha256').update(rawApiKey).digest('hex');
+      const apiKey = await (storage as any).getApiKeyByHash?.(hash);
+      if (apiKey && apiKey.isActive && (!apiKey.expiresAt || apiKey.expiresAt > new Date())) {
+        const dbUser = await storage.getUser(apiKey.userId);
+        if (dbUser) {
+          (req as any).user = {
+            id: dbUser.id,
+            email: dbUser.email,
+            tenantId: apiKey.tenantId || dbUser.id,
+            role: (dbUser as any).role || 'analyst',
+            claims: { sub: dbUser.id, email: dbUser.email, tenant_id: apiKey.tenantId },
+            expires_at: Math.floor(Date.now() / 1000) + 3600,
+          };
+          performanceLog('auth_check', 0, { userId: dbUser.id, method: 'api_key' });
+          return next();
+        }
+      }
+    } catch (err) {
+      authLog.warn("API key auth failed:", { error: (err as any)?.message });
+    }
+  }
+
   const user = req.user as any;
   const userId = user?.claims?.sub;
   const userEmail = user?.claims?.email;
