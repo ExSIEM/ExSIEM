@@ -9,7 +9,7 @@ const routeLog = createChildLogger("routes");
 import { setupLocalAuth } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
 import { z } from "zod";
 import { db } from "./db";
@@ -1100,9 +1100,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
-      
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      // Strip sensitive fields before sending to browser
+      const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
       auditLog(SecurityEvents.LOGIN_SUCCESS, { userId }, req);
-      res.json(user);
+      res.json(safeUser);
     } catch (error: any) {
       auditLog(SecurityEvents.LOGIN_FAILURE, { error: error.message }, req);
       routeLog.error("Error fetching user:", { error: error?.message });
@@ -1156,6 +1159,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { id } = req.params;
+      const targetUser = await storage.getUser(id);
+      if (!targetUser || targetUser.tenantId !== (req as any).tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
       // Whitelist allowed fields — prevents mass assignment of passwordHash, tenantId,
       // loginAttempts, lockedUntil, or other sensitive internal fields
       const { firstName, lastName, email, role, isActive } = req.body;
@@ -1188,7 +1196,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { id } = req.params;
-      
+      const targetUser = await storage.getUser(id);
+      if (!targetUser || targetUser.tenantId !== (req as any).tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
       // Check system security configuration for lockdown mode
       const systemSec = await storage.getSystemSecurity((req as any).tenantId);
       const isLockdownMode = systemSec?.isLocked && systemSec?.allowSelfDeletion;
@@ -1225,18 +1237,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
   
-  // Tenant management routes (with isolation)
+  // Tenant management routes
   app.get("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const tenants = await storage.getTenants();
-      res.json(tenants);
+      const callerTenantId = (req as any).tenantId;
+      const callerUser = await storage.getUser((req as any).user?.claims?.sub);
+      // Platform admins may see all tenants; everyone else sees only their own
+      if (callerUser?.role === 'admin') {
+        res.json(await storage.getTenants());
+      } else {
+        const own = await storage.getTenantById(callerTenantId);
+        res.json(own ? [own] : []);
+      }
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch tenants" });
     }
   });
 
-  app.post("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const callerUser = await storage.getUser(req.user?.claims?.sub);
+      if (callerUser?.role !== 'admin') {
+        return res.status(403).json({ message: "Admin access required" });
+      }
       const tenantData = insertTenantSchema.parse(req.body);
       const tenant = await storage.createTenant(tenantData);
       res.status(201).json(tenant);
@@ -1248,6 +1271,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
+      // Tenants can only modify their own record
+      if (id !== (req as any).tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
       // Whitelist mutable fields — prevent id/createdAt injection
       const { name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold } = req.body;
       const updateData: Record<string, any> = {};
@@ -2403,32 +2430,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
         connectionStatus: 'untested',
       };
 
-      // Store credentials (in production, these should be encrypted)
+      // Store credentials encrypted at rest
       if (gcpServiceAccountJson) {
-        bucketData.gcpServiceAccountKey = gcpServiceAccountJson; // Should be encrypted
+        bucketData.gcpServiceAccountKey = encryptField(gcpServiceAccountJson);
         bucketData.gcpServiceAccountHash = createHash('sha256').update(gcpServiceAccountJson).digest('hex').slice(0, 16);
       }
-      
+
       if (awsAccessKeyId) {
-        bucketData.awsAccessKeyId = awsAccessKeyId; // Should be encrypted
-        bucketData.awsSecretAccessKey = awsSecretAccessKey; // Should be encrypted
+        bucketData.awsAccessKeyId = encryptField(awsAccessKeyId);
+        bucketData.awsSecretAccessKey = awsSecretAccessKey ? encryptField(awsSecretAccessKey) : null;
         bucketData.awsAccessKeyIdMasked = `****${awsAccessKeyId.slice(-4)}`;
       }
-      
+
       if (azureAccountName) {
         bucketData.azureAccountName = azureAccountName;
-        bucketData.azureAccountKey = azureAccountKey; // Should be encrypted
+        bucketData.azureAccountKey = azureAccountKey ? encryptField(azureAccountKey) : null;
         bucketData.azureTenantId = azureTenantId;
         bucketData.azureClientId = azureClientId;
-        bucketData.azureClientSecret = azureClientSecret; // Should be encrypted
+        bucketData.azureClientSecret = azureClientSecret ? encryptField(azureClientSecret) : null;
         if (azureClientId) {
           bucketData.azureClientIdMasked = `****${azureClientId.slice(-4)}`;
         }
       }
-      
+
       if (minioAccessKey) {
-        bucketData.minioAccessKey = minioAccessKey; // Should be encrypted
-        bucketData.minioSecretKey = minioSecretKey; // Should be encrypted
+        bucketData.minioAccessKey = encryptField(minioAccessKey);
+        bucketData.minioSecretKey = minioSecretKey ? encryptField(minioSecretKey) : null;
         bucketData.minioAccessKeyMasked = `****${minioAccessKey.slice(-4)}`;
       }
 

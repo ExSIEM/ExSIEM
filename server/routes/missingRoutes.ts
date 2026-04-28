@@ -54,7 +54,9 @@ const aiAnalysisSchema = z.object({
 
 router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const callerRole = (req.user as any)?.claims?.role ?? (req.user as any)?.role;
+    if (callerRole !== 'admin') return res.status(403).json({ message: "Admin access required" });
+    const tenantId = (req as any).tenantId;
     const parsed = roleCreateSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
@@ -748,10 +750,11 @@ router.get("/backup/status", isAuthenticated, async (_req: Request, res: Respons
 // AGENTS RECENT LOGS (no agentId required)
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/agents/recent-logs", isAuthenticated, async (_req: Request, res: Response) => {
-  // Return the most recent security log entries (proxy for agent activity)
+router.get("/agents/recent-logs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as any).tenantId;
     const recent = await db.select().from(securityLogs)
+      .where(eq(securityLogs.tenantId, tenantId))
       .orderBy(desc(securityLogs.timestamp))
       .limit(50);
     res.json(recent);

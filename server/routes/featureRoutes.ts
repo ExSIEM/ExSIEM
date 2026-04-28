@@ -27,7 +27,7 @@ const router = Router();
 
 router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const playbooks = await db.select().from(soarPlaybooks)
       .where(tenantId ? eq(soarPlaybooks.tenantId, tenantId) : undefined)
       .orderBy(desc(soarPlaybooks.updatedAt));
@@ -71,7 +71,7 @@ const investigateSchema = z.object({
 
 router.post("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
     
     const parsed = playbookCreateSchema.safeParse(req.body);
@@ -177,8 +177,15 @@ router.delete("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, as
 // Execute a playbook
 router.post("/soar/playbooks/:id/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const callerTenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
     const { triggerSource = "manual", triggerEntityId, triggerEntityType, inputData } = req.body;
+
+    // Verify ownership before executing to prevent cross-tenant playbook triggering
+    const [playbook] = await db.select({ id: soarPlaybooks.id, tenantId: soarPlaybooks.tenantId })
+      .from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
+    if (!playbook) return res.status(404).json({ error: "Playbook not found" });
+    if (playbook.tenantId !== callerTenantId) return res.status(403).json({ error: "Access denied" });
 
     const result = await executePlaybook(
       req.params.id,
@@ -199,7 +206,7 @@ router.post("/soar/playbooks/:id/execute", isAuthenticated, enforceTenantIsolati
 // Get playbook executions
 router.get("/soar/executions", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const playbookId = req.query.playbookId as string;
 
     const conditions: any[] = [];
@@ -221,7 +228,7 @@ router.get("/soar/executions", isAuthenticated, enforceTenantIsolation, async (r
 
 router.get("/ueba/user-profiles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const riskLevel = req.query.riskLevel as string;
 
     const conditions: any[] = [];
@@ -261,7 +268,7 @@ router.get("/ueba/user-profiles/:id", isAuthenticated, enforceTenantIsolation, a
 
 router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const anomalies = await db.select().from(uebaAnomalies)
       .where(tenantId ? eq(uebaAnomalies.tenantId, tenantId) : undefined)
       .orderBy(desc(uebaAnomalies.detectedAt))
@@ -303,7 +310,7 @@ router.patch("/ueba/anomalies/:id", isAuthenticated, enforceTenantIsolation, asy
 
 router.get("/ueba/risk-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const rules = await db.select().from(uebaRiskRules)
       .where(tenantId ? eq(uebaRiskRules.tenantId, tenantId) : undefined)
       .orderBy(desc(uebaRiskRules.createdAt));
@@ -316,7 +323,7 @@ router.get("/ueba/risk-rules", isAuthenticated, enforceTenantIsolation, async (r
 // Trigger manual UEBA analysis
 router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant required" });
     const result = await runUebaAnalysis();
     res.json(result);
@@ -349,7 +356,7 @@ import { investigate, getAvailableActions } from "../agenticAI";
 
 router.post("/ai-analyst/investigate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
     
     const parsed = investigateSchema.safeParse(req.body);
@@ -386,7 +393,7 @@ import { getStorageTierStats, runTieringCycle } from "../storageTieringEngine";
 
 router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant required" });
     const stats = await getStorageTierStats(tenantId);
     res.json({
@@ -419,7 +426,7 @@ import { getRelatedOffensesForArtifact } from "../artifactLifecycle";
 
 router.get("/artifacts/cross-case/:value", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant required" });
 
     const results = await getRelatedOffensesForArtifact(req.params.value, tenantId);
@@ -454,7 +461,7 @@ import { batchLogWriter } from "../batchLogWriter";
 
 router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const pipeline = getPipelineStats();
     const ingestion = batchLogWriter.getStats();
 
@@ -516,7 +523,7 @@ import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } f
 // List all custom parsers for this tenant
 router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const parsers = await db.select().from(customParsers)
       .where(tenantId ? eq(customParsers.tenantId, tenantId) : sql`1=1`)
       .orderBy(customParsers.priority);
@@ -574,7 +581,7 @@ const customParserSchema = z.object({
 
 router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
     const parsed = customParserSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
@@ -724,7 +731,7 @@ import { runCausalityAnalysis, analyzeOffense } from "../causalityEngine";
 // Trigger causality analysis for a tenant
 router.post("/causality/analyze", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const result = await runCausalityAnalysis(tenantId);
     res.json(result);
@@ -736,7 +743,7 @@ router.post("/causality/analyze", isAuthenticated, enforceTenantIsolation, async
 // Analyze causality chain for a specific offense
 router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const result = await analyzeOffense(req.params.offenseId, tenantId);
     res.json({
@@ -770,7 +777,7 @@ import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
 
 router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const { query } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
@@ -784,7 +791,7 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
 // /api/logs/exql — UI alias for /api/exql/execute
 router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const { query } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
@@ -831,7 +838,7 @@ router.delete("/threat-intel/feeds/:id", isAuthenticated, async (req: Request, r
 
 router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req.user as any)?.tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
     const result = await runThreatIntelCycle();
     res.json(result);
@@ -846,13 +853,13 @@ router.post("/threat-intel/poll", isAuthenticated, enforceTenantIsolation, async
 import { listSavedSearches, getSavedSearch, createSavedSearch, updateSavedSearch, deleteSavedSearch, runSavedSearch, getRunHistory } from "../savedSearches";
 
 router.get("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const tenantId = (req.user as any)?.tenantId;
+  const tenantId = (req as any).tenantId;
   if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
   res.json(listSavedSearches(tenantId));
 });
 
 router.post("/saved-searches", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  const tenantId = (req.user as any)?.tenantId;
+  const tenantId = (req as any).tenantId;
   const userId = (req.user as any)?.claims?.sub;
   if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
   const search = createSavedSearch({ ...req.body, tenantId, createdBy: userId, isEnabled: req.body.isEnabled ?? true, alertOnResults: req.body.alertOnResults ?? false, alertSeverity: req.body.alertSeverity || "medium", alertMinResults: req.body.alertMinResults || 1 });
