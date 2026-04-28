@@ -336,7 +336,7 @@ stop_services() {
             print_success "ExSIEM Docker containers removed"
         fi
 
-        # Remove ExSIEM-specific Docker volumes
+        # Remove ExSIEM-specific Docker volumes (project-prefixed and bare names)
         local exsiem_volumes
         exsiem_volumes=$(docker volume ls -q --filter "name=exsiem" 2>/dev/null)
         if [[ -n "$exsiem_volumes" ]]; then
@@ -344,6 +344,16 @@ stop_services() {
             docker volume rm $exsiem_volumes 2>/dev/null
             print_success "ExSIEM Docker volumes removed"
         fi
+
+        # Also remove enterprise-stack volumes that may have been created without
+        # the 'exsiem' prefix (e.g. bare docker-compose volume names).
+        for vol_name in chdata rpdata ollamadata pgdata uploads; do
+            if docker volume inspect "$vol_name" >/dev/null 2>&1; then
+                print_info "Removing Docker volume: $vol_name"
+                docker volume rm "$vol_name" 2>/dev/null || \
+                    print_warning "Could not remove volume $vol_name (may be in use)"
+            fi
+        done
     fi
 
     log_message "SUCCESS" "All ExSIEM services and processes stopped"

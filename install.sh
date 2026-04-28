@@ -18,8 +18,8 @@ DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
 GITHUB_REPO="https://github.com/Arkus626/ExSIEM-fixed.git"
-MIN_DISK_GB=3
-MIN_RAM_MB=1024
+MIN_DISK_GB=10
+MIN_RAM_MB=2048
 
 # ── Installer Logging ──────────────────────────────────────────────────────────
 INSTALLER_LOG_DIR="/var/log/exsiem-installer"
@@ -354,14 +354,26 @@ DB_POOL_MAX=40
 # Local / open-source AI (optional — any OpenAI-compatible server works):
 # OLLAMA_BASE_URL=http://localhost:11434
 # LOCAL_AI_ENDPOINTS=http://localhost:11434,http://gpu-server:8080
-#   Comma-separated list of AI server base URLs to scan on startup.
-#   Supports: Ollama, LM Studio, Jan, vLLM, llama.cpp, LocalAI, Koboldcpp,
-#             TabbyAPI, llamafile, text-generation-webui, GPT4All, and any
-#             other server with an OpenAI-compatible /v1/models endpoint.
+#   Supports: Ollama, LM Studio, vLLM, llama.cpp, LocalAI, and any server
+#   with an OpenAI-compatible /v1/models endpoint.
 
 # ── Notifications (optional) ──────────────────────────────────────────────────
 # SENDGRID_API_KEY=SG....
 # SLACK_BOT_TOKEN=xoxb-...
+
+# ── Enterprise high-throughput pipeline (optional, 500K+ EPS) ─────────────────
+# Uncomment and configure to enable ClickHouse + Redpanda/Kafka pipeline.
+# Use 'docker compose up -d' to spin up the full enterprise stack instead of
+# this installer for easiest setup.
+#
+# CLICKHOUSE_URL=http://localhost:8123
+# CLICKHOUSE_DATABASE=exsiem
+# KAFKA_BROKERS=localhost:9092
+# KAFKA_GROUP_ID=exsiem-processor
+# KAFKA_TOPIC=exsiem.raw-logs
+# PROCESSOR_WORKERS=8
+# AI_SAMPLE_RATE=0.05
+# OLLAMA_CLASSIFIER_MODEL=llama3.2:3b
 EOF
 
     chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"
