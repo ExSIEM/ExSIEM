@@ -60,7 +60,7 @@ export function setupLocalAuth(app: Express) {
       // Acquire a PostgreSQL advisory lock so that two concurrent first-install
       // requests cannot both pass the "no users yet" check and both become admins.
       let user: any;
-      await db.transaction(async (tx) => {
+      await db.transaction(async (tx: typeof db) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(7389274910)`);
         const [result] = await tx.select({ total: count() }).from(users);
         if (Number(result?.total || 0) !== 0) {

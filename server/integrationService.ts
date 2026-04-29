@@ -47,12 +47,15 @@ export function isAllowedWebhookUrl(raw: string): boolean {
     /^169\.254\.\d+\.\d+$/,  // link-local
     /^0\.0\.0\.0$/,
     /^127\./,                  // full 127.0.0.0/8 loopback block
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // RFC6598 100.64.0.0/10
   ];
   if (ipv4Private.some(p => p.test(h))) return false;
 
   // IPv6 private/loopback/link-local ranges
   if (h === '::' || h === '0:0:0:0:0:0:0:0' || h === '0:0:0:0:0:0:0:1') return false;
-  if (h.startsWith('fe80:') || h.startsWith('fc00:') || h.startsWith('fd')) return false;
+  // fc00::/7 ULA covers fc00:: through fdff:: (first byte 0xfc–0xfd)
+  if (/^f[cd][0-9a-f][0-9a-f]:/i.test(h)) return false;  // IPv6 ULA (fc00::/7)
+  if (/^fe[89ab][0-9a-f]:/i.test(h)) return false;        // IPv6 link-local (fe80::/10)
   // IPv6-mapped IPv4 (::ffff:127.0.0.1 or ::ffff:c0a8:...)
   if (h.startsWith('::ffff:')) {
     const mapped = h.slice(7);
@@ -309,6 +312,9 @@ export async function sendMattermostNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
+    if (!isAllowedWebhookUrl(webhookUrl)) {
+      return { success: false, provider: 'mattermost', error: 'Webhook URL is not allowed (private/internal addresses blocked)' };
+    }
     const emoji = severityEmoji[payload.severity] || '';
     
     const mattermostPayload = {

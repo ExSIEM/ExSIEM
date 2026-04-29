@@ -337,8 +337,12 @@ async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Prom
 async function readFromBucket(bucket: any, objectKey: string): Promise<Buffer> {
   const backend = bucket.storageBackend || "local";
   if (backend === "local") {
-    const basePath = bucket.basePath || COLD_EXPORT_DIR;
-    return await fs.readFile(path.join(basePath, objectKey));
+    const basePath = path.resolve(bucket.basePath || COLD_EXPORT_DIR);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
+      throw new Error("Path traversal detected in objectKey");
+    }
+    return await fs.readFile(fullPath);
   }
   throw new Error(`Read from ${backend} not implemented in tiering engine — use logStorageService`);
 }
@@ -380,7 +384,7 @@ async function getTierConfig(tenantId: string): Promise<TierConfig> {
 
 async function runTieringCycle(): Promise<void> {
   try {
-    const allTenants = await db.select().from(tenants);
+    const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
 
     for (const tenant of allTenants) {
       const config = await getTierConfig(tenant.id);

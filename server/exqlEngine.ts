@@ -43,6 +43,7 @@ import { db } from "./db";
 import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries } from "@shared/schema";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { escapeLike } from "./storage";
 
 const log = createChildLogger("exql");
 
@@ -386,7 +387,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         for (const f of parsed.filters) {
           if (f.field === "severity") conditions.push(eq(offenses.severity, f.value as any));
           else if (f.field === "status") conditions.push(eq(offenses.status, f.value as any));
-          else if (f.field === "message") conditions.push(ilike(offenses.description, `%${f.value}%`));
+          else if (f.field === "message") conditions.push(ilike(offenses.description, `%${escapeLike(f.value)}%`));
         }
         const where = and(...conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(offenses).where(where);
@@ -404,7 +405,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           else if (f.field === "username" || f.field === "entity") {
             conditions.push(sql`EXISTS (SELECT 1 FROM ueba_user_profiles p WHERE p.id = ${uebaAnomalies.userProfileId} AND p.username = ${f.value})`);
           }
-          else if (f.field === "message") conditions.push(ilike(uebaAnomalies.description, `%${f.value}%`));
+          else if (f.field === "message") conditions.push(ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`));
         }
         const where = and(...conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(uebaAnomalies).where(where);
@@ -427,7 +428,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
       case "iocs": {
         const conditions: any[] = [eq(iocEntries.tenantId, tenantId)];
         for (const f of parsed.filters) {
-          if (f.field === "message") conditions.push(ilike(iocEntries.value, `%${f.value}%`));
+          if (f.field === "message") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
         }
         rows = await db.select().from(iocEntries).where(and(...conditions)).limit(200);
         totalCount = rows.length;
@@ -460,8 +461,8 @@ function buildCondition(table: any, filter: Filter): any {
     case "<": return sql`${col} < ${filter.value}`;
     case ">=": return sql`${col} >= ${filter.value}`;
     case "<=": return sql`${col} <= ${filter.value}`;
-    case "contains": return ilike(col, `%${filter.value}%`);
-    case "not_contains": return not(ilike(col, `%${filter.value}%`));
+    case "contains": return ilike(col, `%${escapeLike(filter.value)}%`);
+    case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
     default: return eq(col, filter.value);
   }
 }
@@ -469,8 +470,8 @@ function buildCondition(table: any, filter: Filter): any {
 function buildAlertCondition(filter: Filter): any {
   if (filter.field === "severity") return eq(alerts.severity, filter.value as any);
   if (filter.field === "status") return eq(alerts.status, filter.value as any);
-  if (filter.field === "message") return ilike(alerts.description, `%${filter.value}%`);
-  if (filter.field === "title") return ilike(alerts.title, `%${filter.value}%`);
+  if (filter.field === "message") return ilike(alerts.description, `%${escapeLike(filter.value)}%`);
+  if (filter.field === "title") return ilike(alerts.title, `%${escapeLike(filter.value)}%`);
   return sql`1=1`;
 }
 

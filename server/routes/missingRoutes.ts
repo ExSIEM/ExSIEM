@@ -183,17 +183,17 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
     // AI insights this month
     const [aiCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(aiInsights)
-      .where(tenantId ? and(eq(aiInsights.tenantId, tenantId), gte(aiInsights.createdAt, since30d)) : gte(aiInsights.createdAt, since30d));
+      .where(and(eq(aiInsights.tenantId, tenantId), gte(aiInsights.createdAt, since30d)));
 
     // Offenses this month
     const [offCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(offenses)
-      .where(tenantId ? and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, since30d)) : gte(offenses.createdAt, since30d));
+      .where(and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, since30d)));
 
     // Users
     const [userCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(users)
-      .where(tenantId ? eq(users.tenantId, tenantId) : undefined);
+      .where(eq(users.tenantId, tenantId));
 
     // Storage estimate (rough: row count × avg row size)
     const estimatedStorageMB = Math.round((monthCount?.count || 0) * 0.002); // ~2KB per log avg
@@ -262,7 +262,7 @@ router.get("/ai-analyses", isAuthenticated, enforceTenantIsolation, async (req: 
 
     // Return recent AI insights as "analyses"
     const analyses = await db.select().from(aiInsights)
-      .where(tenantId ? eq(aiInsights.tenantId, tenantId) : undefined)
+      .where(eq(aiInsights.tenantId, tenantId))
       .orderBy(desc(aiInsights.createdAt))
       .limit(limit);
 
@@ -378,7 +378,7 @@ router.get("/ai/offense-notes", isAuthenticated, enforceTenantIsolation, async (
     const tenantId = (req as any).tenantId;
     const notes = await db.select().from(offenseNotes)
       .where(and(
-        tenantId ? eq(offenseNotes.tenantId, tenantId) : sql`1=1`,
+        eq(offenseNotes.tenantId, tenantId),
         eq(offenseNotes.aiAccessible, true),
       ))
       .orderBy(desc(offenseNotes.createdAt))
@@ -394,13 +394,13 @@ router.get("/ai/network-hierarchy", isAuthenticated, enforceTenantIsolation, asy
   try {
     const tenantId = (req as any).tenantId;
     const assets = await db.select().from(networkAssets)
-      .where(tenantId ? eq(networkAssets.tenantId, tenantId) : sql`1=1`)
+      .where(eq(networkAssets.tenantId, tenantId))
       .limit(500);
     
     let segments: any[] = [];
     try {
       segments = await db.select().from(networkSegments)
-        .where(tenantId ? eq(networkSegments.tenantId, tenantId) : sql`1=1`)
+        .where(eq(networkSegments.tenantId, tenantId))
         .limit(100);
     } catch {}
 
@@ -415,7 +415,7 @@ router.get("/insights", isAuthenticated, enforceTenantIsolation, async (req: Req
   try {
     const tenantId = (req as any).tenantId;
     const insights = await db.select().from(aiInsights)
-      .where(tenantId ? eq(aiInsights.tenantId, tenantId) : sql`1=1`)
+      .where(eq(aiInsights.tenantId, tenantId))
       .orderBy(desc(aiInsights.createdAt))
       .limit(50);
     res.json(insights);
@@ -433,7 +433,7 @@ router.get("/audit-events", isAuthenticated, enforceTenantIsolation, async (req:
     const tenantId = (req as any).tenantId;
     const limit = Math.min(parseInt(String(req.query.limit || "100"), 10), 500);
     const events = await db.select().from(securityAuditEvents)
-      .where(tenantId ? eq(securityAuditEvents.tenantId, tenantId) : sql`1=1`)
+      .where(eq(securityAuditEvents.tenantId, tenantId))
       .orderBy(desc(securityAuditEvents.createdAt))
       .limit(limit);
     res.json(events);
@@ -527,7 +527,7 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
   try {
     const tenantId = (req as any).tenantId;
     const configs = await db.select().from(slaConfigurations)
-      .where(tenantId ? eq(slaConfigurations.tenantId, tenantId) : sql`1=1`)
+      .where(eq(slaConfigurations.tenantId, tenantId))
       .orderBy(desc(slaConfigurations.createdAt))
       .limit(50);
     res.json(configs);
@@ -550,7 +550,7 @@ router.get("/soc/overview", isAuthenticated, enforceTenantIsolation, async (req:
       assignedTo: offenses.assignedTo,
       createdAt: offenses.createdAt,
     }).from(offenses)
-      .where(tenantId ? eq(offenses.tenantId, tenantId) : sql`1=1`)
+      .where(eq(offenses.tenantId, tenantId))
       .limit(1000);
 
     const open  = allOffenses.filter((o: any) => o.status === "open" || o.status === "new").length;

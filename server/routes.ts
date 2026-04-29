@@ -3371,7 +3371,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           count(*)::int as threat_count
         FROM security_logs
         WHERE level IN ('error', 'warn')
-          ${tenantId ? sql`AND tenant_id = ${tenantId}` : sql``}
+          AND tenant_id = ${tenantId}
           AND timestamp >= NOW() - INTERVAL '12 months'
         GROUP BY date_trunc('month', timestamp)
         ORDER BY date_trunc('month', timestamp)

@@ -401,7 +401,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
     await db.execute(sql.raw(`SELECT pg_advisory_lock(15204669)`));
 
     try {
-      const allTenants = await db.select().from(tenants);
+      const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
 
       if (allTenants.length === 0) {
         rulesLog.info("[Seed] No tenants found — rules will be seeded when first tenant is created");

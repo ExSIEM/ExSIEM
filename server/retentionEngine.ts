@@ -108,7 +108,7 @@ async function enforceRetentionForTenant(tenantId: string, retentionDays: number
 async function runRetentionEnforcement(): Promise<void> {
   try {
     // Get all tenants
-    const allTenants = await db.select().from(tenants);
+    const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
 
     for (const tenant of allTenants) {
       // Get retention policy for this tenant

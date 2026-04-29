@@ -162,7 +162,7 @@ import { randomUUID, createHash, randomBytes } from "crypto";
 
 // Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
 // literally. Without this, user input containing % or _ expands unexpectedly.
-function escapeLike(s: string): string {
+export function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, '\\$&');
 }
 

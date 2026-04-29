@@ -28,6 +28,7 @@ import {
 } from "@shared/schema";
 import { eq, and, desc, sql, ilike, gte, or } from "drizzle-orm";
 import { extractIOCs, matchMitrePatterns, MITRE_TACTICS } from "./mitreAttackLibrary";
+import { escapeLike } from "./storage";
 import { executePlaybook } from "./soarEngine";
 import { aiModelProvider } from "./aiModelProvider";
 import { createChildLogger } from "./logger";
@@ -77,7 +78,7 @@ reg({
     const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, ip))).limit(10);
     const [asset] = await db.select().from(networkAssets).where(and(eq(networkAssets.tenantId, ctx.tenantId), eq(networkAssets.ipAddress, ip)));
     const anomalies = await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, ctx.tenantId), eq(uebaAnomalies.sourceIp, ip))).orderBy(desc(uebaAnomalies.detectedAt)).limit(10);
-    const relatedOffenses = await db.select().from(offenses).where(and(eq(offenses.tenantId, ctx.tenantId), ilike(offenses.description, `%${ip}%`))).limit(5);
+    const relatedOffenses = await db.select().from(offenses).where(and(eq(offenses.tenantId, ctx.tenantId), ilike(offenses.description, `%${escapeLike(ip)}%`))).limit(5);
     const levels = recentLogs.reduce((acc: any, l: any) => { acc[l.level] = (acc[l.level] || 0) + 1; return acc; }, {});
     return {
       actionName: "enrich_ip", success: true, duration: Date.now() - t0,
@@ -99,7 +100,7 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now(); const domain = params.domain;
     const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, domain))).limit(10);
-    const dnsLogs = await db.select().from(securityLogs).where(and(eq(securityLogs.tenantId, ctx.tenantId), ilike(securityLogs.message, `%${domain}%`))).orderBy(desc(securityLogs.timestamp)).limit(20);
+    const dnsLogs = await db.select().from(securityLogs).where(and(eq(securityLogs.tenantId, ctx.tenantId), ilike(securityLogs.message, `%${escapeLike(domain)}%`))).orderBy(desc(securityLogs.timestamp)).limit(20);
     return { actionName: "enrich_domain", success: true, duration: Date.now() - t0,
       summary: `Domain ${domain}: ${iocs.length} IOCs, ${dnsLogs.length} log entries`,
       data: { domain, iocMatches: iocs.length, logHits: dnsLogs.length },
@@ -132,7 +133,7 @@ reg({
   parameters: "cve: string",
   execute: async (params, ctx) => {
     const t0 = Date.now(); const cve = params.cve.toUpperCase();
-    const logs = await db.select().from(securityLogs).where(and(eq(securityLogs.tenantId, ctx.tenantId), ilike(securityLogs.message, `%${cve}%`))).limit(20);
+    const logs = await db.select().from(securityLogs).where(and(eq(securityLogs.tenantId, ctx.tenantId), ilike(securityLogs.message, `%${escapeLike(cve)}%`))).limit(20);
     const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, cve))).limit(10);
     return { actionName: "enrich_cve", success: true, duration: Date.now() - t0,
       summary: `${cve}: ${logs.length} log hits, ${iocs.length} IOCs`, data: { cve, logHits: logs.length, iocMatches: iocs.length },
@@ -150,11 +151,11 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now();
     const conds: any[] = [eq(securityLogs.tenantId, ctx.tenantId)];
-    if (params.keyword) conds.push(ilike(securityLogs.message, `%${params.keyword}%`));
+    if (params.keyword) conds.push(ilike(securityLogs.message, `%${escapeLike(params.keyword)}%`));
     if (params.level) conds.push(eq(securityLogs.level, params.level));
-    if (params.source) conds.push(ilike(securityLogs.source, `%${params.source}%`));
+    if (params.source) conds.push(ilike(securityLogs.source, `%${escapeLike(params.source)}%`));
     if (params.sourceIp) conds.push(eq(securityLogs.sourceIp, params.sourceIp));
-    if (params.category) conds.push(ilike(securityLogs.category, `%${params.category}%`));
+    if (params.category) conds.push(ilike(securityLogs.category, `%${escapeLike(params.category)}%`));
     if (params.timeRange) conds.push(gte(securityLogs.timestamp, new Date(Date.now() - params.timeRange * 3600000)));
     const logs = await db.select().from(securityLogs).where(and(...conds)).orderBy(desc(securityLogs.timestamp)).limit(50);
     const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(and(...conds));
@@ -186,7 +187,7 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now();
     const conds: any[] = [eq(networkAssets.tenantId, ctx.tenantId)];
-    if (params.filter) conds.push(or(ilike(networkAssets.ipAddress, `%${params.filter}%`), ilike(networkAssets.hostname, `%${params.filter}%`)));
+    if (params.filter) conds.push(or(ilike(networkAssets.ipAddress, `%${escapeLike(params.filter)}%`), ilike(networkAssets.hostname, `%${escapeLike(params.filter)}%`)));
     const assets = await db.select().from(networkAssets).where(and(...conds)).limit(50);
     return { actionName: "list_assets", success: true, duration: Date.now() - t0,
       summary: `${assets.length} assets`, data: { assets: assets.map((a: any) => ({ ip: a.ipAddress, hostname: a.hostname, os: a.operatingSystem, criticality: a.criticality })) },

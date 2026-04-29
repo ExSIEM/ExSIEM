@@ -15,10 +15,6 @@ const CRITICAL_INDEXES = [
   // pg_trgm extension for ILIKE performance
   `CREATE EXTENSION IF NOT EXISTS pg_trgm`,
 
-  // alerts_alert_number_seq — auto-incrementing alert numbers, avoids NOT NULL errors
-  `CREATE SEQUENCE IF NOT EXISTS alerts_alert_number_seq START 1`,
-  `ALTER TABLE alerts ALTER COLUMN alert_number SET DEFAULT nextval('alerts_alert_number_seq')`,
-
   // securityLogs — the most queried table
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_level ON security_logs (level)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_source ON security_logs (source)`,
