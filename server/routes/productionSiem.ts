@@ -28,7 +28,7 @@ import {
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema
 } from "@shared/schema";
-import { eq, and, desc, sql, max, inArray } from "drizzle-orm";
+import { eq, and, or, desc, sql, max, ilike, inArray } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { z } from "zod";
 
@@ -396,16 +396,14 @@ router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request
     const conditions: any[] = [eq(securityLogs.tenantId, tenantId)];
 
     if (level && level !== "all") conditions.push(eq(securityLogs.level, level as any));
-    if (source) conditions.push(sql`${securityLogs.source} ILIKE ${"%" + source + "%"}`);
-    if (category) conditions.push(sql`${securityLogs.category} ILIKE ${"%" + category + "%"}`);
+    if (source) conditions.push(ilike(securityLogs.source, `%${source}%`));
+    if (category) conditions.push(ilike(securityLogs.category, `%${category}%`));
     if (sourceIp) conditions.push(eq(securityLogs.sourceIp, sourceIp));
     if (startDate) conditions.push(sql`${securityLogs.timestamp} >= ${startDate}`);
     if (endDate) conditions.push(sql`${securityLogs.timestamp} <= ${endDate}`);
     if (search) {
-      const term = "%" + search + "%";
-      conditions.push(
-        sql`(${securityLogs.message} ILIKE ${term} OR ${securityLogs.source} ILIKE ${term} OR ${securityLogs.category} ILIKE ${term})`
-      );
+      const term = `%${search}%`;
+      conditions.push(or(ilike(securityLogs.message, term), ilike(securityLogs.source, term), ilike(securityLogs.category, term)));
     }
 
     const where = conditions.length > 1 ? and(...conditions) : conditions[0];
@@ -2681,15 +2679,15 @@ router.post("/ai-log-search", isAuthenticated, enforceTenantIsolation, async (re
           conditions.push(eq(securityLogs.level, (value.toLowerCase() === "critical" ? "error" : value.toLowerCase()) as any));
           break;
         case "source":
-          conditions.push(sql`${securityLogs.source} ILIKE ${"%" + value + "%"}`);
+          conditions.push(ilike(securityLogs.source, `%${value}%`));
           break;
         case "ip":
         case "src":
-          conditions.push(sql`${securityLogs.sourceIp} = ${value}`);
+          conditions.push(eq(securityLogs.sourceIp, value));
           break;
         case "category":
         case "cat":
-          conditions.push(sql`${securityLogs.category} ILIKE ${"%" + value + "%"}`);
+          conditions.push(ilike(securityLogs.category, `%${value}%`));
           break;
         case "after":
           conditions.push(sql`${securityLogs.timestamp} >= ${new Date(value)}`);
@@ -2952,7 +2950,7 @@ router.post("/ai-models/:id/test", isAuthenticated, enforceTenantIsolation, asyn
     siemLog.error("Error testing AI model:", { error: error?.message });
     res.status(500).json({ 
       success: false, 
-      error: error.message || "Failed to test AI model" 
+      error: "Failed to test AI model"
     });
   }
 });

@@ -84,7 +84,7 @@ export async function readinessCheck(req: Request, res: Response) {
     res.status(503).json({
       status: 'not_ready',
       timestamp: new Date().toISOString(),
-      error: error instanceof Error ? error.message : 'Unknown error'
+      error: 'Service unavailable'
     });
   }
 }

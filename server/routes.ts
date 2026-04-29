@@ -1613,9 +1613,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error: any) {
       routeLog.error("Error fetching system status:", { error: error?.message });
-      res.status(500).json({ 
-        message: "Failed to fetch system status", 
-        error: error.message,
+      res.status(500).json({
+        message: "Failed to fetch system status",
         systemStatus: 'error',
         aiModelsActive: 0,
         aiModelsTotal: 0,

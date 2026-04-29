@@ -157,7 +157,7 @@ import {
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, and, sql, gte, lte, count, isNull } from "drizzle-orm";
+import { eq, desc, and, sql, gte, lte, count, ilike, isNull } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 
 // Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
@@ -1189,7 +1189,7 @@ export class DatabaseStorage implements IStorage {
       conditions.push(sql`${securityLogs.timestamp} <= ${options.endDate}`);
     }
     if (options.component) {
-      conditions.push(sql`${securityLogs.source} ILIKE ${'%' + escapeLike(options.component) + '%'}`);
+      conditions.push(ilike(securityLogs.source, `%${escapeLike(options.component)}%`));
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
