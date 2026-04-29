@@ -251,16 +251,24 @@ setup_database() {
 
     DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
 
+    # Terminate any live connections so DROP ROLE succeeds on reinstall
+    sudo -u postgres psql -c \
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${DB_USER}';" \
+        2>/dev/null || true
+
     # Idempotent — clean up any previous partial install
     sudo -u postgres psql -c "DROP DATABASE IF EXISTS ${DB_NAME};" 2>/dev/null || true
-    sudo -u postgres psql -c "DROP USER IF EXISTS ${DB_USER};"     2>/dev/null || true
+    sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
 
-    sudo -u postgres psql <<SQL
+    # Create user + database; ALTER USER is the no-op fallback if CREATE ROLE fails
+    sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
 CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
 CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
 GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 ALTER USER ${DB_USER} CREATEDB;
 SQL
+    # Always sync the password — handles the case where CREATE USER was skipped above
+    sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
 
     # PostgreSQL 15+ needs explicit schema grant
     local pg_ver
@@ -391,8 +399,17 @@ init_database() {
     print_step "Database schema"
     cd "$INSTALL_DIR"
     set -a; source "$INSTALL_DIR/.env"; set +a
-    yes | sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
-        PATH="$INSTALL_DIR/node_modules/.bin:$PATH" npm run db:push || true
+
+    # --force auto-approves sequence/table drop-recreate statements that drizzle-kit
+    # flags as destructive when pushing to a partially-initialized or re-used database.
+    sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
+        PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
+        npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1; _dk_rc=$?
+    cat /tmp/drizzle-push.log
+    if [[ $_dk_rc -ne 0 ]]; then
+        print_error "drizzle-kit push failed (exit $_dk_rc) — see /tmp/drizzle-push.log"
+        exit 1
+    fi
     print_success "Schema applied"
 }
 
@@ -731,7 +748,7 @@ cd /opt/exsiem
 git pull origin main
 sudo -u exsiem HOME=/opt/exsiem npm ci
 sudo -u exsiem HOME=/opt/exsiem npm run build
-sudo -u exsiem HOME=/opt/exsiem npm run db:push
+sudo -u exsiem HOME=/opt/exsiem npx drizzle-kit push --force
 systemctl start exsiem
 sleep 8
 systemctl is-active --quiet exsiem \
@@ -884,7 +901,7 @@ tune_postgresql() {
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 main() {
-    clear
+    clear 2>/dev/null || true
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
     echo "║     ExSIEM — Production Installer                 ║"

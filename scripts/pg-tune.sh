@@ -116,15 +116,30 @@ PGCONF
 echo "Configuration written to $PG_CONF"
 echo "Restarting PostgreSQL..."
 
-systemctl restart postgresql
+_pg_restart() {
+  if command -v systemctl &>/dev/null && systemctl is-system-running 2>/dev/null | grep -qE "running|degraded|starting"; then
+    systemctl restart postgresql
+  else
+    local pg_ver
+    pg_ver=$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}')
+    if command -v pg_ctlcluster &>/dev/null && [[ -n "$pg_ver" ]]; then
+      pg_ctlcluster "$pg_ver" main restart 2>/dev/null || service postgresql restart 2>/dev/null || true
+    else
+      service postgresql restart 2>/dev/null || true
+    fi
+  fi
+}
+
+_pg_restart
 sleep 3
 
-if systemctl is-active --quiet postgresql; then
+# Verify PostgreSQL is accepting connections (works with or without systemd)
+if sudo -u postgres psql -c "SELECT 1;" >/dev/null 2>&1; then
   echo "✅ PostgreSQL restarted with optimized configuration"
 else
   echo "❌ PostgreSQL failed to start — restoring backup"
   cp "${PG_CONF}.bak.$(date +%Y%m%d)" "$PG_CONF"
-  systemctl restart postgresql
+  _pg_restart
   echo "Restored original config"
   exit 1
 fi

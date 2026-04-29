@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, jsonb, integer, decimal, boolean, real, index } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, integer, serial, decimal, boolean, real, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -1995,9 +1995,8 @@ export const alerts = pgTable("alerts", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
   
-  // Alert identification
-  // Alert identification — auto-incremented by DB sequence, never required on insert
-  alertNumber: integer("alert_number").notNull().default(sql`nextval('alerts_alert_number_seq')`),
+  // Alert identification — auto-incremented, never required on insert
+  alertNumber: serial("alert_number").notNull(),
   title: text("title").notNull(),
   description: text("description"),
   
