@@ -348,7 +348,7 @@ Fixed 2 real stale-data mutations (out of 24 flagged — the other 22 were inten
 - All forms have error handling (destructive toast)
 - Zero broken component imports, zero dead links, zero broken images
 - Zero TODO/FIXME in frontend, zero disabled features
-- Zero `Math.random()`, zero `SecureWatch`, zero `Replit`
+- Zero `Math.random()`, zero `SecureWatch`
 - CIM (Splunk) and LEEF (QRadar) schema references in data-fields are correct industry standard labels
 
 #### OpenAPI Spec Updated
@@ -386,7 +386,7 @@ Audited every frontend page against the actual backend. Fixed all API mismatches
 - **35 pages** — all API calls match backend ✅
 - **8 pages** — reference `/api/login` (standard auth redirect, not a bug) ✅
 - **5 pages** — had real mismatches, all now fixed ✅
-- **0 pages** — have `SecureWatch` or `Replit` branding in frontend ✅
+- **0 pages** — have `SecureWatch` branding in frontend ✅
 - **0 pages** — have `Math.random()` or fake data generation ✅
 - **0 pages** — import non-existent components ✅
 

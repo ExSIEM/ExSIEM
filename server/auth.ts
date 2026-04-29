@@ -92,14 +92,14 @@ async function recordSessionCreation(sessionId: string, userId: string, tenantId
   }
 }
 
-const OIDC_ENABLED = !!(process.env.OIDC_DOMAINS || process.env.REPLIT_DOMAINS);
+const OIDC_ENABLED = !!(process.env.OIDC_DOMAINS);
 
 if (!OIDC_ENABLED) {
   authLog.info("[Auth] OIDC_DOMAINS not set — OIDC SSO disabled, using native auth only");
 }
 
 const PRIMARY_AUTH_DOMAIN = OIDC_ENABLED
-  ? (process.env.OIDC_DOMAINS || process.env.REPLIT_DOMAINS)!.split(",")[0].trim()
+  ? process.env.OIDC_DOMAINS!.split(",")[0].trim()
   : "";
 
 const getOidcConfig = memoize(
@@ -107,7 +107,7 @@ const getOidcConfig = memoize(
     if (!OIDC_ENABLED) throw new Error("OIDC SSO not configured in this environment");
     return await client.discovery(
       new URL(process.env.ISSUER_URL ?? "https://accounts.google.com"),
-      process.env.OIDC_CLIENT_ID! || process.env.REPL_ID!
+      process.env.OIDC_CLIENT_ID!
     );
   },
   { maxAge: 3600 * 1000 }
@@ -293,7 +293,7 @@ export async function setupAuth(app: Express) {
   };
 
   // Pre-register strategies for known domains
-  for (const domain of (process.env.OIDC_DOMAINS || process.env.REPLIT_DOMAINS)!.split(",")) {
+  for (const domain of process.env.OIDC_DOMAINS!.split(",")) {
     ensureStrategy(domain.trim());
   }
 
@@ -409,7 +409,7 @@ export async function setupAuth(app: Express) {
 
       res.redirect(
         client.buildEndSessionUrl(config, {
-          client_id: process.env.OIDC_CLIENT_ID! || process.env.REPL_ID!,
+          client_id: process.env.OIDC_CLIENT_ID!,
           post_logout_redirect_uri: `https://${PRIMARY_AUTH_DOMAIN}`,
         }).href
       );
