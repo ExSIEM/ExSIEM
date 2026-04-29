@@ -179,10 +179,10 @@ export async function callAIForAnalysis(
       const apiKey = model.apiKey || process.env.GOOGLE_AI_API_KEY;
       if (!apiKey) throw new Error("Google AI API key not configured");
       const modelName = model.name || "gemini-1.5-pro";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       const response = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { maxOutputTokens: 2000, temperature: 0.2 },

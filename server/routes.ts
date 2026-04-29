@@ -3309,7 +3309,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(report);
     } catch (error: any) {
       routeLog.error("Error generating report:", { error: error?.message });
-      res.status(500).json({ message: "Failed to generate report", error: error?.message });
+      res.status(500).json({ message: "Failed to generate report" });
     }
   });
 
@@ -8654,10 +8654,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/gate-rules", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const rules = await db.select().from(gateRules).where(eq(gateRules.tenantId, tenantId));
+      const rules = await db.select().from(gateRules).where(eq(gateRules.tenantId, tenantId)).limit(500);
       res.json(rules);
     } catch (error: any) {
-      res.status(500).json({ error: error?.message });
+      routeLog.error("Failed to fetch gate rules", { error: error?.message });
+      res.status(500).json({ error: 'Failed to fetch gate rules' });
     }
   });
 
@@ -8672,7 +8673,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       invalidateTenantRuleCache(tenantId);
       res.status(201).json(created);
     } catch (error: any) {
-      res.status(500).json({ error: error?.message });
+      routeLog.error("Failed to create gate rule", { error: error?.message });
+      res.status(500).json({ error: 'Failed to create gate rule' });
     }
   });
 
@@ -8689,7 +8691,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       invalidateTenantRuleCache(tenantId);
       res.json(updated);
     } catch (error: any) {
-      res.status(500).json({ error: error?.message });
+      routeLog.error("Failed to update gate rule", { error: error?.message });
+      res.status(500).json({ error: 'Failed to update gate rule' });
     }
   });
 
@@ -8704,7 +8707,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       invalidateTenantRuleCache(tenantId);
       res.json({ success: true });
     } catch (error: any) {
-      res.status(500).json({ error: error?.message });
+      routeLog.error("Failed to delete gate rule", { error: error?.message });
+      res.status(500).json({ error: 'Failed to delete gate rule' });
     }
   });
 
@@ -8864,7 +8868,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(result);
     } catch (error: any) {
       routeLog.error("AI investigation failed", { error: error?.message });
-      res.status(500).json({ error: error?.message || "Investigation failed" });
+      res.status(500).json({ error: "Investigation failed" });
     }
   });
 
@@ -8885,7 +8889,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const updated = await bulkUpdateAlerts(alertIds, "acknowledged", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
-      res.status(500).json({ error: error?.message || "Bulk acknowledge failed" });
+      routeLog.error("Bulk acknowledge failed", { error: error?.message });
+      res.status(500).json({ error: "Bulk acknowledge failed" });
     }
   });
 
@@ -8897,7 +8902,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const updated = await bulkUpdateAlerts(alertIds, "closed", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
-      res.status(500).json({ error: error?.message || "Bulk close failed" });
+      routeLog.error("Bulk close failed", { error: error?.message });
+      res.status(500).json({ error: "Bulk close failed" });
     }
   });
 
@@ -8909,7 +8915,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const updated = await bulkUpdateAlerts(alertIds, "escalated", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
-      res.status(500).json({ error: error?.message || "Bulk escalate failed" });
+      routeLog.error("Bulk escalate failed", { error: error?.message });
+      res.status(500).json({ error: "Bulk escalate failed" });
     }
   });
 
@@ -8924,7 +8931,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ success: true, ...result });
     } catch (error: any) {
       routeLog.error("Demo seed failed", { error: error?.message });
-      res.status(500).json({ error: error?.message || "Seed failed" });
+      res.status(500).json({ error: "Seed failed" });
     }
   });
 
