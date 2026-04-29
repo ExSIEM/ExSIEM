@@ -29,7 +29,7 @@ router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (re
   try {
     const tenantId = (req as any).tenantId;
     const playbooks = await db.select().from(soarPlaybooks)
-      .where(tenantId ? eq(soarPlaybooks.tenantId, tenantId) : undefined)
+      .where(eq(soarPlaybooks.tenantId, tenantId))
       .orderBy(desc(soarPlaybooks.updatedAt));
 
     // Include step count for each playbook
@@ -209,12 +209,11 @@ router.get("/soar/executions", isAuthenticated, enforceTenantIsolation, async (r
     const tenantId = (req as any).tenantId;
     const playbookId = req.query.playbookId as string;
 
-    const conditions: any[] = [];
-    if (tenantId) conditions.push(eq(soarPlaybookExecutions.tenantId, tenantId));
+    const conditions: any[] = [eq(soarPlaybookExecutions.tenantId, tenantId)];
     if (playbookId) conditions.push(eq(soarPlaybookExecutions.playbookId, playbookId));
 
     const executions = await db.select().from(soarPlaybookExecutions)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(and(...conditions))
       .orderBy(desc(soarPlaybookExecutions.createdAt))
       .limit(100);
 
@@ -231,12 +230,11 @@ router.get("/ueba/user-profiles", isAuthenticated, enforceTenantIsolation, async
     const tenantId = (req as any).tenantId;
     const riskLevel = req.query.riskLevel as string;
 
-    const conditions: any[] = [];
-    if (tenantId) conditions.push(eq(uebaUserProfiles.tenantId, tenantId));
+    const conditions: any[] = [eq(uebaUserProfiles.tenantId, tenantId)];
     if (riskLevel) conditions.push(eq(uebaUserProfiles.riskLevel, riskLevel));
 
     const profiles = await db.select().from(uebaUserProfiles)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .where(and(...conditions))
       .orderBy(desc(uebaUserProfiles.riskScore))
       .limit(200);
 
@@ -270,7 +268,7 @@ router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (re
   try {
     const tenantId = (req as any).tenantId;
     const anomalies = await db.select().from(uebaAnomalies)
-      .where(tenantId ? eq(uebaAnomalies.tenantId, tenantId) : undefined)
+      .where(eq(uebaAnomalies.tenantId, tenantId))
       .orderBy(desc(uebaAnomalies.detectedAt))
       .limit(200);
     res.json(anomalies);
@@ -312,7 +310,7 @@ router.get("/ueba/risk-rules", isAuthenticated, enforceTenantIsolation, async (r
   try {
     const tenantId = (req as any).tenantId;
     const rules = await db.select().from(uebaRiskRules)
-      .where(tenantId ? eq(uebaRiskRules.tenantId, tenantId) : undefined)
+      .where(eq(uebaRiskRules.tenantId, tenantId))
       .orderBy(desc(uebaRiskRules.createdAt));
     res.json(rules);
   } catch (error: any) {
@@ -325,7 +323,7 @@ router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant required" });
-    const result = await runUebaAnalysis();
+    const result = await runUebaAnalysis(tenantId);
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ error: "Analysis failed" });
@@ -468,13 +466,13 @@ router.get("/dashboard/live-stats", isAuthenticated, enforceTenantIsolation, asy
     // Get live counts from DB
     const [alertCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(alerts).where(and(
-        tenantId ? eq(alerts.tenantId, tenantId) : sql`1=1`,
+        eq(alerts.tenantId, tenantId),
         eq(alerts.status, "new"),
       ));
 
     const [offenseCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(soarPlaybookExecutions).where(
-        tenantId ? eq(soarPlaybookExecutions.tenantId, tenantId) : sql`1=1`
+        eq(soarPlaybookExecutions.tenantId, tenantId)
       );
 
     const os = await import("os");
@@ -525,7 +523,7 @@ router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (re
   try {
     const tenantId = (req as any).tenantId;
     const parsers = await db.select().from(customParsers)
-      .where(tenantId ? eq(customParsers.tenantId, tenantId) : sql`1=1`)
+      .where(eq(customParsers.tenantId, tenantId))
       .orderBy(customParsers.priority);
     res.json(parsers);
   } catch (error: any) {

@@ -997,13 +997,15 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
 // ENGINE CYCLE
 // ══════════════════════════════════════════════════════════════════════════════
 
-async function runAnalysisCycle(): Promise<{ anomaliesFound: number; detectorsRun: number }> {
+async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound: number; detectorsRun: number }> {
   let totalAnomalies = 0;
   let detectorsRun = 0;
 
   try {
-    // Get all tenants
-    const allTenants = await db.select({ id: tenants.id }).from(tenants);
+    // Get tenants to analyse — scope to a single tenant when called from a user request
+    const allTenants = onlyTenantId
+      ? [{ id: onlyTenantId }]
+      : await db.select({ id: tenants.id }).from(tenants);
     if (allTenants.length === 0) return { anomaliesFound: 0, detectorsRun: 0 };
 
     for (const tenant of allTenants) {

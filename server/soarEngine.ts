@@ -8,10 +8,17 @@ function isAllowedSoarUrl(raw: string): boolean {
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
   const h = url.hostname.toLowerCase();
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  if (h === 'localhost' || h === '::1' || h.startsWith('[')) return false;
   const privateRanges = [
-    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^0\.0\.0\.0$/,
+    /^10\.\d+\.\d+\.\d+$/,                              // RFC1918 10/8
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,             // RFC1918 172.16/12
+    /^192\.168\.\d+\.\d+$/,                              // RFC1918 192.168/16
+    /^169\.254\.\d+\.\d+$/,                              // link-local / AWS metadata
+    /^127\.\d+\.\d+\.\d+$/,                              // loopback 127.0.0.0/8
+    /^0\.0\.0\.0$/,                                      // wildcard
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // RFC6598 carrier-grade NAT 100.64/10
+    /^fc[0-9a-f][0-9a-f]:/i,                             // RFC4193 IPv6 ULA fc00::/7
+    /^fe[89ab][0-9a-f]:/i,                               // IPv6 link-local fe80::/10
   ];
   if (privateRanges.some(p => p.test(h))) return false;
   return true;

@@ -19,7 +19,7 @@ import {
   alerts, offenses, iocEntries, securityLogs, networkAssets,
   uebaUserProfiles, uebaAnomalies, tenants,
 } from "@shared/schema";
-import { eq, and, or, desc, sql, inArray, gte } from "drizzle-orm";
+import { eq, and, or, desc, sql, ilike, inArray, gte } from "drizzle-orm";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
@@ -40,6 +40,9 @@ router.post("/alerts/bulk/acknowledge", isAuthenticated, enforceTenantIsolation,
   try {
     const tenantId = (req as any).tenantId;
     const { alertIds, filter } = req.body;
+
+    if (alertIds && Array.isArray(alertIds) && alertIds.length > 1000)
+      return res.status(400).json({ error: "Max 1000 alerts per request" });
 
     let updated = 0;
     if (alertIds && Array.isArray(alertIds) && alertIds.length > 0) {
@@ -73,6 +76,9 @@ router.post("/alerts/bulk/close", isAuthenticated, enforceTenantIsolation, async
     const tenantId = (req as any).tenantId;
     const { alertIds, filter, resolution } = req.body;
 
+    if (alertIds && Array.isArray(alertIds) && alertIds.length > 1000)
+      return res.status(400).json({ error: "Max 1000 alerts per request" });
+
     if (alertIds && Array.isArray(alertIds)) {
       await db.update(alerts)
         .set({ status: "closed", resolvedAt: new Date() })
@@ -103,6 +109,7 @@ router.post("/alerts/bulk/escalate", isAuthenticated, enforceTenantIsolation, as
     const { alertIds, escalateTo } = req.body;
 
     if (!alertIds || !Array.isArray(alertIds)) return res.status(400).json({ error: "alertIds array required" });
+    if (alertIds.length > 1000) return res.status(400).json({ error: "Max 1000 alerts per request" });
 
     await db.update(alerts)
       .set({ status: "escalated", escalatedTo: escalateTo, escalatedAt: new Date() })
@@ -125,6 +132,7 @@ router.post("/offenses/bulk/update", isAuthenticated, enforceTenantIsolation, as
     const { offenseIds, status, assignedTo, severity } = req.body;
 
     if (!offenseIds || !Array.isArray(offenseIds)) return res.status(400).json({ error: "offenseIds array required" });
+    if (offenseIds.length > 1000) return res.status(400).json({ error: "Max 1000 offenses per request" });
 
     const updates: any = { lastUpdated: new Date() };
     if (status) updates.status = status;
@@ -147,6 +155,7 @@ router.post("/offenses/bulk/close", isAuthenticated, enforceTenantIsolation, asy
     const { offenseIds, resolution } = req.body;
 
     if (!offenseIds || !Array.isArray(offenseIds)) return res.status(400).json({ error: "offenseIds array required" });
+    if (offenseIds.length > 1000) return res.status(400).json({ error: "Max 1000 offenses per request" });
 
     await db.update(offenses)
       .set({ status: "closed", resolvedAt: new Date(), lastUpdated: new Date() })
@@ -787,7 +796,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
     const alertsByValue = await db.select({ count: sql<number>`count(*)::int` }).from(alerts)
       .where(and(
         eq(alerts.tenantId, tenantId),
-        sql`${alerts.description} ILIKE ${'%' + likeValue + '%'}`,
+        ilike(alerts.description, `%${likeValue}%`),
       ));
     result.enrichments.alertCount = alertsByValue[0]?.count || 0;
 
@@ -1033,7 +1042,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
       const relatedAlerts = await db.select().from(alerts)
         .where(and(
           eq(alerts.tenantId, tenantId),
-          sql`(${(alerts as any).sourceIp} = ${value} OR ${(alerts as any).destinationIp} = ${value} OR ${alerts.description} ILIKE ${'%' + likeValue + '%'})`,
+          or(eq((alerts as any).sourceIp, value), eq((alerts as any).destinationIp, value), ilike(alerts.description, `%${likeValue}%`)),
         ))
         .orderBy(desc(alerts.createdAt))
         .limit(50);
@@ -1151,7 +1160,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
       const relatedAlerts = await db.select().from(alerts)
         .where(and(
           eq(alerts.tenantId, tenantId),
-          sql`${alerts.description} ILIKE ${'%' + likeValue + '%'}`,
+          ilike(alerts.description, `%${likeValue}%`),
         ))
         .orderBy(desc(alerts.createdAt))
         .limit(50);

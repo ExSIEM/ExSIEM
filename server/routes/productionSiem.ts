@@ -511,26 +511,23 @@ router.get("/alerts/stats/summary", isAuthenticated, enforceTenantIsolation, asy
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const allAlerts = await db.select().from(alerts).where(eq(alerts.tenantId, tenantId));
-    
+    const [statusRows, severityRows, totalRow] = await Promise.all([
+      db.select({ status: alerts.status, count: sql<number>`count(*)::int` })
+        .from(alerts).where(eq(alerts.tenantId, tenantId)).groupBy(alerts.status),
+      db.select({ severity: alerts.severity, count: sql<number>`count(*)::int` })
+        .from(alerts).where(eq(alerts.tenantId, tenantId)).groupBy(alerts.severity),
+      db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(eq(alerts.tenantId, tenantId)),
+    ]);
+
+    const byStatus = { new: 0, acknowledged: 0, investigating: 0, escalated: 0, resolved: 0, closed: 0, false_positive: 0 } as Record<string, number>;
+    for (const r of statusRows) byStatus[r.status] = r.count;
+    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 } as Record<string, number>;
+    for (const r of severityRows) bySeverity[r.severity] = r.count;
+
     const stats = {
-      total: allAlerts.length,
-      byStatus: {
-        new: allAlerts.filter((a: any) => a.status === 'new').length,
-        acknowledged: allAlerts.filter((a: any) => a.status === 'acknowledged').length,
-        investigating: allAlerts.filter((a: any) => a.status === 'investigating').length,
-        escalated: allAlerts.filter((a: any) => a.status === 'escalated').length,
-        resolved: allAlerts.filter((a: any) => a.status === 'resolved').length,
-        closed: allAlerts.filter((a: any) => a.status === 'closed').length,
-        false_positive: allAlerts.filter((a: any) => a.status === 'false_positive').length
-      },
-      bySeverity: {
-        critical: allAlerts.filter((a: any) => a.severity === 'critical').length,
-        high: allAlerts.filter((a: any) => a.severity === 'high').length,
-        medium: allAlerts.filter((a: any) => a.severity === 'medium').length,
-        low: allAlerts.filter((a: any) => a.severity === 'low').length,
-        informational: allAlerts.filter((a: any) => a.severity === 'informational').length
-      }
+      total: totalRow[0]?.count || 0,
+      byStatus,
+      bySeverity,
     };
     
     res.json(stats);
