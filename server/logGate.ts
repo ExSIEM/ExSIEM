@@ -71,7 +71,9 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   [/\bbrute[\s_-]?force\b|\bpassword\s+spray\b|\bdictionary\s+attack\b/i,            4],
   [/\bexploit\b|\bmalware\b|\bransomware\b|\bbackdoor\b|\btrojan\b|\bworm\b/i,       5],
   [/\binjection\b|\boverflow\b|\bpath\s*traversal\b|\bdirectory\s*traversal\b/i,     4],
-  [/reverse\s*shell\b|\bwebshell\b|\bshell\b.*\bspawn\b|\bcode\s+execution\b/i,      5],
+  [/reverse[\s_-]?shell\b|\bwebshell\b|\bshell\b.*\bspawn\b|\bcode\s+execution\b/i,  5],
+  // Raw reverse-shell indicators (bash TCP redirect, mkfifo, netcat bind)
+  [/\/dev\/tcp\/|\/dev\/udp\/|\bmkfifo\b|\bnc\s+-[elp]\b|\bbash\s+-i\s+>&/i,         5],
   [/\bprivilege\s+escalat|\bsuid\s+bit\b|\bchmod\s+[u+]s\b|\bsudo\s+-i\b/i,         3],
   [/\broot\s+login\b|\bsu\s+-\s*$|\bsudo\s+su\b|\bsudoers\b/i,                      3],
   [/\bcve-\d{4}-\d{4,}\b/i,                                                          4],
@@ -87,6 +89,13 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   [/\bauthentication\s+(?:fail|error|reject)\b|\blogon\s+fail\b/i,                   2],
   [/\bthreat\b|\bsuspicious\b|\banomaly\b|\bintrusion\b/i,                           2],
   [/[;|`&$]\s*(?:cat|wget|curl|bash|sh|python|perl|nc|netcat)\s/i,                   4],
+  // SQL attack keywords that appear even without the word "injection"
+  [/\bunion\s+select\b|\bexec\s*\(|\bxp_cmdshell\b|\bor\s+1\s*=\s*1\b/i,            4],
+  // Encoded/obfuscated command execution
+  [/\bencodedcommand\b|\bbase64.*powershell\b|\bpowershell.*-enc\b/i,                 5],
+  // Lockbit, ransomware note, and encryption indicators
+  [/\blockbit\b|\bwannacry\b|\bpetya\b|\bryuk\b|\bconti\b|\bblackcat\b|\brevil\b/i,  5],
+  [/files?\s+encrypted\b|\bransom\s+note\b|\.locky\b|\.crypt\b/i,                    5],
 ];
 
 const SCORE_NEGATIVE: [RegExp, number][] = [

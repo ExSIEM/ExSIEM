@@ -28,8 +28,8 @@ import { storage } from "./storage";
 import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
-import { correlationRules, alerts, offenses } from "@shared/schema";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { correlationRules, alerts, offenses, iocEntries } from "@shared/schema";
+import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
 const plog = createChildLogger("pipeline");
@@ -73,6 +73,32 @@ let rulesLastRefreshed = 0;
 let rulesRefreshInProgress = false;
 const RULES_REFRESH_INTERVAL = 30_000;
 
+// Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes
+interface CachedIOC { value: string; severity: string; description: string | null; tenantId: string; }
+let iocCache: CachedIOC[] = [];
+let iocCacheRefreshed = 0;
+const IOC_CACHE_TTL = 5 * 60_000;
+
+async function refreshIocCache(): Promise<void> {
+  try {
+    const rows = await db.select({
+      value: iocEntries.value,
+      type: iocEntries.type,
+      threatLevel: iocEntries.threatLevel,
+      description: iocEntries.description,
+      tenantId: iocEntries.tenantId,
+    }).from(iocEntries)
+      .where(inArray(iocEntries.type, ["IP", "Domain"]));
+    iocCache = rows.map(r => ({
+      value: (r.value || "").toLowerCase(),
+      severity: (r.threatLevel as string) || "medium",
+      description: r.description,
+      tenantId: r.tenantId || "",
+    }));
+    iocCacheRefreshed = Date.now();
+  } catch { /* non-critical — cache stays stale */ }
+}
+
 async function refreshCorrelationRules(): Promise<void> {
   try {
     const rules = await db.select().from(correlationRules)
@@ -110,11 +136,13 @@ const REDOS_CHECKS = [
 ];
 function safeRegex(pattern: string): RegExp | undefined {
   if (!pattern || pattern.length > 2000) return undefined;
-  if (REDOS_CHECKS.some(c => c.test(pattern))) {
-    plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: pattern.substring(0, 80) });
+  // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead
+  const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
+  if (REDOS_CHECKS.some(c => c.test(cleaned))) {
+    plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: cleaned.substring(0, 80) });
     return undefined;
   }
-  try { return new RegExp(pattern, "i"); } catch { return undefined; }
+  try { return new RegExp(cleaned, "i"); } catch { return undefined; }
 }
 
 // Sliding window counters for threshold-based rules
@@ -203,6 +231,11 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       .finally(() => { rulesRefreshInProgress = false; });
   }
 
+  // Refresh IOC cache if stale
+  if (Date.now() - iocCacheRefreshed > IOC_CACHE_TTL) {
+    refreshIocCache().catch(() => { /* non-critical */ });
+  }
+
   // ── 1. Correlation rule evaluation (fast, synchronous per log) ──────────
   if (compiledRules.length > 0) {
     for (const log of batch) {
@@ -233,6 +266,34 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
             plog.error(" Alert creation failed:", err.message)
           );
         }
+      }
+    }
+  }
+
+  // ── 1b. IOC matching — check sourceIp/destinationIp against IOC cache ──
+  if (iocCache.length > 0) {
+    for (const log of batch) {
+      const tenantId = log.tenantId || "";
+      const srcIp  = ((log as any).sourceIp      || "").toLowerCase();
+      const dstIp  = ((log as any).destinationIp || "").toLowerCase();
+      const matchedIoc = iocCache.find(ioc =>
+        (ioc.tenantId === tenantId || ioc.tenantId === "") &&
+        (srcIp === ioc.value || dstIp === ioc.value)
+      );
+      if (matchedIoc) {
+        const hitIp = srcIp === matchedIoc.value ? srcIp : dstIp;
+        pipelineStats.correlationMatches++;
+        db.insert(alerts).values({
+          tenantId,
+          alertNumber: Math.floor(Date.now() / 1000) % 1_000_000,
+          title: `IOC Match: ${hitIp}`,
+          description: `IP ${hitIp} matched a known threat indicator. ${matchedIoc.description || ""} Seen in log from ${(log as any).source} (${log.message?.substring(0, 120)}).`,
+          severity: matchedIoc.severity as any || "high",
+          status: "new",
+          category: "threat_intelligence",
+          threatScore: 8,
+        } as any).catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
+        pipelineStats.alertsCreated++;
       }
     }
   }
@@ -480,8 +541,9 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
 // ── Initialization ───────────────────────────────────────────────────────────
 
 export function startRealtimePipeline(): void {
-  // Load initial rules
+  // Load initial rules and IOC cache
   refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
+  refreshIocCache().catch(() => { /* non-critical on startup */ });
 
   // Hook into the batch writer's post-flush callback
   batchLogWriter.onFlush((batch, priority) => {
