@@ -145,9 +145,48 @@ function safeRegex(pattern: string): RegExp | undefined {
   try { return new RegExp(cleaned, "i"); } catch { return undefined; }
 }
 
-// Sliding window counters for threshold-based rules
-// Key: ruleId:tenantId → { count, windowStart }
-const ruleCounters = new Map<string, { count: number; windowStart: number }>();
+// Unused after DB-backed threshold counting replaced per-worker Map.
+// Kept as an empty stub so any future hot-path optimisation can reference it.
+const ruleCounters = new Map<string, never>();
+
+// DB-backed threshold check — atomic across all cluster workers.
+// Uses UPDATE...WHERE with a subquery count so only one worker fires per window.
+async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
+  const tenantId = log.tenantId || "";
+  const windowStart = new Date(Date.now() - rule.timeWindowMs);
+
+  // Build count subquery from the first condition (regex preferred, falls back to LIKE).
+  const firstCond = rule.conditions[0];
+  const countSubquery = firstCond?.regex
+    ? sql`(SELECT COUNT(*) FROM security_logs
+            WHERE tenant_id = ${tenantId}
+              AND timestamp >= ${windowStart}
+              AND message ~* ${firstCond.regex.source})`
+    : sql`(SELECT COUNT(*) FROM security_logs
+            WHERE tenant_id = ${tenantId}
+              AND timestamp >= ${windowStart}
+              AND LOWER(message) LIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'})`;
+
+  // Atomically claim the fire slot:
+  //   • last_triggered must be NULL or older than the window start (prevents re-firing)
+  //   • DB count of matching logs must reach the threshold
+  // Only the first worker to win the UPDATE fires the alert; others skip.
+  const result = await db.execute(sql`
+    UPDATE correlation_rules
+       SET last_triggered = NOW(),
+           trigger_count  = COALESCE(trigger_count, 0) + 1
+     WHERE id = ${rule.id}
+       AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+       AND ${countSubquery} >= ${rule.threshold}
+    RETURNING id
+  `);
+
+  const fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
+  if (fired) {
+    pipelineStats.alertsCreated++;
+    await createAlertFromRule(rule, log);
+  }
+}
 
 function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0]): boolean {
   const fieldValue = String((log as any)[cond.field] ?? log.message ?? "");
@@ -243,27 +282,21 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
         if (!evaluateRule(log, rule)) continue;
 
         pipelineStats.correlationMatches++;
-        const counterKey = `${rule.id}:${log.tenantId || "default"}`;
-        const now = Date.now();
-        let counter = ruleCounters.get(counterKey);
 
-        if (!counter || now - counter.windowStart > rule.timeWindowMs) {
-          counter = { count: 0, windowStart: now };
-          ruleCounters.set(counterKey, counter);
-        }
-        counter.count++;
-
-        // Only fire alert when threshold is met
-        if (counter.count >= rule.threshold) {
-          counter.count = 0; // Reset for next window
-          
-          // Update rule stats (fire-and-forget, uses SQL increment)
+        if (rule.threshold <= 1) {
+          // Pattern-match: fire immediately, update stats inline.
           db.execute(
             sql`UPDATE correlation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered = NOW() WHERE id = ${rule.id}`
           ).catch((_err: any) => plog.debug("Rule stat update failed", { ruleId: rule.id }));
-
+          pipelineStats.alertsCreated++;
           createAlertFromRule(rule, log).catch((err: any) =>
             plog.error(" Alert creation failed:", err.message)
+          );
+        } else {
+          // Threshold rule: DB-backed count aggregates across all cluster workers.
+          // fireIfThresholdMet handles the UPDATE atomically — no duplicate fires.
+          fireIfThresholdMet(rule, log).catch((err: any) =>
+            plog.error(" Threshold check failed:", err.message)
           );
         }
       }
