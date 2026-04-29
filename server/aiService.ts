@@ -162,7 +162,7 @@ export async function callAIForAnalysis(
           "anthropic-version": "2023-06-01",
         },
         body: JSON.stringify({
-          model: model.name || "claude-3-5-sonnet-20241022",
+          model: model.name || process.env.CLAUDE_MODEL || "claude-sonnet-4-6",
           max_tokens: 2000,
           messages: [{ role: "user", content: prompt }],
         }),

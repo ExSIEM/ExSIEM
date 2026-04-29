@@ -64,7 +64,7 @@ export class AIModelProvider {
   private getDefaultModel(modelType: string): string {
     switch (modelType) {
       case 'anthropic':
-        return 'claude-sonnet-4-5';
+        return 'claude-sonnet-4-6';
       case 'openai':
         return 'gpt-4o';
       case 'google':
@@ -160,7 +160,7 @@ export class AIModelProvider {
         const baseURL = process.env.CLAUDE_BASE_URL || 'https://api.anthropic.com/v1/';
         return {
           client: this.createClient(anthropicKey, baseURL),
-          model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-5',
+          model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-6',
           maxTokens: 2000,
           temperature: 0.1,
           modelName: 'Claude Sonnet 4.5 (Environment)',
@@ -189,7 +189,7 @@ export class AIModelProvider {
         const baseURL = process.env.CLAUDE_BASE_URL || 'https://api.anthropic.com/v1/';
         return {
           client: this.createClient(anthropicKey, baseURL),
-          model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-5',
+          model: process.env.CLAUDE_MODEL || 'claude-sonnet-4-6',
           maxTokens: 2000,
           temperature: 0.1,
           modelName: 'Claude Sonnet 4.5 (Fallback)',

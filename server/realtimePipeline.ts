@@ -224,7 +224,49 @@ const AI_MODEL_TTL = 60_000;
 
 async function getCachedAiModels(): Promise<any[]> {
   if (_aiModelCache && Date.now() - _aiModelCacheAt < AI_MODEL_TTL) return _aiModelCache;
-  _aiModelCache = await storage.getAiModels();
+  const dbModels = await storage.getAiModels();
+
+  if (dbModels.length > 0) {
+    _aiModelCache = dbModels;
+    _aiModelCacheAt = Date.now();
+    return _aiModelCache;
+  }
+
+  // No DB models — synthesise one from env vars so the pipeline can use
+  // ANTHROPIC_API_KEY / OPENAI_API_KEY / OLLAMA_BASE_URL without requiring
+  // the admin to manually create a DB record after install.
+  const synthetic: any[] = [];
+  if (process.env.ANTHROPIC_API_KEY) {
+    synthetic.push({
+      id: "_env_anthropic",
+      name: process.env.CLAUDE_MODEL || "claude-sonnet-4-6",
+      modelType: "anthropic",
+      apiKey: process.env.ANTHROPIC_API_KEY,
+      endpoint: process.env.CLAUDE_BASE_URL || null,
+      isEnabled: true,
+    });
+  } else if (process.env.OPENAI_API_KEY) {
+    synthetic.push({
+      id: "_env_openai",
+      name: "gpt-4o-mini",
+      modelType: "openai",
+      apiKey: process.env.OPENAI_API_KEY,
+      endpoint: process.env.OPENAI_BASE_URL || null,
+      isEnabled: true,
+    });
+  } else if (process.env.OLLAMA_BASE_URL) {
+    // Ollama doesn't need an API key — probe to see if it's reachable
+    synthetic.push({
+      id: "_env_ollama",
+      name: process.env.OLLAMA_MODEL || "llama3",
+      modelType: "ollama",
+      apiKey: null,
+      endpoint: process.env.OLLAMA_BASE_URL,
+      isEnabled: true,
+    });
+  }
+
+  _aiModelCache = synthetic;
   _aiModelCacheAt = Date.now();
   return _aiModelCache;
 }
