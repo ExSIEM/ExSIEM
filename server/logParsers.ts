@@ -5379,6 +5379,139 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 72 — Splunk ES, Microsoft Defender XDR, SentinelOne, Trellix, Tanium ──────────────────
+
+// Splunk Enterprise Security (ES) notable event syslog
+//   splunk-es: notable_id=SA-ThreatIntel-1234 search_name=Suspicious_File_Access risk_score=68 status=New host=server01 user=jdoe
+function parseSplunkESSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:splunk[.\-]es|splunk.*enterprise.*security)\b/i.test(line)) return null;
+  if (!/\b(?:notable_id=|search_name=|risk_score=\d|status=New|splunk.*notable|ES_Alert)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const notableId = /\bnotable_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const searchName = /\bsearch_name=([\w_.\-]+)/i.exec(line)?.[1] ?? "SplunkESAlert";
+  const riskScore = /\brisk_score=(\d+)/i.exec(line)?.[1] ?? "";
+  const status = /\bstatus=(\w+)/i.exec(line)?.[1] ?? "";
+  const host = /\bhost=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const score = parseInt(riskScore);
+  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "splunk-es",
+    level,
+    category: "siem",
+    message: `Splunk ES: ${searchName}${riskScore ? ` risk=${riskScore}` : ""}${status ? ` status=${status}` : ""}${host ? ` host=${host}` : ""}${user ? ` user=${user}` : ""}${notableId ? ` id=${notableId}` : ""}`,
+    user: user || undefined,
+    hostname: host || undefined,
+    rawLine: line,
+    parserUsed: "parseSplunkESSyslog",
+  };
+}
+
+// Microsoft Defender XDR (formerly M365 Defender) syslog
+//   mdefender-xdr: alert_id=da1234567890 title=SuspiciousPowerShellExec category=Execution severity=High device=WORKST-01 user=jdoe mitre_technique=T1059
+function parseMSDefenderXDRSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:m365[.\-]defender|mdefender[.\-]xdr|microsoft.*defender.*xdr|defender.*xdr)\b/i.test(line)) return null;
+  if (!/\b(?:alert_id=da|mitre_technique=T\d{4}|category=Execution|category=Persistence|mdefender)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alertId = /\balert_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const title = /\btitle=([\w_.\-]+)/i.exec(line)?.[1] ?? "XDRAlert";
+  const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
+  const category = /\bcategory=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const device = /\bdevice=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const technique = /\bmitre_technique=(T\d{4}(?:\.\d{3})?)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "mdefender-xdr",
+    level: sevMap[severity.toLowerCase()] ?? "warn",
+    category: "edr",
+    message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${technique ? ` MITRE=${technique}` : ""}${device ? ` device=${device}` : ""}`,
+    user: user || undefined,
+    hostname: device || undefined,
+    rawLine: line,
+    parserUsed: "parseMSDefenderXDRSyslog",
+  };
+}
+
+// SentinelOne EDR syslog
+//   sentinelone: threat_id=S1-THREAT-7890 threat_name=Ransomware.WannaCry device=LAPTOP-05 confidence_level=Malicious mitigation_status=Quarantined analyst_verdict=True_Positive
+function parseSentinelOneSyslog(line: string): NormalizedLog | null {
+  if (!/\bsentinelone\b/i.test(line)) return null;
+  if (!/\b(?:threat_id=S1-|confidence_level=|mitigation_status=|threat_name=|analyst_verdict=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const threatId = /\bthreat_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const threatName = /\bthreat_name=([\w.\-]+)/i.exec(line)?.[1] ?? "S1Threat";
+  const device = /\bdevice=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const confidence = /\bconfidence_level=(\w+)/i.exec(line)?.[1] ?? "";
+  const mitigation = /\bmitigation_status=(\w+)/i.exec(line)?.[1] ?? "";
+  const verdict = /\banalyst_verdict=(\w+)/i.exec(line)?.[1] ?? "";
+  const isMalicious = /\b(Malicious|Suspicious)\b/i.test(confidence);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "sentinelone",
+    level: isMalicious ? "error" : "warn",
+    category: "edr",
+    message: `SentinelOne: ${threatName}${confidence ? ` confidence=${confidence}` : ""}${mitigation ? ` mitigation=${mitigation}` : ""}${device ? ` device=${device}` : ""}${verdict ? ` verdict=${verdict}` : ""}`,
+    hostname: device || undefined,
+    rawLine: line,
+    parserUsed: "parseSentinelOneSyslog",
+  };
+}
+
+// Trellix (formerly McAfee ePolicy Orchestrator) syslog
+//   trellix: event_id=TRELLIX-5000 threat_name=Generic.Trojan device=PC-001 severity=High rule=DetectTrojan action=Quarantined user=jdoe
+function parseTrellixSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:trellix|epo[.\-]server|mcafee.*epo)\b/i.test(line)) return null;
+  if (!/\b(?:event_id=TRELLIX-|threat_name=|rule=Detect|action=Quarantined|EPO_Agent|epo.*threat)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const eventId = /\bevent_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const threatName = /\bthreat_name=([\w_.\-]+)/i.exec(line)?.[1] ?? "TrellixThreat";
+  const device = /\bdevice=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
+  const action = /\baction=(\w+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "trellix",
+    level: sevMap[severity.toLowerCase()] ?? "warn",
+    category: "endpoint_protection",
+    message: `Trellix: ${threatName}${severity ? ` severity=${severity}` : ""}${action ? ` action=${action}` : ""}${device ? ` device=${device}` : ""}${user ? ` user=${user}` : ""}`,
+    user: user || undefined,
+    hostname: device || undefined,
+    rawLine: line,
+    parserUsed: "parseTrellixSyslog",
+  };
+}
+
+// Tanium endpoint management syslog
+//   tanium: computer=WORKST-01 event=ThreatDetected finding_id=TAN-12345 severity=Critical indicator=RansomwareActivity os=Windows user=jdoe
+function parseTaniumSyslog(line: string): NormalizedLog | null {
+  if (!/\btanium\b/i.test(line)) return null;
+  if (!/\b(?:finding_id=TAN-|event=ThreatDetected|indicator=|TaniumDetect|computer=.*os=Windows)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const findingId = /\bfinding_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const event = /\bevent=(\w+)/i.exec(line)?.[1] ?? "TaniumEvent";
+  const computer = /\bcomputer=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
+  const indicator = /\bindicator=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "tanium",
+    level: sevMap[severity.toLowerCase()] ?? "warn",
+    category: "endpoint_management",
+    message: `Tanium: ${event}${indicator ? ` indicator=${indicator}` : ""}${severity ? ` severity=${severity}` : ""}${computer ? ` computer=${computer}` : ""}${findingId ? ` id=${findingId}` : ""}`,
+    user: user || undefined,
+    hostname: computer || undefined,
+    rawLine: line,
+    parserUsed: "parseTaniumSyslog",
+  };
+}
+
 // ── Batch 71 — Elastic Security, IBM QRadar, LogRhythm, Exabeam, Securonix ──────────────────────
 
 // IBM QRadar SIEM syslog
@@ -6247,6 +6380,112 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 72 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Splunk Enterprise Security JSON (notable event)
+//   { "notable_id": "SA-ThreatIntel-1234", "search_name": "Suspicious_File_Access", "risk_score": 68, "status": "New", "host": "server01", "user": "jdoe" }
+function parseSplunkESJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const notableId = obj.notable_id ?? obj.notableId ?? obj.event_id ?? "";
+  const searchName = obj.search_name ?? obj.searchName ?? obj.rule ?? "";
+  const riskScore = obj.risk_score ?? obj.riskScore ?? 0;
+  const status = obj.status ?? "";
+  const host = obj.host ?? obj.hostname ?? "";
+  const user = obj.user ?? obj.username ?? "";
+  if (!searchName || !notableId) return null;
+  if (!/\b(?:SA-ThreatIntel|splunk.*es|notable|risk_score|SplunkES)\b/i.test(String(notableId) + String(obj.source ?? "") + String(searchName))) return null;
+  const score = typeof riskScore === "number" ? riskScore : parseInt(String(riskScore), 10);
+  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "splunk-es",
+    level,
+    category: "siem",
+    message: `Splunk ES: ${searchName}${riskScore ? ` risk=${riskScore}` : ""}${status ? ` status=${status}` : ""}${host ? ` host=${host}` : ""}${user ? ` user=${user}` : ""}`,
+    user: String(user) || undefined,
+    hostname: String(host) || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSplunkESJson",
+  };
+}
+
+// Microsoft Defender XDR JSON
+//   { "id": "da1234567890", "title": "SuspiciousPowerShellExec", "category": "Execution", "severity": "High", "devices": [{"deviceName": "WORKST-01"}], "mitreTechniques": ["T1059"] }
+function parseMSDefenderXDRJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const alertId = obj.id ?? obj.alertId ?? "";
+  const title = obj.title ?? obj.displayName ?? "";
+  const severity = obj.severity ?? "";
+  const category = obj.category ?? "";
+  const deviceName = obj.devices?.[0]?.deviceName ?? obj.deviceName ?? obj.device?.name ?? "";
+  const mitreTechniques = (obj.mitreTechniques ?? []).join(",");
+  const userName = obj.relatedUser?.userName ?? obj.userName ?? "";
+  if (!alertId || !title) return null;
+  if (!/^da[0-9a-f]{10}/i.test(String(alertId)) && !/\b(?:ExecutionAlert|DefenderXDR|mdefender|T\d{4})\b/i.test(String(mitreTechniques) + String(category))) return null;
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info", informational: "info" };
+  return {
+    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    source: "mdefender-xdr",
+    level: sevMap[String(severity).toLowerCase()] ?? "warn",
+    category: "edr",
+    message: `Defender XDR: ${title}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}${mitreTechniques ? ` MITRE=${mitreTechniques}` : ""}${deviceName ? ` device=${deviceName}` : ""}`,
+    user: userName || undefined,
+    hostname: deviceName || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMSDefenderXDRJson",
+  };
+}
+
+// SentinelOne JSON
+//   { "threatInfo": { "threatId": "S1-THREAT-7890", "threatName": "Ransomware.WannaCry", "confidenceLevel": "malicious", "mitigationStatus": "quarantined" }, "agentDetectionInfo": { "computerName": "LAPTOP-05" } }
+function parseSentinelOneJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const threatInfo = obj.threatInfo ?? obj;
+  const threatId = threatInfo.threatId ?? obj.id ?? "";
+  const threatName = threatInfo.threatName ?? threatInfo.name ?? "";
+  const confidence = threatInfo.confidenceLevel ?? obj.confidence ?? "";
+  const mitigation = threatInfo.mitigationStatus ?? obj.mitigation_status ?? "";
+  const deviceName = obj.agentDetectionInfo?.computerName ?? obj.computerName ?? obj.device ?? "";
+  if (!threatId || !threatName) return null;
+  if (!/^S1-THREAT-/i.test(String(threatId)) && !confidence && !mitigation) return null;
+  const isMalicious = /\b(malicious|suspicious)\b/i.test(String(confidence));
+  return {
+    timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    source: "sentinelone",
+    level: isMalicious ? "error" : "warn",
+    category: "edr",
+    message: `SentinelOne: ${threatName}${confidence ? ` confidence=${confidence}` : ""}${mitigation ? ` mitigation=${mitigation}` : ""}${deviceName ? ` device=${deviceName}` : ""}${threatId ? ` id=${threatId}` : ""}`,
+    hostname: deviceName || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSentinelOneJson",
+  };
+}
+
+// Trellix (McAfee ePO) JSON
+//   { "event_id": "TRELLIX-5000", "threat_name": "Generic.Trojan", "device": "PC-001", "severity": "High", "rule": "DetectTrojan", "action": "Quarantined" }
+function parseTrellixJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const eventId = obj.event_id ?? obj.eventId ?? "";
+  const threatName = obj.threat_name ?? obj.threatName ?? obj.name ?? "";
+  const device = obj.device ?? obj.hostname ?? "";
+  const severity = obj.severity ?? "";
+  const action = obj.action ?? obj.mitigation ?? "";
+  const rule = obj.rule ?? obj.ruleName ?? "";
+  if (!threatName || !eventId) return null;
+  if (!/^TRELLIX-/i.test(String(eventId)) && !/\b(?:McAfee|trellix|ePO|EPO_Agent)\b/i.test(String(obj.source ?? "") + String(rule))) return null;
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "trellix",
+    level: sevMap[String(severity).toLowerCase()] ?? "warn",
+    category: "endpoint_protection",
+    message: `Trellix: ${threatName}${severity ? ` severity=${severity}` : ""}${action ? ` action=${action}` : ""}${device ? ` device=${device}` : ""}`,
+    hostname: device || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTrellixJson",
   };
 }
 
@@ -20665,28 +20904,6 @@ function parseSumoInfra(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 18 JSON parsers ─────────────────────────────────────────────────────
 
-// SentinelOne EDR threat alert JSON
-//   { "threatInfo": { "threatName": "...", "classification": "...", "mitigationStatus": "..." },
-//     "agentRealtimeInfo": { "agentComputerName": "...", "agentOsType": "..." } }
-function parseSentinelOneJson(obj: any): NormalizedLog | null {
-  if (!obj?.threatInfo?.threatName || !obj?.agentRealtimeInfo) return null;
-  const info = obj.threatInfo;
-  const agent = obj.agentRealtimeInfo;
-  const isBlock = /blocked|quarantined|killed/i.test(info.mitigationStatus || "");
-  return {
-    timestamp: info.createdAt ? new Date(info.createdAt) : new Date(),
-    source: "sentinelone",
-    level: /malware|ransomware|exploit/i.test(info.classification || "") ? "error" : "warn",
-    category: "edr",
-    message: `[S1] ${info.threatName} class=${info.classification || ""} status=${info.mitigationStatus || ""} host=${agent.agentComputerName || ""}`,
-    hostname: agent.agentComputerName,
-    user: obj.userInfo?.userName || info.initiatedBy,
-    action: isBlock ? "deny" : "allow",
-    rawLine: JSON.stringify(obj).substring(0, 500),
-    parserUsed: "sentinelone-json",
-  };
-}
-
 // Qualys VMDR vulnerability JSON (Cloud Agent / API)
 //   { "QID": N, "SEVERITY": N, "CVE_LIST": [...], "IP": "...", "TITLE": "...", "FIRST_FOUND_DATETIME": "..." }
 function parseQualysJson(obj: any): NormalizedLog | null {
@@ -21590,28 +21807,6 @@ function parseTrellixEPO(line: string): NormalizedLog | null {
 }
 
 // ── Batch 18 text parsers ─────────────────────────────────────────────────────
-
-// SentinelOne endpoint syslog (non-JSON SIEM integration)
-//   sentinelone: EventType=... ThreatName=... Classification=... ComputerName=...
-function parseSentinelOneSyslog(line: string): NormalizedLog | null {
-  if (!/sentinelone|SentinelOne|s1agent|SentinelAgent/i.test(line)) return null;
-  const eventType = line.match(/\bEventType=([^\s,]+)/i)?.[1] || line.match(/\beventType=([^\s,]+)/i)?.[1];
-  const threat = line.match(/\bThreatName=([^\s,]+)/i)?.[1];
-  const computer = line.match(/\bComputerName=([^\s,]+)/i)?.[1] || line.match(/\bhostname=([^\s,]+)/i)?.[1];
-  const classification = line.match(/\bClassification=([^\s,]+)/i)?.[1];
-  const isBlock = /block|quarantine|kill|mitigated/i.test(line);
-  return {
-    timestamp: new Date(),
-    source: "sentinelone",
-    level: threat ? "error" : isBlock ? "warn" : "info",
-    category: "edr",
-    message: `[S1] ${eventType || "event"} threat=${threat || "none"} class=${classification || ""} host=${computer || ""}`,
-    hostname: computer,
-    action: isBlock ? "deny" : "allow",
-    rawLine: line,
-    parserUsed: "sentinelone-syslog",
-  };
-}
 
 // BlackBerry CylancePROTECT / Optics syslog (text)
 //   cylance: ThreatName=... SHA256=... Status=Allowed|Quarantined|Removed DeviceName=...
@@ -25149,6 +25344,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 72 JSON parsers — Splunk ES, Defender XDR, SentinelOne, Trellix ─────────────────────
+
+    // Splunk ES notable event — needs notable_id (SA-ThreatIntel-*) + search_name + risk_score
+    const splunkESJ = parseSplunkESJson(obj);
+    if (splunkESJ) return splunkESJ;
+
+    // Microsoft Defender XDR — needs id (da*) + title + severity + mitreTechniques
+    const defenderXDRJ = parseMSDefenderXDRJson(obj);
+    if (defenderXDRJ) return defenderXDRJ;
+
+    // SentinelOne — needs threatInfo.threatId (S1-THREAT-*) + threatName + confidenceLevel
+    const s1J = parseSentinelOneJson(obj);
+    if (s1J) return s1J;
+
+    // Trellix (McAfee ePO) — needs event_id (TRELLIX-*) + threat_name + severity
+    const trellixJ = parseTrellixJson(obj);
+    if (trellixJ) return trellixJ;
+
     // ── Batch 71 JSON parsers — Elastic Security, QRadar, Exabeam, Securonix ─────────────────────
 
     // Elastic Security — needs kibana.alert.rule.name + kibana.alert.severity + risk_score
@@ -28418,6 +28631,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 72 — Splunk ES, Microsoft Defender XDR, SentinelOne, Trellix, Tanium ─────────────────
+
+  // 507. Splunk Enterprise Security notable event
+  if (/\b(?:splunk[.\-]es|splunk.*enterprise.*security)\b/i.test(trimmed) && /\b(?:notable_id=|search_name=|risk_score=\d|status=New|ES_Alert)\b/i.test(trimmed)) {
+    const parsed = parseSplunkESSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 508. Microsoft Defender XDR
+  if (/\b(?:m365[.\-]defender|mdefender[.\-]xdr|defender.*xdr)\b/i.test(trimmed) && /\b(?:alert_id=da|mitre_technique=T\d{4}|category=Execution|mdefender)\b/i.test(trimmed)) {
+    const parsed = parseMSDefenderXDRSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 509. SentinelOne EDR
+  if (/\bsentinelone\b/i.test(trimmed) && /\b(?:threat_id=S1-|confidence_level=|mitigation_status=|threat_name=|analyst_verdict=)\b/i.test(trimmed)) {
+    const parsed = parseSentinelOneSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 510. Trellix (McAfee ePO)
+  if (/\b(?:trellix|epo[.\-]server|mcafee.*epo)\b/i.test(trimmed) && /\b(?:event_id=TRELLIX-|threat_name=|rule=Detect|action=Quarantined|EPO_Agent)\b/i.test(trimmed)) {
+    const parsed = parseTrellixSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 511. Tanium endpoint management
+  if (/\btanium\b/i.test(trimmed) && /\b(?:finding_id=TAN-|event=ThreatDetected|indicator=|TaniumDetect)\b/i.test(trimmed)) {
+    const parsed = parseTaniumSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 71 — Elastic Security, IBM QRadar, LogRhythm, Exabeam, Securonix ─────────────────────
 
   // 502. Elastic Security (SIEM/Detection)
@@ -30508,6 +30753,17 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 72: Splunk ES, Microsoft Defender XDR, SentinelOne, Trellix, Tanium ─────────────────────
+  { name: "Splunk Enterprise Security (syslog)", format: "Syslog/Text", vendors: "Splunk Enterprise Security (ES) notable event syslog", detector: "splunk-es keyword with notable_id=SA-ThreatIntel|search_name=|risk_score=|status=New fields" },
+  { name: "Microsoft Defender XDR (syslog)", format: "Syslog/Text", vendors: "Microsoft Defender XDR (M365 Defender) alert syslog", detector: "mdefender-xdr|defender-xdr keyword with alert_id=da|mitre_technique=T[ID]|category=Execution fields" },
+  { name: "SentinelOne (syslog)", format: "Syslog/Text", vendors: "SentinelOne EDR threat detection syslog", detector: "sentinelone keyword with threat_id=S1-|confidence_level=|mitigation_status=|analyst_verdict= fields" },
+  { name: "Trellix (syslog)", format: "Syslog/Text", vendors: "Trellix (McAfee ePO) endpoint security syslog", detector: "trellix|epo-server keyword with event_id=TRELLIX-|threat_name=|action=Quarantined fields" },
+  { name: "Tanium (syslog)", format: "Syslog/Text", vendors: "Tanium endpoint management syslog", detector: "tanium keyword with finding_id=TAN-|event=ThreatDetected|TaniumDetect|indicator= fields" },
+  { name: "Splunk Enterprise Security (JSON)", format: "JSON", vendors: "Splunk ES notable event JSON export", detector: "notable_id (SA-ThreatIntel-*) + search_name + risk_score + status in JSON" },
+  { name: "Microsoft Defender XDR (JSON)", format: "JSON", vendors: "Microsoft Defender XDR alert JSON (Graph API)", detector: "id (da*) + title + severity + mitreTechniques + devices in JSON" },
+  { name: "SentinelOne (JSON)", format: "JSON", vendors: "SentinelOne EDR threat JSON (API event)", detector: "threatInfo.threatId (S1-THREAT-*) + threatName + confidenceLevel + mitigationStatus in JSON" },
+  { name: "Trellix (JSON)", format: "JSON", vendors: "Trellix (McAfee ePO) endpoint security JSON", detector: "event_id (TRELLIX-*) + threat_name + severity + action in JSON" },
 
   // ── Batch 71: Elastic Security, IBM QRadar, LogRhythm, Exabeam, Securonix ─────────────────────────
   { name: "Elastic Security (syslog)", format: "Syslog/Text", vendors: "Elastic Security SIEM/Detection Engine syslog", detector: "elastic-security|elastic-siem keyword with rule_name=|alert_id=|risk_score=|mitre_tactic= fields" },
