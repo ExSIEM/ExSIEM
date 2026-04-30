@@ -5053,6 +5053,215 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 26 — Endpoint Security (CrowdStrike, Palo Cortex XDR, McAfee/Trellix, etc.) ──
+
+// CrowdStrike Falcon Streaming API / Falcon Data Replicator syslog event
+//   crowdstrike: aid=... event_simpleName=ProcessRollup2|DnsRequest|NetworkConnect...
+//   ComputerName=... UserName=... FileName=... CommandLine=...
+function parseCrowdStrikeFalcon(line: string): NormalizedLog | null {
+  if (!/crowdstrike|CrowdStrike|falcon.*sensor|event_simpleName=|CustomerIdHash=/i.test(line)) return null;
+  if (!/event_simpleName=|ComputerName=|aid=|cid=/i.test(line)) return null;
+  const eventName = line.match(/\bevent_simpleName[=:\s]+([^\s,;]+)/i)?.[1];
+  const computer = line.match(/\bComputerName[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\bUserName[=:\s]+([^\s,;]+)/i)?.[1];
+  const fileName = line.match(/\bFileName[=:\s]+([^\s,;]+)/i)?.[1];
+  const cmdLine = line.match(/\bCommandLine[=:\s]+"?([^",;]{0,200})"?/i)?.[1];
+  const srcIp = line.match(/\bLocalAddressIP4[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bRemoteAddressIP4[=:\s]+([\d.]+)/i)?.[1];
+  const isThreat = /Detect|Prevent|Kill|Malware|Ransomware|LateralMovement|PrivilegeEscalation|DefenseEvasion|Credential/i.test(eventName || "");
+  return {
+    timestamp: new Date(),
+    source: "crowdstrike-falcon",
+    level: isThreat ? "error" : /SuspiciousActivity|UnknownApp/i.test(eventName || "") ? "warn" : "info",
+    category: isThreat ? "threat" : "endpoint",
+    message: `[CrowdStrike Falcon] event=${eventName || ""} host=${computer || ""} user=${user || ""} file="${fileName || ""}" cmd="${(cmdLine || "").substring(0, 100)}"`,
+    sourceIp: srcIp,
+    hostname: computer,
+    user,
+    action: isThreat ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "crowdstrike-falcon",
+  };
+}
+
+// CrowdStrike Spotlight vulnerability syslog
+//   spotlight: aid=... CVE=CVE-... severity=CRITICAL|HIGH product=... version=... status=open|closed
+function parseCrowdStrikeSpotlight(line: string): NormalizedLog | null {
+  if (!/crowdstrike.*spotlight|spotlight.*crowdstrike|CrowdStrike.*CVE/i.test(line)) return null;
+  if (!/CVE=|severity=|product=|remediationStatus=|hostInfo=/i.test(line)) return null;
+  const cve = line.match(/\bCVE[=:\s]+(CVE-[\d-]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const product = line.match(/\bproduct[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\bhostname[=:\s]+([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bremediationStatus[=:\s]+([^\s,;]+)/i)?.[1];
+  const isHigh = /CRITICAL|HIGH/i.test(severity || "");
+  return {
+    timestamp: new Date(),
+    source: "crowdstrike-spotlight",
+    level: isHigh ? "error" : /MEDIUM/i.test(severity || "") ? "warn" : "info",
+    category: "vulnerability",
+    message: `[CrowdStrike Spotlight] ${cve || "vuln"} severity=${severity || ""} product=${product || ""} host=${hostname || ""} status=${status || ""}`,
+    hostname,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "crowdstrike-spotlight",
+  };
+}
+
+// CrowdStrike Identity Protection (Falcon Identity) syslog
+//   falcon_identity: user=... riskScore=... alertType=BruteForce|PasswordSpray|GoldenTicket... host=...
+function parseCrowdStrikeIdentity(line: string): NormalizedLog | null {
+  if (!/falcon.*identity|identity.*falcon|CrowdStrike.*identity|identity.*protection.*crowdstrike/i.test(line)) return null;
+  if (!/riskScore=|alertType=|identity.*attack|identity.*threat/i.test(line)) return null;
+  const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const alertType = line.match(/\balertType[=:\s]+([^\s,;]+)/i)?.[1];
+  const riskScore = line.match(/\briskScore[=:\s]+([\d.]+)/i)?.[1];
+  const host = line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsrcIp[=:\s]+([\d.]+)/i)?.[1];
+  const riskNum = parseFloat(riskScore || "0");
+  return {
+    timestamp: new Date(),
+    source: "crowdstrike-identity",
+    level: riskNum >= 70 ? "error" : riskNum >= 40 ? "warn" : "info",
+    category: "authentication",
+    message: `[CrowdStrike Identity] alertType=${alertType || ""} user=${user || ""} host=${host || ""} riskScore=${riskScore || ""}`,
+    sourceIp: srcIp,
+    hostname: host,
+    user,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "crowdstrike-identity",
+  };
+}
+
+// Palo Alto Cortex XDR syslog alert (expanded from existing JSON parser)
+//   cortex_xdr: alert_id=... name=... severity=high|medium|low host_ip=... endpoint_name=...
+//   description=... action_country=... actor_process_image_name=...
+function parseCortexXDRSyslog(line: string): NormalizedLog | null {
+  if (!/cortex.*xdr|CortexXDR|xdr.*palo.*alto|Cortex XDR/i.test(line)) return null;
+  if (!/alert_id=|severity=|endpoint_name=|host_ip=|actor_process/i.test(line)) return null;
+  const alertId = line.match(/\balert_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const name = line.match(/\bname[=:\s]+"?([^",;]+)"?/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const hostname = line.match(/\bendpoint_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostIp = line.match(/\bhost_ip[=:\s]+([\d.]+)/i)?.[1];
+  const process = line.match(/\bactor_process_image_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction_[a-z_]*[=:\s]+([^\s,;]+)/i)?.[1];
+  const isHigh = /high|critical/i.test(severity || "");
+  return {
+    timestamp: new Date(),
+    source: "cortex-xdr",
+    level: isHigh ? "error" : /medium/i.test(severity || "") ? "warn" : "info",
+    category: "threat",
+    message: `[Cortex XDR] alert=${alertId || ""} "${name || ""}" severity=${severity || ""} host=${hostname || ""} process=${process || ""}`,
+    sourceIp: hostIp,
+    hostname,
+    action: /blocked|prevented|killed/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cortex-xdr-syslog",
+  };
+}
+
+// Trellix/McAfee ePolicy Orchestrator (ePO) threat event syslog (expanded)
+//   trellix_epo: ThreatName=... ThreatSeverity=... SystemName=... TaskName=... ThreatAction=...
+//   ProductName=... DetectedDate=...
+function parseTrellixePOEvent(line: string): NormalizedLog | null {
+  if (!/trellix|Trellix|McAfee/i.test(line)) return null;
+  if (!/ThreatName=|ThreatSeverity=|ThreatAction=|ThreatCategory=|AnalyzerName=/i.test(line)) return null;
+  const threat = line.match(/\bThreatName[=:\s]+"?([^",;]+)"?/i)?.[1];
+  const severity = line.match(/\bThreatSeverity[=:\s]+(\d+)/i)?.[1];
+  const system = line.match(/\bSystemName[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\bThreatAction[=:\s]+"?([^",;]+)"?/i)?.[1];
+  const product = line.match(/\bAnalyzerName[=:\s]+"?([^",;]+)"?/i)?.[1];
+  const category = line.match(/\bThreatCategory[=:\s]+"?([^",;]+)"?/i)?.[1];
+  const sevNum = parseInt(severity || "0");
+  const isBlocked = /blocked|cleaned|quarantine|deleted/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "trellix-epo",
+    level: sevNum >= 4 ? "error" : sevNum >= 2 ? "warn" : "info",
+    category: "threat",
+    message: `[Trellix ePO] threat="${threat || ""}" severity=${severity || ""} category=${category || ""} host=${system || ""} action="${action || ""}" product=${product || ""}`,
+    hostname: system,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "trellix-epo-event",
+  };
+}
+
+// Trellix Helix / Trellix XDR alert syslog
+//   trellix_helix: rule_name=... severity=... src_ip=... dst_ip=... event_type=... action=block|allow
+function parseTrellixHelix(line: string): NormalizedLog | null {
+  if (!/trellix.*helix|helix.*trellix|Trellix.*XDR|helix.*xdr/i.test(line)) return null;
+  if (!/rule_name=|event_type=|src_ip=|dst_ip=|severity=/i.test(line)) return null;
+  const ruleName = line.match(/\brule_name[=:\s]+"?([^",;]+)"?/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip[=:\s]+([\d.]+)/i)?.[1];
+  const dstIp = line.match(/\bdst_ip[=:\s]+([\d.]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const eventType = line.match(/\bevent_type[=:\s]+([^\s,;]+)/i)?.[1];
+  const isDeny = /block|deny|drop/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "trellix-helix",
+    level: /critical|high/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info",
+    category: "threat",
+    message: `[Trellix Helix] rule="${ruleName || ""}" type=${eventType || ""} severity=${severity || ""} src=${srcIp || ""} dst=${dstIp || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "trellix-helix",
+  };
+}
+
+// Morphisec Moving Target Defense (MTD) endpoint alert syslog
+//   morphisec: alert_type=... process=... technique=... host=... severity=... status=blocked|detected
+function parseMorphisec(line: string): NormalizedLog | null {
+  if (!/morphisec|Morphisec|MTD.*alert|moving.*target/i.test(line)) return null;
+  if (!/alert_type=|technique=|process=|host=|severity=|status=/i.test(line)) return null;
+  const alertType = line.match(/\balert_type[=:\s]+([^\s,;]+)/i)?.[1];
+  const technique = line.match(/\btechnique[=:\s]+([^\s,;]+)/i)?.[1];
+  const process = line.match(/\bprocess[=:\s]+([^\s,;]+)/i)?.[1];
+  const host = line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+(\w+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const isBlocked = /blocked/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "morphisec",
+    level: /critical|high/i.test(severity || "") ? "error" : "warn",
+    category: "threat",
+    message: `[Morphisec MTD] type=${alertType || ""} technique=${technique || ""} process=${process || ""} host=${host || ""} status=${status || ""}`,
+    hostname: host,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "morphisec",
+  };
+}
+
+// Velociraptor DFIR / Hunt endpoint syslog
+//   velociraptor: client_id=... hunt_id=... flow_id=... artifact=... timestamp=...
+function parseVelociraptor(line: string): NormalizedLog | null {
+  if (!/velociraptor|Velociraptor/i.test(line)) return null;
+  if (!/client_id=|hunt_id=|flow_id=|artifact=|ClientId=/i.test(line)) return null;
+  const clientId = line.match(/\bclient_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const artifact = line.match(/\bartifact[=:\s]+([^\s,;]+)/i)?.[1];
+  const huntId = line.match(/\bhunt_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\bhostname[=:\s]+([^\s,;]+)/i)?.[1];
+  const isAlert = /windows\.detection|threat|suspicious|malware|persistence|privilege/i.test(artifact || "");
+  return {
+    timestamp: new Date(),
+    source: "velociraptor",
+    level: isAlert ? "warn" : "info",
+    category: isAlert ? "threat" : "endpoint",
+    message: `[Velociraptor] artifact=${artifact || ""} client=${clientId || ""} host=${hostname || ""} hunt=${huntId || ""}`,
+    hostname,
+    action: isAlert ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "velociraptor",
+  };
+}
+
 // ── Batch 25 text parsers ─────────────────────────────────────────────────────
 
 // GCP Cloud Armor WAF syslog (httpRequest + securityPolicy in Cloud Logging text export)
@@ -6069,6 +6278,203 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 26 JSON parsers — Endpoint Security ─────────────────────────────────
+
+// CrowdStrike Falcon Streaming API / Event Stream JSON
+//   { "metadata": { "eventType": "DetectionSummaryEvent|AuthActivityAuditEvent|...",
+//     "customerIDString": "..." }, "event": { "DetectId": "...", "Severity": N,
+//     "ComputerName": "...", "UserName": "...", "FileName": "...",
+//     "CommandLine": "...", "PatternDispositionDescription": "..." } }
+function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
+  if (!obj?.metadata?.eventType || !obj?.event) return null;
+  if (!/DetectionSummaryEvent|AuthActivityAuditEvent|UserActivityAuditEvent|IncidentSummaryEvent|NetworkContainEvent|ProcessRollup2/i.test(obj.metadata.eventType)) return null;
+  const ev = obj.event;
+  const sev = Number(ev.Severity || ev.SeverityName === "Critical" ? 4 : ev.SeverityName === "High" ? 3 : ev.SeverityName === "Medium" ? 2 : 1);
+  const isBlocked = /Blocked|Prevented|Killed/i.test(ev.PatternDispositionDescription || ev.Tactic || "");
+  return {
+    timestamp: ev.ProcessStartTime ? new Date(ev.ProcessStartTime * 1000) : ev.DetectTime ? new Date(ev.DetectTime * 1000) : new Date(),
+    source: "crowdstrike-falcon",
+    level: sev >= 3 || /Critical|High/i.test(ev.SeverityName || "") ? "error" : sev >= 2 ? "warn" : "info",
+    category: /Detection|Incident/i.test(obj.metadata.eventType) ? "threat" : "endpoint",
+    message: `[CrowdStrike Falcon] type=${obj.metadata.eventType} host=${ev.ComputerName || ""} user=${ev.UserName || ""} file="${ev.FileName || ""}" severity=${ev.SeverityName || sev} disposition="${(ev.PatternDispositionDescription || "").substring(0, 80)}"`,
+    sourceIp: ev.LocalIP || ev.NetworkAccessIP,
+    hostname: ev.ComputerName,
+    user: ev.UserName,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "crowdstrike-falcon-json",
+  };
+}
+
+// CrowdStrike Spotlight vulnerability finding JSON (Falcon Spotlight API)
+//   { "id": "...", "cve": { "id": "CVE-...", "base_score": 9.8, "severity": "CRITICAL" },
+//     "host_info": { "hostname": "...", "local_ip": "...", "platform_name": "Windows" },
+//     "status": "open|closed", "remediation": { "ids": ["..."] } }
+function parseCrowdStrikeSpotlightJson(obj: any): NormalizedLog | null {
+  if (!obj?.cve?.id || !obj?.host_info?.hostname) return null;
+  if (!String(obj.cve.id).startsWith("CVE-")) return null;
+  if (!obj?.status || !/open|closed|expired|reopen/i.test(obj.status)) return null;
+  const score = Number(obj.cve.base_score || 0);
+  const severity = obj.cve.severity || (score >= 9 ? "CRITICAL" : score >= 7 ? "HIGH" : score >= 4 ? "MEDIUM" : "LOW");
+  return {
+    timestamp: obj.updated_timestamp ? new Date(obj.updated_timestamp) : obj.created_timestamp ? new Date(obj.created_timestamp) : new Date(),
+    source: "crowdstrike-spotlight",
+    level: /CRITICAL|HIGH/i.test(severity) ? "error" : /MEDIUM/i.test(severity) ? "warn" : "info",
+    category: "vulnerability",
+    message: `[CrowdStrike Spotlight] ${obj.cve.id} cvss=${score} severity=${severity} host=${obj.host_info.hostname} platform=${obj.host_info.platform_name || ""} status=${obj.status}`,
+    sourceIp: obj.host_info.local_ip,
+    hostname: obj.host_info.hostname,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "crowdstrike-spotlight-json",
+  };
+}
+
+// CrowdStrike Identity Protection (Falcon Identity Threat Detection) JSON
+//   { "id": "...", "alertType": "BruteForce|PasswordSpray|GoldenTicket|DCSync|LateralMovement",
+//     "severity": "HIGH|MEDIUM|LOW", "riskScore": 90, "identity": { "primaryDisplayName": "..." },
+//     "endpoint": { "hostname": "..." } }
+function parseCrowdStrikeIdentityJson(obj: any): NormalizedLog | null {
+  if (!obj?.alertType && !obj?.detectionType) return null;
+  if (!obj?.identity?.primaryDisplayName && !obj?.identity?.samAccountName) return null;
+  if (!obj?.riskScore && !obj?.severity) return null;
+  const alertType = obj.alertType || obj.detectionType || "";
+  const isIdentityAttack = /BruteForce|PasswordSpray|GoldenTicket|DCSync|LateralMovement|Kerberoasting|PassTheHash|PassTheTicket/i.test(alertType);
+  if (!isIdentityAttack && !obj?.severity) return null;
+  const riskScore = Number(obj.riskScore || 0);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.startTime ? new Date(obj.startTime) : new Date(),
+    source: "crowdstrike-identity",
+    level: riskScore >= 70 || /HIGH/i.test(obj.severity || "") ? "error" : "warn",
+    category: "authentication",
+    message: `[CrowdStrike Identity] type=${alertType} user="${obj.identity?.primaryDisplayName || obj.identity?.samAccountName}" host=${obj.endpoint?.hostname || ""} risk=${riskScore}`,
+    hostname: obj.endpoint?.hostname,
+    user: obj.identity?.primaryDisplayName || obj.identity?.samAccountName,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "crowdstrike-identity-json",
+  };
+}
+
+// Palo Alto Cortex XDR alert JSON (XDR Public API / XSOAR alert)
+//   { "alert_id": "...", "name": "...", "severity": "high|medium|low|informational",
+//     "endpoint_name": "...", "host_ip": ["..."], "actor_process_image_name": "...",
+//     "action_process_image_command_line": "...", "mitre_tactic_id_and_name": ["T1059:..."] }
+function parseCortexXDRJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_id || !obj?.name) return null;
+  if (!obj?.severity || !/high|medium|low|informational|unknown/i.test(obj.severity)) return null;
+  if (!obj?.endpoint_name && !obj?.host_ip) return null;
+  const hostIp = Array.isArray(obj.host_ip) ? obj.host_ip[0] : obj.host_ip;
+  const mitre = Array.isArray(obj.mitre_tactic_id_and_name) ? obj.mitre_tactic_id_and_name[0] : "";
+  const cmdLine = obj.action_process_image_command_line || obj.actor_process_command_line || "";
+  return {
+    timestamp: obj.detection_timestamp ? new Date(obj.detection_timestamp) : obj.alert_id_time ? new Date(obj.alert_id_time) : new Date(),
+    source: "cortex-xdr",
+    level: /high/i.test(obj.severity) ? "error" : /medium/i.test(obj.severity) ? "warn" : "info",
+    category: "threat",
+    message: `[Cortex XDR] id=${obj.alert_id} "${obj.name}" severity=${obj.severity} host=${obj.endpoint_name || ""} ip=${hostIp || ""} mitre="${mitre}" cmd="${cmdLine.substring(0, 80)}"`,
+    sourceIp: /^\d+\.\d+\.\d+\.\d+$/.test(hostIp || "") ? hostIp : undefined,
+    hostname: obj.endpoint_name,
+    action: /prevented|blocked/i.test(obj.action || obj.alert_category || "") ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cortex-xdr-json",
+  };
+}
+
+// Trellix / McAfee MVision EDR / Trellix EDR alert JSON
+//   { "alert_id": "...", "ruleName": "...", "severity": "s1|s2|s3|s4|s5",
+//     "deviceName": "...", "deviceIp": "...", "processName": "...",
+//     "technique": { "id": "T...", "name": "..." }, "action": "BLOCKED|DETECTED" }
+function parseTrellixEDR(obj: any): NormalizedLog | null {
+  if (!obj?.ruleName && !obj?.ruleId) return null;
+  if (!obj?.deviceName || !obj?.deviceIp) return null;
+  if (!obj?.severity || !/^s[1-5]$|Critical|High|Medium|Low/i.test(obj.severity)) return null;
+  const technique = obj.technique?.name || obj.mitreTechnique || "";
+  const sevNum = /s1|Critical/i.test(obj.severity) ? 5 : /s2|High/i.test(obj.severity) ? 4 : /s3|Medium/i.test(obj.severity) ? 3 : 2;
+  const isBlocked = /BLOCKED|PREVENTED/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.time ? new Date(obj.time) : new Date(),
+    source: "trellix-edr",
+    level: sevNum >= 4 ? "error" : sevNum >= 3 ? "warn" : "info",
+    category: "threat",
+    message: `[Trellix EDR] rule="${obj.ruleName || obj.ruleId}" severity=${obj.severity} host=${obj.deviceName} ip=${obj.deviceIp || ""} technique="${technique}" action=${obj.action || ""}`,
+    sourceIp: obj.deviceIp,
+    hostname: obj.deviceName,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "trellix-edr",
+  };
+}
+
+// Trellix Helix / Trellix XDR alert JSON
+//   { "id": "...", "rule_name": "...", "severity": "critical|high|medium|low",
+//     "src_ip": "...", "dst_ip": "...", "event_type": "...", "category": "...",
+//     "status": "new|acknowledged|closed" }
+function parseTrellixHelixJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule_name || !obj?.event_type) return null;
+  if (!obj?.severity || !/critical|high|medium|low/i.test(obj.severity)) return null;
+  if (!obj?.src_ip && !obj?.dst_ip && !obj?.id) return null;
+  if (!obj?.status || !/new|acknowledged|closed|open/i.test(obj.status)) return null;
+  const isDeny = /block|deny|drop|prevent/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "trellix-helix",
+    level: /critical|high/i.test(obj.severity) ? "error" : /medium/i.test(obj.severity) ? "warn" : "info",
+    category: "threat",
+    message: `[Trellix Helix] rule="${obj.rule_name}" type=${obj.event_type} severity=${obj.severity} src=${obj.src_ip || ""} dst=${obj.dst_ip || ""} status=${obj.status}`,
+    sourceIp: obj.src_ip,
+    destinationIp: obj.dst_ip,
+    action: isDeny ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "trellix-helix-json",
+  };
+}
+
+// Morphisec Moving Target Defense alert JSON
+//   { "id": "...", "alert_type": "Injection|Exploit|RansomwareBehavior|...",
+//     "host": "...", "process": "...", "technique": "...",
+//     "status": "blocked|detected", "severity": "critical|high|medium|low" }
+function parseMorphisecJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type || !obj?.host) return null;
+  if (!obj?.status || !/blocked|detected|allow/i.test(obj.status)) return null;
+  if (!obj?.process && !obj?.technique) return null;
+  const isBlocked = /blocked/i.test(obj.status);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "morphisec",
+    level: /critical|high/i.test(obj.severity || "") ? "error" : "warn",
+    category: "threat",
+    message: `[Morphisec MTD] type=${obj.alert_type} technique="${obj.technique || ""}" process=${obj.process || ""} host=${obj.host} status=${obj.status}`,
+    hostname: obj.host,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "morphisec-json",
+  };
+}
+
+// Velociraptor DFIR hunt result / artifact collection JSON
+//   { "client_id": "C.xxx", "flow_id": "F.xxx", "artifact": "Windows.Detection.Amcache",
+//     "request": { "creator": "admin", "hunt_id": "H.xxx" },
+//     "state": "FINISHED|ERROR|RUNNING" }
+function parseVelociraptorJson(obj: any): NormalizedLog | null {
+  if (!obj?.client_id || !String(obj.client_id).startsWith("C.")) return null;
+  if (!obj?.flow_id || !obj?.artifact) return null;
+  if (!obj?.state && !obj?.request) return null;
+  const isAlert = /Windows\.Detection|MacOS\.Detection|Linux\.Detection|Threat|Suspicious|Malware|Persistence|Privilege/i.test(obj.artifact);
+  const isError = /ERROR/i.test(obj.state || "");
+  return {
+    timestamp: obj.create_time ? new Date(obj.create_time * 1000) : obj.active_time ? new Date(obj.active_time * 1000) : new Date(),
+    source: "velociraptor",
+    level: isError ? "error" : isAlert ? "warn" : "info",
+    category: isAlert ? "threat" : "endpoint",
+    message: `[Velociraptor] artifact=${obj.artifact} client=${obj.client_id} flow=${obj.flow_id} hunt=${obj.request?.hunt_id || ""} state=${obj.state || ""}`,
+    action: isAlert ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "velociraptor-json",
   };
 }
 
@@ -11660,6 +12066,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 26 JSON parsers — Endpoint Security ────────────────────────────
+
+    // CrowdStrike Falcon Streaming API JSON — needs metadata.eventType + event.ComputerName
+    const crowdStrikeFalconJson = parseCrowdStrikeFalconJson(obj);
+    if (crowdStrikeFalconJson) return crowdStrikeFalconJson;
+
+    // CrowdStrike Spotlight JSON — needs cve.id starting with CVE- + host_info.hostname + status
+    const crowdStrikeSpotlightJson = parseCrowdStrikeSpotlightJson(obj);
+    if (crowdStrikeSpotlightJson) return crowdStrikeSpotlightJson;
+
+    // CrowdStrike Identity Protection JSON — needs alertType + identity.primaryDisplayName + riskScore
+    const crowdStrikeIdentityJson = parseCrowdStrikeIdentityJson(obj);
+    if (crowdStrikeIdentityJson) return crowdStrikeIdentityJson;
+
+    // Cortex XDR alert JSON — needs alert_id + name + severity + endpoint_name/host_ip
+    const cortexXDRJson = parseCortexXDRJson(obj);
+    if (cortexXDRJson) return cortexXDRJson;
+
+    // Trellix EDR JSON — needs ruleName + deviceName + deviceIp + severity=s1-s5
+    const trellixEDRJson = parseTrellixEDR(obj);
+    if (trellixEDRJson) return trellixEDRJson;
+
+    // Trellix Helix / XDR JSON — needs rule_name + event_type + severity + status
+    const trellixHelixJson = parseTrellixHelixJson(obj);
+    if (trellixHelixJson) return trellixHelixJson;
+
+    // Morphisec MTD JSON — needs alert_type + host + status=blocked|detected
+    const morphisecJson = parseMorphisecJson(obj);
+    if (morphisecJson) return morphisecJson;
+
+    // Velociraptor DFIR JSON — needs client_id starting with C. + flow_id + artifact
+    const velociraptorJson = parseVelociraptorJson(obj);
+    if (velociraptorJson) return velociraptorJson;
+
     // ── Batch 25 JSON parsers ────────────────────────────────────────────────
 
     // GCP Cloud Armor JSON — needs jsonPayload.securityPolicy + outcomeReason
@@ -13685,6 +14125,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 26 — Endpoint Security syslog parsers ───────────────────────────
+
+  // 262. CrowdStrike Falcon sensor / streaming API syslog
+  if (/crowdstrike|CrowdStrike|falcon.*sensor|event_simpleName=|CustomerIdHash=/i.test(trimmed) && /event_simpleName=|ComputerName=|aid=|cid=/i.test(trimmed)) {
+    const parsed = parseCrowdStrikeFalcon(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 263. CrowdStrike Spotlight vulnerability syslog
+  if (/crowdstrike.*spotlight|spotlight.*crowdstrike|CrowdStrike.*CVE/i.test(trimmed) && /CVE=|severity=|remediationStatus=/i.test(trimmed)) {
+    const parsed = parseCrowdStrikeSpotlight(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 264. CrowdStrike Identity Protection (Falcon Identity) syslog
+  if (/falcon.*identity|identity.*falcon|CrowdStrike.*identity/i.test(trimmed) && /riskScore=|alertType=|identity.*attack/i.test(trimmed)) {
+    const parsed = parseCrowdStrikeIdentity(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 265. Palo Alto Cortex XDR syslog alert
+  if (/cortex.*xdr|CortexXDR|xdr.*palo.*alto|Cortex XDR/i.test(trimmed) && /alert_id=|severity=|endpoint_name=|host_ip=|actor_process/i.test(trimmed)) {
+    const parsed = parseCortexXDRSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 266. Trellix ePO threat event syslog (ThreatName= / ThreatSeverity= format)
+  if (/trellix|Trellix|McAfee/i.test(trimmed) && /ThreatName=|ThreatSeverity=|ThreatAction=|AnalyzerName=/i.test(trimmed)) {
+    const parsed = parseTrellixePOEvent(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 267. Trellix Helix / Trellix XDR syslog alert
+  if (/trellix.*helix|helix.*trellix|Trellix.*XDR/i.test(trimmed) && /rule_name=|event_type=|src_ip=|severity=/i.test(trimmed)) {
+    const parsed = parseTrellixHelix(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 268. Morphisec MTD endpoint alert syslog
+  if (/morphisec|Morphisec|MTD.*alert/i.test(trimmed) && /alert_type=|technique=|process=|status=/i.test(trimmed)) {
+    const parsed = parseMorphisec(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 269. Velociraptor DFIR hunt syslog
+  if (/velociraptor|Velociraptor/i.test(trimmed) && /client_id=|hunt_id=|flow_id=|artifact=/i.test(trimmed)) {
+    const parsed = parseVelociraptor(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -14237,4 +14727,22 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 26: Endpoint Security — CrowdStrike, Cortex XDR, Trellix/McAfee, Morphisec, Velociraptor ──
+  { name: "CrowdStrike Falcon (syslog)", format: "Syslog/Text", vendors: "CrowdStrike Falcon sensor / Streaming API", detector: "crowdstrike|CrowdStrike|falcon.*sensor|event_simpleName= keyword with ComputerName=|aid=|cid= fields" },
+  { name: "CrowdStrike Spotlight (syslog)", format: "Syslog/Text", vendors: "CrowdStrike Spotlight vulnerability management", detector: "crowdstrike.*spotlight|CrowdStrike.*CVE keyword with CVE=|severity=|remediationStatus= fields" },
+  { name: "CrowdStrike Identity Protection (syslog)", format: "Syslog/Text", vendors: "CrowdStrike Falcon Identity Threat Protection", detector: "falcon.*identity|CrowdStrike.*identity keyword with riskScore=|alertType=|identity.*attack fields" },
+  { name: "Palo Alto Cortex XDR (syslog)", format: "Syslog/Text", vendors: "Palo Alto Cortex XDR endpoint detection and response", detector: "cortex.*xdr|CortexXDR keyword with alert_id=|severity=|endpoint_name=|actor_process fields" },
+  { name: "Trellix ePO / McAfee (syslog)", format: "Syslog/Text", vendors: "Trellix ePolicy Orchestrator (formerly McAfee ePO)", detector: "trellix|Trellix|McAfee keyword with ThreatName=|ThreatSeverity=|ThreatAction=|AnalyzerName= fields" },
+  { name: "Trellix Helix XDR (syslog)", format: "Syslog/Text", vendors: "Trellix Helix / Trellix XDR security operations platform", detector: "trellix.*helix|Trellix.*XDR keyword with rule_name=|event_type=|src_ip=|severity= fields" },
+  { name: "Morphisec MTD (syslog)", format: "Syslog/Text", vendors: "Morphisec Moving Target Defense endpoint protection", detector: "morphisec|Morphisec|MTD.*alert keyword with alert_type=|technique=|process=|status= fields" },
+  { name: "Velociraptor DFIR (syslog)", format: "Syslog/Text", vendors: "Velociraptor DFIR platform (hunt / artifact collection)", detector: "velociraptor|Velociraptor keyword with client_id=|hunt_id=|flow_id=|artifact= fields" },
+  { name: "CrowdStrike Falcon (JSON)", format: "JSON", vendors: "CrowdStrike Falcon Streaming API / Event Streams", detector: "metadata.eventType=DetectionSummaryEvent|AuthActivityAuditEvent|UserActivityAuditEvent + event.ComputerName in JSON" },
+  { name: "CrowdStrike Spotlight (JSON)", format: "JSON", vendors: "CrowdStrike Spotlight vulnerability API", detector: "cve.id starting with CVE- + host_info.hostname + status=open|closed|reopen in JSON" },
+  { name: "CrowdStrike Identity Protection (JSON)", format: "JSON", vendors: "CrowdStrike Falcon Identity Threat Protection API", detector: "alertType=BruteForce|PasswordSpray|CredentialAccess + identity.primaryDisplayName + riskScore in JSON" },
+  { name: "Palo Alto Cortex XDR (JSON)", format: "JSON", vendors: "Palo Alto Cortex XDR alert API / XSOAR feed", detector: "alert_id + name + severity + endpoint_name/host_ip + description in JSON" },
+  { name: "Trellix EDR (JSON)", format: "JSON", vendors: "Trellix Endpoint Detection and Response API event", detector: "ruleName + deviceName + deviceIp + severity=s1-s5 + category in JSON" },
+  { name: "Trellix Helix XDR (JSON)", format: "JSON", vendors: "Trellix Helix / XDR API alert", detector: "rule_name + event_type + severity + status=new|acknowledged|closed in JSON" },
+  { name: "Morphisec MTD (JSON)", format: "JSON", vendors: "Morphisec Moving Target Defense API alert", detector: "alert_type + host + status=blocked|detected + process/technique in JSON" },
+  { name: "Velociraptor DFIR (JSON)", format: "JSON", vendors: "Velociraptor DFIR hunt flow export", detector: "client_id starting with C. + flow_id + artifact + state=FINISHED|ERROR in JSON" },
 ];
