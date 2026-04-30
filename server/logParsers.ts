@@ -5487,6 +5487,127 @@ function parseSignalSciencesSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 41 — ZTNA, IaC Security, Container Supply Chain, Kubernetes Policy ──
+
+// Twingate ZTNA syslog
+//   twingate: event_type=access_attempt user=... resource=... result=allowed|denied connector=...
+function parseTwingateSyslog(line: string): NormalizedLog | null {
+  if (!/\btwingate\b/i.test(line)) return null;
+  const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const resource = line.match(/\bresource=([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,;]+)/i)?.[1];
+  const connector = line.match(/\bconnector=([^\s,;]+)/i)?.[1];
+  if (!evtType && !user && !resource) return null;
+  return {
+    timestamp: new Date(),
+    source: "twingate",
+    level: result === "denied" ? "warn" : "info",
+    category: "network",
+    message: `Twingate: ${evtType ?? "access"} user=${user ?? "?"} resource=${resource ?? "?"} result=${result ?? "?"}${connector ? " connector=" + connector : ""}`,
+    user: user,
+    action: result,
+    rawLine: line,
+    parserUsed: "parseTwingateSyslog",
+  };
+}
+
+// Tailscale network access syslog
+//   tailscale: nodeKey=... action=accept|drop srcIP=... dstIP=... proto=...
+function parseTailscaleSyslog(line: string): NormalizedLog | null {
+  if (!/\btailscale\b/i.test(line)) return null;
+  const nodeKey = line.match(/\bnodeKey=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsrcIP=([^\s,;]+)/i)?.[1] ?? line.match(/\bsrc(?:_ip)?=([^\s,;]+)/i)?.[1];
+  const dstIp = line.match(/\bdstIP=([^\s,;]+)/i)?.[1] ?? line.match(/\bdst(?:_ip)?=([^\s,;]+)/i)?.[1];
+  const proto = line.match(/\bproto=([^\s,;]+)/i)?.[1];
+  if (!nodeKey && !srcIp && !action) return null;
+  return {
+    timestamp: new Date(),
+    source: "tailscale",
+    level: action === "drop" ? "warn" : "info",
+    category: "network",
+    message: `Tailscale: ${action ?? "event"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"} proto=${proto ?? "?"}${nodeKey ? " node=" + nodeKey : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: action,
+    rawLine: line,
+    parserUsed: "parseTailscaleSyslog",
+  };
+}
+
+// tfsec / Trivy IaC configuration scan syslog
+//   tfsec: CRITICAL [aws-s3-block-public-acls] S3 bucket has public access block disabled — main.tf line 10
+function parseTfsecSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tfsec|trivy.*config)\b/i.test(line)) return null;
+  const severity = line.match(/\b(CRITICAL|HIGH|MEDIUM|LOW|INFO)\b/)?.[1];
+  const ruleId = line.match(/\[([a-z0-9-]+\/[a-z0-9-]+)\]/i)?.[1];
+  const desc = line.match(/\]\s+(.+?)(?:\s+—|\s+-{2}|$)/i)?.[1]?.trim();
+  const file = line.match(/\b([a-z0-9_-]+\.(?:tf|yaml|yml|json))\b/i)?.[1];
+  const lineNo = line.match(/line\s+(\d+)/i)?.[1];
+  if (!severity && !ruleId) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "tfsec",
+    level: sevMap[severity ?? "MEDIUM"] ?? "warn",
+    category: "vulnerability",
+    message: `tfsec: [${ruleId ?? severity}] ${desc ?? "IaC issue"} in ${file ?? "?"}:${lineNo ?? "?"}`,
+    rawLine: line,
+    parserUsed: "parseTfsecSyslog",
+  };
+}
+
+// KICS (Keeping Infrastructure as Code Secure) syslog
+//   kics: [HIGH] AWS S3 Bucket Not Encrypted — terraform/main.tf:15 (query_id=...)
+function parseKICSSyslog(line: string): NormalizedLog | null {
+  if (!/\bkics\b/i.test(line)) return null;
+  const severity = line.match(/\[(CRITICAL|HIGH|MEDIUM|LOW|INFO|TRACE)\]/i)?.[1];
+  const desc = line.match(/\]\s+(.+?)(?:\s+—|\s+-{2}|$)/i)?.[1]?.trim();
+  const file = line.match(/([a-z0-9/_.-]+\.(?:tf|yaml|yml|json|hcl)):(\d+)/i)?.[1];
+  const lineNo = line.match(/([a-z0-9/_.-]+\.(?:tf|yaml|yml|json|hcl)):(\d+)/i)?.[2];
+  const queryId = line.match(/query_id=([^\s,;]+)/i)?.[1];
+  if (!severity && !desc && !queryId) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info", TRACE: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "kics",
+    level: sevMap[severity?.toUpperCase() ?? "MEDIUM"] ?? "warn",
+    category: "vulnerability",
+    message: `KICS: [${severity}] ${desc ?? "IaC finding"} ${file ? "in " + file + ":" + lineNo : ""}${queryId ? " (id=" + queryId + ")" : ""}`,
+    rawLine: line,
+    parserUsed: "parseKICSSyslog",
+  };
+}
+
+// Anchore Enterprise / Grype container security syslog
+//   anchore: image=... vulnerability=CVE-2023-1234 package=openssl severity=HIGH fix=1.2.3
+function parseAnchoreSyslog(line: string): NormalizedLog | null {
+  if (!/\banchore\b/i.test(line)) return null;
+  const image = line.match(/\bimage=([^\s,;]+)/i)?.[1];
+  const vuln = line.match(/\bvulnerability=([^\s,;]+)/i)?.[1];
+  const pkg = line.match(/\bpackage=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const fix = line.match(/\bfix=([^\s,;]+)/i)?.[1];
+  if (!image && !vuln) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", negligible: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "anchore",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "vulnerability",
+    message: `Anchore: ${vuln ?? "finding"} in ${pkg ?? "?"} (image=${image ?? "?"}) severity=${severity ?? "?"}${fix ? " fix=" + fix : ""}`,
+    rawLine: line,
+    parserUsed: "parseAnchoreSyslog",
+  };
+}
+
 // ── Batch 39 — DAST/Secrets Scanners, Backup Platforms, Network DDoS ─────────
 
 // Invicti (formerly Netsparker) DAST scanner syslog
@@ -8950,6 +9071,229 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 41 JSON parsers — ZTNA, IaC Security, Container Supply Chain, K8s Policy ───────
+
+// Twingate ZTNA JSON event
+//   { "event_type": "access_attempt", "timestamp": "...", "user": "alice@corp.com", "resource_name": "db-prod", "result": "allowed", "connector_id": "..." }
+function parseTwingateJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.event_type ?? obj?.eventType;
+  const user = obj?.user ?? obj?.user_email;
+  const resource = obj?.resource_name ?? obj?.resource ?? obj?.resource_id;
+  const result = obj?.result ?? obj?.action;
+  const connectorId = obj?.connector_id ?? obj?.connectorId;
+  if (!evtType && !resource) return null;
+  if (!user && !connectorId) return null;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "twingate",
+    level: result === "denied" ? "warn" : "info",
+    category: "network",
+    message: `Twingate: ${evtType ?? "access"} user=${user ?? "?"} resource=${resource ?? "?"} result=${result ?? "?"}`,
+    user: user,
+    action: result,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTwingateJson",
+  };
+}
+
+// Tailscale JSON audit log
+//   { "time": "...", "type": "nodeConnected", "tailnet": "...", "user": "alice@github", "node": { "id": "...", "name": "...", "ipv4": "..." } }
+function parseTailscaleJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.type ?? obj?.event;
+  const user = obj?.user ?? obj?.actor;
+  const node = obj?.node?.name ?? obj?.node_name;
+  const tailnet = obj?.tailnet ?? obj?.tailnetName;
+  if (!evtType || (!user && !node)) return null;
+  if (!tailnet && !obj?.node) return null;
+  const isBlocked = /blocked|denied|drop/i.test(evtType);
+  return {
+    timestamp: obj?.time ? new Date(obj.time) : new Date(),
+    source: "tailscale",
+    level: isBlocked ? "warn" : "info",
+    category: "network",
+    message: `Tailscale: ${evtType} user=${user ?? "?"} node=${node ?? "?"} tailnet=${tailnet ?? "?"}`,
+    user: user,
+    hostname: node,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTailscaleJson",
+  };
+}
+
+// tfsec / Trivy IaC config scan JSON
+//   { "results": [{ "rule_id": "aws-s3-block-public-acls", "severity": "CRITICAL", "description": "...", "location": { "filename": "main.tf", "start_line": 10 } }] }
+function parseTfsecJson(obj: any): NormalizedLog | null {
+  const results = obj?.results;
+  if (!Array.isArray(results)) return null;
+  if (!results[0]?.rule_id && !results[0]?.ruleID) return null;
+  const issue = results[0];
+  const ruleId = issue.rule_id ?? issue.ruleID;
+  const severity = issue.severity;
+  const desc = issue.description ?? issue.summary;
+  const filename = issue.location?.filename ?? issue.filename;
+  const line = issue.location?.start_line ?? issue.line;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "tfsec",
+    level: sevMap[severity ?? "MEDIUM"] ?? "warn",
+    category: "vulnerability",
+    message: `tfsec: [${ruleId}] ${desc ?? "IaC issue"} in ${filename ?? "?"}:${line ?? "?"} — ${results.length} total`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTfsecJson",
+  };
+}
+
+// KICS IaC scanner JSON
+//   { "severity_counters": { "HIGH": 5 }, "queries": [{ "query_name": "...", "severity": "HIGH", "files": [{ "file_name": "...", "line": 10 }] }] }
+function parseKICSJson(obj: any): NormalizedLog | null {
+  const queries = obj?.queries;
+  const severityCounters = obj?.severity_counters ?? obj?.severityCounters;
+  if (!Array.isArray(queries) && !severityCounters) return null;
+  if (!queries?.[0]?.query_name && !severityCounters) return null;
+  const q = queries?.[0] ?? {};
+  const queryName = q.query_name ?? q.queryName;
+  const severity = q.severity;
+  const file = q.files?.[0]?.file_name ?? q.filename;
+  const line = q.files?.[0]?.line;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info", TRACE: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "kics",
+    level: sevMap[severity ?? "MEDIUM"] ?? "warn",
+    category: "vulnerability",
+    message: `KICS: [${severity}] ${queryName ?? "IaC finding"} in ${file ?? "?"}:${line ?? "?"} (${queries?.length ?? "?"} findings)`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseKICSJson",
+  };
+}
+
+// Anchore Enterprise container vulnerability JSON
+//   { "imageDigest": "sha256:...", "vulnerabilities": [{ "vuln": "CVE-2023-...", "package": "openssl-3.0.2", "severity": "High", "fix": "3.0.7" }] }
+function parseAnchoreJson(obj: any): NormalizedLog | null {
+  const vulns = obj?.vulnerabilities;
+  const imageDigest = obj?.imageDigest ?? obj?.image_digest ?? obj?.image;
+  if (!Array.isArray(vulns) || !imageDigest) return null;
+  const vuln = vulns[0] ?? {};
+  const cve = vuln.vuln ?? vuln.id;
+  const pkg = vuln.package ?? vuln.package_name;
+  const severity = vuln.severity;
+  const fix = vuln.fix;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    Critical: "error", High: "error", Medium: "warn", Low: "info", Negligible: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "anchore",
+    level: sevMap[severity ?? "Medium"] ?? "warn",
+    category: "vulnerability",
+    message: `Anchore: ${cve ?? "finding"} in ${pkg ?? "?"} severity=${severity ?? "?"} fix=${fix ?? "none"} — image=${typeof imageDigest === "string" ? imageDigest.slice(0, 20) : "?"}... (${vulns.length} total)`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAnchoreJson",
+  };
+}
+
+// JFrog Artifactory audit JSON
+//   { "timestamp": "...", "subject": "...", "action": "downloaded", "user": "svc-deploy", "address": "10.0.0.1", "repo": "npm-local" }
+function parseJFrogArtifactoryJson(obj: any): NormalizedLog | null {
+  const subject = obj?.subject;
+  const action = obj?.action;
+  const user = obj?.user;
+  const address = obj?.address;
+  const repo = obj?.repo ?? obj?.repository;
+  if (!subject || !action) return null;
+  if (!user && !repo) return null;
+  const isRisky = /delete|override|overwrite|deploy.*malicious|blocked/i.test(action);
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "jfrog-artifactory",
+    level: isRisky ? "warn" : "info",
+    category: "system",
+    message: `Artifactory: ${action} on ${subject} user=${user ?? "?"} repo=${repo ?? "?"} from=${address ?? "?"}`,
+    user: user,
+    sourceIp: address,
+    action: action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseJFrogArtifactoryJson",
+  };
+}
+
+// Sonatype Nexus Lifecycle (IQ Server) JSON
+//   { "applicationId": "...", "stage": "build", "policyName": "...", "componentName": "...", "threatLevel": 8, "policyAction": "fail" }
+function parseSonatypeLifecycleJson(obj: any): NormalizedLog | null {
+  const appId = obj?.applicationId ?? obj?.application_id;
+  const stage = obj?.stage;
+  const policyName = obj?.policyName ?? obj?.policy_name;
+  const componentName = obj?.componentName ?? obj?.component_name ?? obj?.displayName;
+  const threatLevel = obj?.threatLevel ?? obj?.threat_level;
+  const policyAction = obj?.policyAction ?? obj?.policy_action;
+  if (!appId || !policyName) return null;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "sonatype-lifecycle",
+    level: (threatLevel ?? 0) >= 8 ? "error" : (threatLevel ?? 0) >= 4 ? "warn" : "info",
+    category: "vulnerability",
+    message: `Sonatype Lifecycle: policy="${policyName}" app=${appId} stage=${stage ?? "?"} component=${componentName ?? "?"} threatLevel=${threatLevel ?? "?"} action=${policyAction ?? "?"}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSonatypeLifecycleJson",
+  };
+}
+
+// Skyhigh Security (McAfee MVISION Cloud) CASB JSON
+//   { "timestamp": "...", "type": "threat", "service": "Office365", "user": "...", "severity": "high", "policy_name": "...", "action": "block" }
+function parseSkyhighSecurityJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.type ?? obj?.event_type;
+  const service = obj?.service ?? obj?.cloud_service ?? obj?.app;
+  const user = obj?.user ?? obj?.user_name;
+  const severity = obj?.severity;
+  const policyName = obj?.policy_name ?? obj?.policyName;
+  const action = obj?.action;
+  if (!evtType || !service) return null;
+  if (!user && !policyName) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "skyhigh-security",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "cloud_security",
+    message: `Skyhigh: ${evtType} on ${service} user=${user ?? "?"} policy="${policyName ?? "?"}" action=${action ?? "?"}`,
+    user: user,
+    action: action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSkyhighSecurityJson",
+  };
+}
+
+// Kubeaudit Kubernetes security scan JSON
+//   { "AuditResultName": "AllowPrivilegeEscalation", "ResourceKind": "Deployment", "ResourceName": "webapp", "Namespace": "prod", "Severity": "warn" }
+function parseKubeauditJson(obj: any): NormalizedLog | null {
+  const auditResult = obj?.AuditResultName ?? obj?.audit_result;
+  const resKind = obj?.ResourceKind ?? obj?.resource_kind;
+  const resName = obj?.ResourceName ?? obj?.resource_name;
+  const namespace = obj?.Namespace ?? obj?.namespace;
+  const severity = obj?.Severity ?? obj?.severity;
+  if (!auditResult && !resKind) return null;
+  if (!resName && !namespace) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    error: "error", warn: "warn", info: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "kubeaudit",
+    level: sevMap[(severity ?? "warn").toLowerCase()] ?? "warn",
+    category: "vulnerability",
+    message: `Kubeaudit: ${auditResult ?? "finding"} on ${resKind ?? "?"} ${resName ?? "?"} in namespace=${namespace ?? "?"}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseKubeauditJson",
   };
 }
 
@@ -17630,6 +17974,44 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 41 JSON parsers — ZTNA, IaC Security, Container Supply Chain, K8s Policy ─────
+
+    // Twingate ZTNA JSON — needs event_type + resource + user/connector_id
+    const twingateB41 = parseTwingateJson(obj);
+    if (twingateB41) return twingateB41;
+
+    // Tailscale JSON audit log — needs type + user/node + tailnet
+    const tailscaleB41 = parseTailscaleJson(obj);
+    if (tailscaleB41) return tailscaleB41;
+
+    // tfsec / Trivy config JSON — needs results[].rule_id + severity + location
+    const tfsecB41 = parseTfsecJson(obj);
+    if (tfsecB41) return tfsecB41;
+
+    // KICS IaC scanner JSON — needs queries[].query_name or severity_counters
+    const kicsB41 = parseKICSJson(obj);
+    if (kicsB41) return kicsB41;
+
+    // Anchore Enterprise JSON — needs vulnerabilities[] + imageDigest
+    const anchoreB41 = parseAnchoreJson(obj);
+    if (anchoreB41) return anchoreB41;
+
+    // JFrog Artifactory audit JSON — needs subject + action + user/repo
+    const artifactoryB41 = parseJFrogArtifactoryJson(obj);
+    if (artifactoryB41) return artifactoryB41;
+
+    // Sonatype Nexus Lifecycle JSON — needs applicationId + policyName
+    const sonatypeB41 = parseSonatypeLifecycleJson(obj);
+    if (sonatypeB41) return sonatypeB41;
+
+    // Skyhigh Security (MVISION Cloud) CASB JSON — needs type + service + user/policyName
+    const skyhighB41 = parseSkyhighSecurityJson(obj);
+    if (skyhighB41) return skyhighB41;
+
+    // Kubeaudit K8s security JSON — needs AuditResultName + ResourceKind + ResourceName/Namespace
+    const kubeauditB41 = parseKubeauditJson(obj);
+    if (kubeauditB41) return kubeauditB41;
+
     // ── Batch 40 JSON parsers — HIDS, Runtime Security, Cloud WAF, Compliance ─────────
 
     // Tracee eBPF runtime security JSON — needs eventName + processName + containerId/argsNum
@@ -20181,6 +20563,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 41 — ZTNA, IaC Security, Container Supply Chain, Kubernetes Policy ───────
+
+  // 362. Twingate ZTNA syslog
+  if (/\btwingate\b/i.test(trimmed) && /\b(?:event_type|user|resource|result)=/i.test(trimmed)) {
+    const parsed = parseTwingateSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 363. Tailscale network access syslog
+  if (/\btailscale\b/i.test(trimmed) && /\b(?:nodeKey|srcIP|dstIP|action|proto)=/i.test(trimmed)) {
+    const parsed = parseTailscaleSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 364. tfsec / Trivy IaC config scan syslog
+  if (/\b(?:tfsec|trivy.*config)\b/i.test(trimmed) && /\b(?:CRITICAL|HIGH|MEDIUM|LOW)\b/.test(trimmed)) {
+    const parsed = parseTfsecSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 365. KICS IaC scanner syslog
+  if (/\bkics\b/i.test(trimmed) && /\b(?:CRITICAL|HIGH|MEDIUM|LOW|query_id)=/i.test(trimmed)) {
+    const parsed = parseKICSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 366. Anchore Enterprise container security syslog
+  if (/\banchore\b/i.test(trimmed) && /\b(?:image|vulnerability|package|severity)=/i.test(trimmed)) {
+    const parsed = parseAnchoreSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 40 — HIDS, Runtime Security, Cloud WAF, Compliance Scanning ──────────
 
   // 357. OSSEC host-based IDS
@@ -21345,6 +21759,22 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 41: ZTNA, IaC Security, Container Supply Chain, Kubernetes Policy ─────────
+  { name: "Twingate ZTNA (syslog)", format: "Syslog/Text", vendors: "Twingate zero-trust network access platform", detector: "twingate keyword with event_type=|user=|resource=|result= fields" },
+  { name: "Tailscale Mesh VPN / ZTNA (syslog)", format: "Syslog/Text", vendors: "Tailscale WireGuard-based mesh VPN", detector: "tailscale keyword with nodeKey=|srcIP=|dstIP=|action= fields" },
+  { name: "tfsec / Trivy IaC Config Scan (syslog)", format: "Syslog/Text", vendors: "tfsec / Trivy IaC configuration security scanner", detector: "tfsec|trivy.*config keyword with [CRITICAL|HIGH|MEDIUM|LOW] severity level" },
+  { name: "KICS IaC Security Scanner (syslog)", format: "Syslog/Text", vendors: "Checkmarx KICS (Keeping Infrastructure as Code Secure)", detector: "kics keyword with [CRITICAL/HIGH/MEDIUM/LOW] + query_id= fields" },
+  { name: "Anchore Enterprise Container Security (syslog)", format: "Syslog/Text", vendors: "Anchore Enterprise container vulnerability scanning", detector: "anchore keyword with image=|vulnerability=|package=|severity= fields" },
+  { name: "Twingate ZTNA (JSON)", format: "JSON", vendors: "Twingate zero-trust network access JSON event", detector: "event_type + resource_name + user/connector_id in JSON" },
+  { name: "Tailscale Mesh VPN (JSON)", format: "JSON", vendors: "Tailscale audit log JSON event", detector: "type + user/actor + node + tailnet in JSON" },
+  { name: "tfsec / Trivy IaC Config Scan (JSON)", format: "JSON", vendors: "tfsec / Trivy IaC scanner JSON output", detector: "results[].rule_id/ruleID + severity + location.filename in JSON" },
+  { name: "KICS IaC Security Scanner (JSON)", format: "JSON", vendors: "Checkmarx KICS JSON scan output", detector: "queries[].query_name or severity_counters + queries[].severity in JSON" },
+  { name: "Anchore Enterprise Container Security (JSON)", format: "JSON", vendors: "Anchore Enterprise JSON vulnerability report", detector: "vulnerabilities[] + imageDigest/image_digest in JSON" },
+  { name: "JFrog Artifactory Audit (JSON)", format: "JSON", vendors: "JFrog Artifactory artifact repository audit log", detector: "subject + action + user + address + repo in JSON" },
+  { name: "Sonatype Nexus Lifecycle / IQ Server (JSON)", format: "JSON", vendors: "Sonatype Nexus Lifecycle (IQ Server) policy evaluation", detector: "applicationId + policyName + componentName + threatLevel in JSON" },
+  { name: "Skyhigh Security / McAfee MVISION Cloud CASB (JSON)", format: "JSON", vendors: "Skyhigh Security (formerly McAfee MVISION Cloud) CASB", detector: "type + service/cloud_service + user + policy_name + action in JSON" },
+  { name: "Kubeaudit Kubernetes Security Scan (JSON)", format: "JSON", vendors: "Shopify Kubeaudit Kubernetes security scanner", detector: "AuditResultName + ResourceKind + ResourceName/Namespace in JSON" },
 
   // ── Batch 40: HIDS, Runtime Security, Cloud WAF, Compliance Scanning ────────────
   { name: "OSSEC Host-Based IDS (syslog)", format: "Syslog/Text", vendors: "OSSEC / OSSEC+ host-based intrusion detection system", detector: "ossec keyword with Rule: <number> fired (level <n>) pattern" },
