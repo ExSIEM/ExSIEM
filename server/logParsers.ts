@@ -3174,6 +3174,195 @@ function parseSAP(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Zyxel USG / ATP / VPN Firewall
+//   Syslog: hostname zyxel_fw: srcIp=x.x.x.x dstIp=y.y.y.y action=accept|block ...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseZyxel(line: string): NormalizedLog | null {
+  if (!/zyxel|ZyWALL|USG|ATP\d+|zyxel_fw/i.test(line)) return null;
+  const srcIp = line.match(/srcIp[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] || line.match(/src[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const dstIp = line.match(/dstIp[=:\s]+([0-9a-fA-F.:]+)/i)?.[1] || line.match(/dst[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+(\S+)/i)?.[1];
+  const proto = line.match(/proto(?:col)?[=:\s]+(\S+)/i)?.[1];
+  const dport = line.match(/dstPort[=:\s]+(\d+)/i)?.[1] || line.match(/dport[=:\s]+(\d+)/i)?.[1];
+  const isBlocked = /block|deny|drop|reject/i.test(action || line);
+  return {
+    timestamp: new Date(),
+    source: "zyxel",
+    level: isBlocked ? "warn" : "info",
+    category: "firewall",
+    message: `${action || "access"} ${srcIp || ""} -> ${dstIp || ""}:${dport || ""} proto=${proto || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dport ? parseInt(dport) : undefined,
+    protocol: proto,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "zyxel",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Teleport (privileged access management / zero-trust infra)
+//   Audit JSON exported as syslog text: hostname teleport[pid]: {"event":"session.start",...}
+//   Or pure text: teleport: user=alice login=root addr=1.2.3.4 event=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTeleport(line: string): NormalizedLog | null {
+  if (!/teleport|gravitational/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const event = line.match(/event[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/addr[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1] || line.match(/(?:src_?ip|remote_addr)[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const login = line.match(/login[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /error|fail|denied|disconnect/i.test(event || line);
+  return {
+    timestamp: new Date(),
+    source: "teleport",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${event || "session"} user=${user || ""} login=${login || ""} addr=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "teleport",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Osquery (endpoint telemetry query framework)
+//   Text log: {"name":"...", "action":"added|removed", "columns":{...}, "hostIdentifier":"..."}
+//   or: [I YYYYMMDD time pid osquery.scheduler] Executing scheduled query ...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOsqueryText(line: string): NormalizedLog | null {
+  if (!/osquery|osqueryd|osqueryi/i.test(line)) return null;
+  const query = line.match(/(?:query|Executing scheduled query)[=:\s]+"?([^"',\n]+)/i)?.[1];
+  const pid = line.match(/pid[=:\s]+(\d+)/i)?.[1];
+  const isError = /error|fail|exception/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "osquery",
+    level: isError ? "error" : "info",
+    category: "endpoint",
+    message: query ? `osquery: ${query.substring(0, 200)}` : line.substring(0, 200),
+    rawLine: line,
+    parserUsed: "osquery",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AlienVault OSSIM / AT&T USM Anywhere
+//   Syslog text: usm|alienvault: event_type=... source=... risk=N message=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAlienVault(line: string): NormalizedLog | null {
+  if (!/alienvault|AlienVault|OSSIM|USM\s*Anywhere|at&t\s*usm/i.test(line)) return null;
+  const risk = parseInt(line.match(/risk[=:\s]+(\d+)/i)?.[1] || "0");
+  const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const src = line.match(/(?:src|source)[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const dst = line.match(/(?:dst|dest)[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "alienvault",
+    level: risk >= 7 ? "error" : risk >= 4 ? "warn" : "info",
+    category: "threat_detection",
+    message: `[risk:${risk}] ${evType || "event"} src=${src || ""} dst=${dst || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    rawLine: line,
+    parserUsed: "alienvault",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Apache ActiveMQ broker logs
+//   Java log: YYYY-MM-DD HH:MM:SS,ms | INFO | ... | org.apache.activemq...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseActiveMQ(line: string): NormalizedLog | null {
+  if (!/activemq|ActiveMQ|org\.apache\.activemq/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s*\|\s*(ERROR|WARN(?:ING)?|INFO|DEBUG)\s*\|\s*(.+)/i);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1].replace(",", ".")),
+    source: "activemq",
+    level: normalizeLevel(m[2]),
+    category: "application",
+    message: m[3].substring(0, 300),
+    rawLine: line,
+    parserUsed: "activemq",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Ansible Tower / AWX (automation platform)
+//   Log: date level[component] Job NNN|workflow|user: message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAnsibleTower(line: string): NormalizedLog | null {
+  if (!/ansible.?tower|awx|AnsibleTower|AWX/i.test(line)) return null;
+  const job = line.match(/\bJob[_\s]+(\d+)/i)?.[1];
+  const user = line.match(/\buser[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /FAILED|ERROR|failed|error/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "ansible-tower",
+    level: isFailure ? "error" : "info",
+    category: "devops",
+    message: `${isFailure ? "failure" : "success"} job=${job || ""} user=${user || ""}: ${line.substring(0, 200)}`,
+    user: user,
+    rawLine: line,
+    parserUsed: "ansible-tower",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Nginx Ingress Controller (Kubernetes)
+//   JSON access log from nginx-ingress with "ingress" or "namespace" fields
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNginxIngress(line: string): NormalizedLog | null {
+  if (!/nginx.ingress|ingress.nginx|kubernetes.io\/ingress/i.test(line)) return null;
+  if (!/\[nginx\]|nginx_ingress|ingress_nginx/i.test(line)) return null;
+  const m = line.match(/^(\S+)\s+-\s+(\S+)\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/);
+  if (!m) return null;
+  const status = parseInt(m[6]);
+  return {
+    timestamp: new Date(m[3]),
+    source: "nginx-ingress",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "webserver",
+    message: `${m[4]} ${m[5]} ${status}`,
+    sourceIp: m[1],
+    protocol: "HTTP",
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "nginx-ingress",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto Panorama (centralized management/logging server)
+//   CSV syslog same as PAN-OS but with serial number and vsys in different positions
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePanorama(line: string): NormalizedLog | null {
+  if (!/PANORAMA|Panorama/i.test(line)) return null;
+  if (!line.includes(",TRAFFIC,") && !line.includes(",THREAT,") && !line.includes(",SYSTEM,") && !line.includes(",CONFIG,")) return null;
+  const fields = parseCsvLine(line);
+  if (fields.length < 10) return null;
+  const type = fields[3] || "";
+  const action = fields[fields.length - 1] || "";
+  const src = fields[7] || "";
+  const dst = fields[8] || "";
+  return {
+    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+    source: "panorama",
+    level: /THREAT/i.test(type) ? "warn" : "info",
+    category: /THREAT/i.test(type) ? "threat" : "firewall",
+    message: `[${type}] ${src} -> ${dst} action=${action}`,
+    sourceIp: src || undefined,
+    destinationIp: dst || undefined,
+    action: action.toLowerCase(),
+    rawLine: line,
+    parserUsed: "panorama",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -4309,6 +4498,177 @@ function parseMISP(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Teleport (JSON audit log format from Teleport server)
+//    { "event": "session.start|auth|exec|...", "user": "...", "addr.remote": "...", "namespace": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTeleportJson(obj: any): NormalizedLog | null {
+  if (!obj?.event || !obj?.user) return null;
+  if (!obj?.["addr.remote"] && !obj?.server_id && !obj?.namespace) return null;
+  const isFailure = /error|fail|denied|disconnect/i.test(obj.event + (obj.error || ""));
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "teleport",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${obj.event} user=${obj.user} login=${obj.login || ""} remote=${obj["addr.remote"] || ""}`,
+    sourceIp: (obj["addr.remote"] || "").split(":")[0] || undefined,
+    user: obj.user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "teleport",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Osquery result / differential log (JSON)
+//    { "name": "query_name", "action": "added|removed", "hostIdentifier": "...", "columns": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOsqueryJson(obj: any): NormalizedLog | null {
+  if (!obj?.name || !obj?.action || !obj?.hostIdentifier) return null;
+  if (obj.action !== "added" && obj.action !== "removed") return null;
+  const cols = obj.columns || {};
+  const user = cols.username || cols.user || cols.uid;
+  const pid = cols.pid;
+  const path = cols.path || cols.cmdline;
+  return {
+    timestamp: obj.unixTime ? new Date(parseInt(obj.unixTime) * 1000) : new Date(),
+    source: "osquery",
+    level: obj.action === "removed" ? "info" : "warn",
+    category: "endpoint",
+    message: `[${obj.name}] ${obj.action} on ${obj.hostIdentifier} user=${user || ""} pid=${pid || ""} ${path ? `path=${path}` : ""}`,
+    user: user,
+    hostname: obj.hostIdentifier,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "osquery",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Carbon Black Cloud / Carbon Black Enterprise EDR (JSON)
+//    { "type": "WATCHLIST_HIT|ALERT_CREATED|...", "device_name": "...", "threat_id": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCarbonBlackCloud(obj: any): NormalizedLog | null {
+  if (!obj?.device_name || !obj?.type) return null;
+  if (!obj?.threat_id && !obj?.alert_id && !obj?.policy_name) return null;
+  const sev = String(obj.severity || obj.reason_code || "medium").toLowerCase();
+  return {
+    timestamp: obj.backend_timestamp ? new Date(obj.backend_timestamp) : new Date(),
+    source: "carbonblack-cloud",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "endpoint",
+    message: `[${obj.type}] ${obj.threat_name || obj.reason || ""} device=${obj.device_name} user=${obj.device_username || ""}`,
+    user: obj.device_username,
+    hostname: obj.device_name,
+    sourceIp: obj.device_internal_ip,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "carbonblack-cloud",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Rapid7 InsightIDR (SIEM alerts)
+//    { "id": "...", "title": "...", "priority": "CRITICAL|HIGH|...", "investigation": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseInsightIDR(obj: any): NormalizedLog | null {
+  if (!obj?.title || !obj?.priority) return null;
+  if (!obj?.investigation && !obj?.alert_sources) return null;
+  const sev = String(obj.priority).toLowerCase();
+  return {
+    timestamp: obj.created_time ? new Date(obj.created_time) : new Date(),
+    source: "insightidr",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "threat_detection",
+    message: `[${sev}] ${obj.title}: ${(obj.description || "").substring(0, 200)}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "insightidr",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// StrongDM (infrastructure access platform)
+//    { "type": "query|command|session|auth", "datasource_name": "...", "actor": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseStrongDM(obj: any): NormalizedLog | null {
+  if (!obj?.datasource_name || !obj?.actor?.email) return null;
+  if (!obj?.type && !obj?.query_category) return null;
+  const isFailure = /fail|denied|error/i.test(obj.result || obj.status || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "strongdm",
+    level: isFailure ? "warn" : "info",
+    category: "privileged_access",
+    message: `${obj.type || "access"} user=${obj.actor?.email || ""} resource=${obj.datasource_name}`,
+    sourceIp: obj.actor?.ip_address || obj.client_ip,
+    user: obj.actor?.email,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "strongdm",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Terraform Cloud / Enterprise (audit trail)
+//    { "type": "audit_trail_event", "attributes": { "action": { "type": "..." }, "actor": {...} } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTerraformCloud(obj: any): NormalizedLog | null {
+  if (obj?.type !== "audit_trail_event" && !obj?.attributes?.action?.type) return null;
+  if (!obj?.attributes?.actor) return null;
+  const attrs = obj.attributes || {};
+  const action = attrs.action?.type || "event";
+  const actor = attrs.actor?.email || attrs.actor?.name || "";
+  const ip = attrs.actor?.ip_address;
+  return {
+    timestamp: attrs.timestamp ? new Date(attrs.timestamp) : new Date(),
+    source: "terraform-cloud",
+    level: /destroy|delete|error|fail/i.test(action) ? "warn" : "info",
+    category: "devops",
+    message: `${action} by ${actor} org=${attrs.organization?.name || ""}`,
+    sourceIp: ip,
+    user: actor,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "terraform-cloud",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Sumo Logic (SaaS log platform — scheduled search alert results)
+//    { "ResultCount": N, "AggregateResultCount": N, "GroupBy": {...}, "AlertName": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSumoLogic(obj: any): NormalizedLog | null {
+  if (!obj?.AlertName || obj?.ResultCount === undefined) return null;
+  if (!obj?.AlertCondition && !obj?.MonitorType) return null;
+  return {
+    timestamp: obj.TriggerTime ? new Date(obj.TriggerTime) : new Date(),
+    source: "sumologic",
+    level: /critical|high/i.test(obj.AlertCondition || "") ? "error" : /warning/i.test(obj.AlertCondition || "") ? "warn" : "info",
+    category: "monitoring",
+    message: `${obj.AlertName}: results=${obj.ResultCount} condition=${obj.AlertCondition || "triggered"}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sumologic",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Huntress (managed EDR / MDR)
+//    { "type": "incident|report", "headline": "...", "account_name": "...", "severity": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseHuntress(obj: any): NormalizedLog | null {
+  if (!obj?.headline || !obj?.account_name) return null;
+  if (!obj?.severity && !obj?.status && !obj?.organization_name) return null;
+  const sev = String(obj.severity || "medium").toLowerCase();
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "huntress",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "endpoint",
+    message: `[${sev}] ${obj.headline} account=${obj.account_name}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "huntress",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -4609,6 +4969,38 @@ function parseJSON(line: string): NormalizedLog | null {
     // MISP threat intel — needs Event.id + Event.info + Event.threat_level_id
     const misp = parseMISP(obj);
     if (misp) return misp;
+
+    // Teleport JSON — needs event + user + (addr.remote or server_id or namespace)
+    const teleportJson = parseTeleportJson(obj);
+    if (teleportJson) return teleportJson;
+
+    // Osquery JSON diff — needs name + action=added|removed + hostIdentifier
+    const osqueryJson = parseOsqueryJson(obj);
+    if (osqueryJson) return osqueryJson;
+
+    // Carbon Black Cloud — needs device_name + type + (threat_id or alert_id)
+    const cbCloud = parseCarbonBlackCloud(obj);
+    if (cbCloud) return cbCloud;
+
+    // Rapid7 InsightIDR alerts — needs title + priority + investigation
+    const insightIDR = parseInsightIDR(obj);
+    if (insightIDR) return insightIDR;
+
+    // StrongDM — needs datasource_name + actor.email
+    const strongdm = parseStrongDM(obj);
+    if (strongdm) return strongdm;
+
+    // Terraform Cloud audit — needs type=audit_trail_event + attributes.actor
+    const terraform = parseTerraformCloud(obj);
+    if (terraform) return terraform;
+
+    // Sumo Logic alert — needs AlertName + ResultCount + AlertCondition
+    const sumo = parseSumoLogic(obj);
+    if (sumo) return sumo;
+
+    // Huntress MDR — needs headline + account_name + severity
+    const huntress = parseHuntress(obj);
+    if (huntress) return huntress;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -5249,6 +5641,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 96. Zyxel USG / ATP firewall
+  if (/zyxel|ZyWALL|USG|ATP\d+|zyxel_fw/i.test(trimmed)) {
+    const parsed = parseZyxel(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 97. Teleport PAM (text format)
+  if (/teleport|gravitational/i.test(trimmed)) {
+    const parsed = parseTeleport(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 98. Osquery (text log lines)
+  if (/osquery|osqueryd|osqueryi/i.test(trimmed)) {
+    const parsed = parseOsqueryText(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 99. AlienVault OSSIM / USM
+  if (/alienvault|AlienVault|OSSIM|USM\s*Anywhere/i.test(trimmed)) {
+    const parsed = parseAlienVault(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 100. Apache ActiveMQ
+  if (/activemq|ActiveMQ|org\.apache\.activemq/i.test(trimmed)) {
+    const parsed = parseActiveMQ(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 101. Ansible Tower / AWX
+  if (/ansible.?tower|awx|AnsibleTower/i.test(trimmed)) {
+    const parsed = parseAnsibleTower(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 102. Nginx Ingress Controller (Kubernetes)
+  if (/nginx.ingress|ingress.nginx/i.test(trimmed)) {
+    const parsed = parseNginxIngress(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 103. Palo Alto Panorama
+  if (/PANORAMA|Panorama/i.test(trimmed) && (trimmed.includes(",TRAFFIC,") || trimmed.includes(",THREAT,") || trimmed.includes(",CONFIG,"))) {
+    const parsed = parsePanorama(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -5458,4 +5898,21 @@ export const PARSER_REGISTRY = [
   { name: "Securonix UEBA", format: "JSON", vendors: "Securonix Unified Defense SIEM", detector: "policyname + riskscore + resourceusername in JSON" },
   { name: "Snowflake Security", format: "JSON", vendors: "Snowflake Data Cloud", detector: "USER_NAME + EVENT_TYPE + IS_SUCCESS (login/access/query history) in JSON" },
   { name: "MISP Threat Intel", format: "JSON", vendors: "MISP Malware Information Sharing Platform", detector: "Event.id + Event.info + Event.threat_level_id in JSON" },
+  // ── Batch 6: zero trust, MDR, CI/CD, SIEM platforms ─────────────────────────
+  { name: "Zyxel USG / ATP Firewall", format: "Syslog", vendors: "Zyxel USG, ATP, ZyWALL series", detector: "zyxel/ZyWALL/USG/ATP keyword with srcIp= dstIp= action= fields" },
+  { name: "Teleport (text)", format: "Syslog/Text", vendors: "Gravitational Teleport PAM", detector: "teleport/gravitational keyword with user= event= addr= login= fields" },
+  { name: "Teleport (JSON)", format: "JSON", vendors: "Gravitational Teleport PAM", detector: "event + user + (addr.remote or server_id or namespace) in JSON audit log" },
+  { name: "Osquery (text)", format: "Text", vendors: "Osquery endpoint telemetry (CNCF)", detector: "osquery/osqueryd/osqueryi keyword in log messages" },
+  { name: "Osquery (JSON)", format: "JSON", vendors: "Osquery endpoint telemetry (CNCF)", detector: "name + action=added|removed + hostIdentifier + columns in JSON" },
+  { name: "AlienVault OSSIM / USM", format: "Syslog/Text", vendors: "AT&T Cybersecurity AlienVault USM Anywhere, OSSIM", detector: "alienvault/OSSIM/USM keyword with event_type= risk= src= dst= fields" },
+  { name: "Apache ActiveMQ", format: "Java logging", vendors: "Apache ActiveMQ message broker", detector: "activemq/org.apache.activemq prefix in Java pipe-separated log format" },
+  { name: "Ansible Tower / AWX", format: "Text", vendors: "Red Hat Ansible Tower, AWX automation platform", detector: "ansible-tower/awx keyword with Job N, user=, FAILED/ERROR messages" },
+  { name: "Nginx Ingress Controller", format: "Text", vendors: "Kubernetes Nginx Ingress Controller", detector: "nginx.ingress or ingress.nginx pattern in access log lines" },
+  { name: "Palo Alto Panorama", format: "CSV syslog", vendors: "Palo Alto Networks Panorama (centralized management)", detector: "PANORAMA keyword + TRAFFIC|THREAT|SYSTEM|CONFIG CSV fields" },
+  { name: "Carbon Black Cloud (CBC)", format: "JSON", vendors: "VMware Carbon Black Cloud, Carbon Black Enterprise EDR", detector: "device_name + type=WATCHLIST_HIT|ALERT_CREATED + (threat_id or alert_id) in JSON" },
+  { name: "Rapid7 InsightIDR", format: "JSON", vendors: "Rapid7 InsightIDR SIEM", detector: "title + priority=CRITICAL|HIGH|MEDIUM + investigation in JSON" },
+  { name: "StrongDM", format: "JSON", vendors: "StrongDM infrastructure access platform", detector: "datasource_name + actor.email + type in JSON audit trail" },
+  { name: "Terraform Cloud / Enterprise", format: "JSON", vendors: "HashiCorp Terraform Cloud, Terraform Enterprise", detector: "type=audit_trail_event + attributes.action.type + attributes.actor in JSON" },
+  { name: "Sumo Logic", format: "JSON", vendors: "Sumo Logic SaaS log analytics", detector: "AlertName + ResultCount + AlertCondition in JSON scheduled search alert" },
+  { name: "Huntress MDR", format: "JSON", vendors: "Huntress Managed Detection & Response", detector: "headline + account_name + severity + created_at in JSON" },
 ];
