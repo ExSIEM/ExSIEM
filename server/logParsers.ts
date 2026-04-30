@@ -4703,6 +4703,400 @@ function parseTraefik(obj: any): NormalizedLog | null {
   };
 }
 
+// ── Batch 20 text parsers ─────────────────────────────────────────────────────
+
+// Infoblox NIOS DNS/DHCP/IPAM syslog
+//   named[pid]: client <ip>#<port> (<query>): query: <name> IN A NOERROR
+//   dhcpd[pid]: DHCPACK on <ip> to <mac> via <iface>
+function parseInfobloxNIOS(line: string): NormalizedLog | null {
+  if (!/infoblox|NIOS|named|dhcpd/i.test(line)) return null;
+  if (!/client\s+\S+#\d+|DHCPACK|DHCPREQUEST|DHCPOFFER|DHCPNAK|query:|RPZ|SERVFAIL|NXDOMAIN/i.test(line)) return null;
+  const clientIp = line.match(/client\s+([\d.]+)#\d+/)?.[1] || line.match(/\bto\s+([\d.]+)\b/)?.[1];
+  const mac = line.match(/\b([0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2})\b/i)?.[1];
+  const query = line.match(/query:\s+(\S+)\s+IN/)?.[1] || line.match(/\(([^)]+)\):\s+query:/)?.[1];
+  const isError = /SERVFAIL|NXDOMAIN|REFUSED|FORMERR|RPZ QNAME/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "infoblox",
+    level: isError ? "warn" : "info",
+    category: /named|query|DNS/i.test(line) ? "dns" : "network",
+    message: `[Infoblox NIOS] ${line.substring(0, 300)}`,
+    sourceIp: clientIp,
+    hostname: mac,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "infoblox-nios",
+  };
+}
+
+// PowerDNS Authoritative / Recursor syslog
+//   pdns_server[pid]: Remote X.X.X.X wants 'name'/A: allowed|denied
+//   pdns_recursor: question for 'name' from X.X.X.X
+function parsePowerDNS(line: string): NormalizedLog | null {
+  if (!/pdns_server|pdns_recursor|PowerDNS/i.test(line)) return null;
+  const remoteIp = line.match(/Remote\s+([\d.a-f:]+)/i)?.[1] || line.match(/from\s+([\d.a-f:]+)/i)?.[1];
+  const name = line.match(/wants\s+'([^']+)'/)?.[1] || line.match(/question for\s+'([^']+)'/)?.[1];
+  const isDenied = /denied|blocked|refused/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "powerdns",
+    level: isDenied ? "warn" : "info",
+    category: "dns",
+    message: `[PowerDNS] ${line.substring(0, 300)}`,
+    sourceIp: remoteIp,
+    hostname: name,
+    action: isDenied ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "powerdns",
+  };
+}
+
+// ISC BIND named syslog
+//   named[pid]: client @0x... 1.2.3.4#53 (example.com): query (cache) 'example.com/A/IN' denied
+//   named[pid]: zone example.com/IN: loaded serial 2024010101
+function parseBINDNamed(line: string): NormalizedLog | null {
+  if (!/\bnamed\[/i.test(line)) return null;
+  if (!/query|zone|transfer|AXFR|IXFR|SERVFAIL|NXDOMAIN|denied|loading|loaded/i.test(line)) return null;
+  const clientIp = line.match(/\b([\d.]+)#\d+\s+\(/)?.[1] || line.match(/from\s+([\d.]+)/)?.[1];
+  const zone = line.match(/zone\s+([^\s/]+)/)?.[1];
+  const isDenied = /denied|refused|SERVFAIL/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "bind-named",
+    level: isDenied ? "warn" : "info",
+    category: "dns",
+    message: `[BIND named] ${line.substring(0, 300)}`,
+    sourceIp: clientIp,
+    hostname: zone,
+    action: isDenied ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "bind-named",
+  };
+}
+
+// Symantec / Blue Coat ProxySG access log (ELFF/W3C format)
+//   date time ip-address cs-username cs-auth-group cs-method cs-uri-stem sc-status cs-bytes sc-bytes s-action
+function parseBlueCoatProxySG(line: string): NormalizedLog | null {
+  if (!/bluecoat|ProxySG|proxy_log|PROXIED|TCP_MISS|TCP_HIT|DENIED|OBSERVED|TUNNELED/i.test(line)) return null;
+  const parts = line.split(/\s+/);
+  const action = line.match(/\b(PROXIED|TCP_MISS|TCP_HIT|TCP_TUNNEL|DENIED|OBSERVED|TUNNELED)\b/i)?.[1];
+  const clientIp = parts.find(p => /^\d+\.\d+\.\d+\.\d+$/.test(p));
+  const url = line.match(/\s(https?:\/\/\S+)/)?.[1] || line.match(/\s(\S+\.\S+\/\S*)\s/)?.[1];
+  const isDenied = /denied|blocked/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "bluecoat-proxysg",
+    level: isDenied ? "warn" : "info",
+    category: "proxy",
+    message: `[ProxySG] action=${action || ""} url=${url || ""} client=${clientIp || ""}`,
+    sourceIp: clientIp,
+    action: isDenied ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "bluecoat-proxysg",
+  };
+}
+
+// Acunetix Web Vulnerability Scanner syslog/export
+//   Acunetix WVS: [host] vulnerability=... severity=... uri=... param=...
+function parseAcunetix(line: string): NormalizedLog | null {
+  if (!/acunetix|Acunetix|WVS/i.test(line)) return null;
+  if (!/vulnerabilit|severity|scan|alert|finding/i.test(line)) return null;
+  const host = line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
+  const sev = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const uri = line.match(/\buri[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\burl[=:\s]+([^\s,;]+)/i)?.[1];
+  const vuln = line.match(/\bvulnerabilit[^\s=]*[=:\s]+([^,;]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "acunetix",
+    level: /critical|high/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Acunetix] severity=${sev || ""} vuln="${vuln || ""}" host=${host || ""} uri=${uri || ""}`,
+    hostname: host,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "acunetix",
+  };
+}
+
+// Nikto web server scanner output
+//   + OSVDB-...: ...  or  + Server: Apache/... or  + /path: ...
+function parseNikto(line: string): NormalizedLog | null {
+  if (!/nikto|OSVDB-\d+|Target IP:|Target Port:|Nikto/i.test(line)) return null;
+  const osvdb = line.match(/OSVDB-(\d+)/i)?.[1];
+  const targetIp = line.match(/Target IP:\s*([\d.]+)/i)?.[1];
+  const path = line.match(/\+\s+(\/[^\s:]+)/)?.[1];
+  const isVuln = /OSVDB|vulnerability|injection|xss|directory|auth bypass/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "nikto",
+    level: isVuln ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Nikto] ${line.replace(/^\+\s+/, "").substring(0, 300)}`,
+    destinationIp: targetIp,
+    action: isVuln ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "nikto",
+  };
+}
+
+// JetBrains TeamCity CI/CD build server log
+//   [date time] buildId=... agentName=... status=SUCCESS|FAILURE|ERROR
+//   TeamCity log4j: [... INFO  buildServer] ...
+function parseTeamCity(line: string): NormalizedLog | null {
+  if (!/teamcity|TeamCity/i.test(line)) return null;
+  if (!/buildId=|build status|agentName=|BUILD|ARTIFACT|DEPLOY|artifact/i.test(line)) return null;
+  const buildId = line.match(/\bbuildId[=:\s]+(\d+)/i)?.[1];
+  const agent = line.match(/\bagentName[=:\s]+([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+(SUCCESS|FAILURE|ERROR|RUNNING)/i)?.[1];
+  const project = line.match(/\bproject[=:\s]+([^\s,]+)/i)?.[1];
+  const isFailure = /failure|error|failed/i.test(status || line);
+  return {
+    timestamp: new Date(),
+    source: "teamcity",
+    level: isFailure ? "error" : "info",
+    category: "application",
+    message: `[TeamCity] buildId=${buildId || ""} agent=${agent || ""} status=${status || ""} project=${project || ""}`,
+    hostname: agent,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "teamcity",
+  };
+}
+
+// CircleCI pipeline log
+//   circle-ci: workflow_id=... job=... status=success|failed|canceled pipeline=...
+function parseCircleCI(line: string): NormalizedLog | null {
+  if (!/circleci|circle-ci|CircleCI/i.test(line)) return null;
+  if (!/workflow|job|pipeline|status/i.test(line)) return null;
+  const workflow = line.match(/\bworkflow_?id[=:\s]+([^\s,]+)/i)?.[1];
+  const job = line.match(/\bjob[=:\s]+([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+(\w+)/i)?.[1];
+  const isFailure = /fail|error|cancel/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "circleci",
+    level: isFailure ? "error" : "info",
+    category: "application",
+    message: `[CircleCI] workflow=${workflow || ""} job=${job || ""} status=${status || ""}`,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "circleci",
+  };
+}
+
+// Sonatype Nexus IQ / Nexus Repository Manager audit log
+//   nexus: user=... action=... type=... repository=... result=...
+//   IQ Server: applicationId=... policyName=... threatLevel=...
+function parseSonatypeNexus(line: string): NormalizedLog | null {
+  if (!/nexus|Nexus|sonatype|Sonatype/i.test(line)) return null;
+  if (!/applicationId=|policyName=|threatLevel=|repository=|action=|componentId=/i.test(line)) return null;
+  const user = line.match(/\buser[=:\s]+([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,]+)/i)?.[1];
+  const policy = line.match(/\bpolicyName[=:\s]+([^\s,]+)/i)?.[1];
+  const threat = line.match(/\bthreatLevel[=:\s]+(\d+)/i)?.[1];
+  const result = line.match(/\bresult[=:\s]+(\w+)/i)?.[1];
+  const isHigh = threat ? parseInt(threat) >= 7 : /fail|block|violat/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "sonatype-nexus",
+    level: isHigh ? "error" : "info",
+    category: "application",
+    message: `[Sonatype Nexus] user=${user || ""} action=${action || ""} policy="${policy || ""}" threat=${threat || ""}`,
+    user,
+    action: /fail|block|deny/i.test(result || action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "sonatype-nexus",
+  };
+}
+
+// JFrog Xray security scanning / Artifactory audit
+//   xray: component=... cve=... severity=... impacted_artifact=...
+//   artifactory audit: user=... action=... repo=... artifact=...
+function parseJFrogXray(line: string): NormalizedLog | null {
+  if (!/jfrog|JFrog|xray|Xray|artifactory/i.test(line)) return null;
+  if (!/cve=|severity=|impacted_artifact=|component=|violation|vulnerabilit/i.test(line)) return null;
+  const cve = line.match(/\bcve[=:\s]+(CVE-[\d-]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const component = line.match(/\bcomponent[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bartifact[=:\s]+([^\s,;]+)/i)?.[1];
+  const isHigh = /critical|high/i.test(severity || "");
+  return {
+    timestamp: new Date(),
+    source: "jfrog-xray",
+    level: isHigh ? "error" : /medium/i.test(severity || "") ? "warn" : "info",
+    category: "vulnerability",
+    message: `[JFrog Xray] ${cve ? cve + " " : ""}severity=${severity || ""} component=${component || ""}`,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "jfrog-xray",
+  };
+}
+
+// Venafi Trust Protection Platform certificate management
+//   venafi: CertDN=... Action=... Result=... CertExpiry=...
+function parseVenafi(line: string): NormalizedLog | null {
+  if (!/venafi|Venafi|TrustAuthority|TrustProtect/i.test(line)) return null;
+  if (!/CertDN=|CertExpiry=|PolicyDN=|Revoke|Renew|Provision|Action=/i.test(line)) return null;
+  const certDN = line.match(/\bCertDN[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\bAction[=:\s]+([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bResult[=:\s]+([^\s,;]+)/i)?.[1];
+  const expiry = line.match(/\bCertExpiry[=:\s]+([^\s,;]+)/i)?.[1];
+  const isFailure = /fail|error|revoke|expire/i.test(result || action || "");
+  return {
+    timestamp: new Date(),
+    source: "venafi",
+    level: isFailure ? "error" : "info",
+    category: "application",
+    message: `[Venafi] CertDN=${certDN || ""} action=${action || ""} result=${result || ""} expiry=${expiry || ""}`,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "venafi",
+  };
+}
+
+// Trustwave Managed Security / SpiderLabs WAF syslog
+//   trustwave: src=<ip> dst=<ip> rule=... action=block|allow category=... reason=...
+function parseTrustwave(line: string): NormalizedLog | null {
+  if (!/trustwave|Trustwave|SpiderLabs|TWIMS/i.test(line)) return null;
+  const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1];
+  const dstIp = line.match(/\bdst[=:\s]+([\d.]+)/i)?.[1];
+  const rule = line.match(/\brule[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const isDeny = /block|deny|drop/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "trustwave",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[Trustwave] src=${srcIp || ""} dst=${dstIp || ""} rule=${rule || ""} action=${action || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "trustwave",
+  };
+}
+
+// WALLIX Bastion PAM session audit
+//   wallix: session_id=... user=... target=... protocol=SSH|RDP action=open|close|kill reason=...
+function parseWALLIX(line: string): NormalizedLog | null {
+  if (!/wallix|WALLIX|Bastion/i.test(line)) return null;
+  if (!/session_id=|target=|protocol=(SSH|RDP|TELNET|FTP)|action=(open|close|kill)/i.test(line)) return null;
+  const sessionId = line.match(/\bsession_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const target = line.match(/\btarget[=:\s]+([^\s,;]+)/i)?.[1];
+  const protocol = line.match(/\bprotocol[=:\s]+(\w+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const isSuspicious = /kill|block|terminate|unauthor/i.test(action || line);
+  return {
+    timestamp: new Date(),
+    source: "wallix-bastion",
+    level: isSuspicious ? "warn" : "info",
+    category: "authentication",
+    message: `[WALLIX Bastion] user=${user || ""} target=${target || ""} proto=${protocol || ""} action=${action || ""}`,
+    user,
+    hostname: target,
+    protocol,
+    action: isSuspicious ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "wallix-bastion",
+  };
+}
+
+// Sangfor Next-Gen Firewall / SSL VPN syslog
+//   SangforNGFW: src_ip=... dst_ip=... policy_id=... action=permit|deny service=... threat=...
+function parseSangfor(line: string): NormalizedLog | null {
+  if (!/sangfor|SangFor|SANGFOR/i.test(line)) return null;
+  const srcIp = line.match(/\bsrc_?ip[=:\s]+([\d.]+)/i)?.[1];
+  const dstIp = line.match(/\bdst_?ip[=:\s]+([\d.]+)/i)?.[1];
+  const dstPort = line.match(/\bdst_?port[=:\s]+(\d+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const threat = line.match(/\bthreat[=:\s]+([^\s,;]+)/i)?.[1];
+  const policy = line.match(/\bpolicy_?id[=:\s]+([^\s,;]+)/i)?.[1];
+  const isDeny = /deny|drop|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "sangfor",
+    level: isDeny ? "warn" : "info",
+    category: threat ? "threat" : "firewall",
+    message: `[Sangfor] src=${srcIp || ""} dst=${dstIp || ""}:${dstPort || ""} action=${action || ""} threat=${threat || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort) : undefined,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "sangfor",
+  };
+}
+
+// Hillstone Networks NIPS/NGFW syslog (text parsers already exist; this covers audit events)
+// Alibaba Cloud ActionTrail / SLS audit event (text format)
+//   aliyun|ActionTrail: eventName=... eventTime=... userAgent=... sourceIpAddress=... userIdentity.accountId=...
+function parseAlibabaCloud(line: string): NormalizedLog | null {
+  if (!/aliyun|alibaba|ActionTrail|AliyunLog|SLS/i.test(line)) return null;
+  if (!/eventName=|eventTime=|sourceIpAddress=|userIdentity/i.test(line)) return null;
+  const event = line.match(/\beventName[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsourceIpAddress[=:\s]+([\d.]+)/i)?.[1];
+  const user = line.match(/\buserIdentity\.userName[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bprincipalId[=:\s]+([^\s,;]+)/i)?.[1];
+  const region = line.match(/\bregion[=:\s]+([^\s,;]+)/i)?.[1];
+  const isError = /error|fail|denied|unauthorized/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "alibaba-cloud",
+    level: isError ? "warn" : "info",
+    category: "cloud",
+    message: `[Alibaba Cloud] event=${event || ""} user=${user || ""} src=${srcIp || ""} region=${region || ""}`,
+    sourceIp: srcIp,
+    user,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "alibaba-cloud",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 20 JSON parsers ─────────────────────────────────────────────────────
+
+// JFrog Xray vulnerability/license violation JSON (REST alert payload)
+//   { "issues": [{ "cve": "CVE-...", "severity": "Critical|High|Medium|Low",
+//     "components": ["..."], "summary": "..." }], "artifacts": ["..."] }
+function parseJFrogXrayJson(obj: any): NormalizedLog | null {
+  if (!obj?.issues || !Array.isArray(obj.issues) || obj.issues.length === 0) return null;
+  if (!obj?.artifacts || !obj?.issues[0]?.severity) return null;
+  const issue = obj.issues[0];
+  if (!/Critical|High|Medium|Low|Unknown/i.test(issue.severity)) return null;
+  const cve = issue.cve || issue.issueId || "";
+  const artifact = Array.isArray(obj.artifacts) ? obj.artifacts[0] : obj.artifacts || "";
+  return {
+    timestamp: obj.created ? new Date(obj.created) : new Date(),
+    source: "jfrog-xray",
+    level: /Critical|High/i.test(issue.severity) ? "error" : /Medium/i.test(issue.severity) ? "warn" : "info",
+    category: "vulnerability",
+    message: `[JFrog Xray] ${cve} severity=${issue.severity} artifact=${artifact} summary="${(issue.summary || "").substring(0, 100)}"`,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "jfrog-xray-json",
+  };
+}
+
+// Sonatype Nexus IQ policy violation JSON (REST webhook payload)
+//   { "applicationId": "...", "applicationName": "...", "policyName": "...",
+//     "threatLevel": 10, "componentName": "...", "stage": "build|release" }
+function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
+  if (!obj?.applicationId || !obj?.policyName) return null;
+  if (obj?.threatLevel === undefined || typeof obj.threatLevel !== "number") return null;
+  if (!obj?.stage && !obj?.componentName) return null;
+  return {
+    timestamp: obj.reportDate ? new Date(obj.reportDate) : new Date(),
+    source: "sonatype-nexus",
+    level: obj.threatLevel >= 8 ? "error" : obj.threatLevel >= 4 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Sonatype Nexus IQ] app="${obj.applicationName || obj.applicationId}" policy="${obj.policyName}" threat=${obj.threatLevel} component=${obj.componentName || ""} stage=${obj.stage || ""}`,
+    action: obj.threatLevel >= 4 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sonatype-nexus-json",
+  };
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 19 JSON parsers ─────────────────────────────────────────────────────
 
@@ -9354,6 +9748,16 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 20 JSON parsers ────────────────────────────────────────────────
+
+    // JFrog Xray vulnerability JSON — needs issues[].severity + artifacts[]
+    const jfrogXrayJson = parseJFrogXrayJson(obj);
+    if (jfrogXrayJson) return jfrogXrayJson;
+
+    // Sonatype Nexus IQ policy violation JSON — needs applicationId + policyName + threatLevel(number)
+    const sonatypeNexusJson = parseSonatypeNexusJson(obj);
+    if (sonatypeNexusJson) return sonatypeNexusJson;
+
     // ── Batch 19 JSON parsers ────────────────────────────────────────────────
 
     // Zabbix alert — needs triggerName + hostName + severity
@@ -10857,6 +11261,98 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 20 text parsers ────────────────────────────────────────────────
+
+  // 207. Infoblox NIOS DNS/DHCP syslog
+  if (/infoblox|NIOS|named\[|dhcpd\[/i.test(trimmed) && /client\s+\S+#\d+|DHCPACK|DHCPREQUEST|query:|RPZ|SERVFAIL|NXDOMAIN/i.test(trimmed)) {
+    const parsed = parseInfobloxNIOS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 208. PowerDNS Authoritative / Recursor syslog
+  if (/pdns_server|pdns_recursor|PowerDNS/i.test(trimmed)) {
+    const parsed = parsePowerDNS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 209. ISC BIND named DNS syslog
+  if (/\bnamed\[/i.test(trimmed) && /query|zone|AXFR|IXFR|SERVFAIL|NXDOMAIN|denied/i.test(trimmed)) {
+    const parsed = parseBINDNamed(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 210. Symantec Blue Coat ProxySG access log
+  if (/bluecoat|ProxySG|PROXIED|TCP_MISS|TCP_HIT|DENIED|OBSERVED|TUNNELED/i.test(trimmed)) {
+    const parsed = parseBlueCoatProxySG(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 211. Acunetix web vulnerability scanner
+  if (/acunetix|Acunetix|WVS/i.test(trimmed) && /vulnerabilit|severity|scan|alert|finding/i.test(trimmed)) {
+    const parsed = parseAcunetix(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 212. Nikto web server scanner output
+  if (/nikto|OSVDB-\d+|Target IP:|Nikto/i.test(trimmed)) {
+    const parsed = parseNikto(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 213. JetBrains TeamCity CI/CD
+  if (/teamcity|TeamCity/i.test(trimmed) && /buildId=|build status|agentName=|BUILD/i.test(trimmed)) {
+    const parsed = parseTeamCity(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 214. CircleCI pipeline log
+  if (/circleci|circle-ci|CircleCI/i.test(trimmed) && /workflow|job|pipeline|status/i.test(trimmed)) {
+    const parsed = parseCircleCI(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 215. Sonatype Nexus IQ / Repository Manager syslog
+  if (/nexus|Nexus|sonatype|Sonatype/i.test(trimmed) && /applicationId=|policyName=|threatLevel=|repository=|componentId=/i.test(trimmed)) {
+    const parsed = parseSonatypeNexus(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 216. JFrog Xray / Artifactory syslog
+  if (/jfrog|JFrog|xray|Xray|artifactory/i.test(trimmed) && /cve=|severity=|impacted_artifact=|violation/i.test(trimmed)) {
+    const parsed = parseJFrogXray(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 217. Venafi Trust Protection Platform
+  if (/venafi|Venafi|TrustAuthority|TrustProtect/i.test(trimmed) && /CertDN=|CertExpiry=|PolicyDN=|Revoke|Renew/i.test(trimmed)) {
+    const parsed = parseVenafi(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 218. Trustwave Managed Security / SpiderLabs WAF
+  if (/trustwave|Trustwave|SpiderLabs|TWIMS/i.test(trimmed)) {
+    const parsed = parseTrustwave(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 219. WALLIX Bastion PAM session audit
+  if (/wallix|WALLIX|Bastion/i.test(trimmed) && /session_id=|protocol=(SSH|RDP|TELNET)|action=(open|close|kill)/i.test(trimmed)) {
+    const parsed = parseWALLIX(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 220. Sangfor Next-Gen Firewall / SSL VPN
+  if (/sangfor|SangFor|SANGFOR/i.test(trimmed)) {
+    const parsed = parseSangfor(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 221. Alibaba Cloud ActionTrail / SLS audit event
+  if (/aliyun|alibaba|ActionTrail|AliyunLog|SLS/i.test(trimmed) && /eventName=|eventTime=|sourceIpAddress=/i.test(trimmed)) {
+    const parsed = parseAlibabaCloud(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -11300,4 +11796,23 @@ export const PARSER_REGISTRY = [
   { name: "DigitalOcean Audit Log", format: "JSON", vendors: "DigitalOcean cloud platform audit events", detector: "actor.name + action.type + action.started_at + action.resource_type in JSON" },
   { name: "Linode / Akamai Cloud Audit", format: "JSON", vendors: "Linode (Akamai Cloud) audit event log", detector: "action + created + username + entity.type + entity.label in JSON" },
   { name: "Sumo Logic Infrastructure Alert", format: "JSON", vendors: "Sumo Logic infrastructure monitors (Metrics/Logs/SLO)", detector: "alertType + name + monitorType=Metrics|Logs|Slo (no signalId/ruleId) in JSON" },
+
+  // ── Batch 20: DNS, proxy, scanners, CI/CD, SCA, PAM, regional firewalls ──────
+  { name: "Infoblox NIOS DNS/DHCP", format: "Syslog/Text", vendors: "Infoblox NIOS (DNS, DHCP, IPAM)", detector: "infoblox|NIOS|named[pid]|dhcpd[pid] keyword with client IP#port or DHCPACK/query:/RPZ fields" },
+  { name: "PowerDNS", format: "Syslog/Text", vendors: "PowerDNS Authoritative Server, PowerDNS Recursor", detector: "pdns_server|pdns_recursor|PowerDNS keyword with Remote/question-for pattern" },
+  { name: "ISC BIND named", format: "Syslog/Text", vendors: "ISC BIND 9 / named DNS server", detector: "named[pid]: keyword with query|zone|AXFR|IXFR|SERVFAIL|NXDOMAIN|denied fields" },
+  { name: "Symantec Blue Coat ProxySG", format: "Syslog/W3C", vendors: "Symantec / Blue Coat ProxySG web proxy", detector: "bluecoat|ProxySG|PROXIED|TCP_MISS|TCP_HIT|DENIED|TUNNELED action keyword" },
+  { name: "Acunetix Web Scanner", format: "Syslog/Text", vendors: "Acunetix (Invicti) web vulnerability scanner", detector: "acunetix|WVS keyword with vulnerability|severity|scan|alert|finding fields" },
+  { name: "Nikto Web Scanner", format: "Text", vendors: "Nikto open-source web server scanner", detector: "nikto|OSVDB-NNN|Target IP: pattern in scanner output" },
+  { name: "JetBrains TeamCity", format: "Syslog/Text", vendors: "JetBrains TeamCity CI/CD build server", detector: "teamcity|TeamCity keyword with buildId=|agentName=|status=SUCCESS|FAILURE fields" },
+  { name: "CircleCI", format: "Syslog/Text", vendors: "CircleCI cloud CI/CD platform", detector: "circleci|circle-ci keyword with workflow|job|pipeline|status fields" },
+  { name: "Sonatype Nexus IQ (syslog)", format: "Syslog/Text", vendors: "Sonatype Nexus IQ Server, Nexus Repository Manager", detector: "nexus|sonatype keyword with applicationId=|policyName=|threatLevel=|componentId= fields" },
+  { name: "JFrog Xray (syslog)", format: "Syslog/Text", vendors: "JFrog Xray SCA / Artifactory audit", detector: "jfrog|xray|artifactory keyword with cve=|severity=|impacted_artifact=|violation fields" },
+  { name: "Venafi Trust Protection Platform", format: "Syslog/Text", vendors: "Venafi (CyberArk) certificate management", detector: "venafi|TrustAuthority keyword with CertDN=|CertExpiry=|PolicyDN=|Revoke|Renew fields" },
+  { name: "Trustwave SpiderLabs WAF", format: "Syslog/Text", vendors: "Trustwave Managed Security Services, SpiderLabs WAF", detector: "trustwave|Trustwave|SpiderLabs|TWIMS keyword with src=|dst=|rule=|action= fields" },
+  { name: "WALLIX Bastion PAM", format: "Syslog/Text", vendors: "WALLIX Bastion Privileged Access Management", detector: "wallix|Bastion keyword with session_id=|target=|protocol=SSH|RDP|action=open|close|kill" },
+  { name: "Sangfor NGFW / SSL VPN", format: "Syslog/Text", vendors: "Sangfor Next-Generation Firewall, Sangfor SSL VPN", detector: "sangfor|SANGFOR keyword with src_ip=|dst_ip=|policy_id=|action=permit|deny fields" },
+  { name: "Alibaba Cloud ActionTrail", format: "Syslog/Text", vendors: "Alibaba Cloud (Aliyun) ActionTrail, SLS audit", detector: "aliyun|alibaba|ActionTrail keyword with eventName=|eventTime=|sourceIpAddress= fields" },
+  { name: "JFrog Xray (JSON)", format: "JSON", vendors: "JFrog Xray SCA vulnerability/license alert webhook", detector: "issues[].severity + artifacts[] in JSON" },
+  { name: "Sonatype Nexus IQ (JSON)", format: "JSON", vendors: "Sonatype Nexus IQ policy violation webhook", detector: "applicationId + policyName + threatLevel(number) + stage in JSON" },
 ];
