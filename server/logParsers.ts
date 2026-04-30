@@ -5379,6 +5379,127 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 93 — Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane ────────────────────────────
+
+// Flux CD syslog
+//   flux-source-controller: namespace=production name=podinfo-kustomization kind=Kustomization revision=main/abc123 status=reconciliation_failed error=context_deadline_exceeded flux_alert=1
+function parseFluxCDSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:flux[.\-]source[.\-]controller|flux[.\-]kustomize[.\-]controller|flux[.\-]helm[.\-]controller|flux[.\-]notification[.\-]controller)\b/i.test(line)) return null;
+  if (!/\b(?:flux_alert=|revision=|kind=Kustomization|kind=HelmRelease|status=reconciliation_failed|status=reconciled|error=context_deadline)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const name = line.match(/name=(\S+)/)?.[1] ?? "unknown";
+  const kind = line.match(/kind=(\S+)/)?.[1] ?? "unknown";
+  const namespace = line.match(/namespace=(\S+)/)?.[1];
+  const revision = line.match(/revision=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const errMsg = line.match(/error=(\S+)/)?.[1];
+  const level = /failed|error/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "flux-cd",
+    level,
+    category: "gitops",
+    message: `FluxCD: ${kind}/${name}${namespace ? ` ns=${namespace}` : ""} status=${status}${revision ? ` rev=${revision}` : ""}${errMsg ? ` err=${errMsg}` : ""}`,
+    rawLine: line,
+    parserUsed: "flux-cd-syslog",
+  };
+}
+
+// Argo Rollouts syslog
+//   argo-rollouts-controller: namespace=production rollout=frontend phase=Degraded message=bluegreen_promotion_failed canary_weight=50 step_index=2 argo_rollout_alert=1
+function parseArgoRolloutsSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:argo[.\-]rollouts[.\-]controller|argo[.\-]rollouts[.\-]manager|rollouts[.\-]controller)\b/i.test(line)) return null;
+  if (!/\b(?:argo_rollout_alert=|rollout=|phase=Degraded|phase=Healthy|phase=Paused|canary_weight=|bluegreen_promotion|step_index=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const rollout = line.match(/rollout=(\S+)/)?.[1] ?? "unknown";
+  const namespace = line.match(/namespace=(\S+)/)?.[1];
+  const phase = line.match(/phase=(\S+)/)?.[1] ?? "unknown";
+  const weight = line.match(/canary_weight=(\d+)/)?.[1];
+  const step = line.match(/step_index=(\d+)/)?.[1];
+  const level = /degraded|failed/i.test(phase) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "argo-rollouts",
+    level,
+    category: "gitops",
+    message: `ArgoRollouts: rollout=${rollout}${namespace ? ` ns=${namespace}` : ""} phase=${phase}${weight ? ` canary=${weight}%` : ""}${step ? ` step=${step}` : ""}`,
+    rawLine: line,
+    parserUsed: "argo-rollouts-syslog",
+  };
+}
+
+// OpenShift syslog
+//   openshift-apiserver: user=system:serviceaccount:production:deployer namespace=production verb=create resource=deploymentconfigs name=frontend status=403 reason=Forbidden openshift_alert=1
+function parseOpenShiftSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:openshift[.\-]apiserver|openshift[.\-]controller[.\-]manager|openshift[.\-]oauth|openshift[.\-]ingress)\b/i.test(line)) return null;
+  if (!/\b(?:openshift_alert=|openshift_user=|verb=create|verb=delete|verb=patch|status=403|status=401|reason=Forbidden|deploymentconfigs)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1] ?? line.match(/openshift_user=(\S+)/)?.[1];
+  const namespace = line.match(/namespace=(\S+)/)?.[1];
+  const verb = line.match(/verb=(\S+)/)?.[1];
+  const resource = line.match(/resource=(\S+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const level = /403|401|Forbidden|Unauthorized/i.test(line) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "openshift",
+    level,
+    category: "container-platform",
+    message: `OpenShift: ${verb ?? "access"}${resource ? ` ${resource}` : ""}${namespace ? ` ns=${namespace}` : ""}${user ? ` by=${user}` : ""} status=${status ?? "?"}${reason ? ` (${reason})` : ""}`,
+    user,
+    rawLine: line,
+    parserUsed: "openshift-syslog",
+  };
+}
+
+// Rancher syslog
+//   rancher-server: cluster=prod-cluster user=admin@corp.com action=delete resource=namespace name=staging reason=decommission rancher_alert=1
+function parseRancherSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rancher[.\-]server|rancher[.\-]agent|rancher[.\-]management|cattle[.\-]cluster)\b/i.test(line)) return null;
+  if (!/\b(?:rancher_alert=|cluster=|action=delete|action=create|action=provision|cattle_cluster|rancher_user=|reason=decommission)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const cluster = line.match(/cluster=(\S+)/)?.[1] ?? "unknown";
+  const user = line.match(/user=(\S+)/)?.[1] ?? line.match(/rancher_user=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
+  const resource = line.match(/resource=(\S+)/)?.[1];
+  const name = line.match(/name=(\S+)/)?.[1];
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "rancher",
+    level,
+    category: "container-platform",
+    message: `Rancher: cluster=${cluster} action=${action}${resource ? ` ${resource}` : ""}${name ? `/${name}` : ""}${user ? ` by=${user}` : ""}${reason ? ` reason=${reason}` : ""}`,
+    user,
+    rawLine: line,
+    parserUsed: "rancher-syslog",
+  };
+}
+
+// Crossplane syslog
+//   crossplane-rbac-manager: compositeresource=XDatabase/prod-db provider=provider-aws claim=Database/mydb-claim status=NotReady reason=ReconcileError crossplane_alert=1
+function parseCrossplaneSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:crossplane[.\-]rbac[.\-]manager|crossplane[.\-]controller|crossplane[.\-]provider|provider[.\-]aws|provider[.\-]gcp|provider[.\-]azure)\b/i.test(line)) return null;
+  if (!/\b(?:crossplane_alert=|compositeresource=|claim=|provider=provider-|status=NotReady|status=Synced|reason=ReconcileError|condition=Ready=False)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const resource = line.match(/compositeresource=(\S+)/)?.[1] ?? line.match(/claim=(\S+)/)?.[1] ?? "unknown";
+  const provider = line.match(/provider=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const level = /NotReady|ReconcileError|Error/i.test(line) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "crossplane",
+    level,
+    category: "infrastructure-as-code",
+    message: `Crossplane: ${resource}${provider ? ` provider=${provider}` : ""} status=${status}${reason ? ` reason=${reason}` : ""}`,
+    rawLine: line,
+    parserUsed: "crossplane-syslog",
+  };
+}
+
 // ── Batch 92 — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow ─────────────────────
 
 // Apache Airflow syslog
@@ -8894,6 +9015,131 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 93 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Flux CD JSON event
+//   { "kind": "Kustomization", "name": "podinfo-kustomization", "namespace": "production", "revision": "main/abc123", "status": "reconciliation_failed", "error": "context_deadline_exceeded" }
+function parseFluxCDJson(obj: any): NormalizedLog | null {
+  if (!obj?.kind || !/^(?:Kustomization|HelmRelease|HelmRepository|GitRepository|ImageUpdateAutomation)$/i.test(obj.kind)) return null;
+  if (!obj?.revision && !obj?.flux_version) return null;
+  if (!obj?.name || !obj?.namespace) return null;
+  const ts = obj.timestamp ?? obj.last_transition_time ?? new Date().toISOString();
+  const kind = obj.kind;
+  const name = obj.name;
+  const namespace = obj.namespace;
+  const revision = obj.revision;
+  const status = obj.status ?? "unknown";
+  const errMsg = obj.error ?? obj.message;
+  const level = /failed|error/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "flux-cd",
+    level,
+    category: "gitops",
+    message: `FluxCD: ${kind}/${name} ns=${namespace} status=${status}${revision ? ` rev=${revision}` : ""}${errMsg ? ` err=${errMsg}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "flux-cd-json",
+  };
+}
+
+// Argo Rollouts JSON event
+//   { "rollout": "frontend", "namespace": "production", "phase": "Degraded", "canary_weight": 50, "step_index": 2, "message": "bluegreen_promotion_failed" }
+function parseArgoRolloutsJson(obj: any): NormalizedLog | null {
+  if (!obj?.rollout) return null;
+  if (!obj?.phase && !obj?.canary_weight && !obj?.step_index) return null;
+  if (!obj?.namespace) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const rollout = obj.rollout;
+  const namespace = obj.namespace;
+  const phase = obj.phase ?? "unknown";
+  const weight = obj.canary_weight;
+  const step = obj.step_index;
+  const level = /degraded|failed/i.test(phase) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "argo-rollouts",
+    level,
+    category: "gitops",
+    message: `ArgoRollouts: rollout=${rollout} ns=${namespace} phase=${phase}${weight !== undefined ? ` canary=${weight}%` : ""}${step !== undefined ? ` step=${step}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "argo-rollouts-json",
+  };
+}
+
+// OpenShift JSON event
+//   { "openshift_user": "admin@corp.com", "namespace": "production", "verb": "delete", "resource": "deploymentconfigs", "name": "frontend", "status": 403, "reason": "Forbidden" }
+function parseOpenShiftJson(obj: any): NormalizedLog | null {
+  if (!obj?.openshift_user && !obj?.openshift_cluster) return null;
+  if (!obj?.verb || !obj?.resource) return null;
+  const ts = obj.timestamp ?? obj.requestReceivedTimestamp ?? new Date().toISOString();
+  const user = obj.openshift_user ?? obj.user?.username;
+  const namespace = obj.namespace ?? obj.objectRef?.namespace;
+  const verb = obj.verb;
+  const resource = obj.resource ?? obj.objectRef?.resource;
+  const name = obj.name ?? obj.objectRef?.name;
+  const status = obj.status ?? obj.responseStatus?.code;
+  const reason = obj.reason ?? obj.responseStatus?.reason;
+  const level = /403|401|Forbidden|Unauthorized/i.test(String(status)) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "openshift",
+    level,
+    category: "container-platform",
+    message: `OpenShift: ${verb} ${resource}${name ? `/${name}` : ""}${namespace ? ` ns=${namespace}` : ""}${user ? ` by=${user}` : ""} status=${status ?? "?"}${reason ? ` (${reason})` : ""}`,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "openshift-json",
+  };
+}
+
+// Rancher JSON event
+//   { "cluster": "prod-cluster", "user": "admin@corp.com", "action": "delete", "resource": "namespace", "name": "staging", "rancher_version": "2.8", "reason": "decommission" }
+function parseRancherJson(obj: any): NormalizedLog | null {
+  if (!obj?.cluster || !obj?.action) return null;
+  if (!obj?.rancher_version && !obj?.cattle_cluster_id) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const cluster = obj.cluster;
+  const user = obj.user ?? obj.rancher_user;
+  const action = obj.action;
+  const resource = obj.resource;
+  const name = obj.name;
+  const reason = obj.reason;
+  const level = /error|fail/i.test(action) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "rancher",
+    level,
+    category: "container-platform",
+    message: `Rancher: cluster=${cluster} action=${action}${resource ? ` ${resource}` : ""}${name ? `/${name}` : ""}${user ? ` by=${user}` : ""}${reason ? ` reason=${reason}` : ""}`,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "rancher-json",
+  };
+}
+
+// Crossplane JSON event
+//   { "compositeresource": "XDatabase/prod-db", "provider": "provider-aws", "claim": "Database/mydb-claim", "status": "NotReady", "reason": "ReconcileError", "crossplane_version": "1.15" }
+function parseCrossplaneJson(obj: any): NormalizedLog | null {
+  if (!obj?.compositeresource && !obj?.claim) return null;
+  if (!obj?.crossplane_version && !obj?.provider) return null;
+  if (!obj?.status) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const resource = obj.compositeresource ?? obj.claim ?? "unknown";
+  const provider = obj.provider;
+  const status = obj.status;
+  const reason = obj.reason;
+  const level = /NotReady|ReconcileError|Error/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "crossplane",
+    level,
+    category: "infrastructure-as-code",
+    message: `Crossplane: ${resource}${provider ? ` provider=${provider}` : ""} status=${status}${reason ? ` reason=${reason}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "crossplane-json",
   };
 }
 
@@ -30216,6 +30462,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 93 JSON parsers — Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane
+    const fluxCDJ = parseFluxCDJson(obj); if (fluxCDJ) return fluxCDJ;
+    const argoRolloutsJ = parseArgoRolloutsJson(obj); if (argoRolloutsJ) return argoRolloutsJ;
+    const openShiftJ = parseOpenShiftJson(obj); if (openShiftJ) return openShiftJ;
+    const rancherJ = parseRancherJson(obj); if (rancherJ) return rancherJ;
+    const crossplaneJ = parseCrossplaneJson(obj); if (crossplaneJ) return crossplaneJ;
+
     // ── Batch 92 JSON parsers — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow
     const airflowJ = parseAirflowJson(obj); if (airflowJ) return airflowJ;
     const prefectJ = parsePrefectJson(obj); if (prefectJ) return prefectJ;
@@ -33913,6 +34166,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 93 — Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane ────────────────────────────
+
+  // 612. Flux CD
+  if (/\b(?:flux[.\-]source[.\-]controller|flux[.\-]kustomize[.\-]controller|flux[.\-]helm[.\-]controller|flux[.\-]notification[.\-]controller)\b/i.test(trimmed) && /\b(?:flux_alert=|revision=|kind=Kustomization|kind=HelmRelease|status=reconciliation_failed|status=reconciled)\b/i.test(trimmed)) {
+    const parsed = parseFluxCDSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 613. Argo Rollouts
+  if (/\b(?:argo[.\-]rollouts[.\-]controller|argo[.\-]rollouts[.\-]manager|rollouts[.\-]controller)\b/i.test(trimmed) && /\b(?:argo_rollout_alert=|rollout=|phase=Degraded|phase=Healthy|phase=Paused|canary_weight=|bluegreen_promotion)\b/i.test(trimmed)) {
+    const parsed = parseArgoRolloutsSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 614. OpenShift
+  if (/\b(?:openshift[.\-]apiserver|openshift[.\-]controller[.\-]manager|openshift[.\-]oauth|openshift[.\-]ingress)\b/i.test(trimmed) && /\b(?:openshift_alert=|openshift_user=|verb=create|verb=delete|verb=patch|status=403|status=401|reason=Forbidden|deploymentconfigs)\b/i.test(trimmed)) {
+    const parsed = parseOpenShiftSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 615. Rancher
+  if (/\b(?:rancher[.\-]server|rancher[.\-]agent|rancher[.\-]management|cattle[.\-]cluster)\b/i.test(trimmed) && /\b(?:rancher_alert=|cluster=|action=delete|action=create|action=provision|cattle_cluster|rancher_user=)\b/i.test(trimmed)) {
+    const parsed = parseRancherSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 616. Crossplane
+  if (/\b(?:crossplane[.\-]rbac[.\-]manager|crossplane[.\-]controller|crossplane[.\-]provider|provider[.\-]aws|provider[.\-]gcp|provider[.\-]azure)\b/i.test(trimmed) && /\b(?:crossplane_alert=|compositeresource=|claim=|provider=provider-|status=NotReady|status=Synced|reason=ReconcileError)\b/i.test(trimmed)) {
+    const parsed = parseCrossplaneSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 92 — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow ──────────────────────
 
   // 607. Apache Airflow
@@ -36675,6 +36960,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 93: Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane ────────────────────────────────────
+  { name: "Flux CD (syslog)", format: "Syslog/Text", vendors: "Flux CD source/kustomize/helm/notification controller syslog", detector: "flux-source-controller|flux-kustomize-controller keyword with flux_alert=|revision=|kind=Kustomization|kind=HelmRelease fields" },
+  { name: "Argo Rollouts (syslog)", format: "Syslog/Text", vendors: "Argo Rollouts controller syslog", detector: "argo-rollouts-controller keyword with argo_rollout_alert=|rollout=|phase=Degraded|canary_weight= fields" },
+  { name: "OpenShift (syslog)", format: "Syslog/Text", vendors: "OpenShift API Server / OAuth / Ingress syslog", detector: "openshift-apiserver|openshift-oauth keyword with openshift_alert=|verb=delete|status=403|reason=Forbidden fields" },
+  { name: "Rancher (syslog)", format: "Syslog/Text", vendors: "Rancher Server / Agent / Management syslog", detector: "rancher-server|cattle-cluster keyword with rancher_alert=|cluster=|action=delete|action=provision fields" },
+  { name: "Crossplane (syslog)", format: "Syslog/Text", vendors: "Crossplane RBAC Manager / Provider syslog", detector: "crossplane-rbac-manager|provider-aws keyword with crossplane_alert=|compositeresource=|status=NotReady|reason=ReconcileError fields" },
+  { name: "Flux CD (JSON)", format: "JSON", vendors: "Flux CD JSON event", detector: "kind (Kustomization/HelmRelease/GitRepository) + revision + name + namespace in JSON" },
+  { name: "Argo Rollouts (JSON)", format: "JSON", vendors: "Argo Rollouts JSON event", detector: "rollout + namespace + phase + canary_weight in JSON" },
+  { name: "OpenShift (JSON)", format: "JSON", vendors: "OpenShift JSON audit event", detector: "openshift_user + verb + resource + namespace + status in JSON" },
+  { name: "Rancher (JSON)", format: "JSON", vendors: "Rancher JSON event", detector: "cluster + action + rancher_version + resource in JSON" },
+  { name: "Crossplane (JSON)", format: "JSON", vendors: "Crossplane JSON event", detector: "compositeresource + provider + status + reason + crossplane_version in JSON" },
 
   // ── Batch 92: Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow ─────────────────────────────
   { name: "Apache Airflow (syslog)", format: "Syslog/Text", vendors: "Apache Airflow Scheduler / Worker / Webserver syslog", detector: "airflow-scheduler|airflow-worker keyword with dag_id=|task_id=|state=failed|try_number= fields" },
