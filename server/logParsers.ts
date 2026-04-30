@@ -5379,6 +5379,144 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 48 — Microsoft Sentinel, Azure Firewall, Defender for Identity, Entra ID, Netskope ──
+
+// Microsoft Sentinel analytics rule alert syslog
+//   sentinel: rule_name=SuspiciousLogin severity=High alert_id=ALT-001 workspace=ws-prod tactics=InitialAccess
+function parseMSSentinelSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:microsoft.*sentinel|azure.*sentinel|sentinel.*alert)\b/i.test(line)) return null;
+  if (!/\b(?:rule_name=|alert_id=|workspace=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const alertId = /alert_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const tactics = /tactics=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const workspace = /workspace=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /High|Critical/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "microsoft-sentinel",
+    level: lvl,
+    category: "threat",
+    message: `Sentinel alert ${alertId} rule=${ruleName} severity=${severity} tactics=${tactics} workspace=${workspace}`,
+    action: ruleName || alertId,
+    rawLine: line,
+    parserUsed: "parseMSSentinelSyslog",
+  };
+}
+
+// Azure Firewall threat intelligence / network rule syslog
+//   azfw: rule_collection=CoreNetworkRules rule=BlockMalware action=Deny src_ip=1.2.3.4 dst_ip=5.6.7.8 protocol=TCP port=443
+function parseAzureFirewallSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure.*firewall|azfw|AzureFirewall)\b/i.test(line)) return null;
+  if (!/\b(?:rule_collection=|rule=|action=Deny|action=Allow)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const rule = /rule=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ruleCollection = /rule_collection=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dst_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const port = /port=(\d+)/i.exec(line)?.[1] ?? "";
+  const protocol = /protocol=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /Deny|Drop|Block/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "azure-firewall",
+    level: lvl,
+    category: "network",
+    message: `AzFW ${action} ${protocol} ${srcIp}→${dstIp}:${port} rule=${rule} collection=${ruleCollection}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: port ? parseInt(port, 10) : undefined,
+    protocol,
+    action,
+    rawLine: line,
+    parserUsed: "parseAzureFirewallSyslog",
+  };
+}
+
+// Microsoft Defender for Identity (MDI) alert syslog
+//   mdi: alert_name=PassTheHash domain=corp.com targeted_user=alice severity=High dc=DC01 evidence=LateralMovement
+function parseMDISyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:defender.*identity|MDI\b|azure.*atp|AzureATP)\b/i.test(line)) return null;
+  if (!/\b(?:alert_name=|targeted_user=|dc=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alertName = /alert_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const domain = /domain=(\S+)/i.exec(line)?.[1] ?? "";
+  const targetUser = /targeted_user=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const dc = /dc=(\S+)/i.exec(line)?.[1] ?? "";
+  const evidence = /evidence=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /High|Critical/i.test(severity) ? "error" : "warn";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "microsoft-defender-identity",
+    level: lvl,
+    category: "threat",
+    message: `MDI ${alertName} domain=${domain} user=${targetUser} dc=${dc} evidence=${evidence}`,
+    user: targetUser,
+    hostname: dc,
+    action: alertName,
+    rawLine: line,
+    parserUsed: "parseMDISyslog",
+  };
+}
+
+// Microsoft Entra ID (formerly Azure AD) sign-in syslog
+//   entra: user=alice@corp.com ip=1.2.3.4 status=Failure reason=InvalidPassword app=Office365 ca_policy=RequireMFA country=RU
+function parseMSEntraIDSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:entra.*id|microsoft.*entra|azure.*active.*directory|AAD\b)\b/i.test(line)) return null;
+  if (!/\b(?:ca_policy=|status=Failure|status=Success|reason=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const ip = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const reason = /reason=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const app = /app=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const country = /country=(\w{2})/i.exec(line)?.[1] ?? "";
+  const caPolicy = /ca_policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /Failure|Block/i.test(status) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "microsoft-entra-id",
+    level: lvl,
+    category: "authentication",
+    message: `Entra sign-in ${status} user=${user} ip=${ip} country=${country} app=${app} reason=${reason} ca=${caPolicy}`,
+    user,
+    sourceIp: ip,
+    action: status,
+    rawLine: line,
+    parserUsed: "parseMSEntraIDSyslog",
+  };
+}
+
+// Netskope CASB / SSE syslog
+//   netskope: user=bob@corp.com app=Dropbox category=CloudStorage action=upload file=budget.xlsx risk_level=high dlp_profile=PII
+function parseNetskopeSSESyslog(line: string): NormalizedLog | null {
+  if (!/\bnetskope\b/i.test(line)) return null;
+  if (!/\b(?:app=|risk_level=|dlp_profile=|category=Cloud)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const app = /app=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const category = /category=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
+  const file = /file=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const riskLevel = /risk_level=(\w+)/i.exec(line)?.[1] ?? "";
+  const dlpProfile = /dlp_profile=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /high|critical/i.test(riskLevel) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "netskope-sse",
+    level: lvl,
+    category: "dlp",
+    message: `Netskope ${action} user=${user} app=${app} category=${category} file=${file} risk=${riskLevel} dlp=${dlpProfile}`,
+    user,
+    action,
+    rawLine: line,
+    parserUsed: "parseNetskopeSSESyslog",
+  };
+}
+
 // ── Batch 47 — Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
 
 // Microsoft Intune — device compliance & MDM enrollment syslog
@@ -9773,6 +9911,203 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 48 JSON parsers — Sentinel, Azure Firewall, MDI, Entra ID, Netskope ────────────────
+
+function parseMSSentinelJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Microsoft Sentinel SecurityAlert / Incident: AlertName + WorkspaceResourceId
+  const alertName = obj.AlertName ?? obj.alertName ?? obj.properties?.alertDisplayName ?? "";
+  const workspace = obj.WorkspaceResourceId ?? obj.workspaceResourceId ?? "";
+  if (!alertName || (!workspace && !obj.AlertSeverity && !obj.Tactics)) return null;
+  if (!/sentinel|SecurityAlert|SecurityIncident/i.test(workspace + (obj.Type ?? "") + (obj.SystemAlertId ?? ""))) return null;
+  const severity = obj.AlertSeverity ?? obj.alertSeverity ?? obj.properties?.severity ?? "Medium";
+  const tactics = Array.isArray(obj.Tactics) ? obj.Tactics.join(",") : (obj.Tactics ?? "");
+  const entities = Array.isArray(obj.Entities) ? obj.Entities.length : 0;
+  const status = obj.Status ?? obj.properties?.status ?? "";
+  const lvl = /High/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.TimeGenerated ? new Date(obj.TimeGenerated) : new Date(),
+    source: "microsoft-sentinel",
+    level: lvl,
+    category: "threat",
+    message: `Sentinel ${alertName} severity=${severity} tactics=${tactics} entities=${entities} status=${status}`,
+    action: alertName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMSSentinelJson",
+  };
+}
+
+function parseAzureFirewallJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Azure Firewall Diagnostic Log: category=AzureFirewallNetworkRule|AzureFirewallApplicationRule
+  const category = obj.category ?? obj.Category ?? "";
+  if (!/AzureFirewall/i.test(category)) return null;
+  const props = obj.properties ?? {};
+  const msg = props.msg ?? props.message ?? obj.properties?.msg ?? "";
+  const action = /Deny/i.test(msg) ? "Deny" : /Allow/i.test(msg) ? "Allow" : (props.action ?? "");
+  const srcIp = props.sourceIp ?? props.srcIp ?? "";
+  const dstIp = props.destinationIp ?? props.dstIp ?? "";
+  const port = props.destinationPort ?? props.dstPort ?? "";
+  const protocol = props.protocol ?? "";
+  const ruleName = props.ruleName ?? props.rule ?? "";
+  const lvl = /Deny/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "azure-firewall",
+    level: lvl,
+    category: "network",
+    message: `AzFW ${action} ${protocol} ${srcIp}→${dstIp}:${port} rule=${ruleName}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: port ? parseInt(String(port), 10) : undefined,
+    protocol,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureFirewallJson",
+  };
+}
+
+function parseMDIJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // MDI / Azure ATP alert: alertType + targetUser + domainName + severity
+  const alertType = obj.alertType ?? obj.title ?? obj.properties?.alertDisplayName ?? "";
+  const product = obj.productName ?? obj.Product ?? obj.serviceSource ?? "";
+  if (!/Defender.*Identity|Azure.*ATP|MDI/i.test(product + alertType + (obj.serviceSource ?? ""))) return null;
+  if (!alertType) return null;
+  const severity = obj.severity ?? obj.Severity ?? "Medium";
+  const targetUser = obj.targetUser?.accountName ?? obj.targetUserName ?? obj.properties?.compromisedEntity ?? "";
+  const domain = obj.domainName ?? obj.properties?.domainName ?? "";
+  const dc = obj.domainControllerDnsName ?? obj.properties?.domainControllerDnsName ?? "";
+  const lvl = /High/i.test(severity) ? "error" : "warn";
+  return {
+    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    source: "microsoft-defender-identity",
+    level: lvl,
+    category: "threat",
+    message: `MDI ${alertType} user=${targetUser} domain=${domain} dc=${dc} severity=${severity}`,
+    user: targetUser,
+    hostname: dc || domain,
+    action: alertType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMDIJson",
+  };
+}
+
+function parseMSEntraIDJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Entra ID sign-in log: userPrincipalName + ipAddress + conditionalAccessStatus
+  const upn = obj.userPrincipalName ?? obj.userId ?? "";
+  const ip = obj.ipAddress ?? obj.location?.ipAddress ?? "";
+  const caStatus = obj.conditionalAccessStatus ?? "";
+  if (!upn || (!ip && !caStatus)) return null;
+  if (!obj.resourceDisplayName && !obj.appDisplayName && !obj.conditionalAccessPolicies) return null;
+  const status = obj.status?.errorCode === 0 ? "Success" : (obj.status?.errorCode ? "Failure" : "");
+  const reason = obj.status?.failureReason ?? "";
+  const app = obj.resourceDisplayName ?? obj.appDisplayName ?? "";
+  const country = obj.location?.countryOrRegion ?? "";
+  const risk = obj.riskLevelDuringSignIn ?? obj.riskLevelAggregated ?? "none";
+  const lvl = /Failure/i.test(status) || /high|medium/i.test(risk) ? "warn" : "info";
+  return {
+    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    source: "microsoft-entra-id",
+    level: lvl,
+    category: "authentication",
+    message: `Entra sign-in ${status} user=${upn} ip=${ip} country=${country} app=${app} risk=${risk} reason=${String(reason).slice(0, 60)}`,
+    user: upn,
+    sourceIp: ip,
+    action: status || caStatus,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMSEntraIDJson",
+  };
+}
+
+function parseNetskopeSSEJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Netskope CASB / SWG event: appcategory + user + app + type
+  const appCat = obj.appcategory ?? obj.app_category ?? "";
+  const app = obj.app ?? obj.application ?? "";
+  const user = obj.user ?? obj.userkey ?? "";
+  if (!app || !user) return null;
+  if (!appCat && !obj.dlp_profile && !obj.policy && !obj.risk_level) return null;
+  const action = obj.action ?? obj.policy_action ?? "allow";
+  const dlpProfile = obj.dlp_profile ?? "";
+  const riskLevel = obj.risk_level ?? obj.app_risk_level ?? "";
+  const file = obj.filename ?? obj.object ?? "";
+  const srcIp = obj.srcip ?? obj.src_ip ?? "";
+  const dstIp = obj.dstip ?? obj.dst_ip ?? "";
+  const lvl = /high|critical/i.test(riskLevel) || /block/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(Number(obj.timestamp) * 1000) : new Date(),
+    source: "netskope-sse",
+    level: lvl,
+    category: "dlp",
+    message: `Netskope ${action} user=${user} app=${app} category=${appCat} file=${file} risk=${riskLevel} dlp=${dlpProfile}`,
+    user,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseNetskopeSSEJson",
+  };
+}
+
+function parseMicrosoftGraphSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Microsoft Graph Security API alert: @odata.type + category + severity
+  const odataType = obj["@odata.type"] ?? obj.odataType ?? "";
+  if (!odataType.includes("microsoft.graph") && !obj.vendorInformation?.provider) return null;
+  const category = obj.category ?? "";
+  const title = obj.title ?? obj.displayName ?? "";
+  if (!category && !title) return null;
+  const severity = obj.severity ?? "informational";
+  const provider = obj.vendorInformation?.provider ?? obj.serviceSource ?? "";
+  const status = obj.status ?? obj.assignedTo ?? "";
+  const srcIp = obj.networkConnections?.[0]?.sourceAddress ?? obj.hostStates?.[0]?.publicIpAddress ?? "";
+  const user = obj.userStates?.[0]?.userPrincipalName ?? obj.actors?.[0]?.userPrincipalName ?? "";
+  const lvl = /high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    source: "microsoft-graph-security",
+    level: lvl,
+    category: "threat",
+    message: `Graph Security [${provider}] ${title} severity=${severity} category=${category} status=${status}`,
+    user,
+    sourceIp: srcIp,
+    action: title,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMicrosoftGraphSecurityJson",
+  };
+}
+
+function parseZscalerInternetAccessJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Zscaler Internet Access (ZIA) NSS/API log: source=zscaler or action + url + user
+  const source = obj.sourcetype ?? obj.source ?? obj.product ?? "";
+  if (!/zscaler/i.test(source + (obj.vendor ?? ""))) return null;
+  const url = obj.url ?? obj.requestedUrl ?? "";
+  const user = obj.login ?? obj.user ?? obj.email ?? "";
+  if (!url && !user) return null;
+  const action = obj.action ?? obj.urlcategory ?? "";
+  const cat = obj.urlcategory ?? obj.category ?? "";
+  const srcIp = obj.clientip ?? obj.srcip ?? "";
+  const dstIp = obj.serverip ?? obj.dstip ?? "";
+  const threat = obj.malwareclass ?? obj.threatname ?? "";
+  const lvl = threat ? "warn" : /block/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.datetime ? new Date(obj.datetime) : new Date(),
+    source: "zscaler-ia",
+    level: lvl,
+    category: "network",
+    message: `ZIA ${action} user=${user} url=${String(url).slice(0, 80)} cat=${cat} threat=${threat}`,
+    user,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseZscalerInternetAccessJson",
+  };
+}
+
 // ── Batch 47 JSON parsers — Intune, Defender for Cloud, SentinelOne Ranger, Tanium, Sophos ────
 
 function parseMSIntuneJson(obj: any): NormalizedLog | null {
@@ -19989,6 +20324,36 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 48 JSON parsers — Sentinel, Azure Firewall, MDI, Entra ID, Netskope ────────────────
+
+    // Microsoft Sentinel SecurityAlert/Incident — needs AlertName + WorkspaceResourceId + AlertSeverity
+    const sentinelB48 = parseMSSentinelJson(obj);
+    if (sentinelB48) return sentinelB48;
+
+    // Azure Firewall Diagnostic Log — needs category=AzureFirewallNetworkRule + properties.msg
+    const azfwB48 = parseAzureFirewallJson(obj);
+    if (azfwB48) return azfwB48;
+
+    // Microsoft Defender for Identity — needs alertType + product=Defender Identity + targetUser
+    const mdiB48 = parseMDIJson(obj);
+    if (mdiB48) return mdiB48;
+
+    // Microsoft Entra ID sign-in log — needs userPrincipalName + ipAddress + conditionalAccessStatus
+    const entraB48 = parseMSEntraIDJson(obj);
+    if (entraB48) return entraB48;
+
+    // Netskope CASB / SSE event — needs app + user + appcategory/dlp_profile
+    const netskopeB48 = parseNetskopeSSEJson(obj);
+    if (netskopeB48) return netskopeB48;
+
+    // Microsoft Graph Security API alert — needs @odata.type includes microsoft.graph + vendorInformation
+    const graphSecB48 = parseMicrosoftGraphSecurityJson(obj);
+    if (graphSecB48) return graphSecB48;
+
+    // Zscaler Internet Access (ZIA) JSON — needs sourcetype includes zscaler + url + login
+    const ziaB48 = parseZscalerInternetAccessJson(obj);
+    if (ziaB48) return ziaB48;
+
     // ── Batch 47 JSON parsers — Intune, Defender for Cloud, SentinelOne Ranger, Tanium, Sophos ──
 
     // Microsoft Intune device compliance — needs operationType + targetResources + actor.userPrincipalName
@@ -22782,6 +23147,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 48 — Microsoft Sentinel, Azure Firewall, Defender for Identity, Entra ID, Netskope ──
+
+  // 393. Microsoft Sentinel analytics alert syslog
+  if (/\b(?:microsoft.*sentinel|azure.*sentinel|sentinel.*alert)\b/i.test(trimmed) && /\b(?:rule_name=|alert_id=|workspace=)\b/i.test(trimmed)) {
+    const parsed = parseMSSentinelSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 394. Azure Firewall rule deny/allow syslog
+  if (/\b(?:azure.*firewall|azfw|AzureFirewall)\b/i.test(trimmed) && /\b(?:rule_collection=|action=Deny|action=Allow)\b/i.test(trimmed)) {
+    const parsed = parseAzureFirewallSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 395. Microsoft Defender for Identity alert syslog
+  if (/\b(?:defender.*identity|MDI\b|azure.*atp|AzureATP)\b/i.test(trimmed) && /\b(?:alert_name=|targeted_user=|dc=)\b/i.test(trimmed)) {
+    const parsed = parseMDISyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 396. Microsoft Entra ID sign-in syslog
+  if (/\b(?:entra.*id|microsoft.*entra|azure.*active.*directory|AAD\b)\b/i.test(trimmed) && /\b(?:ca_policy=|status=Failure|status=Success|reason=)\b/i.test(trimmed)) {
+    const parsed = parseMSEntraIDSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 397. Netskope CASB / SSE syslog
+  if (/\bnetskope\b/i.test(trimmed) && /\b(?:risk_level=|dlp_profile=|category=Cloud)\b/i.test(trimmed)) {
+    const parsed = parseNetskopeSSESyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 47 — Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
 
   // 388. Microsoft Intune device compliance syslog
@@ -24146,6 +24543,20 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 48: Microsoft Sentinel, Azure Firewall, MDI, Entra ID, Netskope, Zscaler ────────────
+  { name: "Microsoft Sentinel Alert (syslog)", format: "Syslog/Text", vendors: "Microsoft Sentinel analytics rule-triggered alert syslog", detector: "microsoft.*sentinel|sentinel.*alert keyword with rule_name=|alert_id=|workspace= fields" },
+  { name: "Azure Firewall (syslog)", format: "Syslog/Text", vendors: "Azure Firewall network/application rule log syslog", detector: "azure.*firewall|azfw keyword with rule_collection=|action=Deny|action=Allow fields" },
+  { name: "Microsoft Defender for Identity (syslog)", format: "Syslog/Text", vendors: "Microsoft Defender for Identity (Azure ATP) threat alert syslog", detector: "defender.*identity|MDI|azure.*atp keyword with alert_name=|targeted_user=|dc= fields" },
+  { name: "Microsoft Entra ID Sign-In (syslog)", format: "Syslog/Text", vendors: "Microsoft Entra ID (Azure Active Directory) sign-in audit syslog", detector: "entra.*id|microsoft.*entra|AAD keyword with ca_policy=|status=Failure|status=Success fields" },
+  { name: "Netskope CASB / SSE (syslog)", format: "Syslog/Text", vendors: "Netskope Cloud Access Security Broker / Security Service Edge syslog", detector: "netskope keyword with risk_level=|dlp_profile=|category=Cloud fields" },
+  { name: "Microsoft Sentinel Alert (JSON)", format: "JSON", vendors: "Microsoft Sentinel SecurityAlert/SecurityIncident JSON (Log Analytics / API)", detector: "AlertName + WorkspaceResourceId + AlertSeverity + Tactics[] in JSON" },
+  { name: "Azure Firewall Diagnostic Log (JSON)", format: "JSON", vendors: "Azure Firewall AzureFirewallNetworkRule/ApplicationRule diagnostic log JSON", detector: "category=AzureFirewallNetworkRule|ApplicationRule + properties.msg/action in JSON" },
+  { name: "Microsoft Defender for Identity Alert (JSON)", format: "JSON", vendors: "Microsoft Defender for Identity JSON alert (Microsoft 365 Defender / Graph Security)", detector: "alertType + productName=Defender for Identity + targetUser + severity in JSON" },
+  { name: "Microsoft Entra ID Sign-In Log (JSON)", format: "JSON", vendors: "Microsoft Entra ID sign-in audit log JSON (Log Analytics / Graph API)", detector: "userPrincipalName + ipAddress + conditionalAccessStatus + resourceDisplayName in JSON" },
+  { name: "Netskope CASB / SSE (JSON)", format: "JSON", vendors: "Netskope Cloud Access Security Broker NSS JSON event", detector: "app + user/login + appcategory + dlp_profile + risk_level in JSON" },
+  { name: "Microsoft Graph Security Alert (JSON)", format: "JSON", vendors: "Microsoft Graph Security API unified alert (all Microsoft security products)", detector: "@odata.type includes microsoft.graph + vendorInformation.provider + category + severity in JSON" },
+  { name: "Zscaler Internet Access (JSON)", format: "JSON", vendors: "Zscaler Internet Access (ZIA) NSS / API log JSON", detector: "sourcetype/vendor includes zscaler + url + login/user + action + urlcategory in JSON" },
 
   // ── Batch 47: Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
   { name: "Microsoft Intune Device Compliance (syslog)", format: "Syslog/Text", vendors: "Microsoft Intune / MDM device compliance and enrollment syslog", detector: "intune|microsoft.*mdm keyword with device_id=|compliance=|enrollment=|policy= fields" },
