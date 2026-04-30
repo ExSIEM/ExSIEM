@@ -4259,6 +4259,201 @@ function parseDuoText(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto NGFW Auth (RADIUS/LDAP auth events — separate from traffic/threat)
+//   Syslog CSV: type=AUTH fields with authnam= user= authprof= srcIP=
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePaloAltoAuth(line: string): NormalizedLog | null {
+  if (!line.includes(",AUTH,") && !line.includes(",USERID,")) return null;
+  if (!/PANOS|PAN-OS/i.test(line) && !/\d+,\d+,\w+,(?:AUTH|USERID),/i.test(line)) return null;
+  const fields = parseCsvLine(line);
+  if (fields.length < 10) return null;
+  const user = fields[5] || fields[6] || "";
+  const srcIp = fields[3] || "";
+  const result = fields[8] || fields[9] || "";
+  const isFailure = /fail|denied/i.test(result);
+  return {
+    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+    source: "paloalto",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${isFailure ? "auth_failure" : "auth_success"} user=${user} src=${srcIp}`,
+    sourceIp: srcIp || undefined,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "paloalto-auth",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Juniper Mist (cloud-managed WiFi / SD-WAN)
+//   Syslog: mist|MistSystems with site_name= ap_mac= event_type= client_mac=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseJuniperMist(line: string): NormalizedLog | null {
+  if (!/\bmist\b|MistSystems|juniper.mist/i.test(line)) return null;
+  if (!/site_name=|ap_mac=|event_type=/i.test(line)) return null;
+  const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const client = line.match(/client_mac[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const site = line.match(/site_name[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ap = line.match(/ap_mac[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /fail|denied|disconnect|deauth/i.test(evType || line);
+  return {
+    timestamp: new Date(),
+    source: "juniper-mist",
+    level: isFailure ? "warn" : "info",
+    category: "network",
+    message: `${evType || "event"} site=${site || ""} ap=${ap || ""} client=${client || ""}`,
+    rawLine: line,
+    parserUsed: "juniper-mist",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Rapid7 InsightConnect (SOAR — separate from InsightIDR SIEM)
+//   Text: insightconnect|InsightConnect with workflow= step= status= error=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseInsightConnect(line: string): NormalizedLog | null {
+  if (!/insightconnect|InsightConnect|rapid7.*soar/i.test(line)) return null;
+  const workflow = line.match(/workflow[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const status = line.match(/status[=:\s]+"?(\S+)"?/i)?.[1];
+  const step = line.match(/step[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /fail|error|exception/i.test(status || line);
+  return {
+    timestamp: new Date(),
+    source: "insightconnect",
+    level: isFailure ? "error" : "info",
+    category: "soar",
+    message: `${status || "event"} workflow=${workflow || ""} step=${step || ""}`,
+    rawLine: line,
+    parserUsed: "insightconnect",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Forescout (NAC / device visibility platform)
+//   Syslog: forescout|CounterACT|CounterAct with action= policy= host= ip=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseForescout(line: string): NormalizedLog | null {
+  if (!/forescout|Forescout|CounterACT|counteract/i.test(line)) return null;
+  const ip = line.match(/ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const host = line.match(/host[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const policy = line.match(/policy[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const isBlocked = /block|isolate|quarantine|deny/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "forescout",
+    level: isBlocked ? "warn" : "info",
+    category: "nac",
+    message: `${action || "event"} host=${host || ""} ip=${ip || ""} policy=${policy || ""}`,
+    sourceIp: ip,
+    hostname: host,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "forescout",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto Global Protect VPN
+//   Syslog: GlobalProtect/globalprotect with user= ip= action= reason=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGlobalProtect(line: string): NormalizedLog | null {
+  if (!/GlobalProtect|global.protect|GLOBALPROTECT/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/(?:src|client)[_\s]?ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+"?(\S+)"?/i)?.[1];
+  const reason = line.match(/reason[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const isFailure = /fail|error|denied|disconnect/i.test(action || reason || "");
+  return {
+    timestamp: new Date(),
+    source: "globalprotect",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `${action || "vpn"} user=${user || ""} ip=${ip || ""} reason=${reason || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "globalprotect",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Ivanti Pulse Connect Secure extra events (supplemental to parsePulseSecure)
+//   Distinct syslog that includes policy compliance events
+// ══════════════════════════════════════════════════════════════════════════════
+function parseIvantiVPN(line: string): NormalizedLog | null {
+  if (!/ivanti.*(?:vpn|connect|pulse)|Ivanti\s*Connect/i.test(line)) return null;
+  if (/pulse\s*secure|PulseSecure/i.test(line)) return null; // handled by parsePulseSecure
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/(?:client|src)[_\s]?ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const event = line.match(/event[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const isFailure = /fail|denied|error/i.test(event || line);
+  return {
+    timestamp: new Date(),
+    source: "ivanti-vpn",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `${event || "vpn_event"} user=${user || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "ivanti-vpn",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Broadcom / CA PAM (Privileged Access Manager)
+//   Text: broadcom.pam|CA PAM|CyberArk.CA with user= session= target= action=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBroadcomPAM(line: string): NormalizedLog | null {
+  if (!/broadcom.*pam|CA\s*PAM|CA\s*Privileged\s*Access|CAPAM/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const target = line.match(/target[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const session = line.match(/session[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+"?(\S+)"?/i)?.[1];
+  const isFailure = /fail|denied|error/i.test(action || line);
+  return {
+    timestamp: new Date(),
+    source: "broadcom-pam",
+    level: isFailure ? "warn" : "info",
+    category: "privileged_access",
+    message: `${action || "pam_event"} user=${user || ""} target=${target || ""} session=${session || ""}`,
+    user: user,
+    hostname: target,
+    rawLine: line,
+    parserUsed: "broadcom-pam",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Centrify / Delinea Server Suite (privilege elevation on Linux/Unix)
+//   Syslog: centrify|dzdo|dzsh with user= command= host= role=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCentrify(line: string): NormalizedLog | null {
+  if (!/centrify|Centrify|dzdo|dzsh|delinea.*server/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const cmd = line.match(/command[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
+  const host = line.match(/host[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const role = line.match(/role[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /fail|denied|error/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "centrify",
+    level: isFailure ? "warn" : "info",
+    category: "privileged_access",
+    message: `${isFailure ? "privilege_deny" : "privilege_use"} user=${user || ""} cmd=${cmd || ""} host=${host || ""} role=${role || ""}`,
+    user: user,
+    hostname: host,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "centrify",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -6361,6 +6556,151 @@ function parseMimecastJson(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Juniper Mist Cloud (AI-driven WiFi / SD-WAN) — JSON API events
+//    { "type": "CLIENT_DHCP_FAILED|ASSOCIATE|DISASSOCIATE|...", "site_name": "...", "mac": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseJuniperMistJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.site_name || !obj?.mac) return null;
+  if (!obj?.ap && !obj?.site_id && !obj?.timestamp) return null;
+  const isFailure = /fail|error|disconnect|deauth/i.test(obj.type);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
+    source: "juniper-mist",
+    level: isFailure ? "warn" : "info",
+    category: "network",
+    message: `${obj.type} site=${obj.site_name} ap=${obj.ap || ""} client=${obj.mac}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "juniper-mist",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Forescout CounterACT (JSON API export)
+//    { "ip": "...", "host_name": "...", "action": "...", "policy_name": "...", "status": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseForescoutJson(obj: any): NormalizedLog | null {
+  if (!obj?.ip || !obj?.policy_name || !obj?.action) return null;
+  if (!obj?.host_name && !obj?.mac_address) return null;
+  const isBlocked = /block|isolate|quarantine|deny/i.test(obj.action);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "forescout",
+    level: isBlocked ? "warn" : "info",
+    category: "nac",
+    message: `${obj.action} host=${obj.host_name || ""} ip=${obj.ip} policy=${obj.policy_name}`,
+    sourceIp: obj.ip,
+    hostname: obj.host_name,
+    action: obj.action.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "forescout",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Tines SOAR (no-code security automation)
+//    { "type": "story_run|agent_run|...", "story_name": "...", "status": "success|error", "timestamp": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTines(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.status) return null;
+  if (!obj?.story_name && !obj?.agent_name && !obj?.team_name) return null;
+  if (!["story_run", "agent_run", "story_error", "audit"].includes(obj.type) && !/tines/i.test(JSON.stringify(obj).substring(0, 100))) return null;
+  const isFailure = /error|fail/i.test(obj.status);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "tines",
+    level: isFailure ? "error" : "info",
+    category: "soar",
+    message: `${obj.type} story=${obj.story_name || ""} status=${obj.status}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "tines",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Swimlane SOAR (security orchestration)
+//    { "type": "case|record|action", "applicationId": "...", "status": "In Progress|...", "assignedTo": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSwimlaneSoar(obj: any): NormalizedLog | null {
+  if (!obj?.applicationId || !obj?.status) return null;
+  if (!obj?.type || !["case", "record", "action", "workflow"].includes(obj.type)) return null;
+  if (!obj?.createdByUser && !obj?.modifiedByUser) return null;
+  const isFailure = /error|fail/i.test(obj.status);
+  return {
+    timestamp: obj.createdDate ? new Date(obj.createdDate) : new Date(),
+    source: "swimlane",
+    level: isFailure ? "error" : "info",
+    category: "soar",
+    message: `${obj.type}=${obj.name || obj.id || ""} status=${obj.status} app=${obj.applicationId}`,
+    user: obj.createdByUser?.displayName || obj.assignedTo,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "swimlane",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto Global Protect (JSON format from PAN-OS)
+//    { "type": "globalprotect", "stage": "...", "user": "...", "srcip": "...", "reason": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGlobalProtectJson(obj: any): NormalizedLog | null {
+  if (obj?.type !== "globalprotect" && obj?.logtype !== "globalprotect") return null;
+  if (!obj?.user || !obj?.srcip) return null;
+  if (!obj?.stage && !obj?.description) return null;
+  const isFailure = /fail|error|denied|disconnect/i.test(obj.stage || obj.description || "");
+  return {
+    timestamp: obj.time_generated ? new Date(obj.time_generated) : new Date(),
+    source: "globalprotect",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `${obj.stage || "vpn"} user=${obj.user} src=${obj.srcip} reason=${obj.reason || ""}`,
+    sourceIp: obj.srcip,
+    user: obj.user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "globalprotect",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// CrowdStrike Humio / LogScale (cloud log management)
+//    { "@type": "Alert|Detection", "@timestamp": "...", "rule": "...", "severity": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseHumio(obj: any): NormalizedLog | null {
+  if (!obj?.["@type"] || !obj?.["@timestamp"]) return null;
+  if (!["Alert", "Detection", "Event"].includes(obj["@type"])) return null;
+  if (!obj?.rule && !obj?.name && !obj?.query) return null;
+  const sev = String(obj.severity || "medium").toLowerCase();
+  return {
+    timestamp: new Date(obj["@timestamp"]),
+    source: "humio",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "siem",
+    message: `[${sev}] ${obj.rule || obj.name || "detection"}: ${(obj.description || "").substring(0, 200)}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "humio",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Obsidian Security (SaaS security / SSPM)
+//    { "type": "threat|policy|anomaly", "app": "...", "user": {"email": "..."}, "risk_score": N }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseObsidian(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.app || !obj?.user?.email) return null;
+  if (!["threat", "policy", "anomaly", "alert"].includes(obj.type)) return null;
+  const risk = parseFloat(obj.risk_score || obj.riskScore || 0);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "obsidian",
+    level: risk >= 70 ? "error" : risk >= 40 ? "warn" : "info",
+    category: "sspm",
+    message: `[risk:${risk}] ${obj.type}: ${obj.title || ""} app=${obj.app} user=${obj.user.email}`,
+    user: obj.user.email,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "obsidian",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -6841,6 +7181,34 @@ function parseJSON(line: string): NormalizedLog | null {
     // Mimecast JSON SIEM — needs type=MTA|AV|SPAM + senderAddress + recipientAddress
     const mimecastJson = parseMimecastJson(obj);
     if (mimecastJson) return mimecastJson;
+
+    // Juniper Mist JSON — needs type + site_name + mac + (ap or site_id)
+    const juniperMistJson = parseJuniperMistJson(obj);
+    if (juniperMistJson) return juniperMistJson;
+
+    // Forescout JSON — needs ip + policy_name + action + (host_name or mac_address)
+    const forescoutJson = parseForescoutJson(obj);
+    if (forescoutJson) return forescoutJson;
+
+    // Tines SOAR — needs type=story_run + status + story_name
+    const tines = parseTines(obj);
+    if (tines) return tines;
+
+    // Swimlane SOAR — needs applicationId + status + type=case|record|action
+    const swimlane = parseSwimlaneSoar(obj);
+    if (swimlane) return swimlane;
+
+    // Global Protect JSON — needs type=globalprotect + user + srcip
+    const gpJson = parseGlobalProtectJson(obj);
+    if (gpJson) return gpJson;
+
+    // CrowdStrike Humio / LogScale — needs @type=Alert|Detection + @timestamp + rule
+    const humio = parseHumio(obj);
+    if (humio) return humio;
+
+    // Obsidian Security SSPM — needs type=threat|policy|anomaly + app + user.email
+    const obsidian = parseObsidian(obj);
+    if (obsidian) return obsidian;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -7763,6 +8131,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 143. Palo Alto Auth / USERID
+  if (trimmed.includes(",AUTH,") || trimmed.includes(",USERID,")) {
+    const parsed = parsePaloAltoAuth(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 144. Juniper Mist (text syslog)
+  if (/\bmist\b|MistSystems|juniper.mist/i.test(trimmed) && /site_name=|ap_mac=/i.test(trimmed)) {
+    const parsed = parseJuniperMist(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 145. Rapid7 InsightConnect SOAR
+  if (/insightconnect|InsightConnect|rapid7.*soar/i.test(trimmed)) {
+    const parsed = parseInsightConnect(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 146. Forescout NAC (text syslog)
+  if (/forescout|Forescout|CounterACT|counteract/i.test(trimmed)) {
+    const parsed = parseForescout(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 147. Palo Alto Global Protect VPN (text)
+  if (/GlobalProtect|global.protect|GLOBALPROTECT/i.test(trimmed)) {
+    const parsed = parseGlobalProtect(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 148. Ivanti VPN Connect Secure (distinct from Pulse Secure)
+  if (/ivanti.*(?:vpn|connect)|Ivanti\s*Connect/i.test(trimmed) && !/pulse\s*secure|PulseSecure/i.test(trimmed)) {
+    const parsed = parseIvantiVPN(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 149. Broadcom / CA PAM
+  if (/broadcom.*pam|CA\s*PAM|CA\s*Privileged|CAPAM/i.test(trimmed)) {
+    const parsed = parseBroadcomPAM(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 150. Centrify / Delinea Server Suite
+  if (/centrify|Centrify|dzdo|dzsh|delinea.*server/i.test(trimmed)) {
+    const parsed = parseCentrify(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -8070,4 +8486,20 @@ export const PARSER_REGISTRY = [
   { name: "Okta System Log (v2)", format: "JSON", vendors: "Okta identity platform (System Log API v1/v2)", detector: "eventType + actor.alternateId + client.ipAddress + uuid + published in JSON" },
   { name: "Proofpoint TAP", format: "JSON", vendors: "Proofpoint Targeted Attack Protection (SIEM API)", detector: "GUID + classification + recipients[] + severity in JSON" },
   { name: "Mimecast SIEM JSON", format: "JSON", vendors: "Mimecast (SIEM integration JSON API)", detector: "type=MTA|PROCESS|JRNL|AV|SPAM + senderAddress + recipientAddress in JSON" },
+  // ── Batch 12: network access, privileged access, SOAR, cloud SSPM ───────────
+  { name: "Palo Alto Auth / USERID", format: "CSV syslog", vendors: "Palo Alto PAN-OS authentication and user-ID events", detector: ",AUTH, or ,USERID, in PAN-OS CSV syslog (distinct from TRAFFIC/THREAT)" },
+  { name: "Juniper Mist (text)", format: "Syslog/Text", vendors: "Juniper Mist AI-driven WiFi (text syslog)", detector: "mist/MistSystems/juniper.mist keyword with site_name= ap_mac= event_type= fields" },
+  { name: "Juniper Mist (JSON)", format: "JSON", vendors: "Juniper Mist Cloud REST API events", detector: "type + site_name + mac + (ap or site_id) in JSON" },
+  { name: "Rapid7 InsightConnect", format: "Syslog/Text", vendors: "Rapid7 InsightConnect SOAR platform", detector: "insightconnect keyword with workflow= step= status= fields" },
+  { name: "Forescout (text)", format: "Syslog/Text", vendors: "Forescout CounterACT, Forescout eyeSight NAC", detector: "forescout/CounterACT keyword with ip= host= action= policy= fields" },
+  { name: "Forescout (JSON)", format: "JSON", vendors: "Forescout CounterACT REST API", detector: "ip + policy_name + action + (host_name or mac_address) in JSON" },
+  { name: "Palo Alto Global Protect (text)", format: "Syslog/Text", vendors: "Palo Alto Networks GlobalProtect VPN", detector: "GlobalProtect/global-protect keyword with user= client_ip= action= reason= fields" },
+  { name: "Palo Alto Global Protect (JSON)", format: "JSON", vendors: "Palo Alto Networks GlobalProtect VPN (PAN-OS JSON)", detector: "type=globalprotect + user + srcip + stage in JSON" },
+  { name: "Ivanti Connect Secure VPN", format: "Syslog/Text", vendors: "Ivanti Connect Secure VPN (distinct from Pulse Secure brand)", detector: "ivanti.*vpn/connect/Ivanti Connect keyword with event= user= client_ip= fields" },
+  { name: "Broadcom / CA PAM", format: "Syslog/Text", vendors: "Broadcom (CA Technologies) Privileged Access Manager", detector: "broadcom.pam/CA PAM/CAPAM keyword with user= target= session= action= fields" },
+  { name: "Centrify / Delinea Server Suite", format: "Syslog/Text", vendors: "Centrify, Delinea Server Suite (privilege elevation)", detector: "centrify/dzdo/dzsh/delinea.server keyword with user= command= host= role= fields" },
+  { name: "Tines SOAR (JSON)", format: "JSON", vendors: "Tines no-code security automation platform", detector: "type=story_run|agent_run|story_error + status + story_name in JSON" },
+  { name: "Swimlane SOAR (JSON)", format: "JSON", vendors: "Swimlane security orchestration platform", detector: "applicationId + status + type=case|record|action + (createdByUser or modifiedByUser) in JSON" },
+  { name: "CrowdStrike Humio / LogScale", format: "JSON", vendors: "CrowdStrike Humio, Falcon LogScale (cloud log management)", detector: "@type=Alert|Detection|Event + @timestamp + (rule or name) in JSON" },
+  { name: "Obsidian Security (SSPM)", format: "JSON", vendors: "Obsidian Security SaaS Security Posture Management", detector: "type=threat|policy|anomaly|alert + app + user.email + risk_score in JSON" },
 ];
