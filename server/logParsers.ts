@@ -4704,6 +4704,170 @@ function parseTraefik(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 19 JSON parsers ─────────────────────────────────────────────────────
+
+// Zabbix monitoring alert JSON (webhook)
+//   { "triggerName": "...", "hostName": "...", "severity": "Disaster|High|Average|Warning|Information",
+//     "status": "PROBLEM|OK", "eventDate": "...", "eventTime": "..." }
+function parseZabbixJson(obj: any): NormalizedLog | null {
+  if (!obj?.triggerName || !obj?.hostName || !obj?.severity) return null;
+  if (!/Disaster|High|Average|Warning|Information|Not_classified/i.test(obj.severity)) return null;
+  const isProblem = /PROBLEM/i.test(obj.status || "");
+  return {
+    timestamp: obj.eventDate && obj.eventTime ? new Date(`${obj.eventDate} ${obj.eventTime}`) : new Date(),
+    source: "zabbix",
+    level: /Disaster|High/i.test(obj.severity) ? "error" : /Average|Warning/i.test(obj.severity) ? "warn" : "info",
+    category: "monitoring",
+    message: `[Zabbix] ${isProblem ? "PROBLEM" : "RECOVERY"} trigger="${obj.triggerName}" host=${obj.hostName} sev=${obj.severity}`,
+    hostname: obj.hostName,
+    sourceIp: obj.hostIP,
+    action: isProblem ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "zabbix-json",
+  };
+}
+
+// Nagios / Icinga monitoring alert JSON (Nagstamon/REST)
+//   { "type": "SERVICE|HOST", "name": "...", "state": "OK|WARNING|CRITICAL|UNKNOWN|UP|DOWN",
+//     "host": "...", "message": "...", "timestamp": N }
+function parseNagiosJson(obj: any): NormalizedLog | null {
+  if (!obj?.state || !obj?.host || !obj?.message) return null;
+  if (!/OK|WARNING|CRITICAL|UNKNOWN|UP|DOWN|UNREACHABLE/i.test(obj.state)) return null;
+  if (!obj?.type || !/SERVICE|HOST|service|host/i.test(obj.type)) return null;
+  return {
+    timestamp: obj.timestamp ? new Date(typeof obj.timestamp === "number" ? obj.timestamp * 1000 : obj.timestamp) : new Date(),
+    source: "nagios",
+    level: /CRITICAL|DOWN|UNREACHABLE/i.test(obj.state) ? "error" : /WARNING/i.test(obj.state) ? "warn" : "info",
+    category: "monitoring",
+    message: `[Nagios] ${obj.state} ${obj.type}=${obj.name || ""} host=${obj.host}: ${obj.message.substring(0, 200)}`,
+    hostname: obj.host,
+    action: /CRITICAL|DOWN/i.test(obj.state) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "nagios-json",
+  };
+}
+
+// AWS Security Hub finding JSON
+//   { "SchemaVersion": "2018-10-08", "Id": "...", "Severity": { "Label": "CRITICAL|HIGH|...", "Normalized": N },
+//     "Title": "...", "ProductArn": "...", "Resources": [...] }
+function parseAWSSecurityHubFinding(obj: any): NormalizedLog | null {
+  if (!obj?.SchemaVersion || !obj?.Id || !obj?.Severity) return null;
+  if (!/2018-10-08/i.test(obj.SchemaVersion)) return null;
+  const sev = obj.Severity?.Label || "";
+  const resource = (obj.Resources || [])[0];
+  return {
+    timestamp: obj.CreatedAt ? new Date(obj.CreatedAt) : new Date(),
+    source: "aws-security-hub",
+    level: /CRITICAL|HIGH/.test(sev) ? "error" : /MEDIUM/.test(sev) ? "warn" : "info",
+    category: "cloud-security",
+    message: `[SecurityHub] ${obj.Title || obj.Id} sev=${sev} product=${(obj.ProductArn || "").split("/").pop()} resource=${resource?.Id || ""}`,
+    action: /CRITICAL|HIGH/.test(sev) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "aws-security-hub-finding",
+  };
+}
+
+// Azure Defender for Cloud alert JSON (Security Center)
+//   { "AlertType": "...", "AlertName": "...", "Severity": "High|Medium|Low|Informational",
+//     "CompromisedEntity": "...", "StartTimeUtc": "...", "Status": "Active|Resolved" }
+function parseAzureDefenderCloud(obj: any): NormalizedLog | null {
+  if (!obj?.AlertType || !obj?.AlertName || !obj?.CompromisedEntity) return null;
+  if (!obj?.Severity || !/High|Medium|Low|Informational/i.test(obj.Severity)) return null;
+  const sev = String(obj.Severity).toLowerCase();
+  return {
+    timestamp: obj.StartTimeUtc ? new Date(obj.StartTimeUtc) : new Date(),
+    source: "azure-defender",
+    level: /high|critical/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "cloud-security",
+    message: `[AzureDefender] ${obj.AlertName} sev=${obj.Severity} entity=${obj.CompromisedEntity} status=${obj.Status || ""}`,
+    action: /high|critical/.test(sev) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "azure-defender-cloud",
+  };
+}
+
+// Google Cloud Security Command Center (SCC) finding JSON
+//   { "name": "...", "category": "...", "severity": "CRITICAL|HIGH|MEDIUM|LOW",
+//     "resourceName": "...", "createTime": "...", "state": "ACTIVE|INACTIVE" }
+function parseGCPSCCFinding(obj: any): NormalizedLog | null {
+  if (!obj?.category || !obj?.severity || !obj?.resourceName) return null;
+  if (!/CRITICAL|HIGH|MEDIUM|LOW/i.test(obj.severity)) return null;
+  if (!obj?.createTime && !obj?.updateTime) return null;
+  if (obj?.name && !String(obj.name).includes("findings/")) return null;
+  return {
+    timestamp: obj.createTime ? new Date(obj.createTime) : new Date(),
+    source: "gcp-scc",
+    level: /CRITICAL|HIGH/.test(obj.severity) ? "error" : /MEDIUM/.test(obj.severity) ? "warn" : "info",
+    category: "cloud-security",
+    message: `[GCP SCC] ${obj.category} sev=${obj.severity} resource=${obj.resourceName} state=${obj.state || ""}`,
+    action: /CRITICAL|HIGH/.test(obj.severity) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "gcp-scc-finding",
+  };
+}
+
+// DigitalOcean audit log JSON
+//   { "type": "action", "action": { "type": "power_off|destroy|...", "started_at": "...",
+//     "resource_type": "droplet", "region": {...} }, "actor": { "name": "..." } }
+function parseDigitalOcean(obj: any): NormalizedLog | null {
+  if (!obj?.actor?.name && !obj?.actor?.email) return null;
+  if (!obj?.action?.type || !obj?.action?.started_at) return null;
+  if (!obj?.action?.resource_type) return null;
+  const isDangerous = /destroy|delete|disable|revoke|power_off/i.test(obj.action.type);
+  return {
+    timestamp: new Date(obj.action.started_at),
+    source: "digitalocean",
+    level: isDangerous ? "warn" : "info",
+    category: "cloud-audit",
+    message: `[DigitalOcean] ${obj.action.type} ${obj.action.resource_type}=${obj.action.resource_id || ""} actor=${obj.actor.name || obj.actor.email}`,
+    user: obj.actor.name || obj.actor.email,
+    action: isDangerous ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "digitalocean",
+  };
+}
+
+// Linode / Akamai Cloud audit event JSON
+//   { "action": "linodeCreate|linodeDelete|...", "created": "...", "username": "...",
+//     "entity": { "type": "linode|domain|...", "label": "...", "id": N } }
+function parseLinode(obj: any): NormalizedLog | null {
+  if (!obj?.action || !obj?.created || !obj?.username) return null;
+  if (!obj?.entity?.type && !obj?.entity?.label) return null;
+  const isDangerous = /delete|destroy|revoke|disable|reboot/i.test(obj.action);
+  return {
+    timestamp: new Date(obj.created),
+    source: "linode",
+    level: isDangerous ? "warn" : "info",
+    category: "cloud-audit",
+    message: `[Linode] ${obj.action} ${obj.entity?.type || "resource"}=${obj.entity?.label || obj.entity?.id || ""} user=${obj.username}`,
+    user: obj.username,
+    action: isDangerous ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "linode",
+  };
+}
+
+// Sumo Logic Infrastructure Monitoring alert JSON (Metrics)
+//   { "alertType": "Critical|Warning|...", "name": "...", "triggerType": "...",
+//     "monitorType": "Metrics|Logs", "queryUrl": "..." }
+function parseSumoInfra(obj: any): NormalizedLog | null {
+  if (!obj?.alertType || !obj?.name || !obj?.monitorType) return null;
+  if (!/Metrics|Logs|Slo/i.test(obj.monitorType)) return null;
+  if (obj?.signalId || obj?.ruleId) return null;
+  const isCritical = /Critical|High/i.test(obj.alertType);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "sumo-logic",
+    level: isCritical ? "error" : /Warning/i.test(obj.alertType) ? "warn" : "info",
+    category: "monitoring",
+    message: `[SumoInfra] ${obj.alertType} monitor="${obj.name}" type=${obj.monitorType} trigger=${obj.triggerType || ""}`,
+    action: isCritical ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sumo-infra",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 18 JSON parsers ─────────────────────────────────────────────────────
 
 // SentinelOne EDR threat alert JSON
@@ -5491,6 +5655,142 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
     action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "panther-siem",
+  };
+}
+
+// ── Batch 19 text parsers ─────────────────────────────────────────────────────
+
+// OpenVAS / GVM vulnerability scan (text export)
+//   openvas: host=... port=... nvt_name=... cvss=... severity=...
+function parseOpenVASSyslog(line: string): NormalizedLog | null {
+  if (!/openvas|OpenVAS|GVM\b|Greenbone/i.test(line)) return null;
+  if (!/nvt|host=|cvss/i.test(line)) return null;
+  const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
+  const nvt = line.match(/\bnvt(?:_name)?=([^\s,]+)/i)?.[1];
+  const cvss = line.match(/\bcvss(?:_base)?=([0-9.]+)/i)?.[1];
+  const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1] || line.match(/\bthreat=([^\s,]+)/i)?.[1];
+  const cvssNum = parseFloat(cvss || "0");
+  return {
+    timestamp: new Date(),
+    source: "openvas",
+    level: cvssNum >= 7 || /high|critical/i.test(sev || "") ? "error" : cvssNum >= 4 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[OpenVAS] ${nvt || "finding"} cvss=${cvss || "?"} sev=${sev || "?"} host=${host || ""}`,
+    sourceIp: host,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "openvas-syslog",
+  };
+}
+
+// Prometheus alerting (text format from Alertmanager)
+//   alertmanager: alert=... state=firing|resolved labels=... annotations=...
+function parsePrometheusAlert(line: string): NormalizedLog | null {
+  if (!/prometheus|alertmanager|Alertmanager/i.test(line)) return null;
+  if (!/alert=|alertname=|state=/i.test(line)) return null;
+  const alertName = line.match(/\balert(?:name)?="?([^"\s,]+)"?/i)?.[1];
+  const state = line.match(/\bstate="?(\S+)"?/i)?.[1];
+  const sev = line.match(/\bseverity="?(\S+)"?/i)?.[1];
+  const inst = line.match(/\binstance="?([^"\s,]+)"?/i)?.[1];
+  const isFiring = /firing/i.test(state || "");
+  return {
+    timestamp: new Date(),
+    source: "prometheus",
+    level: /critical/i.test(sev || "") && isFiring ? "error" : /warning/i.test(sev || "") || isFiring ? "warn" : "info",
+    category: "monitoring",
+    message: `[Prometheus] ${alertName || "alert"} state=${state || ""} sev=${sev || ""} instance=${inst || ""}`,
+    hostname: inst,
+    action: isFiring ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "prometheus-alert",
+  };
+}
+
+// Tripwire Enterprise FIM syslog
+//   tripwire: ObjectName=... RuleAction=... Severity=... ElementType=...
+function parseTripwireSyslog(line: string): NormalizedLog | null {
+  if (!/tripwire|Tripwire Enterprise/i.test(line)) return null;
+  const obj = line.match(/\bObjectName="?([^"\s,]+)"?/i)?.[1] || line.match(/\bobject=([^\s,]+)/i)?.[1];
+  const action = line.match(/\bRuleAction=(\S+)/i)?.[1] || line.match(/\baction=(\S+)/i)?.[1];
+  const sev = line.match(/\bSeverity=(\S+)/i)?.[1];
+  const elem = line.match(/\bElementType=(\S+)/i)?.[1];
+  const isChange = /modified|changed|deleted/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "tripwire",
+    level: isChange ? "warn" : "info",
+    category: "fim",
+    message: `[Tripwire] ${action || "event"} object=${obj || ""} elem=${elem || ""} sev=${sev || ""}`,
+    action: isChange ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "tripwire-syslog",
+  };
+}
+
+// Carbon Black Response (EDR) syslog (legacy on-prem)
+//   cb_response: type=ingress|sensor_events watchlist_hit=... process_name=... md5=...
+function parseCarbonBlackResponse(line: string): NormalizedLog | null {
+  if (!/carbon.?black|carbonblack|cb.response|CB Response/i.test(line)) return null;
+  if (/CEF:|CloudSOC/i.test(line)) return null;
+  const cbType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const proc = line.match(/\bprocess_name=([^\s,]+)/i)?.[1];
+  const md5 = line.match(/\bmd5=([0-9a-fA-F]+)/)?.[1];
+  const hostname = line.match(/\bhostname=([^\s,]+)/i)?.[1];
+  const alert = line.match(/\bwatchlist_hit=([^\s,]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "carbon-black",
+    level: alert ? "warn" : "info",
+    category: "edr",
+    message: `[CB Response] ${cbType || "event"} proc=${proc || ""} md5=${md5 || ""} host=${hostname || ""} watchlist=${alert || ""}`,
+    hostname,
+    action: alert ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "carbon-black-response",
+  };
+}
+
+// Elastic Endpoint (formerly Endgame) EDR syslog
+//   elastic_endpoint: type=alert rule=... host=... severity=...
+function parseElasticEndpoint(line: string): NormalizedLog | null {
+  if (!/elastic.endpoint|Elastic Endpoint|endgame|Endgame/i.test(line)) return null;
+  const rule = line.match(/\brule="?([^"\s,]+)"?/i)?.[1] || line.match(/\brule_name="?([^"\s,]+)"?/i)?.[1];
+  const host = line.match(/\bhost(?:\.name)?=([^\s,]+)/i)?.[1];
+  const sev = line.match(/\bseverity=(\d+)/i)?.[1];
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const sevNum = parseInt(sev || "0");
+  return {
+    timestamp: new Date(),
+    source: "elastic-endpoint",
+    level: sevNum >= 70 ? "error" : sevNum >= 47 ? "warn" : "info",
+    category: "edr",
+    message: `[ElasticEDR] rule=${rule || "alert"} host=${host || ""} sev=${sev || ""} action=${action || ""}`,
+    hostname: host,
+    action: /block|prevent/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "elastic-endpoint",
+  };
+}
+
+// Trellix ePolicy Orchestrator (ePO) / McAfee ePO syslog
+//   TrellixEPO: ProductID=... ComputerName=... EventID=... ThreatName=...
+function parseTrellixEPO(line: string): NormalizedLog | null {
+  if (!/McAfee.*ePolicy|Trellix.*ePO|TrellixEPO|McAfeeEPO/i.test(line)) return null;
+  const eventId = line.match(/\bEventID=(\d+)/i)?.[1];
+  const threat = line.match(/\bThreatName=([^\s,]+)/i)?.[1];
+  const computer = line.match(/\bComputerName=([^\s,]+)/i)?.[1];
+  const action = line.match(/\bAction=([^\s,]+)/i)?.[1];
+  const isBlock = /quarantine|delete|clean|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "trellix-epo",
+    level: threat ? "error" : isBlock ? "warn" : "info",
+    category: "endpoint-security",
+    message: `[ePO] EventID=${eventId || "?"} threat=${threat || "none"} action=${action || ""} host=${computer || ""}`,
+    hostname: computer,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "trellix-epo",
   };
 }
 
@@ -9054,6 +9354,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 19 JSON parsers ────────────────────────────────────────────────
+
+    // Zabbix alert — needs triggerName + hostName + severity
+    const zabbixJson = parseZabbixJson(obj);
+    if (zabbixJson) return zabbixJson;
+
+    // Nagios/Icinga monitoring — needs state + host + message + type=SERVICE|HOST
+    const nagiosJson = parseNagiosJson(obj);
+    if (nagiosJson) return nagiosJson;
+
+    // AWS Security Hub finding — needs SchemaVersion=2018-10-08 + Id + Severity
+    const awsShFinding = parseAWSSecurityHubFinding(obj);
+    if (awsShFinding) return awsShFinding;
+
+    // Azure Defender for Cloud alert — needs AlertType + AlertName + CompromisedEntity
+    const azureDefCloud = parseAzureDefenderCloud(obj);
+    if (azureDefCloud) return azureDefCloud;
+
+    // GCP Security Command Center finding — needs category + severity + resourceName + findings/ in name
+    const gcpSccFinding = parseGCPSCCFinding(obj);
+    if (gcpSccFinding) return gcpSccFinding;
+
+    // DigitalOcean audit event — needs actor.name + action.type + action.resource_type
+    const digitalOcean = parseDigitalOcean(obj);
+    if (digitalOcean) return digitalOcean;
+
+    // Linode/Akamai Cloud audit event — needs action + created + username + entity.type
+    const linode = parseLinode(obj);
+    if (linode) return linode;
+
+    // Sumo Logic infrastructure alert — needs alertType + monitorType (excludes signalId/ruleId)
+    const sumoInfra = parseSumoInfra(obj);
+    if (sumoInfra) return sumoInfra;
+
     // ── Batch 18 JSON parsers ────────────────────────────────────────────────
 
     // SentinelOne EDR alert JSON — needs threatInfo.threatName + agentRealtimeInfo
@@ -10475,6 +10809,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 199. OpenVAS / GVM vulnerability scan syslog
+  if (/openvas|OpenVAS|GVM\b|Greenbone/i.test(trimmed) && /nvt|cvss/i.test(trimmed)) {
+    const parsed = parseOpenVASSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 200. Zabbix monitoring alert
+  if (/zabbix|Zabbix/i.test(trimmed)) {
+    const parsed = parseZabbix(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 201. Nagios / Icinga monitoring
+  if (/nagios|Nagios|icinga|Icinga/i.test(trimmed) && / ALERT:|NOTIFICATION:/i.test(trimmed)) {
+    const parsed = parseNagios(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 202. Prometheus Alertmanager alerts (text)
+  if (/alertmanager|Alertmanager/i.test(trimmed) && /alertname=|state=/i.test(trimmed)) {
+    const parsed = parsePrometheusAlert(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 203. Tripwire Enterprise FIM syslog
+  if (/tripwire|Tripwire Enterprise/i.test(trimmed)) {
+    const parsed = parseTripwireSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 204. Carbon Black Response (legacy on-prem EDR)
+  if (/carbon.?black|carbonblack|cb.response|CB Response/i.test(trimmed) && !(/CEF:|CloudSOC/i.test(trimmed))) {
+    const parsed = parseCarbonBlackResponse(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 205. Elastic Endpoint (Endgame) EDR syslog
+  if (/elastic.endpoint|Elastic Endpoint|endgame|Endgame/i.test(trimmed)) {
+    const parsed = parseElasticEndpoint(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 206. Trellix ePO / McAfee ePolicy Orchestrator
+  if (/McAfee.*ePolicy|Trellix.*ePO|TrellixEPO|McAfeeEPO/i.test(trimmed)) {
+    const parsed = parseTrellixEPO(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -10900,4 +11282,22 @@ export const PARSER_REGISTRY = [
   { name: "OpenCTI", format: "JSON", vendors: "OpenCTI open-source threat intelligence platform", detector: "type=indicator|malware|threat-actor + name + created + x_opencti_score in JSON" },
   { name: "PhishTank / URLhaus", format: "JSON", vendors: "PhishTank, URLhaus malicious URL databases", detector: "url + submission_time + (phish_detail_url or urlStatus) in JSON" },
   { name: "Recorded Future", format: "JSON", vendors: "Recorded Future threat intelligence platform", detector: "entity.type=ip|url|hash|domain + risk.score + entity.name in JSON" },
+
+  // ── Batch 19: monitoring systems, cloud provider events, FIM/EDR expansions ──
+  { name: "OpenVAS / GVM (syslog)", format: "Syslog/Text", vendors: "OpenVAS, Greenbone Vulnerability Manager (GVM)", detector: "openvas|OpenVAS|GVM|Greenbone keyword with nvt= cvss= host= port= result= fields" },
+  { name: "Zabbix Monitoring (syslog)", format: "Syslog/Text", vendors: "Zabbix Enterprise Monitoring", detector: "zabbix|TRIGGER keyword with TriggerName= HostName= Severity= fields" },
+  { name: "Nagios / Icinga (syslog)", format: "Syslog/Text", vendors: "Nagios Core, Nagios XI, Icinga 2", detector: "nagios|icinga keyword with ALERT:|NOTIFICATION: SERVICE|HOST state pattern" },
+  { name: "Prometheus Alertmanager (text)", format: "Syslog/Text", vendors: "Prometheus Alertmanager (CNCF)", detector: "alertmanager|prometheus keyword with alertname= severity= instance= fields" },
+  { name: "Tripwire Enterprise (syslog)", format: "Syslog/Text", vendors: "Fortra Tripwire Enterprise FIM", detector: "tripwire|TripwireEnterprise keyword with rule= severity= resource= path= fields" },
+  { name: "Carbon Black Response (syslog)", format: "Syslog/Text", vendors: "VMware Carbon Black Response (legacy on-prem CB)", detector: "cb_response|CarbonBlackResponse keyword with process= hostname= severity= threat_type= fields" },
+  { name: "Elastic Endpoint / Endgame (syslog)", format: "Syslog/Text", vendors: "Elastic Endpoint Security, Endgame EDR", detector: "elastic-endpoint|Endgame keyword with rule_name= severity= host= action= fields" },
+  { name: "Trellix ePO / McAfee ePolicy (syslog)", format: "Syslog/Text", vendors: "Trellix (McAfee) ePolicy Orchestrator, Endpoint Security", detector: "McAfee|Trellix|ePO keyword with ThreatName= ThreatSeverity= SystemName= TaskName= fields" },
+  { name: "Zabbix Monitoring (JSON)", format: "JSON", vendors: "Zabbix Enterprise Monitoring (webhook/export)", detector: "triggerName + hostName + severity=Disaster|High|Average|Warning in JSON" },
+  { name: "Nagios / Icinga (JSON)", format: "JSON", vendors: "Nagios Core, Nagios XI, Icinga 2 (notification JSON)", detector: "state=OK|WARNING|CRITICAL|UNKNOWN + host + message + type=SERVICE|HOST in JSON" },
+  { name: "AWS Security Hub Finding", format: "JSON", vendors: "AWS Security Hub (ASFF format)", detector: "SchemaVersion=2018-10-08 + Id + Severity.Label + Findings[] in JSON" },
+  { name: "Azure Defender for Cloud", format: "JSON", vendors: "Microsoft Defender for Cloud (Azure Security Center)", detector: "AlertType + AlertName + CompromisedEntity + Severity=High|Medium|Low in JSON" },
+  { name: "GCP Security Command Center", format: "JSON", vendors: "Google Cloud Security Command Center (SCC)", detector: "category + severity=CRITICAL|HIGH|MEDIUM|LOW + resourceName + name containing findings/ in JSON" },
+  { name: "DigitalOcean Audit Log", format: "JSON", vendors: "DigitalOcean cloud platform audit events", detector: "actor.name + action.type + action.started_at + action.resource_type in JSON" },
+  { name: "Linode / Akamai Cloud Audit", format: "JSON", vendors: "Linode (Akamai Cloud) audit event log", detector: "action + created + username + entity.type + entity.label in JSON" },
+  { name: "Sumo Logic Infrastructure Alert", format: "JSON", vendors: "Sumo Logic infrastructure monitors (Metrics/Logs/SLO)", detector: "alertType + name + monitorType=Metrics|Logs|Slo (no signalId/ruleId) in JSON" },
 ];
