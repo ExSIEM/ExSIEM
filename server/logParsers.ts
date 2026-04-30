@@ -5379,6 +5379,110 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 53 — Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security, Orca Security ───────────────
+
+// Falco runtime security syslog
+//   falco: rule=Write+below+etc priority=WARNING output="File below /etc opened for writing. user=root" proc.name=bash
+function parseFalcoRuntimeSyslog(line: string): NormalizedLog | null {
+  if (!/\bfalco\b/i.test(line)) return null;
+  if (!/\b(?:rule=|priority=|proc\.name=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const rule = /rule=([^\s,]+)/i.exec(line)?.[1]?.replace(/\+/g, " ") ?? "";
+  const priority = /priority=(\w+)/i.exec(line)?.[1] ?? "warning";
+  const procName = /proc\.name=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const container = /container\.id=(\S+)/i.exec(line)?.[1] ?? "";
+  const image = /container\.image=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /CRITICAL|ERROR/i.test(priority) ? "error" : /WARNING/i.test(priority) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "falco",
+    level: lvl,
+    category: "threat",
+    message: `Falco [${priority}] ${rule} proc=${procName} user=${user} container=${container} image=${image}`,
+    user,
+    action: rule,
+    rawLine: line,
+    parserUsed: "parseFalcoRuntimeSyslog",
+  };
+}
+
+// Trivy container / IaC scan syslog
+//   trivy: target=nginx:latest severity=CRITICAL vuln_id=CVE-2023-1234 pkg=openssl installed=1.0.2k fixed=1.1.1q
+function parseTrivySyslog(line: string): NormalizedLog | null {
+  if (!/\btrivy\b/i.test(line)) return null;
+  if (!/\b(?:vuln_id=|severity=CRITICAL|severity=HIGH|pkg=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const target = /target=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const vulnId = /vuln_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const pkg = /pkg=(\S+)/i.exec(line)?.[1] ?? "";
+  const installed = /installed=(\S+)/i.exec(line)?.[1] ?? "";
+  const fixed = /fixed=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /CRITICAL/i.test(severity) ? "error" : /HIGH/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "trivy",
+    level: lvl,
+    category: "vulnerability",
+    message: `Trivy ${vulnId} severity=${severity} target=${target} pkg=${pkg} installed=${installed} fixed=${fixed}`,
+    action: vulnId,
+    rawLine: line,
+    parserUsed: "parseTrivySyslog",
+  };
+}
+
+// OWASP ZAP dynamic scan syslog
+//   zap: alert=SQL+Injection risk=High url=http://target/login param=id evidence=1%27 cweid=89 wascid=19
+function parseOWASPZAPSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zap|owasp.*zap|zaproxy)\b/i.test(line)) return null;
+  if (!/\b(?:alert=|risk=|cweid=|evidence=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alert = /alert=([^\s,]+)/i.exec(line)?.[1]?.replace(/\+/g, " ") ?? "";
+  const risk = /risk=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const url = /url=(\S+)/i.exec(line)?.[1] ?? "";
+  const param = /param=(\S+)/i.exec(line)?.[1] ?? "";
+  const cweId = /cweid=(\d+)/i.exec(line)?.[1] ?? "";
+  const evidence = /evidence=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /High|Critical/i.test(risk) ? "error" : /Medium/i.test(risk) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "owasp-zap",
+    level: lvl,
+    category: "vulnerability",
+    message: `ZAP [${risk}] ${alert} url=${String(url).slice(0, 80)} param=${param} cwe=${cweId} evidence=${evidence}`,
+    action: alert,
+    rawLine: line,
+    parserUsed: "parseOWASPZAPSyslog",
+  };
+}
+
+// Datadog Security Monitoring / CSPM syslog
+//   datadog: rule_name=BruteForce severity=high signal_id=AQ123 service=auth host=web01 env=prod tags=attacker
+function parseDatadogSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\bdatadog\b/i.test(line)) return null;
+  if (!/\b(?:signal_id=|rule_name=|service=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const signalId = /signal_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const service = /service=(\S+)/i.exec(line)?.[1] ?? "";
+  const host = /host=(\S+)/i.exec(line)?.[1] ?? "";
+  const env = /env=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "datadog-security",
+    level: lvl,
+    category: "threat",
+    message: `Datadog ${ruleName} severity=${severity} signal=${signalId} service=${service} host=${host} env=${env}`,
+    hostname: host,
+    action: ruleName || signalId,
+    rawLine: line,
+    parserUsed: "parseDatadogSecuritySyslog",
+  };
+}
+
 // ── Batch 52 — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ───────────────────
 
 // Juniper SRX / EX firewall syslog (JunOS)
@@ -10348,6 +10452,84 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 53 JSON parsers — Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security, Orca ───────────
+
+function parseFalcoRuntimeJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Falco JSON output: rule + priority + output_fields
+  const rule = obj.rule ?? "";
+  const priority = obj.priority ?? "";
+  if (!rule || !priority) return null;
+  const fields = obj.output_fields ?? obj.fields ?? {};
+  const procName = fields["proc.name"] ?? fields.proc_name ?? "";
+  const user = fields["user.name"] ?? fields.user ?? "";
+  const container = fields["container.id"] ?? fields.container_id ?? "";
+  const image = fields["container.image.repository"] ?? fields.container_image ?? "";
+  const ns = fields["k8s.ns.name"] ?? fields.namespace ?? "";
+  const lvl = /CRITICAL|ERROR/i.test(priority) ? "error" : /WARNING/i.test(priority) ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "falco",
+    level: lvl,
+    category: "threat",
+    message: `Falco [${priority}] ${rule} proc=${procName} user=${user} container=${container} image=${image} ns=${ns}`,
+    user,
+    action: rule,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseFalcoRuntimeJson",
+  };
+}
+
+function parseOWASPZAPJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // ZAP JSON report: alert + riskcode + cweid + url + param
+  const alert = obj.alert ?? obj.name ?? "";
+  const riskCode = obj.riskcode ?? obj.risk_code ?? -1;
+  if (!alert || riskCode < 0) return null;
+  if (!obj.url && !obj.cweid && !obj.instances) return null;
+  const risk = ["Informational", "Low", "Medium", "High", "Critical"][Math.min(riskCode, 4)] ?? "Medium";
+  const url = obj.url ?? obj.instances?.[0]?.uri ?? "";
+  const param = obj.param ?? obj.instances?.[0]?.param ?? "";
+  const cweId = obj.cweid ?? "";
+  const evidence = obj.evidence ?? obj.instances?.[0]?.evidence ?? "";
+  const lvl = riskCode >= 3 ? "error" : riskCode >= 2 ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "owasp-zap",
+    level: lvl,
+    category: "vulnerability",
+    message: `ZAP [${risk}] ${alert} url=${String(url).slice(0, 80)} param=${param} cwe=${cweId} evidence=${String(evidence).slice(0, 40)}`,
+    action: alert,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseOWASPZAPJson",
+  };
+}
+
+function parseDatadogSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Datadog Security Signal: type=signal + attributes.status + attributes.rule.name
+  const type = obj.type ?? "";
+  const ruleName = obj.attributes?.rule?.name ?? obj.rule_name ?? obj.name ?? "";
+  if (type !== "signal" && !ruleName) return null;
+  if (!obj.attributes && !obj.severity && !obj.signal_id) return null;
+  const severity = obj.attributes?.status ?? obj.severity ?? "medium";
+  const signalId = obj.id ?? obj.signal_id ?? "";
+  const service = obj.attributes?.tags?.find((t: string) => t.startsWith("service:"))?.split(":")?.[1] ?? "";
+  const host = obj.attributes?.tags?.find((t: string) => t.startsWith("host:"))?.split(":")?.[1] ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.attributes?.timestamp ? new Date(obj.attributes.timestamp) : new Date(),
+    source: "datadog-security",
+    level: lvl,
+    category: "threat",
+    message: `Datadog ${ruleName} severity=${severity} signal=${signalId} service=${service} host=${host}`,
+    hostname: host,
+    action: ruleName || signalId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDatadogSecurityJson",
   };
 }
 
@@ -21207,6 +21389,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 53 JSON parsers — Falco, Trivy, OWASP ZAP, Semgrep, Datadog, Orca ──────────────────
+
+    // Falco runtime security — needs rule + priority + output_fields.proc.name
+    const falcoB53 = parseFalcoRuntimeJson(obj);
+    if (falcoB53) return falcoB53;
+
+    // Trivy container scan — needs ArtifactName + Results[].Vulnerabilities[] or VulnerabilityID
+    const trivyB53 = parseTrivyJson(obj);
+    if (trivyB53) return trivyB53;
+
+    // OWASP ZAP DAST — needs alert + riskcode + cweid + url/instances[]
+    const zapB53 = parseOWASPZAPJson(obj);
+    if (zapB53) return zapB53;
+
+    // Semgrep SAST — needs check_id + path + extra.severity + extra.message
+    const semgrepB53 = parseSemgrepJson(obj);
+    if (semgrepB53) return semgrepB53;
+
+    // Datadog Security Signal — needs type=signal + attributes.rule.name + attributes.status
+    const datadogB53 = parseDatadogSecurityJson(obj);
+    if (datadogB53) return datadogB53;
+
+    // Orca Security — needs type + severity + asset_name + subject_type + rule_id
+    const orcaB53 = parseOrcaSecurityJson(obj);
+    if (orcaB53) return orcaB53;
+
     // ── Batch 52 JSON parsers — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ─────
 
     // Juniper SRX/EX/QFX — needs event-tag + source-address + destination-address + product=juniper
@@ -24130,6 +24338,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 53 — Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security ───────────────────────────
+
+  // 418. Falco runtime security syslog
+  if (/\bfalco\b/i.test(trimmed) && /\b(?:rule=|priority=|proc\.name=)\b/i.test(trimmed)) {
+    const parsed = parseFalcoRuntimeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 419. Trivy container scan syslog
+  if (/\btrivy\b/i.test(trimmed) && /\b(?:vuln_id=|severity=CRITICAL|severity=HIGH|pkg=)\b/i.test(trimmed)) {
+    const parsed = parseTrivySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 420. OWASP ZAP DAST syslog
+  if (/\b(?:zap|owasp.*zap|zaproxy)\b/i.test(trimmed) && /\b(?:alert=|risk=|cweid=)\b/i.test(trimmed)) {
+    const parsed = parseOWASPZAPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 421. Semgrep SAST syslog
+  if (/\bsemgrep\b/i.test(trimmed) && /\b(?:rule_id=|path=|line=)\b/i.test(trimmed)) {
+    const parsed = parseSemgrepSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 422. Datadog Security Monitoring syslog
+  if (/\bdatadog\b/i.test(trimmed) && /\b(?:signal_id=|rule_name=|service=)\b/i.test(trimmed)) {
+    const parsed = parseDatadogSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 52 — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ───────────────────
 
   // 413. Juniper SRX / JunOS firewall syslog
@@ -25654,6 +25894,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 53: Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security, Orca Security ────────────────
+  { name: "Falco Runtime Security (syslog)", format: "Syslog/Text", vendors: "Falco open-source runtime security syslog", detector: "falco keyword with rule=|priority=|proc.name= fields" },
+  { name: "Trivy Container Scan (syslog)", format: "Syslog/Text", vendors: "Aqua Trivy container / IaC vulnerability scan syslog", detector: "trivy keyword with vuln_id=|severity=CRITICAL|severity=HIGH|pkg= fields" },
+  { name: "OWASP ZAP DAST (syslog)", format: "Syslog/Text", vendors: "OWASP ZAP dynamic application security test syslog", detector: "zap|owasp.*zap keyword with alert=|risk=|cweid= fields" },
+  { name: "Semgrep SAST (syslog)", format: "Syslog/Text", vendors: "Semgrep static application security test syslog", detector: "semgrep keyword with rule_id=|path=|line= fields" },
+  { name: "Datadog Security Monitoring (syslog)", format: "Syslog/Text", vendors: "Datadog Cloud Security Management / SIEM signal syslog", detector: "datadog keyword with signal_id=|rule_name=|service= fields" },
+  { name: "Falco Runtime Security (JSON)", format: "JSON", vendors: "Falco JSON output (rule + priority + output_fields)", detector: "rule + priority + output_fields.proc.name + output_fields.container.id in JSON" },
+  { name: "Trivy Container Scan (JSON)", format: "JSON", vendors: "Aqua Trivy JSON scan report (ArtifactName + Results[])", detector: "ArtifactName + Results[].Vulnerabilities[].VulnerabilityID + Severity in JSON" },
+  { name: "OWASP ZAP DAST (JSON)", format: "JSON", vendors: "OWASP ZAP dynamic scan JSON report", detector: "alert + riskcode + cweid + url/instances[] + param in JSON" },
+  { name: "Semgrep SAST (JSON)", format: "JSON", vendors: "Semgrep SAST findings JSON output", detector: "check_id + path + start.line + extra.severity + extra.message in JSON" },
+  { name: "Datadog Security Monitoring (JSON)", format: "JSON", vendors: "Datadog Security Signal JSON (CSPM / Cloud SIEM)", detector: "type=signal + attributes.rule.name + attributes.status + attributes.tags[] in JSON" },
+  { name: "Orca Security (JSON)", format: "JSON", vendors: "Orca Security cloud security platform alert JSON", detector: "type + severity + asset_name + subject_type + rule_id + cloud_account_id in JSON" },
 
   // ── Batch 52: Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ────────────────────
   { name: "Juniper SRX / JunOS Firewall (syslog)", format: "Syslog/Text", vendors: "Juniper Networks SRX / EX / QFX JunOS firewall syslog", detector: "juniper|JunOS keyword with FIREWALL_|RT_FLOW|zone=|policy= fields" },
