@@ -5379,6 +5379,141 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 81 — Symantec DLP, Digital Guardian, Nightfall AI, QNAP NAS, Synology NAS ─────────────
+
+// Symantec DLP (Broadcom) policy violation syslog
+//   symantec-dlp: policy_name=Confidential_Data_Block severity=HIGH incident_id=12345 user=jdoe endpoint=LAPTOP01 action=BLOCKED protocol=HTTP
+function parseSymantecDLPSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:symantec[.\-]dlp|symantec[.\-]data[.\-]loss|broadcom[.\-]dlp)\b/i.test(line)) return null;
+  if (!/\b(?:policy_name=|incident_id=\d|dlp_severity=|action=BLOCKED|action=DETECTED|endpoint_dlp=)\b/i.test(line)) return null;
+  const policy = line.match(/\bpolicy_name=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\b(?:severity|dlp_severity)=([^\s,]+)/i)?.[1];
+  const incId = line.match(/\bincident_id=(\d+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const endpoint = line.match(/\bendpoint=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const protocol = line.match(/\bprotocol=([^\s,]+)/i)?.[1];
+  const isBlock = /blocked/i.test(action || "");
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "symantec-dlp",
+    level: lvl,
+    category: "dlp",
+    message: `[SymantecDLP] policy=${policy || ""} incident=${incId || ""} user=${user || ""} action=${action || ""} proto=${protocol || ""}`,
+    user,
+    hostname: endpoint,
+    protocol: protocol?.toLowerCase(),
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "symantec-dlp-syslog",
+  };
+}
+
+// Digital Guardian endpoint DLP syslog
+//   digital-guardian: rule_name=Sensitive_File_Copy operation=COPY classification=PII user=jdoe src=LAPTOP01 dst=USB_Drive bytes=204800
+function parseDigitalGuardianSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:digital[.\-]guardian|dg[.\-]agent|fortra[.\-]dg)\b/i.test(line)) return null;
+  if (!/\b(?:rule_name=|operation=COPY|operation=PRINT|operation=EMAIL|classification=|dg_alert=)\b/i.test(line)) return null;
+  const rule = line.match(/\brule_name=([^\s,]+)/i)?.[1];
+  const operation = line.match(/\boperation=([^\s,]+)/i)?.[1];
+  const classification = line.match(/\bclassification=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const src = line.match(/\bsrc=([^\s,]+)/i)?.[1];
+  const dst = line.match(/\bdst=([^\s,]+)/i)?.[1];
+  const bytes = line.match(/\bbytes=(\d+)/i)?.[1];
+  const isRisky = /pii|confidential|secret|restricted/i.test(classification || "");
+  return {
+    timestamp: new Date(),
+    source: "digital-guardian",
+    level: isRisky ? "error" : "warn",
+    category: "dlp",
+    message: `[DigitalGuardian] rule=${rule || ""} op=${operation || ""} class=${classification || ""} user=${user || ""} src=${src || ""} dst=${dst || ""}`,
+    user,
+    hostname: src,
+    action: /block|prevent/i.test(rule || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "digital-guardian-syslog",
+  };
+}
+
+// Nightfall AI cloud DLP syslog
+//   nightfall: finding_id=NF-67890 detector=CREDIT_CARD confidence=VERY_LIKELY service=Slack channel=#finance user=jdoe action=REDACTED
+function parseNightfallSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:nightfall[.\-]ai|nightfall[.\-]dlp|nightfall[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:finding_id=NF-|detector=|confidence=VERY_LIKELY|confidence=LIKELY|nightfall_alert=)\b/i.test(line)) return null;
+  const findingId = line.match(/\bfinding_id=(NF-\S+)/i)?.[1];
+  const detector = line.match(/\bdetector=([^\s,]+)/i)?.[1];
+  const confidence = line.match(/\bconfidence=([^\s,]+)/i)?.[1];
+  const service = line.match(/\bservice=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /very_likely/i.test(confidence || "") ? "error" : /likely/i.test(confidence || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "nightfall",
+    level: lvl,
+    category: "dlp",
+    message: `[Nightfall] detector=${detector || ""} confidence=${confidence || ""} service=${service || ""} user=${user || ""} action=${action || ""}`,
+    user,
+    action: /redacted|blocked/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "nightfall-syslog",
+  };
+}
+
+// QNAP NAS security audit syslog
+//   qnap: user=admin src_ip=203.0.113.5 action=login result=success device=TS-453E app=FileStation path=/Share/Finance
+function parseQNAPSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:qnap[.\-]nas|qts[.\-]os|qnap[.\-]qts)\b/i.test(line)) return null;
+  if (!/\b(?:app=FileStation|app=QuTS|result=success|result=failure|qnap_event=|action=login|action=logout)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
+  const app = line.match(/\bapp=([^\s,]+)/i)?.[1];
+  const path = line.match(/\bpath=([^\s,]+)/i)?.[1];
+  const isFailure = /failure|fail/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "qnap",
+    level: isFailure ? "warn" : "info",
+    category: "storage",
+    message: `[QNAP] action=${action || ""} user=${user || ""} src=${srcIp || ""} app=${app || ""} result=${result || ""} path=${path || ""}`,
+    sourceIp: srcIp,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "qnap-syslog",
+  };
+}
+
+// Synology NAS security audit syslog
+//   synology: user=admin src_ip=203.0.113.5 action=login result=success app=DSM path=/volume1/Data
+function parseSynologySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:synology[.\-]nas|synology[.\-]dsm|synology[.\-]diskstation)\b/i.test(line)) return null;
+  if (!/\b(?:app=DSM|app=FileStation|app=SynologyDrive|result=success|result=failed|synology_event=)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
+  const app = line.match(/\bapp=([^\s,]+)/i)?.[1];
+  const path = line.match(/\bpath=([^\s,]+)/i)?.[1];
+  const isFailure = /fail/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "synology",
+    level: isFailure ? "warn" : "info",
+    category: "storage",
+    message: `[Synology] action=${action || ""} user=${user || ""} src=${srcIp || ""} app=${app || ""} result=${result || ""} path=${path || ""}`,
+    sourceIp: srcIp,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "synology-syslog",
+  };
+}
+
 // ── Batch 80 — Zerto DR, Arcserve Backup, Veritas Backup Exec, Druva inSync, Egnyte ──────────────
 
 // Zerto IT Resilience Platform (DR) syslog
@@ -7376,6 +7511,119 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 81 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Symantec DLP JSON incident
+//   { "policy_name": "Confidential_Data_Block", "severity": "HIGH", "incident_id": 12345,
+//     "user": "jdoe", "endpoint": "LAPTOP01", "action": "BLOCKED", "protocol": "HTTP",
+//     "match_count": 3, "data_identifier": "SSN" }
+function parseSymantecDLPJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy_name && !obj?.symantec_dlp_incident) return null;
+  if (!obj?.incident_id && !obj?.action) return null;
+  if (!/blocked|detected|quarantined/i.test(obj.action || "")) return null;
+  const isBlock = /blocked/i.test(obj.action || "");
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(obj.severity || "") ? "error" : /medium/i.test(obj.severity || "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "symantec-dlp",
+    level: lvl,
+    category: "dlp",
+    message: `[SymantecDLP] policy=${obj.policy_name || ""} incident=${obj.incident_id || ""} user=${obj.user || ""} action=${obj.action || ""} id=${obj.data_identifier || ""}`,
+    user: obj.user,
+    hostname: obj.endpoint,
+    protocol: obj.protocol?.toLowerCase(),
+    action: isBlock ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "symantec-dlp-json",
+  };
+}
+
+// Digital Guardian endpoint DLP JSON event
+//   { "rule_name": "Sensitive_File_Copy", "operation": "COPY", "classification": "PII",
+//     "user": "jdoe", "src_host": "LAPTOP01", "dst_device": "USB_Drive", "bytes": 204800 }
+function parseDigitalGuardianJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule_name && !obj?.dg_rule) return null;
+  if (!obj?.operation && !obj?.classification) return null;
+  if (!/copy|print|email|upload|download|move/i.test(obj.operation || "")) return null;
+  const isRisky = /pii|confidential|secret|restricted/i.test(obj.classification || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "digital-guardian",
+    level: isRisky ? "error" : "warn",
+    category: "dlp",
+    message: `[DigitalGuardian] rule=${obj.rule_name || ""} op=${obj.operation || ""} class=${obj.classification || ""} user=${obj.user || ""} src=${obj.src_host || ""}`,
+    user: obj.user,
+    hostname: obj.src_host,
+    action: /block|prevent/i.test(obj.rule_name || "") ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "digital-guardian-json",
+  };
+}
+
+// Nightfall AI cloud DLP JSON finding
+//   { "finding_id": "NF-67890", "detector": "CREDIT_CARD", "confidence": "VERY_LIKELY",
+//     "service": "Slack", "channel": "#finance", "user": "jdoe", "action": "REDACTED" }
+function parseNightfallJson(obj: any): NormalizedLog | null {
+  if (!obj?.finding_id?.toString().startsWith("NF-") && !obj?.nightfall_finding) return null;
+  if (!obj?.detector && !obj?.confidence) return null;
+  const lvl: "error" | "warn" | "info" = /very_likely/i.test(obj.confidence || "") ? "error" : /likely/i.test(obj.confidence || "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "nightfall",
+    level: lvl,
+    category: "dlp",
+    message: `[Nightfall] detector=${obj.detector || ""} confidence=${obj.confidence || ""} service=${obj.service || ""} user=${obj.user || ""} action=${obj.action || ""}`,
+    user: obj.user,
+    action: /redacted|blocked/i.test(obj.action || "") ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "nightfall-json",
+  };
+}
+
+// QNAP NAS security audit JSON
+//   { "user": "admin", "src_ip": "203.0.113.5", "action": "login",
+//     "result": "success", "app": "FileStation", "path": "/Share/Finance", "nas_model": "TS-453E" }
+function parseQNAPJson(obj: any): NormalizedLog | null {
+  if (!obj?.nas_model && !obj?.qnap_device) return null;
+  if (!obj?.action && !obj?.app) return null;
+  if (!/login|logout|file|share|setting|permission/i.test(obj.action || obj.app || "")) return null;
+  const isFailure = /fail/i.test(obj.result || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "qnap",
+    level: isFailure ? "warn" : "info",
+    category: "storage",
+    message: `[QNAP] action=${obj.action || ""} user=${obj.user || ""} src=${obj.src_ip || ""} app=${obj.app || ""} result=${obj.result || ""}`,
+    sourceIp: obj.src_ip,
+    user: obj.user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "qnap-json",
+  };
+}
+
+// Synology NAS security audit JSON
+//   { "user": "admin", "src_ip": "203.0.113.5", "action": "login",
+//     "result": "success", "app": "DSM", "path": "/volume1/Data", "dsm_version": "7.1" }
+function parseSynologyJson(obj: any): NormalizedLog | null {
+  if (!obj?.dsm_version && !obj?.synology_device) return null;
+  if (!obj?.action && !obj?.app) return null;
+  if (!/login|logout|file|share|setting|permission/i.test(obj.action || obj.app || "")) return null;
+  const isFailure = /fail/i.test(obj.result || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "synology",
+    level: isFailure ? "warn" : "info",
+    category: "storage",
+    message: `[Synology] action=${obj.action || ""} user=${obj.user || ""} src=${obj.src_ip || ""} app=${obj.app || ""} result=${obj.result || ""}`,
+    sourceIp: obj.src_ip,
+    user: obj.user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "synology-json",
   };
 }
 
@@ -27224,6 +27472,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 81 JSON parsers — Symantec DLP, Digital Guardian, Nightfall AI, QNAP, Synology ────────
+
+    // Symantec DLP — needs policy_name + incident_id + action (blocked|detected) + user
+    const symantecDLPJ = parseSymantecDLPJson(obj);
+    if (symantecDLPJ) return symantecDLPJ;
+
+    // Digital Guardian — needs rule_name + operation (copy|print|email) + classification
+    const digitalGuardianJ = parseDigitalGuardianJson(obj);
+    if (digitalGuardianJ) return digitalGuardianJ;
+
+    // Nightfall AI — needs finding_id (NF-*) + detector + confidence (VERY_LIKELY|LIKELY)
+    const nightfallJ = parseNightfallJson(obj);
+    if (nightfallJ) return nightfallJ;
+
+    // QNAP NAS — needs nas_model + action (login|file|share) + result
+    const qnapJ = parseQNAPJson(obj);
+    if (qnapJ) return qnapJ;
+
+    // Synology NAS — needs dsm_version + action (login|file|share) + result
+    const synologyJ = parseSynologyJson(obj);
+    if (synologyJ) return synologyJ;
+
     // ── Batch 80 JSON parsers — Zerto DR, Arcserve, Backup Exec, Druva inSync, Egnyte ─────────────
 
     // Zerto DR — needs vpg_name + event (VPG_*|rpo*) + alert_type
@@ -30687,6 +30957,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 81 — Symantec DLP, Digital Guardian, Nightfall AI, QNAP NAS, Synology NAS ─────────────
+
+  // 552. Symantec DLP policy violation
+  if (/\b(?:symantec[.\-]dlp|symantec[.\-]data[.\-]loss|broadcom[.\-]dlp)\b/i.test(trimmed) && /\b(?:policy_name=|incident_id=\d|dlp_severity=|action=BLOCKED|action=DETECTED|endpoint_dlp=)\b/i.test(trimmed)) {
+    const parsed = parseSymantecDLPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 553. Digital Guardian endpoint DLP
+  if (/\b(?:digital[.\-]guardian|dg[.\-]agent|fortra[.\-]dg)\b/i.test(trimmed) && /\b(?:rule_name=|operation=COPY|operation=PRINT|operation=EMAIL|classification=|dg_alert=)\b/i.test(trimmed)) {
+    const parsed = parseDigitalGuardianSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 554. Nightfall AI cloud DLP
+  if (/\b(?:nightfall[.\-]ai|nightfall[.\-]dlp|nightfall[.\-]cloud)\b/i.test(trimmed) && /\b(?:finding_id=NF-|detector=|confidence=VERY_LIKELY|confidence=LIKELY|nightfall_alert=)\b/i.test(trimmed)) {
+    const parsed = parseNightfallSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 555. QNAP NAS security audit
+  if (/\b(?:qnap[.\-]nas|qts[.\-]os|qnap[.\-]qts)\b/i.test(trimmed) && /\b(?:app=FileStation|app=QuTS|result=success|result=failure|qnap_event=|action=login|action=logout)\b/i.test(trimmed)) {
+    const parsed = parseQNAPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 556. Synology NAS security audit
+  if (/\b(?:synology[.\-]nas|synology[.\-]dsm|synology[.\-]diskstation)\b/i.test(trimmed) && /\b(?:app=DSM|app=FileStation|app=SynologyDrive|result=success|result=failed|synology_event=)\b/i.test(trimmed)) {
+    const parsed = parseSynologySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 80 — Zerto DR, Arcserve Backup, Veritas Backup Exec, Druva inSync, Egnyte ──────────────
 
   // 547. Zerto IT Resilience Platform (DR)
@@ -33065,6 +33367,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 81: Symantec DLP, Digital Guardian, Nightfall AI, QNAP NAS, Synology NAS ────────────────────
+  { name: "Symantec DLP (syslog)", format: "Syslog/Text", vendors: "Symantec (Broadcom) DLP policy violation syslog", detector: "symantec-dlp|broadcom-dlp keyword with policy_name=|incident_id=N|action=BLOCKED|DETECTED fields" },
+  { name: "Digital Guardian DLP (syslog)", format: "Syslog/Text", vendors: "Digital Guardian endpoint DLP event syslog", detector: "digital-guardian|dg-agent keyword with rule_name=|operation=COPY|PRINT|EMAIL|classification= fields" },
+  { name: "Nightfall AI DLP (syslog)", format: "Syslog/Text", vendors: "Nightfall AI cloud DLP finding syslog", detector: "nightfall-ai|nightfall-dlp keyword with finding_id=NF-|detector=|confidence=VERY_LIKELY|LIKELY fields" },
+  { name: "QNAP NAS (syslog)", format: "Syslog/Text", vendors: "QNAP NAS security audit event syslog", detector: "qnap-nas|qts-os keyword with app=FileStation|QuTS|result=success|failure|action=login fields" },
+  { name: "Synology NAS (syslog)", format: "Syslog/Text", vendors: "Synology DiskStation NAS security audit syslog", detector: "synology-nas|synology-dsm keyword with app=DSM|FileStation|SynologyDrive|result=success|failed fields" },
+  { name: "Symantec DLP (JSON)", format: "JSON", vendors: "Symantec (Broadcom) DLP JSON incident report", detector: "policy_name + incident_id + action (blocked|detected) + data_identifier in JSON" },
+  { name: "Digital Guardian DLP (JSON)", format: "JSON", vendors: "Digital Guardian endpoint DLP JSON event", detector: "rule_name + operation (copy|print|email|upload) + classification in JSON" },
+  { name: "Nightfall AI DLP (JSON)", format: "JSON", vendors: "Nightfall AI cloud DLP JSON finding", detector: "finding_id (NF-*) + detector + confidence (VERY_LIKELY|LIKELY) + service in JSON" },
+  { name: "QNAP NAS (JSON)", format: "JSON", vendors: "QNAP NAS security audit JSON event", detector: "nas_model + action (login|file|share) + result + app in JSON" },
+  { name: "Synology NAS (JSON)", format: "JSON", vendors: "Synology DiskStation NAS security audit JSON", detector: "dsm_version + action (login|file|share) + result + app in JSON" },
 
   // ── Batch 80: Zerto DR, Arcserve Backup, Veritas Backup Exec, Druva inSync, Egnyte ──────────────────
   { name: "Zerto DR Platform (syslog)", format: "Syslog/Text", vendors: "Zerto IT resilience and disaster recovery syslog", detector: "zerto-io|zerto-dr keyword with vpg_name=|event=VPG_|rpo_alert=|alert_type=RPO fields" },
