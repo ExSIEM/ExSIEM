@@ -5379,6 +5379,126 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 78 — Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ────────────────────────────────────
+
+// Kyverno Kubernetes policy engine syslog
+//   kyverno: kind=ClusterPolicy policy=restrict-privileged-containers rule=restrict-privileged action=Blocked resource=pod/web-deploy ns=production
+function parseKyvernoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kyverno[.\-]io|kyverno[.\-]policy|kyverno[.\-]engine)\b/i.test(line)) return null;
+  if (!/\b(?:kind=ClusterPolicy|kind=Policy|action=Blocked|action=Allowed|resource=pod|policy=)\b/i.test(line)) return null;
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
+  const ns = line.match(/\b(?:ns|namespace)=([^\s,]+)/i)?.[1];
+  const isBlocked = /blocked|deny|fail/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "kyverno",
+    level: isBlocked ? "warn" : "info",
+    category: "k8s-policy",
+    message: `[Kyverno] policy=${policy || ""} rule=${rule || ""} action=${action || ""} resource=${resource || ""} ns=${ns || ""}`,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "kyverno-syslog",
+  };
+}
+
+// KubeHunter Kubernetes penetration testing syslog
+//   kube-hunter: vulnerability=PodPrivilegeEscalation severity=high category=PrivilegeEscalation location=10.1.1.5:10250 evidence=CAP_NET_ADMIN
+function parseKubeHunterSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kube[.\-]hunter|kubehunter[.\-]io|aquasec[.\-]kubehunter)\b/i.test(line)) return null;
+  if (!/\b(?:vulnerability=|kube_hunter_vuln=|severity=high|severity=medium|category=)\b/i.test(line)) return null;
+  const vuln = line.match(/\bvulnerability=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const category = line.match(/\bcategory=([^\s,]+)/i)?.[1];
+  const location = line.match(/\blocation=([^\s,]+)/i)?.[1];
+  const evidence = line.match(/\bevidence=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "kube-hunter",
+    level: lvl,
+    category: "k8s-pentest",
+    message: `[KubeHunter] ${vuln || "vulnerability"} severity=${severity || ""} category=${category || ""} location=${location || ""}`,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "kube-hunter-syslog",
+  };
+}
+
+// Linkerd service mesh security syslog
+//   linkerd: src=10.1.1.5:56789 dst=10.2.2.6:8080 tls=true identity=web.default.serviceaccount.identity.linkerd.cluster.local status=200
+function parseLinkerdSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:linkerd[.\-]io|linkerd[.\-]proxy|linkerd[.\-]control)\b/i.test(line)) return null;
+  if (!/\b(?:identity=.*linkerd|tls=true|tls=false|linkerd_proxy=|l5d-proxy=)\b/i.test(line)) return null;
+  const src = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?/i);
+  const dst = line.match(/\bdst=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?/i);
+  const tls = line.match(/\btls=(true|false)/i)?.[1];
+  const identity = line.match(/\bidentity=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=(\d+)/i)?.[1];
+  const isTLSFail = /false/i.test(tls || "true") && /4[0-9][0-9]|5[0-9][0-9]/i.test(status || "200");
+  return {
+    timestamp: new Date(),
+    source: "linkerd",
+    level: isTLSFail ? "warn" : "info",
+    category: "service-mesh",
+    message: `[Linkerd] src=${src?.[1] || ""} dst=${dst?.[1] || ""} tls=${tls || ""} identity=${identity?.split(".")[0] || ""} status=${status || ""}`,
+    sourceIp: src?.[1],
+    destinationIp: dst?.[1],
+    port: dst?.[2] ? parseInt(dst[2]) : undefined,
+    protocol: "https",
+    action: /5[0-9][0-9]/.test(status || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "linkerd-syslog",
+  };
+}
+
+// SPIRE (SPIFFE Runtime Environment) certificate management syslog
+//   spire: bundle_id=spiffe://example.org/ns/default/sa/web action=AttestSuccess trust_domain=example.org spiffe_id=spiffe://...
+function parseSpireSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:spire[.\-]server|spire[.\-]agent|spiffe[.\-]org)\b/i.test(line)) return null;
+  if (!/\b(?:trust_domain=|spiffe_id=spiffe:|action=Attest|attestation_data=|svid=spiffe:)\b/i.test(line)) return null;
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const trustDomain = line.match(/\btrust_domain=([^\s,]+)/i)?.[1];
+  const spiffeId = line.match(/\bspiffe_id=(spiffe:\/\/[^\s,]+)/i)?.[1];
+  const isFailure = /fail|error|denied/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "spire",
+    level: isFailure ? "error" : "info",
+    category: "pki",
+    message: `[SPIRE] action=${action || ""} trust_domain=${trustDomain || ""} spiffe_id=${spiffeId?.split("/").slice(0, 4).join("/") || ""}`,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "spire-syslog",
+  };
+}
+
+// KubeScore Kubernetes security scoring syslog
+//   kube-score: check=container-security-context score=0 file=deployment.yaml kind=Deployment name=web-app result=CRITICAL comment=privileged
+function parseKubeScoreSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kube[.\-]score|kubescore[.\-]io|zegl[.\-]kube[.\-]score)\b/i.test(line)) return null;
+  if (!/\b(?:check=|score=\d|result=CRITICAL|result=WARNING|result=OK|kube_score=)\b/i.test(line)) return null;
+  const check = line.match(/\bcheck=([^\s,]+)/i)?.[1];
+  const score = line.match(/\bscore=(\d+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
+  const kind = line.match(/\bkind=([^\s,]+)/i)?.[1];
+  const name = line.match(/\bname=([^\s,]+)/i)?.[1];
+  const comment = line.match(/\bcomment=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /critical/i.test(result || "") ? "error" : /warning/i.test(result || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "kube-score",
+    level: lvl,
+    category: "k8s-policy",
+    message: `[KubeScore] check=${check || ""} result=${result || ""} kind=${kind || ""} name=${name || ""} score=${score || ""}`,
+    action: /critical|warning/i.test(result || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "kube-score-syslog",
+  };
+}
+
 // ── Batch 77 — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────
 
 // Fluentd log collector syslog (td-agent)
@@ -7003,6 +7123,121 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 78 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Kyverno policy engine JSON admission/audit event
+//   { "resource": { "kind": "Pod", "name": "web-deploy", "namespace": "production" },
+//     "policy": "restrict-privileged-containers", "rule": "restrict-privileged",
+//     "action": "Blocked", "message": "Privileged containers not allowed" }
+function parseKyvernoJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy && !obj?.kyverno_policy) return null;
+  if (!obj?.action && !obj?.rule) return null;
+  if (!/blocked|allowed|fail|pass/i.test(obj.action || "")) return null;
+  const isBlocked = /blocked|deny|fail/i.test(obj.action || "");
+  const resource = obj.resource;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "kyverno",
+    level: isBlocked ? "warn" : "info",
+    category: "k8s-policy",
+    message: `[Kyverno] policy=${obj.policy || ""} rule=${obj.rule || ""} action=${obj.action || ""} resource=${resource?.kind || ""}/${resource?.name || ""} ns=${resource?.namespace || ""}`,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "kyverno-json",
+  };
+}
+
+// KubeHunter K8s penetration testing JSON vulnerability report
+//   { "vulnerability": "PodPrivilegeEscalation", "severity": "high",
+//     "category": "PrivilegeEscalation", "location": "10.1.1.5:10250",
+//     "evidence": "CAP_NET_ADMIN", "description": "..." }
+function parseKubeHunterJson(obj: any): NormalizedLog | null {
+  if (!obj?.vulnerability && !obj?.kube_hunter_vuln) return null;
+  if (!obj?.severity && !obj?.category) return null;
+  if (!/privilege|exposure|access|dos|information/i.test(obj.category || "")) return null;
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(obj.severity || "") ? "error" : /medium/i.test(obj.severity || "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "kube-hunter",
+    level: lvl,
+    category: "k8s-pentest",
+    message: `[KubeHunter] ${obj.vulnerability || "vulnerability"} severity=${obj.severity || ""} category=${obj.category || ""} location=${obj.location || ""}`,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "kube-hunter-json",
+  };
+}
+
+// Linkerd service mesh JSON telemetry/access
+//   { "src": { "ip": "10.1.1.5", "port": 56789 }, "dst": { "ip": "10.2.2.6", "port": 8080 },
+//     "tls": { "client_id": "web.default.serviceaccount.identity.linkerd...", "forwarded_client_id": null },
+//     "response_http_status_code": 200, "direction": "inbound" }
+function parseLinkerdJson(obj: any): NormalizedLog | null {
+  if (!obj?.direction && !obj?.linkerd_proxy) return null;
+  if (!/inbound|outbound/i.test(obj.direction || "")) return null;
+  if (!obj?.tls?.client_id && !obj?.response_http_status_code) return null;
+  const status = obj.response_http_status_code || obj.http_status;
+  return {
+    timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
+    source: "linkerd",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "service-mesh",
+    message: `[Linkerd] ${obj.direction} src=${obj.src?.ip || ""} dst=${obj.dst?.ip || ""}:${obj.dst?.port || ""} tls=${!!obj.tls?.client_id} status=${status || ""}`,
+    sourceIp: obj.src?.ip,
+    destinationIp: obj.dst?.ip,
+    port: obj.dst?.port,
+    protocol: "https",
+    action: status >= 500 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "linkerd-json",
+  };
+}
+
+// SPIRE (SPIFFE Runtime Environment) JSON agent event
+//   { "action": "AttestSuccess", "trust_domain": "example.org",
+//     "spiffe_id": "spiffe://example.org/ns/default/sa/web",
+//     "selector": { "type": "k8s", "value": "ns:default" }, "ttl": 3600 }
+function parseSpireJson(obj: any): NormalizedLog | null {
+  if (!obj?.trust_domain && !obj?.spiffe_id?.toString().startsWith("spiffe://")) return null;
+  if (!obj?.action && !obj?.spire_action) return null;
+  const action = obj.action || obj.spire_action || "";
+  const isFailure = /fail|error|denied/i.test(action);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "spire",
+    level: isFailure ? "error" : "info",
+    category: "pki",
+    message: `[SPIRE] action=${action} trust_domain=${obj.trust_domain || ""} spiffe_id=${(obj.spiffe_id || "").substring(0, 60)}`,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "spire-json",
+  };
+}
+
+// KubeScore Kubernetes security scoring JSON result
+//   { "object_name": "web-app", "type_meta": { "kind": "Deployment" },
+//     "checks": [{ "check": { "name": "container-security-context" }, "grade": 1, "comments": [...] }] }
+function parseKubeScoreJson(obj: any): NormalizedLog | null {
+  if (!obj?.object_name && !obj?.kube_score_name) return null;
+  if (!obj?.checks || !Array.isArray(obj.checks)) return null;
+  const failedChecks = obj.checks.filter((c: any) => c.grade === 1 || c.grade === 5);
+  if (failedChecks.length === 0 && obj.checks.length === 0) return null;
+  const criticalCount = obj.checks.filter((c: any) => c.grade === 1).length;
+  const warningCount = obj.checks.filter((c: any) => c.grade === 5).length;
+  const kind = obj.type_meta?.kind || obj.kind;
+  const lvl: "error" | "warn" | "info" = criticalCount > 0 ? "error" : warningCount > 0 ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "kube-score",
+    level: lvl,
+    category: "k8s-policy",
+    message: `[KubeScore] ${kind || "resource"}/${obj.object_name || ""} critical=${criticalCount} warnings=${warningCount}`,
+    action: criticalCount > 0 || warningCount > 0 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "kube-score-json",
   };
 }
 
@@ -26512,6 +26747,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 78 JSON parsers — Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ─────────────────────
+
+    // Kyverno policy engine — needs policy + action (blocked|allowed) + resource object
+    const kyvernoJ = parseKyvernoJson(obj);
+    if (kyvernoJ) return kyvernoJ;
+
+    // KubeHunter K8s pentesting — needs vulnerability + severity + category (privilege|exposure)
+    const kubeHunterJ = parseKubeHunterJson(obj);
+    if (kubeHunterJ) return kubeHunterJ;
+
+    // Linkerd service mesh — needs direction (inbound|outbound) + tls.client_id + response_http_status_code
+    const linkerdJ = parseLinkerdJson(obj);
+    if (linkerdJ) return linkerdJ;
+
+    // SPIRE SPIFFE — needs trust_domain + spiffe_id (spiffe://*) + action
+    const spireJ = parseSpireJson(obj);
+    if (spireJ) return spireJ;
+
+    // KubeScore security scoring — needs object_name + checks[] array with grade values
+    const kubeScoreJ = parseKubeScoreJson(obj);
+    if (kubeScoreJ) return kubeScoreJ;
+
     // ── Batch 77 JSON parsers — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ─────────────
 
     // Fluentd log collector — needs plugin_id + type (elasticsearch|kafka|s3) + level
@@ -29909,6 +30166,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 78 — Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ────────────────────────────────────
+
+  // 537. Kyverno Kubernetes policy engine
+  if (/\b(?:kyverno[.\-]io|kyverno[.\-]policy|kyverno[.\-]engine)\b/i.test(trimmed) && /\b(?:kind=ClusterPolicy|kind=Policy|action=Blocked|action=Allowed|resource=pod|policy=)\b/i.test(trimmed)) {
+    const parsed = parseKyvernoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 538. KubeHunter K8s pentesting
+  if (/\b(?:kube[.\-]hunter|kubehunter[.\-]io|aquasec[.\-]kubehunter)\b/i.test(trimmed) && /\b(?:vulnerability=|kube_hunter_vuln=|severity=high|severity=medium|category=)\b/i.test(trimmed)) {
+    const parsed = parseKubeHunterSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 539. Linkerd service mesh
+  if (/\b(?:linkerd[.\-]io|linkerd[.\-]proxy|linkerd[.\-]control)\b/i.test(trimmed) && /\b(?:identity=.*linkerd|tls=true|tls=false|linkerd_proxy=|l5d-proxy=)\b/i.test(trimmed)) {
+    const parsed = parseLinkerdSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 540. SPIRE SPIFFE certificate management
+  if (/\b(?:spire[.\-]server|spire[.\-]agent|spiffe[.\-]org)\b/i.test(trimmed) && /\b(?:trust_domain=|spiffe_id=spiffe:|action=Attest|attestation_data=|svid=spiffe:)\b/i.test(trimmed)) {
+    const parsed = parseSpireSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 541. KubeScore security scoring
+  if (/\b(?:kube[.\-]score|kubescore[.\-]io|zegl[.\-]kube[.\-]score)\b/i.test(trimmed) && /\b(?:check=|score=\d|result=CRITICAL|result=WARNING|result=OK|kube_score=)\b/i.test(trimmed)) {
+    const parsed = parseKubeScoreSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 77 — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────
 
   // 532. Fluentd log collector
@@ -32191,6 +32480,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 78: Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ──────────────────────────────────────
+  { name: "Kyverno Policy Engine (syslog)", format: "Syslog/Text", vendors: "Kyverno Kubernetes policy engine admission event syslog", detector: "kyverno-io keyword with kind=ClusterPolicy|Policy|action=Blocked|Allowed|resource=pod|policy= fields" },
+  { name: "KubeHunter K8s Pentesting (syslog)", format: "Syslog/Text", vendors: "KubeHunter Kubernetes penetration testing vulnerability syslog", detector: "kube-hunter keyword with vulnerability=|severity=high|medium|category= fields" },
+  { name: "Linkerd Service Mesh (syslog)", format: "Syslog/Text", vendors: "Linkerd service mesh proxy access syslog", detector: "linkerd-io|linkerd-proxy keyword with identity=.*linkerd|tls=true|false|l5d-proxy= fields" },
+  { name: "SPIRE SPIFFE Runtime (syslog)", format: "Syslog/Text", vendors: "SPIRE SPIFFE Runtime Environment certificate syslog", detector: "spire-server|spire-agent keyword with trust_domain=|spiffe_id=spiffe://|action=Attest fields" },
+  { name: "KubeScore Security Scoring (syslog)", format: "Syslog/Text", vendors: "KubeScore Kubernetes security scoring syslog", detector: "kube-score keyword with check=|score=N|result=CRITICAL|WARNING|OK fields" },
+  { name: "Kyverno Policy Engine (JSON)", format: "JSON", vendors: "Kyverno Kubernetes policy admission JSON event", detector: "policy + action (blocked|allowed) + resource.kind + rule in JSON" },
+  { name: "KubeHunter K8s Pentesting (JSON)", format: "JSON", vendors: "KubeHunter Kubernetes vulnerability JSON report", detector: "vulnerability + severity + category (privilege|exposure|access) + location in JSON" },
+  { name: "Linkerd Service Mesh (JSON)", format: "JSON", vendors: "Linkerd service mesh proxy JSON telemetry", detector: "direction (inbound|outbound) + tls.client_id + response_http_status_code in JSON" },
+  { name: "SPIRE SPIFFE Runtime (JSON)", format: "JSON", vendors: "SPIRE SPIFFE Runtime Environment JSON agent event", detector: "trust_domain + spiffe_id (spiffe://*) + action in JSON" },
+  { name: "KubeScore Security Scoring (JSON)", format: "JSON", vendors: "KubeScore Kubernetes security scoring JSON result", detector: "object_name + checks[] array with grade values + type_meta.kind in JSON" },
 
   // ── Batch 77: Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────────
   { name: "Fluentd Log Collector (syslog)", format: "Syslog/Text", vendors: "Fluentd/td-agent log collector component syslog", detector: "fluentd|td-agent keyword with plugin_id=|worker_id=|type=elasticsearch|kafka|s3 + level= fields" },
