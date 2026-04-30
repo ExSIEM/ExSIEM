@@ -5053,6 +5053,205 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 21 text parsers ─────────────────────────────────────────────────────
+
+// FortiMail (Fortinet email security gateway) syslog
+//   date=2024-01-01 time=12:00:00 devname=FML device_id=... type=event subtype=smtp
+//   action=pass|block|quarantine sender=... recipient=... subject=...
+function parseFortiMail(line: string): NormalizedLog | null {
+  if (!/fortimail|FortiMail|FML\d+/i.test(line)) return null;
+  if (!/type=.*mail|subtype=smtp|sender=|recipient=|action=.*(?:pass|block|quarantine|reject)/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  line.replace(/(\w+)="([^"]*?)"/g, (_, k, v) => { kv[k] = v; return ""; });
+  line.replace(/(\w+)=([^\s"]+)/g, (_, k, v) => { kv[k] = kv[k] || v; return ""; });
+  const isDeny = /block|quarantine|reject|deny/i.test(kv.action || "");
+  return {
+    timestamp: kv.date && kv.time ? new Date(`${kv.date}T${kv.time}`) : new Date(),
+    source: "fortimail",
+    level: isDeny ? "warn" : "info",
+    category: "email",
+    message: `[FortiMail] action=${kv.action || ""} from=${kv.sender || ""} to=${kv.recipient || ""} subject="${kv.subject || ""}"`,
+    sourceIp: kv.srcip,
+    user: kv.sender,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "fortimail",
+  };
+}
+
+// FortiSandbox (Fortinet cloud sandbox / ATP) syslog
+//   date=... time=... devname=... type=event subtype=submitfile|result
+//   filename=... checksum=... verdict=clean|malicious|suspicious rating=...
+function parseFortiSandbox(line: string): NormalizedLog | null {
+  if (!/fortisandbox|FortiSandbox|FSA\d+/i.test(line)) return null;
+  if (!/verdict=|checksum=|filename=|submitfile|malicious|suspicious/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  line.replace(/(\w+)="([^"]*?)"/g, (_, k, v) => { kv[k] = v; return ""; });
+  line.replace(/(\w+)=([^\s"]+)/g, (_, k, v) => { kv[k] = kv[k] || v; return ""; });
+  const verdict = kv.verdict || (line.match(/\bverdict[=:\s]+(\w+)/i)?.[1] || "");
+  const isMalicious = /malicious|suspicious/i.test(verdict);
+  return {
+    timestamp: kv.date && kv.time ? new Date(`${kv.date}T${kv.time}`) : new Date(),
+    source: "fortisandbox",
+    level: isMalicious ? "error" : "info",
+    category: "threat",
+    message: `[FortiSandbox] verdict=${verdict} file="${kv.filename || ""}" sha256=${kv.checksum || ""}`,
+    action: isMalicious ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "fortisandbox",
+  };
+}
+
+// FortiEDR (Fortinet endpoint detection & response) syslog
+//   FortiEDR: DeviceName=... Classification=Ransomware|Malware|... RuleName=... Action=block|log
+function parseFortiEDR(line: string): NormalizedLog | null {
+  if (!/fortiedr|FortiEDR/i.test(line)) return null;
+  if (!/Classification=|RuleName=|EventType=|Action=/i.test(line)) return null;
+  const host = line.match(/\bDeviceName[=:\s]+([^\s,;]+)/i)?.[1];
+  const classification = line.match(/\bClassification[=:\s]+([^\s,;]+)/i)?.[1];
+  const rule = line.match(/\bRuleName[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\bAction[=:\s]+(\w+)/i)?.[1];
+  const process = line.match(/\bProcess[=:\s]+([^\s,;]+)/i)?.[1];
+  const isThreat = /ransomware|malware|exploit|suspicious/i.test(classification || "");
+  return {
+    timestamp: new Date(),
+    source: "fortiedr",
+    level: isThreat ? "error" : "warn",
+    category: "threat",
+    message: `[FortiEDR] classification=${classification || ""} rule=${rule || ""} host=${host || ""} process=${process || ""} action=${action || ""}`,
+    hostname: host,
+    action: /block|deny/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "fortiedr",
+  };
+}
+
+// FortiAnalyzer (Fortinet log management platform) forwarded syslog
+//   FAZ-... devid=... type=traffic|event|utm subtype=... sessionid=... action=...
+function parseFortiAnalyzer(line: string): NormalizedLog | null {
+  if (!/fortianalyzer|FortiAnalyzer|FAZ\d+/i.test(line)) return null;
+  if (!/devid=|devname=|type=|subtype=/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  line.replace(/(\w+)="([^"]*?)"/g, (_, k, v) => { kv[k] = v; return ""; });
+  line.replace(/(\w+)=([^\s"]+)/g, (_, k, v) => { kv[k] = kv[k] || v; return ""; });
+  const isDeny = /deny|block|drop/i.test(kv.action || "");
+  return {
+    timestamp: kv.date && kv.time ? new Date(`${kv.date}T${kv.time}`) : new Date(),
+    source: "fortianalyzer",
+    level: isDeny ? "warn" : "info",
+    category: kv.type === "traffic" ? "firewall" : kv.type === "utm" ? "threat" : "application",
+    message: `[FortiAnalyzer] type=${kv.type || ""} subtype=${kv.subtype || ""} devname=${kv.devname || ""} action=${kv.action || ""}`,
+    sourceIp: kv.srcip,
+    destinationIp: kv.dstip,
+    port: kv.dstport ? parseInt(kv.dstport) : undefined,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "fortianalyzer",
+  };
+}
+
+// Oracle Cloud Infrastructure (OCI) audit log (text/syslog format)
+//   oci: eventType=com.oraclecloud... resourceName=... compartmentName=... principalId=...
+function parseOCIAudit(line: string): NormalizedLog | null {
+  if (!/\boci\b|oraclecloud|OracleCloud|com\.oraclecloud/i.test(line)) return null;
+  if (!/eventType=|compartmentName=|principalId=|resourceName=|requestId=/i.test(line)) return null;
+  const event = line.match(/\beventType[=:\s]+([^\s,;]+)/i)?.[1];
+  const resource = line.match(/\bresourceName[=:\s]+([^\s,;]+)/i)?.[1];
+  const principal = line.match(/\bprincipalId[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\buserName[=:\s]+([^\s,;]+)/i)?.[1];
+  const compartment = line.match(/\bcompartmentName[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsourceIpAddress[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bcallerIpAddress[=:\s]+([\d.]+)/i)?.[1];
+  const isError = /error|fail|denied|unauthorized/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "oci-audit",
+    level: isError ? "warn" : "info",
+    category: "cloud",
+    message: `[OCI Audit] event=${event || ""} resource=${resource || ""} principal=${principal || ""} compartment=${compartment || ""}`,
+    sourceIp: srcIp,
+    user: principal,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "oci-audit",
+  };
+}
+
+// Tencent Cloud CloudAudit / CLS syslog/text event
+//   tencent: eventName=... secretId=... sourceIPAddress=... errorCode=... region=...
+function parseTencentCloud(line: string): NormalizedLog | null {
+  if (!/tencent|Tencent|qcloud|CloudAudit|tencentyun/i.test(line)) return null;
+  if (!/eventName=|secretId=|sourceIPAddress=|region=|errorCode=/i.test(line)) return null;
+  const event = line.match(/\beventName[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsourceIPAddress[=:\s]+([\d.]+)/i)?.[1];
+  const user = line.match(/\buserName[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bsecretId[=:\s]+([^\s,;]+)/i)?.[1];
+  const errCode = line.match(/\berrorCode[=:\s]+([^\s,;]+)/i)?.[1];
+  const region = line.match(/\bregion[=:\s]+([^\s,;]+)/i)?.[1];
+  const isError = errCode && errCode !== "0" && errCode !== "Success";
+  return {
+    timestamp: new Date(),
+    source: "tencent-cloud",
+    level: isError ? "warn" : "info",
+    category: "cloud",
+    message: `[Tencent Cloud] event=${event || ""} user=${user || ""} src=${srcIp || ""} region=${region || ""} errCode=${errCode || "0"}`,
+    sourceIp: srcIp,
+    user,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "tencent-cloud",
+  };
+}
+
+// IBM Cloud Activity Tracker (AT/LogDNA) syslog event
+//   IBM Cloud: action=... outcome=success|failure initiator.id=... requestData.resource=...
+function parseIBMCloud(line: string): NormalizedLog | null {
+  if (!/ibm.*cloud|ibmcloud|IBM Cloud|activity.?tracker|logdna.*ibm/i.test(line)) return null;
+  if (!/action=|outcome=|initiator\.|requestData\.|target\./i.test(line)) return null;
+  const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
+  const outcome = line.match(/\boutcome[=:\s]+(\w+)/i)?.[1];
+  const initiator = line.match(/\binitiator\.id[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\binitiator\.name[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\binitiator\.host\.address[=:\s]+([\d.]+)/i)?.[1];
+  const resource = line.match(/\btarget\.name[=:\s]+([^\s,;]+)/i)?.[1];
+  const isFailure = /failure|fail|denied/i.test(outcome || "");
+  return {
+    timestamp: new Date(),
+    source: "ibm-cloud",
+    level: isFailure ? "warn" : "info",
+    category: "cloud",
+    message: `[IBM Cloud] action=${action || ""} initiator=${initiator || ""} resource=${resource || ""} outcome=${outcome || ""}`,
+    sourceIp: srcIp,
+    user: initiator,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "ibm-cloud",
+  };
+}
+
+// iboss Cloud SASE / SWG syslog
+//   iboss: src=... dst=... url=... action=Allow|Block|Bypass category=... user=... policy=...
+function parseIboss(line: string): NormalizedLog | null {
+  if (!/iboss|iBoss/i.test(line)) return null;
+  if (!/action=(Allow|Block|Bypass|Monitor)|category=|policy=/i.test(line)) return null;
+  const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1];
+  const dstIp = line.match(/\bdst[=:\s]+([\d.]+)/i)?.[1];
+  const url = line.match(/\burl[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const category = line.match(/\bcategory[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const isDeny = /block|deny/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "iboss",
+    level: isDeny ? "warn" : "info",
+    category: "proxy",
+    message: `[iboss] action=${action || ""} src=${srcIp || ""} url=${url || ""} category=${category || ""} user=${user || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    user,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "iboss",
+  };
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 20 JSON parsers ─────────────────────────────────────────────────────
 
@@ -5094,6 +5293,190 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 21 JSON parsers ─────────────────────────────────────────────────────
+
+// AbuseIPDB report check API JSON
+//   { "data": { "ipAddress": "...", "abuseConfidenceScore": 80, "countryCode": "US",
+//     "usageType": "...", "isp": "...", "lastReportedAt": "..." } }
+function parseAbuseIPDB(obj: any): NormalizedLog | null {
+  if (!obj?.data?.ipAddress || obj?.data?.abuseConfidenceScore === undefined) return null;
+  if (!obj?.data?.countryCode && !obj?.data?.isp) return null;
+  const d = obj.data;
+  const score = Number(d.abuseConfidenceScore);
+  return {
+    timestamp: d.lastReportedAt ? new Date(d.lastReportedAt) : new Date(),
+    source: "abuseipdb",
+    level: score >= 80 ? "error" : score >= 40 ? "warn" : "info",
+    category: "threat",
+    message: `[AbuseIPDB] ip=${d.ipAddress} confidence=${score}% country=${d.countryCode || ""} isp="${d.isp || ""}" usage=${d.usageType || ""}`,
+    sourceIp: d.ipAddress,
+    action: score >= 40 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "abuseipdb",
+  };
+}
+
+// GreyNoise IP context / noise API JSON
+//   { "ip": "...", "noise": true, "riot": false, "classification": "malicious|benign|unknown",
+//     "name": "...", "link": "...", "last_seen": "..." }
+function parseGreyNoise(obj: any): NormalizedLog | null {
+  if (!obj?.ip || obj?.noise === undefined || obj?.classification === undefined) return null;
+  if (!obj?.last_seen && !obj?.first_seen) return null;
+  const isMalicious = obj.classification === "malicious";
+  return {
+    timestamp: obj.last_seen ? new Date(obj.last_seen) : new Date(),
+    source: "greynoise",
+    level: isMalicious ? "error" : obj.noise ? "warn" : "info",
+    category: "threat",
+    message: `[GreyNoise] ip=${obj.ip} classification=${obj.classification} noise=${obj.noise} name="${obj.name || ""}"`,
+    sourceIp: obj.ip,
+    action: isMalicious ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "greynoise",
+  };
+}
+
+// VirusTotal file/URL report JSON
+//   { "data": { "id": "...", "type": "file|url", "attributes": { "last_analysis_stats": {
+//     "malicious": N, "suspicious": N }, "meaningful_name": "..." } } }
+function parseVirusTotal(obj: any): NormalizedLog | null {
+  if (!obj?.data?.attributes?.last_analysis_stats) return null;
+  if (!obj?.data?.type || !/file|url|domain|ip_address/i.test(obj.data.type)) return null;
+  const stats = obj.data.attributes.last_analysis_stats;
+  if (stats.malicious === undefined) return null;
+  const malicious = Number(stats.malicious || 0);
+  const suspicious = Number(stats.suspicious || 0);
+  const name = obj.data.attributes.meaningful_name || obj.data.attributes.name || obj.data.id || "";
+  return {
+    timestamp: obj.data.attributes.last_analysis_date ? new Date(obj.data.attributes.last_analysis_date * 1000) : new Date(),
+    source: "virustotal",
+    level: malicious > 5 ? "error" : malicious > 0 || suspicious > 0 ? "warn" : "info",
+    category: "threat",
+    message: `[VirusTotal] type=${obj.data.type} name="${name}" malicious=${malicious}/${(stats.harmless || 0) + malicious + suspicious} suspicious=${suspicious}`,
+    action: malicious > 0 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "virustotal",
+  };
+}
+
+// AlienVault OTX threat intelligence pulse/indicator JSON
+//   { "pulse_info": { "count": N, "pulses": [{"name":"...","tags":["..."]}] },
+//     "indicator": "...", "type": "IPv4|domain|URL|FileHash-SHA256", "reputation": N }
+function parseAlienVaultOTX(obj: any): NormalizedLog | null {
+  if (!obj?.indicator || !obj?.type) return null;
+  if (!obj?.pulse_info?.count === undefined && !obj?.reputation) return null;
+  if (!/IPv4|IPv6|domain|hostname|URL|FileHash/i.test(obj.type)) return null;
+  const pulseCount = obj.pulse_info?.count || 0;
+  const reputation = Number(obj.reputation || 0);
+  const isThreat = pulseCount > 0 || reputation < -1;
+  return {
+    timestamp: obj.whois ? new Date() : new Date(),
+    source: "alienvault-otx",
+    level: pulseCount > 5 || reputation < -3 ? "error" : isThreat ? "warn" : "info",
+    category: "threat",
+    message: `[OTX] indicator=${obj.indicator} type=${obj.type} pulses=${pulseCount} reputation=${reputation}`,
+    sourceIp: /IPv4|IPv6/i.test(obj.type) ? obj.indicator : undefined,
+    action: isThreat ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "alienvault-otx",
+  };
+}
+
+// Oracle Cloud Infrastructure (OCI) audit event JSON
+//   { "eventType": "com.oraclecloud...", "cloudEventsVersion": "0.1",
+//     "data": { "compartmentName": "...", "resourceName": "...", "identity": { "principalId": "..." } } }
+function parseOCIAuditJson(obj: any): NormalizedLog | null {
+  if (!obj?.eventType || !String(obj.eventType).startsWith("com.oraclecloud")) return null;
+  if (!obj?.data?.compartmentName && !obj?.data?.resourceName) return null;
+  const d = obj.data;
+  const identity = d?.identity || {};
+  const srcIp = identity.ipAddress || d?.request?.headers?.["x-forwarded-for"]?.[0];
+  const errCode = d?.response?.status;
+  const isError = errCode && Number(errCode) >= 400;
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "oci-audit",
+    level: isError ? "warn" : "info",
+    category: "cloud",
+    message: `[OCI] event=${obj.eventType} resource=${d.resourceName || ""} compartment=${d.compartmentName || ""} principal=${identity.principalId || ""}`,
+    sourceIp: srcIp,
+    user: identity.principalName || identity.principalId,
+    action: isError ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "oci-audit-json",
+  };
+}
+
+// Tencent Cloud CloudAudit event JSON
+//   { "ActionType": "Read|Write", "EventName": "...", "EventTime": epoch,
+//     "SourceIPAddress": "...", "Username": "...", "ErrorCode": 0 }
+function parseTencentCloudJson(obj: any): NormalizedLog | null {
+  if (!obj?.EventName || !obj?.SourceIPAddress) return null;
+  if (!obj?.ActionType || !/Read|Write/i.test(obj.ActionType)) return null;
+  if (obj?.EventRegion === undefined && obj?.Region === undefined && obj?.ResourceName === undefined) return null;
+  const isError = obj.ErrorCode && obj.ErrorCode !== 0 && obj.ErrorCode !== "Success";
+  return {
+    timestamp: obj.EventTime ? new Date(Number(obj.EventTime) * 1000) : new Date(),
+    source: "tencent-cloud",
+    level: isError ? "warn" : "info",
+    category: "cloud",
+    message: `[Tencent Cloud] event=${obj.EventName} user=${obj.Username || ""} src=${obj.SourceIPAddress} region=${obj.EventRegion || obj.Region || ""} err=${obj.ErrorCode || 0}`,
+    sourceIp: obj.SourceIPAddress,
+    user: obj.Username,
+    action: isError ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "tencent-cloud-json",
+  };
+}
+
+// IBM Cloud Activity Tracker event JSON
+//   { "action": "iam-identity.user.login", "outcome": "success|failure",
+//     "initiator": { "id": "...", "name": "...", "host": { "address": "..." } },
+//     "target": { "id": "...", "name": "..." } }
+function parseIBMCloudJson(obj: any): NormalizedLog | null {
+  if (!obj?.action || !obj?.outcome) return null;
+  if (!obj?.initiator?.id && !obj?.initiator?.name) return null;
+  if (!obj?.target?.id && !obj?.target?.name) return null;
+  if (!/success|failure|pending/i.test(obj.outcome)) return null;
+  const isFailure = /failure|fail|denied/i.test(obj.outcome);
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "ibm-cloud",
+    level: isFailure ? "warn" : "info",
+    category: "cloud",
+    message: `[IBM Cloud AT] action=${obj.action} initiator=${obj.initiator?.name || obj.initiator?.id} target=${obj.target?.name || ""} outcome=${obj.outcome}`,
+    sourceIp: obj.initiator?.host?.address,
+    user: obj.initiator?.name || obj.initiator?.id,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "ibm-cloud-json",
+  };
+}
+
+// Lookout Mobile Security alert JSON
+//   { "deviceId": "...", "deviceFriendlyName": "...", "platform": "iOS|Android",
+//     "threat": { "name": "...", "severity": "Critical|High|Medium|Low", "type": "..." } }
+function parseLookout(obj: any): NormalizedLog | null {
+  if (!obj?.deviceId || !obj?.threat?.name) return null;
+  if (!obj?.platform || !/iOS|Android|Windows Phone/i.test(obj.platform)) return null;
+  if (!obj?.threat?.severity) return null;
+  const threat = obj.threat;
+  const isCritical = /Critical|High/i.test(threat.severity);
+  return {
+    timestamp: obj.detectedAt ? new Date(obj.detectedAt) : new Date(),
+    source: "lookout",
+    level: isCritical ? "error" : "warn",
+    category: "threat",
+    message: `[Lookout] device=${obj.deviceFriendlyName || obj.deviceId} platform=${obj.platform} threat="${threat.name}" severity=${threat.severity} type=${threat.type || ""}`,
+    hostname: obj.deviceFriendlyName || obj.deviceId,
+    user: obj.userEmail || obj.userName,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "lookout",
   };
 }
 
@@ -9748,6 +10131,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 21 JSON parsers ────────────────────────────────────────────────
+
+    // AbuseIPDB IP check — needs data.ipAddress + data.abuseConfidenceScore
+    const abuseIPDB = parseAbuseIPDB(obj);
+    if (abuseIPDB) return abuseIPDB;
+
+    // GreyNoise IP context — needs ip + noise + classification
+    const greyNoise = parseGreyNoise(obj);
+    if (greyNoise) return greyNoise;
+
+    // VirusTotal file/URL report — needs data.attributes.last_analysis_stats + data.type
+    const virusTotal = parseVirusTotal(obj);
+    if (virusTotal) return virusTotal;
+
+    // AlienVault OTX pulse indicator — needs indicator + type + pulse_info.count
+    const alienVaultOTX = parseAlienVaultOTX(obj);
+    if (alienVaultOTX) return alienVaultOTX;
+
+    // Oracle Cloud OCI audit event JSON — needs eventType starting with com.oraclecloud
+    const ociAuditJson = parseOCIAuditJson(obj);
+    if (ociAuditJson) return ociAuditJson;
+
+    // Tencent Cloud CloudAudit event JSON — needs EventName + SourceIPAddress + ActionType
+    const tencentCloudJson = parseTencentCloudJson(obj);
+    if (tencentCloudJson) return tencentCloudJson;
+
+    // IBM Cloud Activity Tracker event JSON — needs action + outcome + initiator.id + target.id
+    const ibmCloudJson = parseIBMCloudJson(obj);
+    if (ibmCloudJson) return ibmCloudJson;
+
+    // Lookout Mobile Security alert JSON — needs deviceId + threat.name + platform=iOS|Android
+    const lookout = parseLookout(obj);
+    if (lookout) return lookout;
+
     // ── Batch 20 JSON parsers ────────────────────────────────────────────────
 
     // JFrog Xray vulnerability JSON — needs issues[].severity + artifacts[]
@@ -11353,6 +11770,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 21 text parsers ────────────────────────────────────────────────
+
+  // 222. FortiMail email security gateway syslog
+  if (/fortimail|FortiMail|FML\d+/i.test(trimmed) && /subtype=smtp|sender=|recipient=|action=.*(?:pass|block|quarantine|reject)/i.test(trimmed)) {
+    const parsed = parseFortiMail(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 223. FortiSandbox ATP/sandbox analysis syslog
+  if (/fortisandbox|FortiSandbox|FSA\d+/i.test(trimmed) && /verdict=|checksum=|filename=|malicious|suspicious/i.test(trimmed)) {
+    const parsed = parseFortiSandbox(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 224. FortiEDR endpoint detection & response syslog
+  if (/fortiedr|FortiEDR/i.test(trimmed) && /Classification=|RuleName=|EventType=|Action=/i.test(trimmed)) {
+    const parsed = parseFortiEDR(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 225. FortiAnalyzer log aggregation syslog forwarding
+  if (/fortianalyzer|FortiAnalyzer|FAZ\d+/i.test(trimmed) && /devid=|devname=|type=|subtype=/i.test(trimmed)) {
+    const parsed = parseFortiAnalyzer(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 226. Oracle Cloud Infrastructure (OCI) audit text event
+  if (/\boci\b|oraclecloud|com\.oraclecloud/i.test(trimmed) && /eventType=|compartmentName=|principalId=|resourceName=/i.test(trimmed)) {
+    const parsed = parseOCIAudit(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 227. Tencent Cloud CloudAudit syslog event
+  if (/tencent|Tencent|qcloud|CloudAudit/i.test(trimmed) && /eventName=|secretId=|sourceIPAddress=|errorCode=/i.test(trimmed)) {
+    const parsed = parseTencentCloud(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 228. IBM Cloud Activity Tracker syslog event
+  if (/ibm.*cloud|ibmcloud|activity.?tracker|logdna.*ibm/i.test(trimmed) && /action=|outcome=|initiator\.|requestData\./i.test(trimmed)) {
+    const parsed = parseIBMCloud(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 229. iboss Cloud SASE / SWG syslog
+  if (/iboss|iBoss/i.test(trimmed) && /action=(Allow|Block|Bypass|Monitor)|category=|policy=/i.test(trimmed)) {
+    const parsed = parseIboss(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -11815,4 +12282,22 @@ export const PARSER_REGISTRY = [
   { name: "Alibaba Cloud ActionTrail", format: "Syslog/Text", vendors: "Alibaba Cloud (Aliyun) ActionTrail, SLS audit", detector: "aliyun|alibaba|ActionTrail keyword with eventName=|eventTime=|sourceIpAddress= fields" },
   { name: "JFrog Xray (JSON)", format: "JSON", vendors: "JFrog Xray SCA vulnerability/license alert webhook", detector: "issues[].severity + artifacts[] in JSON" },
   { name: "Sonatype Nexus IQ (JSON)", format: "JSON", vendors: "Sonatype Nexus IQ policy violation webhook", detector: "applicationId + policyName + threatLevel(number) + stage in JSON" },
+
+  // ── Batch 21: Fortinet products, cloud providers (OCI/Tencent/IBM), threat intel ──
+  { name: "FortiMail", format: "Syslog/KV", vendors: "Fortinet FortiMail email security gateway", detector: "fortimail|FML keyword with date=|time=|subtype=smtp|sender=|recipient= fields" },
+  { name: "FortiSandbox", format: "Syslog/KV", vendors: "Fortinet FortiSandbox ATP / cloud sandbox", detector: "fortisandbox|FSA keyword with verdict=|checksum=|filename= fields" },
+  { name: "FortiEDR", format: "Syslog/Text", vendors: "Fortinet FortiEDR endpoint detection & response", detector: "fortiedr|FortiEDR keyword with Classification=|RuleName=|Action= fields" },
+  { name: "FortiAnalyzer", format: "Syslog/KV", vendors: "Fortinet FortiAnalyzer log aggregation platform", detector: "fortianalyzer|FAZ keyword with devid=|devname=|type=|subtype= fields" },
+  { name: "Oracle Cloud (OCI) Audit (syslog)", format: "Syslog/Text", vendors: "Oracle Cloud Infrastructure (OCI) audit trail", detector: "oci|oraclecloud|com.oraclecloud keyword with eventType=|compartmentName=|principalId= fields" },
+  { name: "Tencent Cloud Audit (syslog)", format: "Syslog/Text", vendors: "Tencent Cloud CloudAudit / CLS audit", detector: "tencent|qcloud|CloudAudit keyword with eventName=|secretId=|sourceIPAddress= fields" },
+  { name: "IBM Cloud Activity Tracker (syslog)", format: "Syslog/Text", vendors: "IBM Cloud Activity Tracker (LogDNA)", detector: "ibmcloud|activity-tracker keyword with action=|outcome=|initiator.id= fields" },
+  { name: "iboss SASE / SWG", format: "Syslog/Text", vendors: "iboss Cloud SASE, iboss Secure Web Gateway", detector: "iboss keyword with action=Allow|Block|Bypass|Monitor + category=|policy= fields" },
+  { name: "AbuseIPDB", format: "JSON", vendors: "AbuseIPDB IP reputation API", detector: "data.ipAddress + data.abuseConfidenceScore + data.countryCode in JSON" },
+  { name: "GreyNoise", format: "JSON", vendors: "GreyNoise internet noise analysis API", detector: "ip + noise(bool) + classification=malicious|benign|unknown + last_seen in JSON" },
+  { name: "VirusTotal", format: "JSON", vendors: "VirusTotal file/URL/IP analysis API v3", detector: "data.type=file|url|domain|ip_address + data.attributes.last_analysis_stats.malicious in JSON" },
+  { name: "AlienVault OTX", format: "JSON", vendors: "AlienVault Open Threat Exchange (OTX) pulse/indicator API", detector: "indicator + type=IPv4|domain|URL|FileHash + pulse_info.count in JSON" },
+  { name: "Oracle Cloud (OCI) Audit (JSON)", format: "JSON", vendors: "Oracle Cloud Infrastructure audit event v2 API", detector: "eventType starting with com.oraclecloud + data.compartmentName in JSON" },
+  { name: "Tencent Cloud Audit (JSON)", format: "JSON", vendors: "Tencent Cloud CloudAudit API response", detector: "EventName + SourceIPAddress + ActionType=Read|Write + EventTime in JSON" },
+  { name: "IBM Cloud Activity Tracker (JSON)", format: "JSON", vendors: "IBM Cloud Activity Tracker v4 event payload", detector: "action + outcome=success|failure + initiator.id + target.id in JSON" },
+  { name: "Lookout Mobile Security", format: "JSON", vendors: "Lookout mobile threat defense platform", detector: "deviceId + threat.name + threat.severity + platform=iOS|Android in JSON" },
 ];
