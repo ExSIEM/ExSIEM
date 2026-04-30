@@ -5379,6 +5379,140 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 75 — Cowrie Honeypot, OpenCanary, Glastopf, T-Pot, Vector Pipeline ─────────────────────
+
+// Cowrie SSH/Telnet honeypot syslog
+//   cowrie: src_ip=192.168.1.5 username=root password=admin123 eventid=cowrie.login.failed sensor=honeypot01
+function parseCowrieSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cowrie|cowrie\.login|cowrie\.session|cowrie\.command)\b/i.test(line)) return null;
+  if (!/\b(?:eventid=cowrie\.|sensor=|cowrie_session=|ssh[.\-]honeypot)\b/i.test(line)) return null;
+  const eventId = line.match(/\beventid=(cowrie\.\S+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const username = line.match(/\b(?:username|user)=([^\s,]+)/i)?.[1];
+  const password = line.match(/\bpassword=([^\s,]+)/i)?.[1];
+  const cmd = line.match(/\b(?:input|command)=([^\s,]+)/i)?.[1];
+  const sensor = line.match(/\bsensor=([^\s,]+)/i)?.[1];
+  const isLogin = /login/i.test(eventId || "");
+  return {
+    timestamp: new Date(),
+    source: "cowrie",
+    level: "warn",
+    category: "honeypot",
+    message: `[Cowrie] ${eventId || "event"} src=${srcIp || ""} user=${username || ""} ${cmd ? `cmd=${cmd}` : `pass=${password || ""}`}`,
+    sourceIp: srcIp,
+    user: username,
+    hostname: sensor,
+    action: isLogin ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cowrie-syslog",
+  };
+}
+
+// Thinkst OpenCanary honeypot syslog
+//   opencanary: src_ip=10.1.1.5 dst_port=445 logtype=5000 node_id=oc01 logdata={"USERNAME":"admin"}
+function parseOpenCanarySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:opencanary|open[.\-]canary|thinkst[.\-]canary)\b/i.test(line)) return null;
+  if (!/\b(?:logtype=|node_id=|oc[._]sensor=|canary_token=)\b/i.test(line)) return null;
+  const logtype = line.match(/\blogtype=(\d+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstPort = line.match(/\bdst_port=(\d+)/i)?.[1];
+  const nodeId = line.match(/\bnode_id=([^\s,]+)/i)?.[1];
+  // logtype mapping: 5000=SMB, 5001=FTP, 5002=HTTP, 5003=SSH, 5004=Telnet, 6001=PortScan
+  const serviceMap: Record<string, string> = { "5000": "SMB", "5001": "FTP", "5002": "HTTP", "5003": "SSH", "5004": "Telnet", "6001": "PortScan" };
+  const service = serviceMap[logtype || ""] || `logtype${logtype}`;
+  return {
+    timestamp: new Date(),
+    source: "opencanary",
+    level: "error",
+    category: "honeypot",
+    message: `[OpenCanary] ${service} access src=${srcIp || ""} port=${dstPort || ""} node=${nodeId || ""}`,
+    sourceIp: srcIp,
+    port: dstPort ? parseInt(dstPort) : undefined,
+    hostname: nodeId,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "opencanary-syslog",
+  };
+}
+
+// Glastopf web application honeypot syslog
+//   glastopf: attack_type=rfi src=192.168.1.5:54321 request="GET /shell.php?cmd=id HTTP/1.1" sensor=glast01
+function parseGlastopfSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:glastopf|glast[.\-]honey|web[.\-]honeypot)\b/i.test(line)) return null;
+  if (!/\b(?:attack_type=|glastopf_event=|honey_req=|emulator=glastopf)\b/i.test(line)) return null;
+  const attackType = line.match(/\battack_type=([^\s,]+)/i)?.[1];
+  const src = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?/i);
+  const srcIp = src?.[1];
+  const srcPort = src?.[2];
+  const request = line.match(/\brequest="([^"]+)"/i)?.[1];
+  const sensor = line.match(/\bsensor=([^\s,]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "glastopf",
+    level: "error",
+    category: "honeypot",
+    message: `[Glastopf] ${attackType || "web-attack"} src=${srcIp || ""} req=${request?.substring(0, 60) || ""}`,
+    sourceIp: srcIp,
+    port: srcPort ? parseInt(srcPort) : undefined,
+    hostname: sensor,
+    protocol: "http",
+    action: "deny",
+    rawLine: line,
+    parserUsed: "glastopf-syslog",
+  };
+}
+
+// T-Pot honeypot platform syslog (aggregated honeypots via ELK)
+//   tpot: type=honeytrap src_ip=10.5.5.5 dst_port=23 proto=tcp country_code=CN sensor=tpot01 attacks=3
+function parseTPotSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tpot|t[.\-]pot[.\-]honey|honeynet[.\-]tpot)\b/i.test(line)) return null;
+  if (!/\b(?:type=honeytrap|type=dionaea|type=heralding|type=suricata|attacks=\d|honeypot_type=)\b/i.test(line)) return null;
+  const hType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstPort = line.match(/\bdst_port=(\d+)/i)?.[1];
+  const proto = line.match(/\bproto=([^\s,]+)/i)?.[1];
+  const country = line.match(/\bcountry_code=([^\s,]+)/i)?.[1];
+  const sensor = line.match(/\bsensor=([^\s,]+)/i)?.[1];
+  const attacks = line.match(/\battacks=(\d+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "tpot",
+    level: parseInt(attacks || "1") > 5 ? "error" : "warn",
+    category: "honeypot",
+    message: `[T-Pot] ${hType || "honeypot"} src=${srcIp || ""} country=${country || ""} port=${dstPort || ""} attacks=${attacks || "1"}`,
+    sourceIp: srcIp,
+    port: dstPort ? parseInt(dstPort) : undefined,
+    protocol: proto?.toLowerCase(),
+    hostname: sensor,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "tpot-syslog",
+  };
+}
+
+// Vector observability pipeline syslog output
+//   vector: component_id=parse_syslog level=warn message="Failed to parse log" host=collector01 source_type=syslog
+function parseVectorPipelineSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vector[.\-]dev|vector[.\-]io|vector[.\-]pipeline)\b/i.test(line)) return null;
+  if (!/\b(?:component_id=|component_type=|source_type=|vector_version=|pipeline_id=)\b/i.test(line)) return null;
+  const componentId = line.match(/\bcomponent_id=([^\s,]+)/i)?.[1];
+  const compType = line.match(/\bcomponent_type=([^\s,]+)/i)?.[1];
+  const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "vector",
+    level: lvl,
+    category: "pipeline",
+    message: `[Vector] ${compType || "component"} id=${componentId || ""} ${message || ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "vector-pipeline-syslog",
+  };
+}
+
 // ── Batch 74 — Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ────────────────────────
 
 // Red Canary MDR threat detection syslog
@@ -6636,6 +6770,123 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 75 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Cowrie SSH/Telnet honeypot JSON
+//   { "eventid": "cowrie.login.failed", "src_ip": "192.168.1.5", "username": "root",
+//     "password": "admin123", "sensor": "honeypot01", "session": "a2b3c4" }
+function parseCowrieJson(obj: any): NormalizedLog | null {
+  if (!obj?.eventid?.toString().startsWith("cowrie.")) return null;
+  if (!obj?.src_ip && !obj?.sensor) return null;
+  const isLogin = /login/i.test(obj.eventid || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cowrie",
+    level: "warn",
+    category: "honeypot",
+    message: `[Cowrie] ${obj.eventid} src=${obj.src_ip || ""} user=${obj.username || ""} ${obj.input ? `cmd=${obj.input}` : `pass=${obj.password || ""}`}`,
+    sourceIp: obj.src_ip,
+    user: obj.username,
+    hostname: obj.sensor,
+    action: isLogin ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cowrie-json",
+  };
+}
+
+// Thinkst OpenCanary honeypot JSON
+//   { "logtype": 5000, "src_host": "10.1.1.5", "dst_port": 445,
+//     "node_id": "oc01", "logdata": { "USERNAME": "admin", "DOMAIN": "CORP" } }
+function parseOpenCanaryJson(obj: any): NormalizedLog | null {
+  if (!obj?.node_id && !obj?.opencanary_sensor) return null;
+  if (typeof obj?.logtype !== "number" && !obj?.opencanary_logtype) return null;
+  const logtype = obj.logtype?.toString() || obj.opencanary_logtype?.toString() || "";
+  const serviceMap: Record<string, string> = { "5000": "SMB", "5001": "FTP", "5002": "HTTP", "5003": "SSH", "5004": "Telnet", "6001": "PortScan" };
+  const service = serviceMap[logtype] || `logtype${logtype}`;
+  const srcIp = obj.src_host || obj.src_ip;
+  const user = obj.logdata?.USERNAME || obj.logdata?.username;
+  return {
+    timestamp: obj.utc_time ? new Date(obj.utc_time) : new Date(),
+    source: "opencanary",
+    level: "error",
+    category: "honeypot",
+    message: `[OpenCanary] ${service} access src=${srcIp || ""} port=${obj.dst_port || ""} node=${obj.node_id || ""}`,
+    sourceIp: srcIp,
+    port: typeof obj.dst_port === "number" ? obj.dst_port : parseInt(obj.dst_port || "0") || undefined,
+    hostname: obj.node_id,
+    user,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "opencanary-json",
+  };
+}
+
+// T-Pot honeypot platform JSON (Elasticsearch document)
+//   { "type": "honeytrap", "src_ip": "10.5.5.5", "dst_port": 23, "proto": "tcp",
+//     "country_code": "CN", "sensor": "tpot01", "@timestamp": "2024-01-15T..." }
+function parseTPotJson(obj: any): NormalizedLog | null {
+  if (!obj?.sensor && !obj?.tpot_sensor) return null;
+  if (!obj?.type && !obj?.honeypot_type) return null;
+  if (!/honeytrap|dionaea|heralding|suricata|conpot|glutton|rdpy|adbhoney/i.test(obj.type || obj.honeypot_type || "")) return null;
+  const attacks = typeof obj.attacks === "number" ? obj.attacks : 1;
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "tpot",
+    level: attacks > 5 ? "error" : "warn",
+    category: "honeypot",
+    message: `[T-Pot] ${obj.type || obj.honeypot_type} src=${obj.src_ip || ""} country=${obj.country_code || ""} port=${obj.dst_port || ""}`,
+    sourceIp: obj.src_ip,
+    port: typeof obj.dst_port === "number" ? obj.dst_port : parseInt(obj.dst_port || "0") || undefined,
+    protocol: obj.proto?.toLowerCase(),
+    hostname: obj.sensor || obj.tpot_sensor,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "tpot-json",
+  };
+}
+
+// Vector observability pipeline JSON event
+//   { "component_id": "parse_syslog", "component_type": "transform", "level": "warn",
+//     "message": "Failed to parse log line", "host": "collector01", "vector_version": "0.34.0" }
+function parseVectorPipelineJson(obj: any): NormalizedLog | null {
+  if (!obj?.component_id && !obj?.pipeline_id) return null;
+  if (!obj?.vector_version && !obj?.component_type) return null;
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(obj.level || "") ? "error" : /warn/i.test(obj.level || "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "vector",
+    level: lvl,
+    category: "pipeline",
+    message: `[Vector] ${obj.component_type || "component"} id=${obj.component_id || ""} ${obj.message || ""}`,
+    hostname: obj.host,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "vector-pipeline-json",
+  };
+}
+
+// Glastopf web honeypot JSON
+//   { "attack_type": "rfi", "src": "192.168.1.5:54321", "request": "GET /shell.php?cmd=id HTTP/1.1",
+//     "sensor": "glast01", "response": "200", "filename": "/var/log/glastopf/attack.log" }
+function parseGlastopfJson(obj: any): NormalizedLog | null {
+  if (!obj?.attack_type && !obj?.glastopf_type) return null;
+  if (!obj?.sensor && !obj?.glastopf_sensor) return null;
+  const srcParts = (obj.src || "").split(":");
+  const srcIp = srcParts[0] || undefined;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "glastopf",
+    level: "error",
+    category: "honeypot",
+    message: `[Glastopf] ${obj.attack_type || obj.glastopf_type || "web-attack"} src=${srcIp || ""} req=${(obj.request || "").substring(0, 60)}`,
+    sourceIp: srcIp,
+    hostname: obj.sensor || obj.glastopf_sensor,
+    protocol: "http",
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "glastopf-json",
   };
 }
 
@@ -25820,6 +26071,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 75 JSON parsers — Cowrie, OpenCanary, Glastopf, T-Pot, Vector ───────────────────────
+
+    // Cowrie honeypot — needs eventid (cowrie.*) + src_ip + sensor
+    const cowrieJ = parseCowrieJson(obj);
+    if (cowrieJ) return cowrieJ;
+
+    // Thinkst OpenCanary — needs logtype (numeric) + node_id + src_host
+    const openCanaryJ = parseOpenCanaryJson(obj);
+    if (openCanaryJ) return openCanaryJ;
+
+    // T-Pot honeypot platform — needs sensor + type (honeytrap|dionaea|heralding) + src_ip
+    const tpotJ = parseTPotJson(obj);
+    if (tpotJ) return tpotJ;
+
+    // Vector pipeline — needs component_id + vector_version|component_type
+    const vectorJ = parseVectorPipelineJson(obj);
+    if (vectorJ) return vectorJ;
+
+    // Glastopf web honeypot — needs attack_type + sensor
+    const glastopfJ = parseGlastopfJson(obj);
+    if (glastopfJ) return glastopfJ;
+
     // ── Batch 74 JSON parsers — Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ──────────
 
     // Red Canary MDR — needs id (RC-*) + headline + severity + endpoint object
@@ -29151,6 +29424,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 75 — Cowrie Honeypot, OpenCanary, Glastopf, T-Pot, Vector Pipeline ─────────────────────
+
+  // 522. Cowrie SSH/Telnet honeypot
+  if (/\b(?:cowrie|cowrie\.login|cowrie\.session|cowrie\.command)\b/i.test(trimmed) && /\b(?:eventid=cowrie\.|sensor=|cowrie_session=|ssh[.\-]honeypot)\b/i.test(trimmed)) {
+    const parsed = parseCowrieSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 523. Thinkst OpenCanary honeypot
+  if (/\b(?:opencanary|open[.\-]canary|thinkst[.\-]canary)\b/i.test(trimmed) && /\b(?:logtype=|node_id=|oc[._]sensor=|canary_token=)\b/i.test(trimmed)) {
+    const parsed = parseOpenCanarySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 524. Glastopf web honeypot
+  if (/\b(?:glastopf|glast[.\-]honey|web[.\-]honeypot)\b/i.test(trimmed) && /\b(?:attack_type=|glastopf_event=|honey_req=|emulator=glastopf)\b/i.test(trimmed)) {
+    const parsed = parseGlastopfSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 525. T-Pot honeypot platform
+  if (/\b(?:tpot|t[.\-]pot[.\-]honey|honeynet[.\-]tpot)\b/i.test(trimmed) && /\b(?:type=honeytrap|type=dionaea|type=heralding|type=suricata|attacks=\d|honeypot_type=)\b/i.test(trimmed)) {
+    const parsed = parseTPotSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 526. Vector observability pipeline
+  if (/\b(?:vector[.\-]dev|vector[.\-]io|vector[.\-]pipeline)\b/i.test(trimmed) && /\b(?:component_id=|component_type=|source_type=|vector_version=|pipeline_id=)\b/i.test(trimmed)) {
+    const parsed = parseVectorPipelineSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 74 — Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ────────────────────────
 
   // 517. Red Canary MDR detection
@@ -31337,6 +31642,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 75: Cowrie Honeypot, OpenCanary, Glastopf, T-Pot, Vector Pipeline ────────────────────────
+  { name: "Cowrie SSH Honeypot (syslog)", format: "Syslog/Text", vendors: "Cowrie SSH/Telnet honeypot event syslog", detector: "cowrie keyword with eventid=cowrie.*|sensor=|cowrie_session= fields" },
+  { name: "Thinkst OpenCanary (syslog)", format: "Syslog/Text", vendors: "Thinkst OpenCanary honeypot alert syslog", detector: "opencanary|thinkst-canary keyword with logtype=N|node_id=|oc_sensor= fields" },
+  { name: "Glastopf Web Honeypot (syslog)", format: "Syslog/Text", vendors: "Glastopf web application honeypot syslog", detector: "glastopf keyword with attack_type=|glastopf_event=|honey_req= fields" },
+  { name: "T-Pot Honeypot Platform (syslog)", format: "Syslog/Text", vendors: "T-Pot multi-honeypot platform syslog", detector: "tpot keyword with type=honeytrap|dionaea|heralding|attacks=N fields" },
+  { name: "Vector Pipeline (syslog)", format: "Syslog/Text", vendors: "Vector observability data pipeline component syslog", detector: "vector-dev|vector-io keyword with component_id=|component_type=|vector_version= fields" },
+  { name: "Cowrie SSH Honeypot (JSON)", format: "JSON", vendors: "Cowrie SSH/Telnet honeypot event JSON", detector: "eventid (cowrie.*) + src_ip + username + sensor in JSON" },
+  { name: "Thinkst OpenCanary (JSON)", format: "JSON", vendors: "Thinkst OpenCanary honeypot alert JSON", detector: "logtype (numeric 5000-6001) + node_id + src_host in JSON" },
+  { name: "T-Pot Honeypot Platform (JSON)", format: "JSON", vendors: "T-Pot multi-honeypot Elasticsearch document JSON", detector: "sensor + type (honeytrap|dionaea|heralding|conpot) + src_ip in JSON" },
+  { name: "Vector Pipeline (JSON)", format: "JSON", vendors: "Vector observability pipeline JSON event", detector: "component_id + vector_version|component_type + level in JSON" },
+  { name: "Glastopf Web Honeypot (JSON)", format: "JSON", vendors: "Glastopf web honeypot JSON event", detector: "attack_type + sensor + request + src in JSON" },
 
   // ── Batch 74: Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ──────────────────────────
   { name: "Red Canary MDR (syslog)", format: "Syslog/Text", vendors: "Red Canary managed detection & response syslog", detector: "red-canary|redcanary keyword with detection_id=RC-|headline=|rc_detection=|canary_alert= fields" },
