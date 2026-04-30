@@ -5379,6 +5379,109 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 69 — HashiCorp Vault, CyberArk EPM, Thales Luna HSM, AWS Secrets Manager, Azure Key Vault ──
+
+// CyberArk EPM (Endpoint Privilege Manager) syslog
+//   cyberark-epm: agent_id=EPM-1234 event=ElevationRequest app=cmd.exe user=jdoe policy=Elevate_Approved machine=WORKST-01 justification=IT_Ticket
+function parseCyberArkEPMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cyberark[.\-]epm|epm[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:agent_id=EPM-|ElevationRequest|event=Elevation|policy=Elevate|endpoint_agent=|justification=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=([\w]+)/i.exec(line)?.[1] ?? "EPMEvent";
+  const app = /\bapp=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const policy = /\bpolicy=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const machine = /\bmachine=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const justification = /\bjustification=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const isDenied = /\b(Denied|Blocked|Rejected)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cyberark-epm",
+    level: isDenied ? "warn" : "info",
+    category: "privilege_management",
+    message: `CyberArk EPM: ${event}${app ? ` app=${app}` : ""}${user ? ` user=${user}` : ""}${policy ? ` policy=${policy}` : ""}${machine ? ` host=${machine}` : ""}${justification ? ` justification=${justification}` : ""}`,
+    user: user || undefined,
+    hostname: machine || undefined,
+    rawLine: line,
+    parserUsed: "parseCyberArkEPMSyslog",
+  };
+}
+
+// Thales Luna HSM audit syslog
+//   thales-luna: hsm_serial=12345678 event=KeyGeneration key_type=RSA-2048 user=crypto_officer partition=PROD_KEYS result=success
+function parseThalesLunaHSMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:thales[.\-]luna|luna[.\-]hsm|safenet.*hsm)\b/i.test(line)) return null;
+  if (!/\b(?:hsm_serial=|KeyGeneration|partition=|key_type=|user=crypto_officer|LunaAudit)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=([\w]+)/i.exec(line)?.[1] ?? "HSMEvent";
+  const serial = /\bhsm_serial=([\w]+)/i.exec(line)?.[1] ?? "";
+  const keyType = /\bkey_type=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const partition = /\bpartition=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const result = /\bresult=(\w+)/i.exec(line)?.[1] ?? "";
+  const isFailure = /\b(fail|error|denied)\b/i.test(result);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "thales-luna-hsm",
+    level: isFailure ? "error" : "info",
+    category: "cryptography",
+    message: `Thales Luna HSM: ${event}${keyType ? ` key_type=${keyType}` : ""}${partition ? ` partition=${partition}` : ""}${user ? ` user=${user}` : ""}${serial ? ` hsm=${serial}` : ""}`,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseThalesLunaHSMSyslog",
+  };
+}
+
+// AWS Secrets Manager CloudTrail syslog
+//   aws-secrets-manager: eventName=GetSecretValue secretId=arn:aws:secretsmanager:us-east-1:123456789:secret:myapp/prod userAgent=aws-sdk-python user=arn:aws:iam::123:role/AppRole ip=10.0.0.5
+function parseAWSSecretsManagerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]secrets[.\-]manager|secretsmanager)\b/i.test(line)) return null;
+  if (!/\b(?:eventName=GetSecretValue|eventName=PutSecretValue|secretId=arn:aws:secretsmanager|DeleteSecret|RotateSecret)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\beventName=([\w]+)/i.exec(line)?.[1] ?? "SecretsEvent";
+  const secretId = /\bsecretId=([\w:/.\-@]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w:/.\-@]+)/i.exec(line)?.[1] ?? "";
+  const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const isSensitive = /\b(GetSecretValue|DeleteSecret)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "aws-secrets-manager",
+    level: isSensitive ? "warn" : "info",
+    category: "secrets_management",
+    message: `AWS Secrets Manager: ${event}${secretId ? ` secret=${secretId}` : ""}${user ? ` user=${user}` : ""}`,
+    sourceIp: ip || undefined,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseAWSSecretsManagerSyslog",
+  };
+}
+
+// Azure Key Vault diagnostic syslog
+//   azure-keyvault: operationName=SecretGet vaultName=myvault-prod keyId=https://myvault.vault.azure.net/secrets/dbpassword objectId=abc123 ip=10.0.0.5 resultType=Success
+function parseAzureKeyVaultSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]keyvault|key[.\-]vault)\b/i.test(line)) return null;
+  if (!/\b(?:operationName=Secret|operationName=Key|vaultName=|keyId=https:\/\/.*\.vault\.azure\.net|KeyVault)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const operation = /\boperationName=([\w]+)/i.exec(line)?.[1] ?? "KVEvent";
+  const vault = /\bvaultName=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const keyId = /\bkeyId=(https:\/\/[\w./\-]+)/i.exec(line)?.[1] ?? "";
+  const objectId = /\bobjectId=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const result = /\bresultType=(\w+)/i.exec(line)?.[1] ?? "";
+  const isSensitive = /\b(SecretGet|KeyDecrypt|CertificateGet)\b/i.test(operation);
+  const isFailure = /\b(Failed|Unauthorized|Forbidden)\b/i.test(result);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "azure-keyvault",
+    level: isFailure ? "error" : isSensitive ? "warn" : "info",
+    category: "secrets_management",
+    message: `Azure Key Vault: ${operation}${vault ? ` vault=${vault}` : ""}${keyId ? ` key=${keyId.split("/").pop()}` : ""}${result ? ` result=${result}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: line,
+    parserUsed: "parseAzureKeyVaultSyslog",
+  };
+}
+
 // ── Batch 68 — Cisco IOS/IOS-XE, Arista EOS, Brocade, Dell EMC PowerScale, NetApp ONTAP ────────
 
 // Cisco IOS / IOS-XE syslog (platform events)
@@ -5940,6 +6043,34 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 69 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// CyberArk EPM JSON
+//   { "event": "ElevationRequest", "app": "cmd.exe", "user": "jdoe", "policy": "Elevate_Approved", "machine": "WORKST-01", "agent_id": "EPM-1234" }
+function parseCyberArkEPMJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const event = obj.event ?? obj.eventType ?? "";
+  const app = obj.app ?? obj.application ?? "";
+  const user = obj.user ?? obj.username ?? "";
+  const policy = obj.policy ?? "";
+  const machine = obj.machine ?? obj.hostname ?? "";
+  const agentId = obj.agent_id ?? obj.agentId ?? "";
+  if (!event || !user) return null;
+  if (!/^EPM-/i.test(String(agentId)) && !/\b(Elevation|EPM|Privilege|Endpoint)\b/i.test(String(event) + String(policy))) return null;
+  const isDenied = /\b(Denied|Blocked|Rejected)\b/i.test(event);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cyberark-epm",
+    level: isDenied ? "warn" : "info",
+    category: "privilege_management",
+    message: `CyberArk EPM: ${event}${app ? ` app=${app}` : ""}${user ? ` user=${user}` : ""}${policy ? ` policy=${policy}` : ""}${machine ? ` host=${machine}` : ""}`,
+    user: user || undefined,
+    hostname: machine || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCyberArkEPMJson",
   };
 }
 
@@ -24707,6 +24838,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 69 JSON parsers — HashiCorp Vault, CyberArk EPM, AWS Secrets, Azure KV ────────────
+
+    // HashiCorp Vault — needs request.operation|path + auth.display_name + time
+    const vaultJ = parseHashiCorpVaultJson(obj);
+    if (vaultJ) return vaultJ;
+
+    // CyberArk EPM — needs event (Elevation*) + user + agent_id (EPM-)
+    const epmJ = parseCyberArkEPMJson(obj);
+    if (epmJ) return epmJ;
+
+    // AWS Secrets Manager — needs eventName (GetSecretValue etc.) + requestParameters.secretId
+    const awsSecretsJ = parseAWSSecretsManagerJson(obj);
+    if (awsSecretsJ) return awsSecretsJ;
+
+    // Azure Key Vault — needs operationName (SecretGet etc.) + properties.vaultName
+    const azureKVJ = parseAzureKeyVaultJson(obj);
+    if (azureKVJ) return azureKVJ;
+
     // ── Batch 68 JSON parsers — Cisco IOS, Arista EOS, PowerScale, ONTAP ────────────────────────
 
     // Cisco IOS/IOS-XE — needs facility (SEC_LOGIN/LINEPROTO etc.) + mnemonic
@@ -27926,6 +28075,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 69 — HashiCorp Vault, CyberArk EPM, Thales Luna HSM, AWS Secrets, Azure Key Vault ───
+
+  // 492. HashiCorp Vault audit
+  if (/\bvault\b/i.test(trimmed) && /\b(?:auth\.type=|operation=login|secret\.lease_id=|client_token=|mount_type=kv|vault.*audit)\b/i.test(trimmed)) {
+    const parsed = parseHashiCorpVaultSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 493. CyberArk EPM (Endpoint Privilege Manager)
+  if (/\b(?:cyberark[.\-]epm|epm[.\-]agent)\b/i.test(trimmed) && /\b(?:agent_id=EPM-|ElevationRequest|event=Elevation|policy=Elevate|endpoint_agent=|justification=)\b/i.test(trimmed)) {
+    const parsed = parseCyberArkEPMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 494. Thales Luna HSM
+  if (/\b(?:thales[.\-]luna|luna[.\-]hsm|safenet.*hsm)\b/i.test(trimmed) && /\b(?:hsm_serial=|KeyGeneration|partition=|key_type=|user=crypto_officer|LunaAudit)\b/i.test(trimmed)) {
+    const parsed = parseThalesLunaHSMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 495. AWS Secrets Manager
+  if (/\b(?:aws[.\-]secrets[.\-]manager|secretsmanager)\b/i.test(trimmed) && /\b(?:eventName=GetSecretValue|eventName=PutSecretValue|secretId=arn:aws:secretsmanager|DeleteSecret|RotateSecret)\b/i.test(trimmed)) {
+    const parsed = parseAWSSecretsManagerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 496. Azure Key Vault
+  if (/\b(?:azure[.\-]keyvault|key[.\-]vault)\b/i.test(trimmed) && /\b(?:operationName=Secret|operationName=Key|vaultName=|keyId=https:\/\/.*\.vault\.azure\.net|KeyVault)\b/i.test(trimmed)) {
+    const parsed = parseAzureKeyVaultSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 68 — Cisco IOS/IOS-XE, Arista EOS, Brocade, Dell EMC PowerScale, NetApp ONTAP ──────
 
   // 487. Cisco IOS / IOS-XE syslog (platform events starting with %)
@@ -29920,6 +30101,17 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 69: HashiCorp Vault, CyberArk EPM, Thales Luna HSM, AWS Secrets Manager, Azure Key Vault ─
+  { name: "HashiCorp Vault (syslog)", format: "Syslog/Text", vendors: "HashiCorp Vault secrets management audit syslog", detector: "vault keyword with auth.type=|operation=login|client_token=|mount_type=kv fields" },
+  { name: "CyberArk EPM (syslog)", format: "Syslog/Text", vendors: "CyberArk Endpoint Privilege Manager agent syslog", detector: "cyberark-epm|epm-agent keyword with agent_id=EPM-|ElevationRequest|policy=Elevate fields" },
+  { name: "Thales Luna HSM (syslog)", format: "Syslog/Text", vendors: "Thales Luna (SafeNet) HSM audit syslog", detector: "thales-luna|luna-hsm keyword with hsm_serial=|KeyGeneration|partition=|user=crypto_officer fields" },
+  { name: "AWS Secrets Manager (syslog)", format: "Syslog/Text", vendors: "AWS Secrets Manager CloudTrail-style syslog", detector: "aws-secrets-manager keyword with eventName=GetSecretValue|secretId=arn:aws:secretsmanager fields" },
+  { name: "Azure Key Vault (syslog)", format: "Syslog/Text", vendors: "Azure Key Vault diagnostic syslog", detector: "azure-keyvault keyword with operationName=Secret|vaultName=|keyId=*.vault.azure.net fields" },
+  { name: "HashiCorp Vault (JSON)", format: "JSON", vendors: "HashiCorp Vault audit log JSON (request/response)", detector: "request.operation + request.path + auth.display_name + type=request/response in JSON" },
+  { name: "CyberArk EPM (JSON)", format: "JSON", vendors: "CyberArk EPM agent JSON event", detector: "event (Elevation*) + user + agent_id (EPM-) + machine in JSON" },
+  { name: "AWS Secrets Manager (JSON)", format: "JSON", vendors: "AWS Secrets Manager CloudTrail event JSON", detector: "eventName (GetSecretValue etc.) + requestParameters.secretId + userIdentity in JSON" },
+  { name: "Azure Key Vault (JSON)", format: "JSON", vendors: "Azure Key Vault diagnostic log JSON", detector: "operationName (SecretGet/KeyDecrypt etc.) + properties.vaultName + resultType in JSON" },
 
   // ── Batch 68: Cisco IOS/IOS-XE, Arista EOS, Brocade, Dell EMC PowerScale, NetApp ONTAP ──────────
   { name: "Cisco IOS/IOS-XE (syslog)", format: "Syslog/Text", vendors: "Cisco IOS / IOS-XE platform syslog (%FACILITY-SEV-MNEMONIC format)", detector: "Line starting with %FACILITY-N-MNEMONIC: (standard IOS syslog format)" },
