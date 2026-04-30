@@ -5379,6 +5379,114 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 40 — HIDS, Runtime Security, Cloud WAF, Compliance Scanning ─────────
+
+// OSSEC / OSSEC+ host-based IDS syslog
+//   OSSEC: Rule: 5712 fired (level 7) -> "SSHD authentication failed." Src IP: 192.168.1.5, User: root
+function parseOSSEC(line: string): NormalizedLog | null {
+  if (!/\bossec\b/i.test(line)) return null;
+  const rule = line.match(/Rule:\s*(\d+)/i)?.[1];
+  const level = line.match(/level\s+(\d+)/i)?.[1];
+  const ruleDesc = line.match(/->?\s*"([^"]+)"/)?.[1];
+  const srcIp = line.match(/Src\s+IP:\s*([^\s,]+)/i)?.[1];
+  const user = line.match(/User:\s*([^\s,;]+)/i)?.[1];
+  if (!rule && !ruleDesc) return null;
+  const lvl = parseInt(level ?? "0");
+  return {
+    timestamp: new Date(),
+    source: "ossec",
+    level: lvl >= 10 ? "error" : lvl >= 7 ? "warn" : "info",
+    category: "security",
+    message: `OSSEC Rule ${rule ?? "?"} (level ${level ?? "?"}): ${ruleDesc ?? "alert"} src=${srcIp ?? "?"}${user ? " user=" + user : ""}`,
+    sourceIp: srcIp,
+    user: user,
+    rawLine: line,
+    parserUsed: "parseOSSEC",
+  };
+}
+
+// AIDE (Advanced Intrusion Detection Environment) syslog
+//   AIDE: Entry /etc/passwd in database inode differs from filesystem
+function parseAIDE(line: string): NormalizedLog | null {
+  if (!/\baide\b/i.test(line)) return null;
+  const changed = line.match(/Entry\s+([^\s]+)\s+in/i)?.[1];
+  const diffType = line.match(/\b(inode|mtime|size|checksum|permissions|owner)\s+differs?\b/i)?.[1];
+  const action = line.match(/\b(added|removed|changed|differs?)\b/i)?.[0];
+  if (!changed && !diffType && !action) return null;
+  return {
+    timestamp: new Date(),
+    source: "aide",
+    level: "warn",
+    category: "security",
+    message: `AIDE: File integrity change — ${changed ?? "entry"} ${diffType ? diffType + " differs" : action ?? "modified"}`,
+    rawLine: line,
+    parserUsed: "parseAIDE",
+  };
+}
+
+// Lynis security auditing syslog
+//   Lynis: 2024-01-15 12:00:00 Result: found issue in test AUTH-9283 (Suggestion: ...)
+function parseLynis(line: string): NormalizedLog | null {
+  if (!/\blynis\b/i.test(line)) return null;
+  const testId = line.match(/\b([A-Z]{2,6}-\d{4,6})\b/)?.[1];
+  const result = line.match(/Result:\s*([^\(]+?)(?:\(|$)/i)?.[1]?.trim();
+  const warning = line.match(/Warning:\s*(.+?)(?:;|$)/i)?.[1]?.trim();
+  const suggestion = line.match(/Suggestion:\s*(.+?)(?:;|$)/i)?.[1]?.trim();
+  if (!testId && !result && !warning) return null;
+  const isWarning = /warning|issue|failed|critical/i.test(result ?? warning ?? "");
+  return {
+    timestamp: new Date(),
+    source: "lynis",
+    level: warning ? "warn" : isWarning ? "warn" : "info",
+    category: "compliance",
+    message: `Lynis ${testId ?? "audit"}: ${warning ?? result ?? suggestion ?? "finding"}`,
+    rawLine: line,
+    parserUsed: "parseLynis",
+  };
+}
+
+// rkhunter (Rootkit Hunter) syslog
+//   rkhunter: Warning: The file /usr/bin/passwd has been changed  or  rkhunter: Checking for rootkits... [ NONE FOUND ]
+function parseRkhunter(line: string): NormalizedLog | null {
+  if (!/\brkhunter\b/i.test(line)) return null;
+  const warning = line.match(/Warning:\s*(.+?)(?:$)/i)?.[1]?.trim();
+  const check = line.match(/Checking\s+(.+?)\.\.\./i)?.[1]?.trim();
+  const result = line.match(/\[\s*(WARNING|FOUND|NOT FOUND|NONE FOUND|OK|INFECTED)\s*\]/i)?.[1];
+  if (!warning && !check && !result) return null;
+  const isAlert = /warning|found|infected/i.test(result ?? warning ?? "");
+  return {
+    timestamp: new Date(),
+    source: "rkhunter",
+    level: /infected|warning/i.test(result ?? warning ?? "") ? "error" : isAlert ? "warn" : "info",
+    category: "security",
+    message: `rkhunter: ${warning ?? (check ? "Checking " + check + " [" + (result ?? "?") + "]" : result ?? "scan event")}`,
+    rawLine: line,
+    parserUsed: "parseRkhunter",
+  };
+}
+
+// Signal Sciences / Fastly NGWAF syslog
+//   sigsci: type=BLOCK from=1.2.3.4 to=https://example.com/api tags=SQLI,XSS useragent="Mozilla/..."
+function parseSignalSciencesSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sigsci|signal.sciences|ngwaf)\b/i.test(line)) return null;
+  const type = line.match(/\btype=([^\s,;]+)/i)?.[1];
+  const from = line.match(/\bfrom=([^\s,;]+)/i)?.[1];
+  const to = line.match(/\bto=([^\s,;]+)/i)?.[1];
+  const tags = line.match(/\btags=([^\s,;]+)/i)?.[1];
+  if (!type && !from) return null;
+  return {
+    timestamp: new Date(),
+    source: "signal-sciences",
+    level: type === "BLOCK" ? "warn" : "info",
+    category: "network",
+    message: `Signal Sciences: ${type ?? "event"} from=${from ?? "?"} to=${to ?? "?"} tags=${tags ?? "none"}`,
+    sourceIp: from,
+    action: type?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "parseSignalSciencesSyslog",
+  };
+}
+
 // ── Batch 39 — DAST/Secrets Scanners, Backup Platforms, Network DDoS ─────────
 
 // Invicti (formerly Netsparker) DAST scanner syslog
@@ -8842,6 +8950,217 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 40 JSON parsers — HIDS, Runtime Security, Cloud WAF, Compliance ───────
+
+// Tracee eBPF runtime security JSON
+//   { "timestamp": "...", "processName": "...", "eventName": "ptrace", "argsNum": 4, "hostName": "...", "containerId": "...", "severity": 3 }
+function parseTraceeJson(obj: any): NormalizedLog | null {
+  const eventName = obj?.eventName ?? obj?.event_name;
+  const processName = obj?.processName ?? obj?.process_name;
+  const hostName = obj?.hostName ?? obj?.hostname;
+  if (!eventName || !processName) return null;
+  if (!obj?.containerId && !obj?.container_id && !obj?.argsNum && obj?.argsNum !== 0) return null;
+  const severity = obj?.severity ?? 1;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "tracee",
+    level: severity >= 3 ? "error" : severity >= 2 ? "warn" : "info",
+    category: "security",
+    message: `Tracee: ${eventName} by ${processName} on ${hostName ?? "?"}${obj?.containerId ? " container=" + obj.containerId : ""}`,
+    hostname: hostName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTraceeJson",
+  };
+}
+
+// Tetragon (Cilium) eBPF runtime security JSON
+//   { "process_exec": { "process": { "binary": "...", "pid": 123 } }, "node_name": "...", "time": "..." }
+function parseTetragonJson(obj: any): NormalizedLog | null {
+  const execEvt = obj?.process_exec ?? obj?.process_kprobe ?? obj?.process_exit ?? obj?.process_loader;
+  const node = obj?.node_name ?? obj?.nodeName;
+  if (!execEvt || !node) return null;
+  const proc = execEvt?.process ?? execEvt?.parent;
+  const binary = proc?.binary ?? proc?.arguments?.[0];
+  const pid = proc?.pid;
+  const funcName = obj?.process_kprobe?.function_name;
+  const evtType = Object.keys(obj).find(k => k.startsWith("process_")) ?? "process_event";
+  return {
+    timestamp: obj?.time ? new Date(obj.time) : new Date(),
+    source: "tetragon",
+    level: evtType === "process_kprobe" ? "warn" : "info",
+    category: "security",
+    message: `Tetragon: ${evtType}${funcName ? " func=" + funcName : ""} binary=${binary ?? "?"} pid=${pid ?? "?"} node=${node}`,
+    hostname: node,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTetragonJson",
+  };
+}
+
+// Elastic Auditbeat JSON
+//   { "event": { "module": "auditd", "category": ["authentication"], "type": ["start"], "outcome": "failure" }, "user": { "name": "..." }, "source": { "ip": "..." } }
+function parseAuditbeatJson(obj: any): NormalizedLog | null {
+  const evtModule = obj?.event?.module;
+  const evtCategory = obj?.event?.category;
+  const evtOutcome = obj?.event?.outcome;
+  if (evtModule !== "auditd" && evtModule !== "file_integrity" && evtModule !== "system") return null;
+  const userName = obj?.user?.name ?? obj?.user?.effective?.name;
+  const srcIp = obj?.source?.ip ?? obj?.network?.src_ip;
+  const fileName = obj?.file?.path ?? obj?.process?.executable;
+  const categories = Array.isArray(evtCategory) ? evtCategory.join(",") : evtCategory;
+  return {
+    timestamp: obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "auditbeat",
+    level: evtOutcome === "failure" ? "error" : evtOutcome === "success" ? "info" : "warn",
+    category: "security",
+    message: `Auditbeat (${evtModule}): ${categories ?? "event"} outcome=${evtOutcome ?? "?"} user=${userName ?? "?"} file=${fileName ?? srcIp ?? "?"}`,
+    user: userName,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAuditbeatJson",
+  };
+}
+
+// OpenSCAP compliance scan JSON
+//   { "scan-result": { "profile": "xccdf_...", "score": 72, "pass": 80, "fail": 20, "hostname": "..." } }
+function parseOpenSCAPJson(obj: any): NormalizedLog | null {
+  const scanResult = obj?.["scan-result"] ?? obj?.scanResult ?? obj?.report;
+  if (!scanResult) return null;
+  const profile = scanResult?.profile ?? scanResult?.profileId;
+  const score = scanResult?.score ?? scanResult?.score_percent;
+  const hostname = scanResult?.hostname ?? scanResult?.target;
+  const fail = scanResult?.fail ?? scanResult?.failed ?? scanResult?.rule_result_fail;
+  if (!profile && !score) return null;
+  return {
+    timestamp: scanResult?.start_time ? new Date(scanResult.start_time) : new Date(),
+    source: "openscap",
+    level: (score ?? 100) < 60 ? "error" : (score ?? 100) < 80 ? "warn" : "info",
+    category: "compliance",
+    message: `OpenSCAP: ${profile ?? "scan"} score=${score ?? "?"}% fail=${fail ?? "?"} host=${hostname ?? "?"}`,
+    hostname: hostname,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseOpenSCAPJson",
+  };
+}
+
+// Wallarm WAF JSON
+//   { "time": "...", "type": "sqli", "clientip": "1.2.3.4", "target": "https://...", "action": "block", "response_code": 403 }
+function parseWallarmJson(obj: any): NormalizedLog | null {
+  const type = obj?.type ?? obj?.attack_type;
+  const clientIp = obj?.clientip ?? obj?.client_ip ?? obj?.ip;
+  const target = obj?.target ?? obj?.uri ?? obj?.url;
+  const action = obj?.action ?? obj?.block_flag;
+  if (!type || (!clientIp && !target)) return null;
+  if (!obj?.time && !obj?.timestamp && !obj?.response_code) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    sqli: "error", xss: "error", rce: "error", lfi: "warn", ssrf: "warn", traversal: "warn",
+  };
+  return {
+    timestamp: obj?.time ? new Date(obj.time) : new Date(),
+    source: "wallarm",
+    level: sevMap[type?.toLowerCase()] ?? "warn",
+    category: "network",
+    message: `Wallarm: ${type} attack from ${clientIp ?? "?"} target=${target ?? "?"} action=${action ?? "?"}`,
+    sourceIp: clientIp,
+    action: String(action),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseWallarmJson",
+  };
+}
+
+// Signal Sciences / Fastly NGWAF JSON
+//   { "ServerHostname": "...", "Timestamp": "...", "Type": "BLOCK", "RemoteCountryCode": "US", "RemoteAddr": "1.2.3.4:...", "Tags": [{"Type": "SQLI"}], "Path": "/api/..." }
+function parseSignalSciencesJson(obj: any): NormalizedLog | null {
+  const type = obj?.Type ?? obj?.type;
+  const remoteAddr = obj?.RemoteAddr ?? obj?.remote_addr ?? obj?.RemoteIP;
+  const hostname = obj?.ServerHostname ?? obj?.server_hostname ?? obj?.Hostname;
+  const path = obj?.Path ?? obj?.path ?? obj?.Uri;
+  const tags = obj?.Tags ?? obj?.tags;
+  if (!type || !remoteAddr || !hostname) return null;
+  const tagNames = Array.isArray(tags) ? tags.map((t: any) => t.Type ?? t.type ?? t).join(",") : String(tags ?? "");
+  const srcIp = remoteAddr.split(":")[0];
+  return {
+    timestamp: obj?.Timestamp ? new Date(obj.Timestamp) : new Date(),
+    source: "signal-sciences",
+    level: type === "BLOCK" ? "warn" : "info",
+    category: "network",
+    message: `Signal Sciences: ${type} from ${srcIp ?? "?"} path=${path ?? "?"} tags=${tagNames || "none"} host=${hostname}`,
+    sourceIp: srcIp,
+    hostname: hostname,
+    action: type?.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSignalSciencesJson",
+  };
+}
+
+// Grafana OnCall webhook JSON
+//   { "alert_uid": "...", "title": "...", "message": "...", "state": "firing", "link_to_upstream_details": "..." }
+function parseGrafanaOnCallJson(obj: any): NormalizedLog | null {
+  const alertUid = obj?.alert_uid ?? obj?.alertUid;
+  const title = obj?.title ?? obj?.name;
+  const state = obj?.state ?? obj?.status;
+  const message = obj?.message ?? obj?.description;
+  if (!alertUid && !title) return null;
+  if (!state && !obj?.link_to_upstream_details) return null;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "grafana-oncall",
+    level: state === "firing" ? "error" : state === "resolved" ? "info" : "warn",
+    category: "alert",
+    message: `Grafana OnCall: ${title ?? alertUid} state=${state ?? "?"} — ${message ?? ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGrafanaOnCallJson",
+  };
+}
+
+// OpenSearch Security audit JSON
+//   { "audit_cluster_name": "...", "audit_node_name": "...", "audit_category": "FAILED_LOGIN", "audit_request_remote_address": "1.2.3.4", "audit_request_effective_user": "admin" }
+function parseOpenSearchSecurityJson(obj: any): NormalizedLog | null {
+  const category = obj?.audit_category ?? obj?.auditCategory;
+  const clusterName = obj?.audit_cluster_name ?? obj?.audit_node_name;
+  const user = obj?.audit_request_effective_user ?? obj?.audit_request_initiating_user;
+  const remoteAddr = obj?.audit_request_remote_address;
+  if (!category || !clusterName) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    FAILED_LOGIN: "error", MISSING_PRIVILEGES: "error", AUTHENTICATED: "info",
+    GRANTED_PRIVILEGES: "info", INDEX_EVENT: "info", OPENDISTRO_SECURITY_INDEX_ATTEMPT: "warn",
+  };
+  return {
+    timestamp: obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "opensearch-security",
+    level: sevMap[category] ?? "warn",
+    category: "security",
+    message: `OpenSearch Security: ${category} user=${user ?? "?"} cluster=${clusterName} from=${remoteAddr ?? "?"}`,
+    user: user,
+    sourceIp: remoteAddr,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseOpenSearchSecurityJson",
+  };
+}
+
+// Thales CipherTrust Manager (formerly Gemalto/SafeNet) JSON
+//   { "id": "...", "type": "key_created", "time": "...", "client_info": { "client_ip": "..." }, "user": "admin", "affected_key": "..." }
+function parseThalesCipherTrustJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.type ?? obj?.event_type ?? obj?.operation;
+  const keyId = obj?.affected_key ?? obj?.key_id ?? obj?.resource_id;
+  const clientIp = obj?.client_info?.client_ip ?? obj?.client_ip;
+  const user = obj?.user ?? obj?.initiating_user;
+  if (!evtType || (!keyId && !clientIp && !user)) return null;
+  if (!obj?.id && !obj?.time && !obj?.timestamp) return null;
+  const isRisky = /delete|revoke|export|unauthorized|fail/i.test(evtType);
+  return {
+    timestamp: obj?.time ? new Date(obj.time) : obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "thales-ciphertrust",
+    level: isRisky ? "warn" : "info",
+    category: "security",
+    message: `CipherTrust: ${evtType} key=${keyId ?? "?"} user=${user ?? "?"} from=${clientIp ?? "?"}`,
+    user: user,
+    sourceIp: clientIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseThalesCipherTrustJson",
   };
 }
 
@@ -17311,6 +17630,44 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 40 JSON parsers — HIDS, Runtime Security, Cloud WAF, Compliance ─────────
+
+    // Tracee eBPF runtime security JSON — needs eventName + processName + containerId/argsNum
+    const traceeB40 = parseTraceeJson(obj);
+    if (traceeB40) return traceeB40;
+
+    // Tetragon (Cilium) eBPF runtime security JSON — needs process_exec/kprobe + node_name
+    const tetragonB40 = parseTetragonJson(obj);
+    if (tetragonB40) return tetragonB40;
+
+    // Elastic Auditbeat JSON — needs event.module=auditd|file_integrity|system
+    const auditbeatB40 = parseAuditbeatJson(obj);
+    if (auditbeatB40) return auditbeatB40;
+
+    // OpenSCAP JSON — needs scan-result.profile + score + hostname
+    const openscapB40 = parseOpenSCAPJson(obj);
+    if (openscapB40) return openscapB40;
+
+    // Wallarm WAF JSON — needs type + clientip/ip + target/uri
+    const wallarmB40 = parseWallarmJson(obj);
+    if (wallarmB40) return wallarmB40;
+
+    // Signal Sciences / Fastly NGWAF JSON — needs Type + RemoteAddr + ServerHostname
+    const sigSciB40 = parseSignalSciencesJson(obj);
+    if (sigSciB40) return sigSciB40;
+
+    // Grafana OnCall JSON webhook — needs alert_uid/title + state
+    const grafanaOncallB40 = parseGrafanaOnCallJson(obj);
+    if (grafanaOncallB40) return grafanaOncallB40;
+
+    // OpenSearch Security audit JSON — needs audit_category + audit_cluster_name
+    const opensearchSecB40 = parseOpenSearchSecurityJson(obj);
+    if (opensearchSecB40) return opensearchSecB40;
+
+    // Thales CipherTrust Manager JSON — needs type/operation + key_id/affected_key
+    const ciphertrustB40 = parseThalesCipherTrustJson(obj);
+    if (ciphertrustB40) return ciphertrustB40;
+
     // ── Batch 39 JSON parsers — DAST/Secrets Scanners, Backup Platforms, DDoS ────────
 
     // Invicti (Netsparker) JSON — needs Vulnerabilities[] + Target/ScanProfile
@@ -19824,6 +20181,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 40 — HIDS, Runtime Security, Cloud WAF, Compliance Scanning ──────────
+
+  // 357. OSSEC host-based IDS
+  if (/\bossec\b/i.test(trimmed) && /\bRule:\s*\d+/i.test(trimmed)) {
+    const parsed = parseOSSEC(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 358. AIDE file integrity monitor
+  if (/\baide\b/i.test(trimmed) && /\b(?:Entry|differs|added|removed|changed)\b/i.test(trimmed)) {
+    const parsed = parseAIDE(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 359. Lynis security auditing
+  if (/\blynis\b/i.test(trimmed) && /\b(?:Result|Warning|Suggestion|test)\b/i.test(trimmed)) {
+    const parsed = parseLynis(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 360. rkhunter rootkit scanner
+  if (/\brkhunter\b/i.test(trimmed) && /\b(?:Warning|Checking|FOUND|INFECTED|WARNING)\b/i.test(trimmed)) {
+    const parsed = parseRkhunter(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 361. Signal Sciences / Fastly NGWAF syslog
+  if (/\b(?:sigsci|signal.sciences|ngwaf)\b/i.test(trimmed) && /\btype=\w/i.test(trimmed)) {
+    const parsed = parseSignalSciencesSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 39 — DAST/Secrets Scanners, Backup Platforms, Network DDoS ───────────
 
   // 350. Invicti (Netsparker) DAST scanner syslog
@@ -20956,6 +21345,22 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 40: HIDS, Runtime Security, Cloud WAF, Compliance Scanning ────────────
+  { name: "OSSEC Host-Based IDS (syslog)", format: "Syslog/Text", vendors: "OSSEC / OSSEC+ host-based intrusion detection system", detector: "ossec keyword with Rule: <number> fired (level <n>) pattern" },
+  { name: "AIDE File Integrity Monitor (syslog)", format: "Syslog/Text", vendors: "AIDE (Advanced Intrusion Detection Environment) file integrity monitor", detector: "aide keyword with Entry/differs/added/removed/changed pattern" },
+  { name: "Lynis Security Auditing (syslog)", format: "Syslog/Text", vendors: "Lynis security auditing and compliance tool", detector: "lynis keyword with Result:|Warning:|Suggestion: or test ID pattern" },
+  { name: "rkhunter Rootkit Scanner (syslog)", format: "Syslog/Text", vendors: "rkhunter (Rootkit Hunter) scanner output", detector: "rkhunter keyword with Warning:|Checking...|[WARNING/FOUND/INFECTED] pattern" },
+  { name: "Signal Sciences / Fastly NGWAF (syslog)", format: "Syslog/Text", vendors: "Signal Sciences / Fastly Next-Gen WAF syslog output", detector: "sigsci|signal.sciences|ngwaf keyword with type=|from=|to=|tags= fields" },
+  { name: "Tracee eBPF Runtime Security (JSON)", format: "JSON", vendors: "Aqua Security Tracee eBPF-based runtime security", detector: "eventName + processName + containerId/argsNum in JSON" },
+  { name: "Tetragon eBPF Runtime Security (JSON)", format: "JSON", vendors: "Cilium Tetragon eBPF-based runtime security enforcement", detector: "process_exec|process_kprobe|process_exit key + node_name in JSON" },
+  { name: "Elastic Auditbeat (JSON)", format: "JSON", vendors: "Elastic Auditbeat audit log shipper (auditd/file_integrity/system modules)", detector: "event.module=auditd|file_integrity|system + event.category/outcome in JSON" },
+  { name: "OpenSCAP Compliance Scan (JSON)", format: "JSON", vendors: "OpenSCAP / scap-security-guide compliance scan result", detector: "scan-result.profile + scan-result.score + scan-result.hostname in JSON" },
+  { name: "Wallarm WAF (JSON)", format: "JSON", vendors: "Wallarm API security and WAF JSON attack event", detector: "type(attack) + clientip + target/uri + response_code in JSON" },
+  { name: "Signal Sciences / Fastly NGWAF (JSON)", format: "JSON", vendors: "Signal Sciences / Fastly NGWAF JSON event", detector: "Type + RemoteAddr + ServerHostname + Tags[] in JSON" },
+  { name: "Grafana OnCall (JSON)", format: "JSON", vendors: "Grafana OnCall incident management webhook", detector: "alert_uid/alertUid + title + state + link_to_upstream_details in JSON" },
+  { name: "OpenSearch Security Audit (JSON)", format: "JSON", vendors: "OpenSearch Security plugin audit log JSON", detector: "audit_category + audit_cluster_name/audit_node_name + audit_request_effective_user in JSON" },
+  { name: "Thales CipherTrust Manager (JSON)", format: "JSON", vendors: "Thales CipherTrust Manager (formerly Gemalto/SafeNet) key management event", detector: "type/event_type + id + client_info.client_ip or affected_key in JSON" },
 
   // ── Batch 39: DAST/Secrets Scanners, Backup Platforms, Network DDoS ─────────────
   { name: "Invicti / Netsparker DAST (syslog)", format: "Syslog/Text", vendors: "Invicti (formerly Netsparker) dynamic application security testing", detector: "invicti|netsparker keyword with vulnerability_type=|severity=|url=|cvss= fields" },
