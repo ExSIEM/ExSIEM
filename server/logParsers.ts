@@ -5257,6 +5257,222 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 30 — Data Governance, IGA, SIEM Platforms, Asset Management ────────
+
+// Varonis DatAdvantage / DatAlert syslog alert
+//   varonis: alert_name=... severity=... user=... path=... action=... ip=...
+function parseVaronisSyslog(line: string): NormalizedLog | null {
+  if (!/varonis|Varonis|DatAlert|DatAdvantage/i.test(line)) return null;
+  if (!/alert_name=|alert_id=|varonis.*alert|DatAlert:/i.test(line)) return null;
+  const alertName = line.match(/\balert_name[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const user = line.match(/\b(?:by_user|user|username)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const path = line.match(/\b(?:path|file_path|resource)[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:src_ip|ip|source_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "varonis",
+    level,
+    category: "data_access",
+    message: `Varonis DatAlert: ${alertName ?? "alert"} [${severity ?? "?"}] user=${user ?? "?"} action=${action ?? "?"}${path ? ` path=${path}` : ""}`,
+    sourceIp: srcIp,
+    user,
+    action,
+    rawLine: line,
+    parserUsed: "varonis",
+  };
+}
+
+// Netwrix Auditor syslog event
+//   netwrix: object_type=... action=... where=... who=... object_name=... what=...
+function parseNetwrixSyslog(line: string): NormalizedLog | null {
+  if (!/netwrix|Netwrix/i.test(line)) return null;
+  if (!/object_type=|action=|who=|object_name=|where=/i.test(line)) return null;
+  const objectType = line.match(/\bobject_type[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const who = line.match(/\bwho[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const where = line.match(/\bwhere[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const objectName = line.match(/\bobject_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const what = line.match(/\bwhat[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /remove|delete|failed|modified/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "netwrix",
+    level,
+    category: "audit",
+    message: `Netwrix Auditor: ${action ?? "event"} [${objectType ?? "?"}] who=${who ?? "?"} where=${where ?? "?"} object=${objectName ?? "?"}${what ? ` what=${what}` : ""}`,
+    user: who,
+    hostname: where,
+    action,
+    rawLine: line,
+    parserUsed: "netwrix",
+  };
+}
+
+// IBM z/OS RACF mainframe security audit syslog
+//   RACF: IRR... USER=JDOE RACF 0A4 JOB(JDOE123) APPL=CICS ACCESS=READ RESOURCE=FILE.PROD
+function parseIBMRACF(line: string): NormalizedLog | null {
+  if (!/\bRACF\b|ICH70001I|ICH408I|IRR010I|RACF.*VIOLATION|RACF.*ATTEMPT/i.test(line)) return null;
+  if (!/\bUSER=|\bRESSOURCE=|\bRESOURCE=|\bACCESS=|RACF/i.test(line)) return null;
+  const user = line.match(/\bUSER=([^\s,;<>]+)/i)?.[1];
+  const resource = line.match(/\b(?:RESOURCE|RESSOURCE)=([^\s,;<>]+)/i)?.[1];
+  const access = line.match(/\bACCESS=([^\s,;<>]+)/i)?.[1];
+  const job = line.match(/\bJOB\(([^)]+)\)/)?.[1];
+  const appl = line.match(/\bAPPL=([^\s,;<>]+)/i)?.[1];
+  const msgId = line.match(/\b(ICH\w+|IRR\w+)\b/)?.[1];
+  const isViolation = /VIOLATION|ATTEMPT|DENIED|FAILED/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "ibm-racf",
+    level: isViolation ? "error" : "info",
+    category: "authentication",
+    message: `IBM RACF${msgId ? ` [${msgId}]` : ""}: user=${user ?? "?"} resource=${resource ?? "?"} access=${access ?? "?"}${job ? ` job=${job}` : ""}${appl ? ` appl=${appl}` : ""}${isViolation ? " [VIOLATION]" : ""}`,
+    user,
+    action: access,
+    rawLine: line,
+    parserUsed: "ibm-racf",
+  };
+}
+
+// IBM Guardium Database Activity Monitoring syslog policy violation
+//   guardium: PolicyViolation: policy=... category=... user=... db=... server=... query_hash=...
+function parseIBMGuardiumSyslog(line: string): NormalizedLog | null {
+  if (!/guardium|Guardium|IBM.*Guardium/i.test(line)) return null;
+  if (!/PolicyViolation|policy_name=|category_name=|server_hostname=|db_user=/i.test(line)) return null;
+  const policy = line.match(/\b(?:policy_name|PolicyViolation)[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const category = line.match(/\bcategory_name[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const dbUser = line.match(/\bdb_user[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const serverHost = line.match(/\bserver_hostname[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "ibm-guardium",
+    level,
+    category: "database",
+    message: `IBM Guardium: ${policy ?? "policy violation"} [${category ?? "?"}] user=${dbUser ?? "?"} server=${serverHost ?? "?"}`,
+    sourceIp: clientIp,
+    user: dbUser,
+    hostname: serverHost,
+    rawLine: line,
+    parserUsed: "ibm-guardium",
+  };
+}
+
+// ArcSight CEF (Common Event Format) syslog — generic CEF parser
+//   CEF:0|Vendor|Product|Version|SignatureId|Name|Severity| key=value key2=value2 ...
+function parseArcSightCEF(line: string): NormalizedLog | null {
+  if (!/^(?:\w+\s+\d+\s+[\d:]+\s+\S+\s+)?CEF:\d+\|/i.test(line)) return null;
+  const cefMatch = line.match(/CEF:\d+\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(\d+)\|(.*)/);
+  if (!cefMatch) return null;
+  const [, vendor, product, , sigId, eventName, severity, extensions] = cefMatch;
+  const ext: Record<string, string> = {};
+  extensions.replace(/(\w+)=([^\s]+(?:\s+(?!\w+=)[^\s]+)*)/g, (_, k, v) => { ext[k] = v; return ""; });
+  const srcIp = ext.src ?? ext.sourceAddress ?? ext.saddr;
+  const dstIp = ext.dst ?? ext.destinationAddress ?? ext.daddr;
+  const dstPort = ext.dpt ?? ext.destinationPort;
+  const user = ext.suser ?? ext.duser ?? ext.sourceUserName ?? ext.destinationUserName;
+  const action = ext.act ?? ext.deviceAction;
+  const outcome = ext.outcome ?? ext.Outcome;
+  const sev = Number(severity);
+  const level: "error" | "warn" | "info" = sev >= 7 ? "error" : sev >= 4 ? "warn" : "info";
+  return {
+    timestamp: ext.rt ? new Date(Number(ext.rt)) : new Date(),
+    source: `${vendor}/${product}`.toLowerCase().replace(/\s+/g, "-"),
+    level,
+    category: "security",
+    message: `CEF [${vendor}/${product}] ${eventName}${action ? ` action=${action}` : ""}${outcome ? ` outcome=${outcome}` : ""} sig=${sigId}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? Number(dstPort) : undefined,
+    user,
+    action: action ?? outcome,
+    rawLine: line,
+    parserUsed: "arcsight-cef",
+  };
+}
+
+// Silverfort zero trust MFA / risk-based auth syslog
+//   silverfort: user=... resource=... protocol=... risk=... action=... reason=...
+function parseSilverfortSyslog(line: string): NormalizedLog | null {
+  if (!/silverfort|Silverfort/i.test(line)) return null;
+  if (!/resource=|risk=|mfa_required=|silverfort_policy=/i.test(line)) return null;
+  const user = line.match(/\buser[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const resource = line.match(/\bresource[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const risk = line.match(/\brisk[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const protocol = line.match(/\bprotocol[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const reason = line.match(/\breason[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:src_ip|source_ip|ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /high|critical/i.test(risk ?? "") ? "error" : /medium/i.test(risk ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "silverfort",
+    level,
+    category: "authentication",
+    message: `Silverfort: ${action ?? "event"} user=${user ?? "?"} resource=${resource ?? "?"} risk=${risk ?? "?"} protocol=${protocol ?? "?"}${reason ? ` reason=${reason}` : ""}`,
+    sourceIp: srcIp,
+    user,
+    action,
+    rawLine: line,
+    parserUsed: "silverfort",
+  };
+}
+
+// Saviynt Identity Governance & Administration syslog
+//   saviynt: task_type=... endpoint=... status=... username=... access_name=... risk_score=...
+function parseSaviyntSyslog(line: string): NormalizedLog | null {
+  if (!/saviynt|Saviynt/i.test(line)) return null;
+  if (!/task_type=|endpoint=|access_name=|saviynt_id=|certificationid=/i.test(line)) return null;
+  const taskType = line.match(/\btask_type[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const endpoint = line.match(/\bendpoint[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const username = line.match(/\b(?:username|user)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const accessName = line.match(/\baccess_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const riskScore = line.match(/\brisk_score[=:\s]+([\d.]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = riskScore && Number(riskScore) >= 75 ? "error" : riskScore && Number(riskScore) >= 50 ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "saviynt",
+    level,
+    category: "identity",
+    message: `Saviynt IGA: ${taskType ?? "event"} user=${username ?? "?"} access=${accessName ?? "?"} endpoint=${endpoint ?? "?"} status=${status ?? "?"}${riskScore ? ` risk=${riskScore}` : ""}`,
+    user: username,
+    action: status,
+    rawLine: line,
+    parserUsed: "saviynt",
+  };
+}
+
+// Oracle Database Unified Audit syslog (SQL*Plus / Audit Trail)
+//   oracle: AUDIT_TYPE=STANDARD DB_USER=SCOTT OS_USER=oracle ACTION=SELECT OBJECT_NAME=EMPLOYEES
+function parseOracleDBAudit(line: string): NormalizedLog | null {
+  if (!/\bORACLE\b|ORA-\d{5}|AUDIT.*ORACLE|db_type=oracle|oracle.*audit/i.test(line)) return null;
+  if (!/AUDIT_TYPE=|DB_USER=|OBJECT_NAME=|ACTION_NAME=|ACTION=/i.test(line)) return null;
+  const auditType = line.match(/\bAUDIT_TYPE[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const dbUser = line.match(/\bDB_USER[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const osUser = line.match(/\bOS_USER[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const action = line.match(/\b(?:ACTION_NAME|ACTION)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const objectName = line.match(/\bOBJECT_NAME[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const returnCode = line.match(/\bRETURN_CODE[=:\s]+(\d+)/i)?.[1];
+  const hostName = line.match(/\b(?:DB_HOST|HOSTNAME)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const isFailed = returnCode && returnCode !== "0";
+  return {
+    timestamp: new Date(),
+    source: hostName ?? "oracle-db",
+    level: isFailed ? "warn" : "info",
+    category: "database",
+    message: `Oracle Audit [${auditType ?? "?"}]: ${action ?? "?"} on ${objectName ?? "?"} by ${dbUser ?? "?"}${osUser ? ` (os=${osUser})` : ""}${returnCode ? ` rc=${returnCode}` : ""}`,
+    user: dbUser,
+    hostname: hostName,
+    rawLine: line,
+    parserUsed: "oracle-db-audit",
+  };
+}
+
 // ── Batch 29 — Microsoft Products: PowerShell, AMSI, AppLocker, BitLocker, WMI, SCCM, WSUS, RDS ──
 
 // Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106) syslog text
@@ -7156,6 +7372,232 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 30 JSON parsers — Data Governance, IGA, Asset Management ───────────
+
+// Varonis DatAdvantage / DatAlert API alert JSON
+//   { "alert_name": "...", "severity": "High", "rule_name": "...", "user_name": "...",
+//     "path": "...", "action_type": "...", "alert_id": "...", "device_name": "..." }
+function parseVaronisJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_name && !obj?.rule_name) return null;
+  if (!obj?.user_name && !obj?.by_user) return null;
+  if (!obj?.severity && !obj?.alert_id) return null;
+  const alertName = obj.alert_name ?? obj.rule_name;
+  const severity = obj.severity ?? obj.risk_level ?? "Medium";
+  const user = obj.user_name ?? obj.by_user ?? obj.actor;
+  const path = obj.path ?? obj.resource_path ?? obj.file_path;
+  const action = obj.action_type ?? obj.action ?? obj.event_type;
+  const device = obj.device_name ?? obj.hostname;
+  const srcIp = obj.device_ip ?? obj.src_ip ?? obj.ip_address;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.alert_time ? new Date(obj.timestamp ?? obj.alert_time) : new Date(),
+    source: "varonis",
+    level,
+    category: "data_access",
+    message: `Varonis DatAlert: ${alertName} [${severity}] user=${user ?? "?"} action=${action ?? "?"}${path ? ` path=${path}` : ""}`,
+    sourceIp: srcIp,
+    user,
+    hostname: device,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "varonis-json",
+  };
+}
+
+// Netwrix Auditor API event JSON
+//   { "ObjectType": "User", "Action": "Modified", "Who": "DOMAIN\\admin",
+//     "Where": "DC01.corp.local", "ObjectName": "jdoe", "What": "Password Reset" }
+function parseNetwrixJson(obj: any): NormalizedLog | null {
+  if (!obj?.ObjectType || !obj?.Action) return null;
+  if (!obj?.Who || !obj?.Where) return null;
+  const objectType = obj.ObjectType;
+  const action = obj.Action;
+  const who = obj.Who;
+  const where = obj.Where;
+  const objectName = obj.ObjectName ?? obj.Object;
+  const what = obj.What ?? obj.DataBefore ?? obj.DataAfter;
+  const isSensitive = /Remove|Delete|Failed|Add|Password Reset|Group Membership/i.test(action + (what ?? ""));
+  return {
+    timestamp: obj.When ? new Date(obj.When) : new Date(),
+    source: "netwrix",
+    level: isSensitive ? "warn" : "info",
+    category: "audit",
+    message: `Netwrix: ${action} [${objectType}] who=${who} where=${where} object=${objectName ?? "?"}${what ? ` what=${what}` : ""}`,
+    user: who,
+    hostname: where,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "netwrix-json",
+  };
+}
+
+// IBM Guardium REST API policy violation JSON
+//   { "policyName": "...", "categoryName": "...", "dbUser": "...", "clientIp": "...",
+//     "serverHostname": "...", "sql": "...", "severity": "HIGH" }
+function parseIBMGuardiumJson(obj: any): NormalizedLog | null {
+  if (!obj?.policyName && !obj?.categoryName) return null;
+  if (!obj?.dbUser && !obj?.db_user) return null;
+  if (!obj?.serverHostname && !obj?.server_hostname && !obj?.serverHost) return null;
+  const policy = obj.policyName ?? obj.policy_name;
+  const category = obj.categoryName ?? obj.category_name;
+  const dbUser = obj.dbUser ?? obj.db_user;
+  const server = obj.serverHostname ?? obj.server_hostname ?? obj.serverHost;
+  const clientIp = obj.clientIp ?? obj.client_ip;
+  const sql = obj.sql ?? obj.sqlString;
+  const severity = obj.severity ?? obj.riskLevel ?? "MEDIUM";
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "ibm-guardium",
+    level,
+    category: "database",
+    message: `IBM Guardium: ${policy} [${category ?? "?"}] user=${dbUser} server=${server}${sql ? ` sql=${sql.substring(0, 80)}` : ""}`,
+    sourceIp: clientIp,
+    user: dbUser,
+    hostname: server,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ibm-guardium-json",
+  };
+}
+
+// Silverfort zero trust MFA / risk-based auth API event JSON
+//   { "user": "...", "resource": "...", "protocol": "Kerberos", "risk_level": "High",
+//     "action": "Block", "reason": "Impossible travel", "source_ip": "..." }
+function parseSilverfortJson(obj: any): NormalizedLog | null {
+  if (!obj?.resource || !obj?.risk_level) return null;
+  if (!obj?.user && !obj?.user_upn) return null;
+  if (!obj?.action && !obj?.policy_action) return null;
+  const user = obj.user ?? obj.user_upn;
+  const resource = obj.resource;
+  const riskLevel = obj.risk_level;
+  const action = obj.action ?? obj.policy_action;
+  const protocol = obj.protocol ?? obj.auth_protocol;
+  const reason = obj.reason ?? obj.risk_reason;
+  const srcIp = obj.source_ip ?? obj.src_ip;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(riskLevel) ? "error" : /medium/i.test(riskLevel) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "silverfort",
+    level,
+    category: "authentication",
+    message: `Silverfort: ${action} user=${user} resource=${resource} risk=${riskLevel} protocol=${protocol ?? "?"}${reason ? ` reason=${reason}` : ""}`,
+    sourceIp: srcIp,
+    user,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "silverfort-json",
+  };
+}
+
+// Saviynt IGA/PAM API event JSON
+//   { "task_type": "AccessCertification", "status": "Revoked", "username": "jdoe",
+//     "endpoint": "Salesforce", "access_name": "Admin Role", "risk_score": 85, "decision": "Revoke" }
+function parseSaviyntJson(obj: any): NormalizedLog | null {
+  if (!obj?.task_type && !obj?.certificationid) return null;
+  if (!obj?.username && !obj?.user_name && !obj?.requestedFor) return null;
+  if (!obj?.endpoint && !obj?.system_name) return null;
+  const taskType = obj.task_type ?? obj.requestType;
+  const status = obj.status ?? obj.decision ?? "unknown";
+  const username = obj.username ?? obj.user_name ?? obj.requestedFor;
+  const endpoint = obj.endpoint ?? obj.system_name;
+  const accessName = obj.access_name ?? obj.rolename ?? obj.entitlement;
+  const riskScore = obj.risk_score ?? obj.riskScore;
+  const level: "error" | "warn" | "info" = riskScore >= 75 ? "error" : riskScore >= 50 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.createDate ? new Date(obj.timestamp ?? obj.createDate) : new Date(),
+    source: "saviynt",
+    level,
+    category: "identity",
+    message: `Saviynt IGA: ${taskType ?? "event"} user=${username} access=${accessName ?? "?"} endpoint=${endpoint} status=${status}${riskScore ? ` risk=${riskScore}` : ""}`,
+    user: username,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "saviynt-json",
+  };
+}
+
+// Bitsight Security Rating change / finding JSON
+//   { "company": "...", "rating": 680, "rating_date": "...", "category": "Application Security",
+//     "finding_type": "...", "severity": "MEDIUM", "assets": [{ "asset": "...", "affected": true }] }
+function parseBitsightJson(obj: any): NormalizedLog | null {
+  if (!obj?.rating && !obj?.finding_type) return null;
+  if (!obj?.company && !obj?.company_name) return null;
+  if (!obj?.rating_date && !obj?.evidence_key && !obj?.severity) return null;
+  const company = obj.company ?? obj.company_name;
+  const rating = obj.rating ?? obj.grade;
+  const category = obj.category ?? obj.risk_category;
+  const findingType = obj.finding_type ?? obj.vulnerability;
+  const severity = obj.severity ?? (rating < 600 ? "HIGH" : rating < 700 ? "MEDIUM" : "LOW");
+  const assets = Array.isArray(obj.assets) ? obj.assets.length : 0;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(String(severity)) ? "error" : /medium/i.test(String(severity)) ? "warn" : "info";
+  return {
+    timestamp: obj.rating_date ? new Date(obj.rating_date) : new Date(),
+    source: "bitsight",
+    level,
+    category: "vulnerability",
+    message: `Bitsight: ${company} rating=${rating} [${severity}] category=${category ?? "?"} finding=${findingType ?? "?"}${assets ? ` assets=${assets}` : ""}`,
+    action: severity,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "bitsight-json",
+  };
+}
+
+// Axonius Asset Management policy violation / device alert JSON
+//   { "adapter_count": 3, "name": "...", "asset_type": "Device", "os": "Windows 10",
+//     "compliance_status": "non_compliant", "policy_name": "...", "severity": "High" }
+function parseAxoniusJson(obj: any): NormalizedLog | null {
+  if (!obj?.compliance_status && !obj?.policy_name) return null;
+  if (!obj?.asset_type && !obj?.name) return null;
+  if (!obj?.adapter_count && !obj?.os && !obj?.severity) return null;
+  const assetName = obj.name ?? obj.hostname ?? obj.asset_name;
+  const assetType = obj.asset_type ?? "Device";
+  const complianceStatus = obj.compliance_status ?? obj.status;
+  const policyName = obj.policy_name;
+  const severity = obj.severity ?? (complianceStatus === "non_compliant" ? "Medium" : "Low");
+  const os = obj.os ?? obj.operating_system;
+  const isFailing = /non.compliant|fail|violation/i.test(complianceStatus ?? "");
+  return {
+    timestamp: obj.updated_at ? new Date(obj.updated_at) : new Date(),
+    source: "axonius",
+    level: isFailing ? "warn" : "info",
+    category: "asset_management",
+    message: `Axonius: ${assetType} ${assetName ?? "?"} compliance=${complianceStatus ?? "?"}${policyName ? ` policy=${policyName}` : ""}${os ? ` os=${os}` : ""}`,
+    hostname: assetName,
+    action: complianceStatus,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "axonius-json",
+  };
+}
+
+// RunZero network discovery asset change JSON
+//   { "id": "...", "type": "asset", "change_type": "new|changed", "asset": { "name": "...",
+//     "addresses": ["..."], "os": "...", "open_ports": [22, 80, 443] } }
+function parseRunZeroJson(obj: any): NormalizedLog | null {
+  if (!obj?.change_type && !obj?.asset?.addresses) return null;
+  if (!obj?.asset && !obj?.type) return null;
+  if (!obj?.asset?.addresses && !obj?.asset?.name && !obj?.asset?.open_ports) return null;
+  const changeType = obj.change_type ?? obj.type;
+  const asset = obj.asset ?? obj;
+  const assetName = asset.name ?? asset.hostname;
+  const addresses = Array.isArray(asset.addresses) ? asset.addresses.slice(0, 3).join(",") : asset.addresses;
+  const os = asset.os ?? asset.operating_system;
+  const openPorts = Array.isArray(asset.open_ports) ? asset.open_ports.slice(0, 10).join(",") : "";
+  const isNew = /new|added/i.test(changeType ?? "");
+  return {
+    timestamp: obj.discovered_at ? new Date(obj.discovered_at) : new Date(),
+    source: "runzero",
+    level: isNew ? "warn" : "info",
+    category: "asset_management",
+    message: `RunZero: ${changeType ?? "asset"} ${assetName ?? addresses ?? "unknown"}${os ? ` os=${os}` : ""}${openPorts ? ` ports=${openPorts}` : ""}`,
+    sourceIp: addresses?.split(",")[0],
+    hostname: assetName,
+    action: changeType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "runzero-json",
   };
 }
 
@@ -13617,6 +14059,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 30 JSON parsers — Data Governance, IGA, Asset Management ────
+
+    // Varonis DatAlert JSON — needs alert_name/rule_name + user_name/by_user + severity
+    const varonisJson = parseVaronisJson(obj);
+    if (varonisJson) return varonisJson;
+
+    // Netwrix Auditor JSON — needs ObjectType + Action + Who + Where
+    const netwrixJson = parseNetwrixJson(obj);
+    if (netwrixJson) return netwrixJson;
+
+    // IBM Guardium JSON — needs policyName/categoryName + dbUser + serverHostname
+    const ibmGuardiumJson = parseIBMGuardiumJson(obj);
+    if (ibmGuardiumJson) return ibmGuardiumJson;
+
+    // Silverfort JSON — needs resource + risk_level + user/user_upn + action
+    const silverfortJson = parseSilverfortJson(obj);
+    if (silverfortJson) return silverfortJson;
+
+    // Saviynt IGA JSON — needs task_type + username + endpoint
+    const saviyntJson = parseSaviyntJson(obj);
+    if (saviyntJson) return saviyntJson;
+
+    // Bitsight security rating JSON — needs rating/finding_type + company + severity
+    const bitsightJson = parseBitsightJson(obj);
+    if (bitsightJson) return bitsightJson;
+
+    // Axonius asset management JSON — needs compliance_status/policy_name + asset_type
+    const axoniusJson = parseAxoniusJson(obj);
+    if (axoniusJson) return axoniusJson;
+
+    // RunZero network discovery JSON — needs change_type + asset.addresses/name
+    const runZeroJson = parseRunZeroJson(obj);
+    if (runZeroJson) return runZeroJson;
+
     // ── Batch 29 JSON parsers — Microsoft Cloud Security Products ──────────
 
     // MCAS alert JSON — needs activityId/alertId + severity + user.userName/policyId
@@ -15778,6 +16254,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 30 — Data Governance, IGA, SIEM platforms, Asset Management ─────
+
+  // 294. Varonis DatAdvantage / DatAlert syslog
+  if (/varonis|Varonis|DatAlert|DatAdvantage/i.test(trimmed) && /alert_name=|alert_id=|DatAlert:/i.test(trimmed)) {
+    const parsed = parseVaronisSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 295. Netwrix Auditor syslog
+  if (/netwrix|Netwrix/i.test(trimmed) && /object_type=|action=|who=|object_name=|where=/i.test(trimmed)) {
+    const parsed = parseNetwrixSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 296. IBM RACF mainframe security syslog
+  if (/\bRACF\b|ICH70001I|ICH408I|IRR010I|RACF.*VIOLATION/i.test(trimmed) && /\bUSER=|\bRESOURCE=|\bACCESS=/i.test(trimmed)) {
+    const parsed = parseIBMRACF(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 297. IBM Guardium DAM syslog
+  if (/guardium|Guardium/i.test(trimmed) && /PolicyViolation|policy_name=|category_name=|db_user=/i.test(trimmed)) {
+    const parsed = parseIBMGuardiumSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 298. ArcSight CEF format
+  if (/^(?:\w+\s+\d+\s+[\d:]+\s+\S+\s+)?CEF:\d+\|/i.test(trimmed)) {
+    const parsed = parseArcSightCEF(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 299. Silverfort zero trust MFA syslog
+  if (/silverfort|Silverfort/i.test(trimmed) && /resource=|risk=|mfa_required=|silverfort_policy=/i.test(trimmed)) {
+    const parsed = parseSilverfortSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 300. Saviynt IGA syslog
+  if (/saviynt|Saviynt/i.test(trimmed) && /task_type=|endpoint=|access_name=|saviynt_id=/i.test(trimmed)) {
+    const parsed = parseSaviyntSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 301. Oracle Database Unified Audit syslog
+  if (/\bORACLE\b|ORA-\d{5}|oracle.*audit/i.test(trimmed) && /AUDIT_TYPE=|DB_USER=|OBJECT_NAME=|ACTION_NAME=/i.test(trimmed)) {
+    const parsed = parseOracleDBAudit(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 29 — More Windows/Microsoft product text parsers ──────────────────
 
   // 286. Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106)
@@ -16530,6 +17056,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 30: Data Governance, IGA, SIEM Platforms, Asset Management — Varonis, Netwrix, IBM RACF/Guardium, ArcSight, Silverfort, Saviynt, Oracle ──
+  { name: "Varonis DatAdvantage (syslog)", format: "Syslog/Text", vendors: "Varonis DatAdvantage / DatAlert data security platform", detector: "varonis|DatAlert keyword with alert_name=|alert_id= fields" },
+  { name: "Netwrix Auditor (syslog)", format: "Syslog/Text", vendors: "Netwrix Auditor IT security and compliance platform", detector: "netwrix keyword with object_type=|action=|who=|where= fields" },
+  { name: "IBM RACF (syslog)", format: "Syslog/Text", vendors: "IBM z/OS RACF mainframe security audit log", detector: "RACF|ICH70001I|ICH408I|IRR010I keyword with USER=|RESOURCE=|ACCESS= fields" },
+  { name: "IBM Guardium DAM (syslog)", format: "Syslog/Text", vendors: "IBM Guardium Database Activity Monitoring policy violation", detector: "guardium keyword with PolicyViolation|policy_name=|db_user= fields" },
+  { name: "ArcSight CEF (syslog)", format: "CEF/Syslog", vendors: "ArcSight / any Common Event Format sender", detector: "CEF:0| prefix with pipe-delimited vendor/product/severity header" },
+  { name: "Silverfort Zero Trust MFA (syslog)", format: "Syslog/Text", vendors: "Silverfort zero trust MFA and risk-based authentication", detector: "silverfort keyword with resource=|risk=|mfa_required=|silverfort_policy= fields" },
+  { name: "Saviynt IGA (syslog)", format: "Syslog/Text", vendors: "Saviynt Identity Governance & Administration", detector: "saviynt keyword with task_type=|endpoint=|access_name=|saviynt_id= fields" },
+  { name: "Oracle DB Unified Audit (syslog)", format: "Syslog/Text", vendors: "Oracle Database Unified Audit Trail", detector: "ORACLE|ORA-NNNNN keyword with AUDIT_TYPE=|DB_USER=|OBJECT_NAME=|ACTION_NAME= fields" },
+  { name: "Varonis DatAdvantage (JSON)", format: "JSON", vendors: "Varonis DatAdvantage / DatAlert API alert", detector: "alert_name/rule_name + user_name/by_user + severity in JSON" },
+  { name: "Netwrix Auditor (JSON)", format: "JSON", vendors: "Netwrix Auditor API event export", detector: "ObjectType + Action + Who + Where in JSON" },
+  { name: "IBM Guardium DAM (JSON)", format: "JSON", vendors: "IBM Guardium REST API policy violation", detector: "policyName/categoryName + dbUser + serverHostname in JSON" },
+  { name: "Silverfort Zero Trust MFA (JSON)", format: "JSON", vendors: "Silverfort zero trust MFA API event", detector: "resource + risk_level + user/user_upn + action in JSON" },
+  { name: "Saviynt IGA (JSON)", format: "JSON", vendors: "Saviynt Identity Governance & Administration API event", detector: "task_type + username + endpoint in JSON" },
+  { name: "Bitsight Security Ratings (JSON)", format: "JSON", vendors: "Bitsight Technologies security rating change / finding", detector: "rating/finding_type + company + severity in JSON" },
+  { name: "Axonius Asset Management (JSON)", format: "JSON", vendors: "Axonius cybersecurity asset management compliance alert", detector: "compliance_status/policy_name + asset_type + adapter_count in JSON" },
+  { name: "RunZero Network Discovery (JSON)", format: "JSON", vendors: "RunZero (formerly Rumble) network discovery asset change", detector: "change_type + asset.addresses/name + asset.open_ports in JSON" },
 
   // ── Batch 29: Microsoft Cloud Security — PowerShell, AppLocker, MCAS, M365 Defender, Purview, Entra ID Protection, SharePoint, EOP ──
   { name: "Windows PowerShell Script Block (text)", format: "Syslog/KV", vendors: "Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106)", detector: "EventID= in {4103,4104,4105,4106} with ScriptBlockText= field" },
