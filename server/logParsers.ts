@@ -5379,6 +5379,136 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 89 — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─────────────
+
+// D3 Security SOAR syslog
+//   d3-soar: incident_id=D3-7752 playbook=Phishing_Response action=Contain_Endpoint status=COMPLETED severity=High analyst=jsmith resolution=True_Positive
+function parseD3SecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:d3[.\-]soar|d3[.\-]security|d3[.\-]smart[.\-]soar)\b/i.test(line)) return null;
+  if (!/\b(?:incident_id=D3-|playbook=|d3_action=|resolution=True_Positive|d3_soar=|status=COMPLETED|status=IN_PROGRESS)\b/i.test(line)) return null;
+  const incidentId = line.match(/\bincident_id=([^\s,]+)/i)?.[1];
+  const playbook = line.match(/\bplaybook=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const analyst = line.match(/\banalyst=([^\s,]+)/i)?.[1];
+  const level = /High|Critical/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "d3-soar",
+    level,
+    category: "soar",
+    message: `D3 SOAR ${playbook || "playbook"} ${action || "action"} ${status || "status"}${severity ? " sev=" + severity : ""}${analyst ? " analyst=" + analyst : ""}${incidentId ? " id=" + incidentId : ""}`,
+    user: analyst,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "d3-soar-syslog",
+  };
+}
+
+// Cyware SOAR (Cyber Fusion) syslog
+//   cyware-soar: case_id=CW-4419 type=Malware_Infection workflow=Malware_Response phase=Containment action=Isolate_Host automation=true cyware_severity=Critical
+function parseCywareSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cyware[.\-]soar|cyware[.\-]fusion|cyware[.\-]ctix|cyware[.\-]csap)\b/i.test(line)) return null;
+  if (!/\b(?:case_id=CW-|workflow=|cyware_severity=|cyware_action=|automation=true|phase=Containment|phase=Eradication)\b/i.test(line)) return null;
+  const caseId = line.match(/\bcase_id=([^\s,]+)/i)?.[1];
+  const workflow = line.match(/\bworkflow=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const phase = line.match(/\bphase=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bcyware_severity=([^\s,]+)/i)?.[1];
+  const automated = /automation=true/i.test(line);
+  const level = /Critical|High/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "cyware-soar",
+    level,
+    category: "soar",
+    message: `Cyware ${workflow || "response"} ${phase || "phase"}: ${action || "action"}${severity ? " sev=" + severity : ""}${automated ? " [automated]" : ""}${caseId ? " id=" + caseId : ""}`,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "cyware-syslog",
+  };
+}
+
+// LogPoint SIEM syslog
+//   logpoint-siem: alert_id=LP-9928 rule=Brute_Force_Login source_host=auth01 event_count=50 timeframe=5min user=root logpoint_severity=High action=block logpoint_policy=Auth_Policy
+function parseLogPointSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:logpoint[.\-]siem|logpoint[.\-]platform|logpoint[.\-]alert)\b/i.test(line)) return null;
+  if (!/\b(?:alert_id=LP-|rule=|logpoint_severity=|logpoint_action=|event_count=\d|logpoint_policy=|logpoint_alert=)\b/i.test(line)) return null;
+  const alertId = line.match(/\balert_id=([^\s,]+)/i)?.[1];
+  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
+  const sourceHost = line.match(/\bsource_host=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\blogpoint_severity=([^\s,]+)/i)?.[1];
+  const eventCount = line.match(/\bevent_count=(\d+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const level = /High|Critical/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "logpoint",
+    level,
+    category: "siem",
+    message: `LogPoint SIEM ${rule || "alert"} from ${sourceHost || "unknown"}${user ? " user=" + user : ""}${eventCount ? " count=" + eventCount : ""}${severity ? " sev=" + severity : ""}${alertId ? " id=" + alertId : ""}`,
+    user,
+    hostname: sourceHost,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "logpoint-syslog",
+  };
+}
+
+// Randori Attack Surface Management syslog
+//   randori-asm: target_id=RAN-3312 hostname=vpn.corp.com ip=203.0.113.44 exposure=Critical service=SSL_VPN cve=CVE-2021-20016 temptation_score=8.5 randori_alert=true
+function parseRandoriSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:randori[.\-]asm|randori[.\-]platform|randori[.\-]recon)\b/i.test(line)) return null;
+  if (!/\b(?:target_id=RAN-|temptation_score=|randori_alert=|exposure=Critical|exposure=High|randori_action=)\b/i.test(line)) return null;
+  const targetId = line.match(/\btarget_id=([^\s,]+)/i)?.[1];
+  const hostname = line.match(/\bhostname=([^\s,]+)/i)?.[1];
+  const ip = line.match(/\bip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const exposure = line.match(/\bexposure=([^\s,]+)/i)?.[1];
+  const service = line.match(/\bservice=([^\s,]+)/i)?.[1];
+  const cve = line.match(/\bcve=(CVE-[\d\-]+)/i)?.[1];
+  const score = line.match(/\btemptation_score=([^\s,]+)/i)?.[1];
+  const level = /Critical|High/i.test(exposure || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "randori",
+    level,
+    category: "attack-surface",
+    message: `Randori ASM ${exposure || "exposure"} ${service || "service"} on ${hostname || ip || "unknown"}${cve ? " " + cve : ""}${score ? " score=" + score : ""}${targetId ? " id=" + targetId : ""}`,
+    sourceIp: ip,
+    hostname,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "randori-syslog",
+  };
+}
+
+// RiskRecon (Mastercard) Third-Party Risk syslog
+//   riskrecon: company=Vendor_Corp domain=vendor.com issue_type=Open_Database_Port severity=Critical asset_ip=198.51.100.77 risk_score=3.1 finding_id=RR-8821
+function parseRiskReconSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:riskrecon[.\-]com|riskrecon[.\-]platform|mastercard[.\-]riskrecon)\b/i.test(line)) return null;
+  if (!/\b(?:finding_id=RR-|issue_type=|risk_score=|riskrecon_alert=|riskrecon_action=|asset_ip=)\b/i.test(line)) return null;
+  const findingId = line.match(/\bfinding_id=([^\s,]+)/i)?.[1];
+  const company = line.match(/\bcompany=([^\s,]+)/i)?.[1];
+  const issueType = line.match(/\bissue_type=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const assetIp = line.match(/\basset_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const riskScore = line.match(/\brisk_score=([^\s,]+)/i)?.[1];
+  const level = /Critical|High/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "riskrecon",
+    level,
+    category: "third-party-risk",
+    message: `RiskRecon ${severity || "?"} ${issueType || "finding"} for ${company || "vendor"}${assetIp ? " ip=" + assetIp : ""}${riskScore ? " score=" + riskScore : ""}${findingId ? " id=" + findingId : ""}`,
+    sourceIp: assetIp,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "riskrecon-syslog",
+  };
+}
+
 // ── Batch 88 — Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ──────────────
 
 // Cymulate Breach and Attack Simulation syslog
@@ -8396,6 +8526,134 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 89 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// D3 Security SOAR JSON event
+//   { "incident_id": "D3-7752", "playbook": "Phishing_Response", "action": "Contain_Endpoint", "status": "COMPLETED", "severity": "High", "analyst": "jsmith" }
+function parseD3SecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.incident_id && !obj?.d3_incident) return null;
+  if (!String(obj.incident_id || "").startsWith("D3-") && !obj.d3_incident) return null;
+  if (!obj?.playbook && !obj?.d3_playbook) return null;
+  const playbook: string = obj.playbook || obj.d3_playbook || "";
+  const action: string = obj.action || obj.d3_action || "";
+  const status: string = obj.status || obj.d3_status || "";
+  const severity: string = obj.severity || obj.d3_severity || "";
+  const analyst: string = obj.analyst || obj.d3_analyst || "";
+  const level = /High|Critical/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "d3-soar",
+    level,
+    category: "soar",
+    message: `D3 SOAR ${playbook} ${action} ${status}${severity ? " sev=" + severity : ""}${analyst ? " analyst=" + analyst : ""}`,
+    user: analyst || undefined,
+    action: action.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "d3-soar-json",
+  };
+}
+
+// Cyware SOAR JSON event
+//   { "case_id": "CW-4419", "workflow": "Malware_Response", "phase": "Containment", "action": "Isolate_Host", "automation": true, "cyware_severity": "Critical" }
+function parseCywareJson(obj: any): NormalizedLog | null {
+  if (!obj?.case_id && !obj?.cyware_case) return null;
+  if (!String(obj.case_id || "").startsWith("CW-") && !obj.cyware_case) return null;
+  if (!obj?.workflow && !obj?.cyware_workflow) return null;
+  const workflow: string = obj.workflow || obj.cyware_workflow || "";
+  const phase: string = obj.phase || obj.cyware_phase || "";
+  const action: string = obj.action || obj.cyware_action || "";
+  const severity: string = obj.cyware_severity || obj.severity || "";
+  const automated: boolean = obj.automation === true || obj.automation === "true";
+  const level = /Critical|High/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "cyware-soar",
+    level,
+    category: "soar",
+    message: `Cyware ${workflow} ${phase}: ${action}${severity ? " sev=" + severity : ""}${automated ? " [automated]" : ""}`,
+    action: action.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cyware-json",
+  };
+}
+
+// LogPoint SIEM JSON event
+//   { "alert_id": "LP-9928", "rule": "Brute_Force_Login", "source_host": "auth01", "event_count": 50, "user": "root", "logpoint_severity": "High" }
+function parseLogPointJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_id && !obj?.logpoint_alert) return null;
+  if (!String(obj.alert_id || "").startsWith("LP-") && !obj.logpoint_alert) return null;
+  if (!obj?.rule && !obj?.logpoint_rule) return null;
+  const rule: string = obj.rule || obj.logpoint_rule || "";
+  const sourceHost: string = obj.source_host || obj.hostname || "";
+  const user: string = obj.user || obj.logpoint_user || "";
+  const severity: string = obj.logpoint_severity || obj.severity || "";
+  const eventCount: number = parseInt(obj.event_count || "0");
+  const action: string = obj.action || obj.logpoint_action || "";
+  const level = /High|Critical/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "logpoint",
+    level,
+    category: "siem",
+    message: `LogPoint SIEM ${rule} from ${sourceHost || "unknown"}${user ? " user=" + user : ""}${eventCount ? " count=" + eventCount : ""}${severity ? " sev=" + severity : ""}`,
+    user: user || undefined,
+    hostname: sourceHost || undefined,
+    action: action.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "logpoint-json",
+  };
+}
+
+// Randori ASM JSON event
+//   { "target_id": "RAN-3312", "hostname": "vpn.corp.com", "ip": "203.0.113.44", "exposure": "Critical", "service": "SSL_VPN", "cve": "CVE-2021-20016", "temptation_score": 8.5 }
+function parseRandoriJson(obj: any): NormalizedLog | null {
+  if (!obj?.target_id && !obj?.randori_target) return null;
+  if (!String(obj.target_id || "").startsWith("RAN-") && !obj.randori_target) return null;
+  if (!obj?.exposure && !obj?.randori_exposure) return null;
+  const hostname: string = obj.hostname || obj.randori_hostname || "";
+  const ip: string = obj.ip || obj.asset_ip || "";
+  const exposure: string = obj.exposure || obj.randori_exposure || "";
+  const service: string = obj.service || obj.randori_service || "";
+  const cve: string = obj.cve || obj.randori_cve || "";
+  const score: number = parseFloat(obj.temptation_score || "0");
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "randori",
+    level: /Critical|High/i.test(exposure) ? "warn" : "info",
+    category: "attack-surface",
+    message: `Randori ASM ${exposure} ${service || "service"} on ${hostname || ip || "unknown"}${cve ? " " + cve : ""}${score ? " score=" + score : ""}`,
+    sourceIp: ip || undefined,
+    hostname: hostname || undefined,
+    action: "alert",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "randori-json",
+  };
+}
+
+// RiskRecon Third-Party Risk JSON event
+//   { "finding_id": "RR-8821", "company": "Vendor_Corp", "domain": "vendor.com", "issue_type": "Open_Database_Port", "severity": "Critical", "risk_score": 3.1, "asset_ip": "198.51.100.77" }
+function parseRiskReconJson(obj: any): NormalizedLog | null {
+  if (!obj?.finding_id && !obj?.riskrecon_finding) return null;
+  if (!String(obj.finding_id || "").startsWith("RR-") && !obj.riskrecon_finding) return null;
+  if (!obj?.issue_type && !obj?.riskrecon_issue) return null;
+  const company: string = obj.company || obj.domain || "";
+  const issueType: string = obj.issue_type || obj.riskrecon_issue || "";
+  const severity: string = obj.severity || obj.riskrecon_severity || "";
+  const assetIp: string = obj.asset_ip || obj.ip || "";
+  const riskScore: number = parseFloat(obj.risk_score || "0");
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "riskrecon",
+    level: /Critical|High/i.test(severity) ? "warn" : "info",
+    category: "third-party-risk",
+    message: `RiskRecon ${severity} ${issueType} for ${company || "vendor"}${assetIp ? " ip=" + assetIp : ""}${riskScore ? " score=" + riskScore : ""}`,
+    sourceIp: assetIp || undefined,
+    action: "alert",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "riskrecon-json",
   };
 }
 
@@ -29230,6 +29488,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 89 JSON parsers — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─
+
+    // D3 Security SOAR — needs incident_id (D3-*) + playbook + action + status
+    const d3SecurityJ = parseD3SecurityJson(obj);
+    if (d3SecurityJ) return d3SecurityJ;
+
+    // Cyware SOAR — needs case_id (CW-*) + workflow + phase + action
+    const cywareJ = parseCywareJson(obj);
+    if (cywareJ) return cywareJ;
+
+    // LogPoint SIEM — needs alert_id (LP-*) + rule + severity
+    const logPointJ = parseLogPointJson(obj);
+    if (logPointJ) return logPointJ;
+
+    // Randori ASM — needs target_id (RAN-*) + exposure + service
+    const randoriJ = parseRandoriJson(obj);
+    if (randoriJ) return randoriJ;
+
+    // RiskRecon — needs finding_id (RR-*) + issue_type + severity
+    const riskReconJ = parseRiskReconJson(obj);
+    if (riskReconJ) return riskReconJ;
+
     // ── Batch 88 JSON parsers — Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ─────
 
     // Cymulate BAS — needs assessment_id (CYM-*) + simulation_type + outcome
@@ -32869,6 +33149,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 89 — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─────────────
+
+  // 592. D3 Security SOAR
+  if (/\b(?:d3[.\-]soar|d3[.\-]security|d3[.\-]smart[.\-]soar)\b/i.test(trimmed) && /\b(?:incident_id=D3-|playbook=|d3_action=|resolution=True_Positive|d3_soar=|status=COMPLETED|status=IN_PROGRESS)\b/i.test(trimmed)) {
+    const parsed = parseD3SecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 593. Cyware SOAR (Cyber Fusion)
+  if (/\b(?:cyware[.\-]soar|cyware[.\-]fusion|cyware[.\-]ctix|cyware[.\-]csap)\b/i.test(trimmed) && /\b(?:case_id=CW-|workflow=|cyware_severity=|cyware_action=|automation=true|phase=Containment|phase=Eradication)\b/i.test(trimmed)) {
+    const parsed = parseCywareSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 594. LogPoint SIEM
+  if (/\b(?:logpoint[.\-]siem|logpoint[.\-]platform|logpoint[.\-]alert)\b/i.test(trimmed) && /\b(?:alert_id=LP-|rule=|logpoint_severity=|logpoint_action=|event_count=\d|logpoint_policy=|logpoint_alert=)\b/i.test(trimmed)) {
+    const parsed = parseLogPointSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 595. Randori Attack Surface Management
+  if (/\b(?:randori[.\-]asm|randori[.\-]platform|randori[.\-]recon)\b/i.test(trimmed) && /\b(?:target_id=RAN-|temptation_score=|randori_alert=|exposure=Critical|exposure=High|randori_action=)\b/i.test(trimmed)) {
+    const parsed = parseRandoriSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 596. RiskRecon Third-Party Risk
+  if (/\b(?:riskrecon[.\-]com|riskrecon[.\-]platform|mastercard[.\-]riskrecon)\b/i.test(trimmed) && /\b(?:finding_id=RR-|issue_type=|risk_score=|riskrecon_alert=|riskrecon_action=|asset_ip=)\b/i.test(trimmed)) {
+    const parsed = parseRiskReconSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 88 — Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ──────────────
 
   // 587. Cymulate Breach and Attack Simulation
@@ -35503,6 +35815,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 89: D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ──────────────────────
+  { name: "D3 Security SOAR (syslog)", format: "Syslog/Text", vendors: "D3 Security Smart SOAR syslog", detector: "d3-soar|d3-security keyword with incident_id=D3-|playbook=|status=COMPLETED|IN_PROGRESS|resolution= fields" },
+  { name: "Cyware SOAR (syslog)", format: "Syslog/Text", vendors: "Cyware Cyber Fusion SOAR syslog", detector: "cyware-soar|cyware-fusion keyword with case_id=CW-|workflow=|phase=Containment|cyware_severity= fields" },
+  { name: "LogPoint SIEM (syslog)", format: "Syslog/Text", vendors: "LogPoint SIEM Platform syslog", detector: "logpoint-siem|logpoint-platform keyword with alert_id=LP-|rule=|logpoint_severity=|event_count=N fields" },
+  { name: "Randori ASM (syslog)", format: "Syslog/Text", vendors: "Randori Attack Surface Management syslog", detector: "randori-asm|randori-platform keyword with target_id=RAN-|temptation_score=|exposure=Critical|High fields" },
+  { name: "RiskRecon (syslog)", format: "Syslog/Text", vendors: "RiskRecon (Mastercard) Third-Party Risk Assessment syslog", detector: "riskrecon-com|mastercard-riskrecon keyword with finding_id=RR-|issue_type=|risk_score=|asset_ip= fields" },
+  { name: "D3 Security SOAR (JSON)", format: "JSON", vendors: "D3 Security Smart SOAR JSON event", detector: "incident_id (D3-*) + playbook + action + status + severity in JSON" },
+  { name: "Cyware SOAR (JSON)", format: "JSON", vendors: "Cyware Cyber Fusion SOAR JSON event", detector: "case_id (CW-*) + workflow + phase + action + cyware_severity in JSON" },
+  { name: "LogPoint SIEM (JSON)", format: "JSON", vendors: "LogPoint SIEM Platform JSON event", detector: "alert_id (LP-*) + rule + source_host + event_count + logpoint_severity in JSON" },
+  { name: "Randori ASM (JSON)", format: "JSON", vendors: "Randori Attack Surface Management JSON event", detector: "target_id (RAN-*) + exposure + service + temptation_score in JSON" },
+  { name: "RiskRecon (JSON)", format: "JSON", vendors: "RiskRecon (Mastercard) Third-Party Risk JSON event", detector: "finding_id (RR-*) + issue_type + severity + risk_score + asset_ip in JSON" },
 
   // ── Batch 88: Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ────────────────────────
   { name: "Cymulate BAS (syslog)", format: "Syslog/Text", vendors: "Cymulate Breach and Attack Simulation syslog", detector: "cymulate-bas|cymulate-io keyword with assessment_id=CYM-|simulation_type=|mitigation_gap=|vector= fields" },
