@@ -96,7 +96,10 @@ async function refreshIocCache(): Promise<void> {
       tenantId: r.tenantId || "",
     }));
     iocCacheRefreshed = Date.now();
-  } catch { /* non-critical — cache stays stale */ }
+  } catch (err: any) {
+    plog.warn("IOC cache refresh failed — will retry next cycle", { error: err?.message });
+    iocCacheRefreshed = 0; // force retry on next batch
+  }
 }
 
 async function refreshCorrelationRules(): Promise<void> {
@@ -314,7 +317,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
 
   // Refresh IOC cache if stale
   if (Date.now() - iocCacheRefreshed > IOC_CACHE_TTL) {
-    refreshIocCache().catch(() => { /* non-critical */ });
+    refreshIocCache().catch(err => plog.warn("IOC cache refresh error", { error: (err as any)?.message }));
   }
 
   // ── 1. Correlation rule evaluation (fast, synchronous per log) ──────────
@@ -360,7 +363,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
         pipelineStats.correlationMatches++;
         db.insert(alerts).values({
           tenantId,
-          alertNumber: Math.floor(Date.now() / 1000) % 1_000_000,
+          alertNumber: nextAlertNumber(tenantId),
           title: `IOC Match: ${hitIp}`,
           description: `IP ${hitIp} matched a known threat indicator. ${matchedIoc.description || ""} Seen in log from ${(log as any).source} (${log.message?.substring(0, 120)}).`,
           severity: matchedIoc.severity as any || "high",

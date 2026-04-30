@@ -97,6 +97,26 @@ function isAllowedFetchUrl(raw: string): boolean {
 }
 
 // CSV Processing function
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { current += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { current += ch; }
+    } else {
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { fields.push(current.trim()); current = ''; }
+      else { current += ch; }
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
 async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments', tenantId: string) {
   try {
     if (!isAllowedFetchUrl(csvUrl)) {
@@ -107,20 +127,20 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     if (!response.ok) {
       throw new Error(`Failed to fetch CSV: ${response.statusText}`);
     }
-    
+
     const csvContent = await response.text();
     const lines = csvContent.split('\n').filter((line: any) => line.trim());
-    
+
     if (lines.length < 2) {
       throw new Error('CSV file must contain at least a header row and one data row');
     }
-    
-    const headers = lines[0].split(',').map((h: any) => h.trim());
+
+    const headers = parseCsvLine(lines[0]);
     const results = { success: 0, errors: [] as string[] };
-    
+
     for (let i = 1; i < lines.length; i++) {
       try {
-        const values = lines[i].split(',').map((v: any) => v.trim());
+        const values = parseCsvLine(lines[i]);
         const data: any = {};
         
         headers.forEach((header, index) => {
@@ -1294,6 +1314,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
+      const callerTenantId = (req as any).tenantId;
+      if (id !== callerTenantId && !(req as any).user?.isSystemAdmin) {
+        return res.status(403).json({ message: "Access denied" });
+      }
       const tenant = await storage.getTenantById(id);
       if (!tenant) {
         return res.status(404).json({ message: "Tenant not found" });
@@ -1443,8 +1467,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/fluentbit/logs/:agentId", apiLimiter, express.raw({ type: 'application/json', limit: '10mb' }), async (req, res) => {
     try {
       const { agentId } = req.params;
-      // Validate agentId is UUID-like to prevent path traversal / brute-force
-      if (!/^[0-9a-f-]{8,64}$/i.test(agentId)) {
+      // Require full UUID format — prevents brute-force and path traversal
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
         return res.status(400).json({ message: "Invalid agent ID format" });
       }
       const logData = req.body;
@@ -1498,8 +1522,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/bindplane/logs/:agentId", apiLimiter, upload.single('logFile'), async (req, res) => {
     try {
       const { agentId } = req.params;
-      // Validate agentId is UUID-like to prevent path traversal / brute-force
-      if (!/^[0-9a-f-]{8,64}$/i.test(agentId)) {
+      // Require full UUID format — prevents brute-force and path traversal
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
         return res.status(400).json({ message: "Invalid agent ID format" });
       }
       const file = req.file;
@@ -3338,10 +3362,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "No report data available" });
       }
 
-      // Sanitize a CSV cell: escape quotes and strip leading formula chars (CSV injection)
+      // Sanitize a CSV cell: escape internal quotes and defang leading formula chars.
+      // Tab prefix universally prevents Excel/LibreOffice from treating the value as a formula.
       const csvCell = (val: any): string => {
         const s = String(val ?? '').replace(/"/g, '""');
-        return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+        return /^[=+\-@\t\r]/.test(s) ? `\t${s}` : s;
       };
 
       // Generate CSV content from actual report data
