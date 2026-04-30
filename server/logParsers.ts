@@ -2053,6 +2053,351 @@ function parsePulseSecure(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Firepower Threat Defense (FTD) — extends ASA syslog with intrusion/malware events
+//    %FTD-2-430001: Intrusion Event: SourceIP=... DestinationIP=... Message=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoFTD(line: string): NormalizedLog | null {
+  const m = line.match(/%FTD-(\d)-(\d+):\s*(.*)/i);
+  if (!m) return null;
+  const msg = m[3];
+  const kv: Record<string, string> = {};
+  const re = /(\w+)=([^,\s]+)/g;
+  let kvm;
+  while ((kvm = re.exec(msg)) !== null) kv[kvm[1]] = kvm[2];
+  const msgId = parseInt(m[2]);
+  const isIntrusion = msgId >= 430001 && msgId <= 430006;
+  const isMalware  = msgId >= 430004 && msgId <= 430006;
+  return {
+    timestamp: new Date(),
+    source: "cisco-ftd",
+    level: parseInt(m[1]) <= 3 ? "error" : parseInt(m[1]) <= 5 ? "warn" : "info",
+    category: isIntrusion ? "ids" : isMalware ? "malware" : /deny|drop/i.test(msg) ? "firewall" : "network",
+    message: msg,
+    sourceIp: kv.SourceIP || kv.src || extractIPs(msg)[0],
+    destinationIp: kv.DestinationIP || kv.dst || extractIPs(msg)[1],
+    port: kv.DestinationPort ? parseInt(kv.DestinationPort) : undefined,
+    protocol: kv.Protocol,
+    action: /deny|drop|block/i.test(msg) ? "blocked" : /allow|permit/i.test(msg) ? "allowed" : undefined,
+    user: kv.User,
+    rawLine: line,
+    parserUsed: "cisco-ftd",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco ISE (Identity Services Engine) — RADIUS/802.1x/EAP auth events
+//    <ts> hostname CISE_Passed_Authentications  SEVERITY MSGID Message=... User=... Protocol=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoISE(line: string): NormalizedLog | null {
+  if (!/CISE_|Cisco ISE|cise-/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)=([^,;\s]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  const isFailure = /fail|reject|deny|error/i.test(line);
+  const user = kv.User || kv.UserName || kv.username;
+  return {
+    timestamp: new Date(),
+    source: "cisco-ise",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: line.replace(/^.*CISE_\w+\s+/i, "").substring(0, 400),
+    sourceIp: kv.NAS_IP || kv.NASIPAddress || kv.Remote_Address || extractIPs(line)[0],
+    protocol: kv.Protocol || kv.NetworkDeviceGroups,
+    action: isFailure ? "deny" : "allow",
+    user,
+    rawLine: line,
+    parserUsed: "cisco-ise",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Barracuda NG Firewall (NOT email — separate product)
+//    Type=TRAFFIC Src-IP= Src-Port= Dst-IP= Dst-Port= Action= Service= Application=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBarracudaNGFW(line: string): NormalizedLog | null {
+  if (!/Type=(TRAFFIC|ALERT|AUDIT|VPN|IPS|URL)/i.test(line) || !/Src-IP=|SrcIP=/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /([A-Za-z_-]+)=([^,\s]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1].replace(/-/g, "")] = m[2];
+  const action = kv.Action || kv.action || "";
+  return {
+    timestamp: kv.Date || kv.Time ? new Date(`${kv.Date} ${kv.Time}`) : new Date(),
+    source: "barracuda-ngfw",
+    level: /block|deny|drop|alert/i.test(action) ? "warn" : "info",
+    category: /IPS|intrusion/i.test(kv.Type || "") ? "ids" : "firewall",
+    message: `${kv.Type || "TRAFFIC"} ${action} ${kv.Application || kv.Service || ""} src=${kv.SrcIP || kv.SrcIP} dst=${kv.DstIP}`,
+    sourceIp: kv.SrcIP,
+    destinationIp: kv.DstIP,
+    port: kv.DstPort ? parseInt(kv.DstPort) : undefined,
+    protocol: kv.Protocol || kv.Service,
+    action: action.toLowerCase(),
+    user: kv.User,
+    rawLine: line,
+    parserUsed: "barracuda-ngfw",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Huawei USG Firewall
+//    %%01VSYS/SEVERITY/MSG_ID(tag): Src:IP/Port -> Dst:IP/Port Protocol=TCP action=deny
+// ══════════════════════════════════════════════════════════════════════════════
+function parseHuaweiUSG(line: string): NormalizedLog | null {
+  if (!/%%\d+\w+\/\d+\/|Huawei|HUSRG|USG\d/i.test(line)) return null;
+  const ips = extractIPs(line);
+  const action = /deny|block|drop/i.test(line) ? "blocked" : /permit|allow|pass/i.test(line) ? "allowed" : undefined;
+  const portM = line.match(/(?:->|Dst:)\S+?:(\d+)/i);
+  return {
+    timestamp: new Date(),
+    source: "huawei-usg",
+    level: /deny|block|attack|intrusion|threat/i.test(line) ? "warn" : "info",
+    category: "firewall",
+    message: line.replace(/^.*%%\d+\w+\/\d+\/\w+[():\s]+/i, "").substring(0, 300),
+    sourceIp: ips[0],
+    destinationIp: ips[1],
+    port: portM ? parseInt(portM[1]) : undefined,
+    action,
+    rawLine: line,
+    parserUsed: "huawei-usg",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Forcepoint NGFW (Stonesoft)
+//    action=DROP protocol=TCP src_ip= src_port= dst_ip= dst_port= policy=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseForcepoint(line: string): NormalizedLog | null {
+  if (!/forcepoint|stonesoft|SMC|ngfw/i.test(line) && !/action=(DROP|ALLOW|DISCARD|REFUSE)/i.test(line)) return null;
+  if (!/src_ip=|dst_ip=/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)=([^\s]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  return {
+    timestamp: kv.date || kv.time ? new Date(`${kv.date} ${kv.time}`) : new Date(),
+    source: "forcepoint-ngfw",
+    level: /DROP|DISCARD|REFUSE/i.test(kv.action || "") ? "warn" : "info",
+    category: /ips|intrusion/i.test(kv.type || "") ? "ids" : "firewall",
+    message: `${kv.action} ${kv.protocol} ${kv.src_ip}:${kv.src_port} -> ${kv.dst_ip}:${kv.dst_port} rule=${kv.policy || kv.rule_name || ""}`,
+    sourceIp: kv.src_ip,
+    destinationIp: kv.dst_ip,
+    port: kv.dst_port ? parseInt(kv.dst_port) : undefined,
+    protocol: kv.protocol,
+    action: (kv.action || "").toLowerCase(),
+    user: kv.user,
+    rawLine: line,
+    parserUsed: "forcepoint",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Hillstone Networks NGFW
+//    devid=iSG type=traffic src= srcport= dst= dstport= proto= action=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseHillstone(line: string): NormalizedLog | null {
+  if (!/hillstone|iSG\d|StoneOS/i.test(line) || !/src=\S+.*dst=/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)=([^\s]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  const action = kv.action || kv.act || "";
+  return {
+    timestamp: new Date(),
+    source: "hillstone-ngfw",
+    level: /deny|block|drop|attack/i.test(action) ? "warn" : "info",
+    category: "firewall",
+    message: `${kv.type || "traffic"} ${action} ${kv.src}->${kv.dst}`,
+    sourceIp: kv.src,
+    destinationIp: kv.dst,
+    port: kv.dstport ? parseInt(kv.dstport) : undefined,
+    protocol: kv.proto,
+    action,
+    user: kv.user,
+    rawLine: line,
+    parserUsed: "hillstone",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Aruba ClearPass / HPE Aruba Network Access Control
+//    date= time= action=Auth.Success username= src_ip= nas_ip= request_policy=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseArubaClearPass(line: string): NormalizedLog | null {
+  if (!/aruba|clearpass|ArubaOS|HPE.*NAC|HPE.*ClearPass/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)=([^\s,;]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  const isFailure = /fail|reject|deny|error/i.test(kv.action || line);
+  return {
+    timestamp: kv.date && kv.time ? new Date(`${kv.date} ${kv.time}`) : new Date(),
+    source: "aruba-clearpass",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: kv.action ? `${kv.action} user=${kv.username || kv.user} src=${kv.src_ip || ""}` : line.substring(0, 300),
+    sourceIp: kv.src_ip || kv.nas_ip || extractIPs(line)[0],
+    protocol: kv.request_protocol || "RADIUS",
+    action: isFailure ? "deny" : "allow",
+    user: kv.username || kv.user,
+    rawLine: line,
+    parserUsed: "aruba-clearpass",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Microsoft IIS — W3C Extended Log Format
+//    date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip ... sc-status
+// ══════════════════════════════════════════════════════════════════════════════
+function parseIIS(line: string): NormalizedLog | null {
+  if (line.startsWith("#")) return null; // IIS comment/header lines
+  // W3C fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken
+  const parts = line.split(" ");
+  if (parts.length < 12) return null;
+  // Detect by date+time pattern at start then ip-like field
+  if (!/^\d{4}-\d{2}-\d{2}/.test(parts[0]) || !/^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH)$/i.test(parts[3])) return null;
+  const status = parseInt(parts[11]) || 0;
+  const method = parts[3], uri = parts[4], query = parts[5] !== "-" ? `?${parts[5]}` : "";
+  const clientIp = parts[8], serverIp = parts[2], port = parseInt(parts[6]);
+  const user = parts[7] !== "-" ? parts[7] : undefined;
+  return {
+    timestamp: new Date(`${parts[0]}T${parts[1]}Z`),
+    source: "iis",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "webserver",
+    message: `${method} ${uri}${query} ${status}`,
+    sourceIp: clientIp !== "-" ? clientIp : undefined,
+    destinationIp: serverIp,
+    port,
+    protocol: "HTTP",
+    action: status >= 400 ? "deny" : "allow",
+    user,
+    rawLine: line,
+    parserUsed: "iis",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Apache Tomcat
+//    <date> <level> [<thread>] <logger>: <message>
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTomcat(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{2}-\w+-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(SEVERE|WARNING|INFO|FINE|CONFIG)\s+\[([^\]]+)\]\s+(\S+):\s+(.*)/);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1]),
+    source: "tomcat",
+    level: m[2] === "SEVERE" ? "error" : m[2] === "WARNING" ? "warn" : "info",
+    category: "webserver",
+    message: m[5].substring(0, 400),
+    sourceIp: extractIPs(m[5])[0],
+    application: m[4].split(".").pop(),
+    rawLine: line,
+    parserUsed: "tomcat",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// RSA SecurID / RSA Authentication Manager
+//    RSA_ACE_SERVER SYSTEM_AUTH_ATTEMPT user= node= status= server-node=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRSASecurID(line: string): NormalizedLog | null {
+  if (!/RSA.{0,20}(SecurID|ACE|Authentication Manager|AM)|SECURID/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\S+)=([^\s,;]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  const status = kv.status || kv.Status || "";
+  const isFailure = /FAIL|REJECT|DENY|ERROR|BLOCK/i.test(status);
+  return {
+    timestamp: new Date(),
+    source: "rsa-securid",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: line.replace(/^.*?(RSA|SECURID)\w*\s+/i, "").substring(0, 300),
+    sourceIp: kv.node || kv["client-ip"] || extractIPs(line)[0],
+    action: isFailure ? "deny" : "allow",
+    user: kv.user || kv.User || kv.username,
+    rawLine: line,
+    parserUsed: "rsa-securid",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BeyondTrust Privileged Access Management
+//    action=SESSION_START user= target= protocol= client_ip= duration=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBeyondTrust(line: string): NormalizedLog | null {
+  if (!/BeyondTrust|beyondtrust|BT-PAM|PasswordSafe|Privilege\s+Management/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)=([^\s,;"]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  const action = kv.action || kv.Action || "";
+  return {
+    timestamp: new Date(),
+    source: "beyondtrust",
+    level: /fail|error|deny|unauthorized/i.test(action + line) ? "warn" : "info",
+    category: "iam",
+    message: action ? `${action} user=${kv.user || kv.username || ""} target=${kv.target || kv.asset || ""}` : line.substring(0, 300),
+    sourceIp: kv.client_ip || kv.ClientIP || extractIPs(line)[0],
+    protocol: kv.protocol,
+    action: action.toLowerCase(),
+    user: kv.user || kv.username,
+    rawLine: line,
+    parserUsed: "beyondtrust",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Delinea / Thycotic Secret Server
+//    Action="SECRET - VIEW" ItemId= ItemName= UserId= UserName= IPAddress=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDelinea(line: string): NormalizedLog | null {
+  if (!/SecretServer|Delinea|Thycotic|Secret\s+Server/i.test(line) && !/Action="SECRET/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)="([^"]*)"|(\w+)=(\S+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  const action = kv.Action || kv.EventType || "";
+  return {
+    timestamp: new Date(),
+    source: "delinea-secretserver",
+    level: /fail|error|deny|invalid/i.test(line) ? "warn" : "info",
+    category: "iam",
+    message: action ? `${action} secret="${kv.ItemName || kv.SecretName || ""}" user=${kv.UserName || kv.UserDisplayName || ""}` : line.substring(0, 300),
+    sourceIp: kv.IPAddress || kv.UserIPAddress || extractIPs(line)[0],
+    action: /VIEW|ACCESS/i.test(action) ? "read" : /EDIT|UPDATE/i.test(action) ? "write" : action.toLowerCase(),
+    user: kv.UserName,
+    rawLine: line,
+    parserUsed: "delinea",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Jenkins CI/CD
+//    <ts> [LEVEL] <logger>: message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseJenkins(line: string): NormalizedLog | null {
+  if (!/hudson\.|jenkins\.|Jenkins/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[.,]\d+[+\-\d:Z]*)\s+\[(\w+)\]\s+([\w.$]+):\s+(.*)/);
+  const msg = m ? m[4] : line;
+  const level = m ? m[2] : "INFO";
+  const isAuth = /auth|password|login|securityRealm|credential/i.test(msg);
+  return {
+    timestamp: m ? new Date(m[1].replace(",", ".")) : new Date(),
+    source: "jenkins",
+    level: level === "SEVERE" || level === "ERROR" ? "error" : level === "WARNING" ? "warn" : "info",
+    category: isAuth ? "authentication" : "devops",
+    message: msg.substring(0, 400),
+    sourceIp: extractIPs(msg)[0],
+    user: (msg.match(/user\s+(\S+)/i) || [])[1],
+    rawLine: line,
+    parserUsed: "jenkins",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2135,6 +2480,286 @@ function parseGELF(obj: any): NormalizedLog | null {
     hostname: obj.host,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "gelf",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Umbrella DNS Security — JSON from Reporting API
+//    { "timestamp": "...", "action": "BLOCKED", "domain": "...", "internalIp": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoUmbrella(obj: any): NormalizedLog | null {
+  if ((!obj?.domain && !obj?.identities) || obj?.action === undefined) return null;
+  if (!["BLOCKED", "ALLOWED", "PROXIED"].includes(String(obj.action).toUpperCase())) return null;
+  const isBlocked = /block/i.test(obj.action);
+  const identities = Array.isArray(obj.identities) ? obj.identities.map((i: any) => i.label).join(", ") : "";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cisco-umbrella",
+    level: isBlocked ? "warn" : "info",
+    category: "dns",
+    message: `${obj.action} ${obj.domain} categories=${(obj.categories || []).join(",")} ${identities}`,
+    sourceIp: obj.internalIp || obj.externalIp,
+    action: isBlocked ? "blocked" : "allowed",
+    user: identities || undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-umbrella",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Secure Endpoint / AMP for Endpoints
+//    { "date": "...", "event_type": "Threat Detected", "computer": {}, "file": {} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoAMP(obj: any): NormalizedLog | null {
+  if (!obj?.event_type || !obj?.computer?.hostname || !obj?.computer?.ip_addresses) return null;
+  if (!obj?.file && !obj?.threat_name && !obj?.event_type) return null;
+  const isAlert = /threat|malware|quarantine|blocked|exploit|trojan|ransomware/i.test(obj.event_type);
+  return {
+    timestamp: obj.date ? new Date(obj.date) : new Date(),
+    source: "cisco-amp",
+    level: isAlert ? "error" : "info",
+    category: "malware",
+    message: `${obj.event_type}: ${obj.file?.file_name || obj.threat_name || ""} on ${obj.computer.hostname}`,
+    sourceIp: obj.computer.ip_addresses?.[0],
+    action: isAlert ? "blocked" : "allowed",
+    hostname: obj.computer.hostname,
+    user: obj.user?.username,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-amp",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto Cortex XDR
+//    { "event_type": "PROCESS", "endpoint_name": "...", "actor_process_image_name": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCortexXDR(obj: any): NormalizedLog | null {
+  if (!obj?.endpoint_id || !obj?.event_type || !obj?.actor_process_image_name) return null;
+  return {
+    timestamp: obj.event_timestamp ? new Date(obj.event_timestamp) : new Date(),
+    source: "cortex-xdr",
+    level: /alert|malware|exploit|ransomware|critical/i.test(obj.alert_category || obj.event_type) ? "error" : "warn",
+    category: "edr",
+    message: `[${obj.event_type}] ${obj.actor_process_image_name} ${obj.actor_process_command_line || ""}`.substring(0, 400),
+    sourceIp: obj.action_remote_ip || obj.actor_primary_username,
+    hostname: obj.endpoint_name,
+    user: obj.actor_effective_username || obj.user_name,
+    action: /alert|block/i.test(obj.alert_category || "") ? "blocked" : undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cortex-xdr",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cylance / BlackBerry Protect
+//    { "Message": "threat_classification_result", "DeviceName": "...", "Classification": "Malware" }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCylance(obj: any): NormalizedLog | null {
+  if (!obj?.DeviceName || (!obj?.Classification && !obj?.EventType && !obj?.Message)) return null;
+  if (!obj?.SHA256 && !obj?.FilePath && !obj?.Status) return null;
+  const isMalware = /malware|threat|quarantine|block/i.test(obj.Classification || obj.Status || obj.EventType || "");
+  return {
+    timestamp: obj.Created || obj.DateTime ? new Date(obj.Created || obj.DateTime) : new Date(),
+    source: "cylance",
+    level: isMalware ? "error" : "info",
+    category: "malware",
+    message: `${obj.Classification || obj.EventType || obj.Message} file=${obj.FileName || obj.FilePath || ""} device=${obj.DeviceName}`,
+    hostname: obj.DeviceName,
+    user: obj.UserName,
+    action: /quarantine|block|deny/i.test(obj.Status || obj.Classification || "") ? "blocked" : "detected",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cylance",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cybereason EDR
+//    { "malopId": "...", "suspicion": "malware", "rootCauseElements": [...] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCybereason(obj: any): NormalizedLog | null {
+  if (!obj?.malopId && !obj?.investigationId) return null;
+  if (!obj?.suspicion && !obj?.rootCauseElements) return null;
+  const suspect = obj.suspicion || "unknown";
+  const procs = (obj.rootCauseElements || []).map((e: any) => e.name).join(", ");
+  const users = (obj.affectedUsers || []).map((u: any) => u.username).join(", ");
+  return {
+    timestamp: obj.creationTime ? new Date(obj.creationTime) : new Date(),
+    source: "cybereason",
+    level: "error",
+    category: "edr",
+    message: `Malop ${obj.malopId}: ${suspect} — processes: ${procs}`,
+    user: users || undefined,
+    action: "detected",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cybereason",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Malwarebytes
+//    { "actionType": "malware_detected", "threatName": "...", "computerName": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMalwarebytes(obj: any): NormalizedLog | null {
+  if (!obj?.computerName || (!obj?.threatName && !obj?.actionType)) return null;
+  if (!obj?.detectionType && !obj?.quarantineStatus && !obj?.actionType) return null;
+  const isQuarantined = /success|quarantine/i.test(obj.quarantineStatus || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "malwarebytes",
+    level: "error",
+    category: "malware",
+    message: `${obj.actionType || "detection"}: ${obj.threatName || ""} on ${obj.computerName}`,
+    hostname: obj.computerName,
+    user: obj.userName,
+    action: isQuarantined ? "blocked" : "detected",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "malwarebytes",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Tenable / Nessus Vulnerability Scanner
+//    { "pluginID": "...", "pluginName": "...", "severity": {}, "ip": "...", "port": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTenable(obj: any): NormalizedLog | null {
+  if (!obj?.pluginID && !obj?.pluginId) return null;
+  if (!obj?.ip && !obj?.asset?.ipv4) return null;
+  const sevId = typeof obj.severity === "object" ? obj.severity?.id : parseInt(obj.severity || "0");
+  const ip = obj.ip || obj.asset?.ipv4;
+  return {
+    timestamp: obj.lastDetected || obj.firstFound ? new Date(obj.lastDetected || obj.firstFound) : new Date(),
+    source: "tenable",
+    level: sevId >= 4 ? "error" : sevId >= 3 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[${obj.severity?.name || `Sev-${sevId}`}] ${obj.pluginName || obj.name} — ${ip}:${obj.port || ""}`,
+    sourceIp: ip,
+    port: obj.port ? parseInt(obj.port) : undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "tenable",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Qualys VMDR
+//    { "QID": 12345, "Title": "...", "Severity": 5, "IP": "...", "Port": "...", "CVE": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseQualys(obj: any): NormalizedLog | null {
+  if (!obj?.QID || !obj?.Title || !obj?.IP) return null;
+  const sev = parseInt(obj.Severity || 0);
+  return {
+    timestamp: obj.LastDetected ? new Date(obj.LastDetected) : new Date(),
+    source: "qualys",
+    level: sev >= 4 ? "error" : sev >= 3 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Sev-${sev}] QID-${obj.QID}: ${obj.Title} — ${obj.IP}:${obj.Port || ""}${obj.CVE ? ` (${obj.CVE})` : ""}`,
+    sourceIp: obj.IP,
+    port: obj.Port ? parseInt(obj.Port) : undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "qualys",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Rapid7 InsightVM / Nexpose
+//    { "assetId": "...", "ipAddress": "...", "vulnerabilityId": "...", "riskScore": 9.8 }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRapid7(obj: any): NormalizedLog | null {
+  if (!obj?.vulnerabilityId || !obj?.ipAddress) return null;
+  const risk = parseFloat(obj.riskScore || 0);
+  return {
+    timestamp: obj.lastFound || obj.since ? new Date(obj.lastFound || obj.since) : new Date(),
+    source: "rapid7-insightvm",
+    level: risk >= 8 ? "error" : risk >= 5 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Risk-${risk}] ${obj.title || obj.vulnerabilityId} on ${obj.assetName || obj.ipAddress}${obj.cves?.length ? ` (${obj.cves.slice(0,3).join(",")})` : ""}`,
+    sourceIp: obj.ipAddress,
+    hostname: obj.assetName,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "rapid7",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ExtraHop RevealX NDR
+//    { "type": "DETECTION", "title": "...", "risk_score": 85, "participants": [...] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseExtraHop(obj: any): NormalizedLog | null {
+  if (!obj?.risk_score || !obj?.categories || !obj?.title) return null;
+  const offender = (obj.participants || []).find((p: any) => p.role === "offender") || {};
+  return {
+    timestamp: obj.start_time ? new Date(obj.start_time * 1000) : new Date(),
+    source: "extrahop",
+    level: obj.risk_score >= 70 ? "error" : obj.risk_score >= 40 ? "warn" : "info",
+    category: "ndr",
+    message: `[Risk ${obj.risk_score}] ${obj.title} — ${obj.categories.join(", ")}`,
+    sourceIp: offender.ip_addr,
+    hostname: offender.hostname,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "extrahop",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Darktrace AI Security
+//    { "pbid": 123, "score": 0.85, "device": {}, "threat": { "name": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDarktrace(obj: any): NormalizedLog | null {
+  if (!obj?.pbid || obj?.score === undefined || !obj?.device) return null;
+  const score = parseFloat(obj.score);
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "darktrace",
+    level: score >= 0.8 ? "error" : score >= 0.5 ? "warn" : "info",
+    category: "ndr",
+    message: `[Score ${score}] ${obj.threat?.name || obj.model_name || "anomaly"} — device ${obj.device?.hostname || obj.device?.ip || ""}`,
+    sourceIp: obj.device?.ip,
+    hostname: obj.device?.hostname,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "darktrace",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Netskope CASB / SSE
+//    { "timestamp": epoch, "type": "application", "app": "...", "action": "blocked", "user": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNetskope(obj: any): NormalizedLog | null {
+  if (!obj?.app || obj?.risk_level_id === undefined) return null;
+  if (!obj?.type || !["application", "alert", "page", "audit", "network"].includes(obj.type)) return null;
+  const isBlocked = /block/i.test(obj.action || "");
+  return {
+    timestamp: typeof obj.timestamp === "number" ? new Date(obj.timestamp * 1000) : new Date(),
+    source: "netskope",
+    level: isBlocked || obj.risk_level_id >= 3 ? "warn" : "info",
+    category: "casb",
+    message: `${obj.action || "access"} ${obj.app} by ${obj.user || ""} via ${obj.url || ""} policy=${obj.policy || ""}`,
+    sourceIp: obj.srcip,
+    destinationIp: obj.dstip,
+    user: obj.user,
+    action: obj.action,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "netskope",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// GitLab Audit Log
+//    { "severity": "INFO", "time": "...", "author_name": "...", "action": "...", "ip_address": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGitLabAudit(obj: any): NormalizedLog | null {
+  if (!obj?.author_name || !obj?.entity_type || !obj?.action) return null;
+  if (!obj?.ip_address && !obj?.author_id) return null;
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "gitlab",
+    level: /fail|error|deny|blocked/i.test(obj.action) ? "warn" : "info",
+    category: "devops",
+    message: `${obj.action} ${obj.entity_type}=${obj.target_id || obj.entity_id} by ${obj.author_name}`,
+    sourceIp: obj.ip_address,
+    user: obj.author_name,
+    action: obj.action,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "gitlab",
   };
 }
 
@@ -2246,6 +2871,58 @@ function parseJSON(line: string): NormalizedLog | null {
 
     const vault = parseVaultAudit(obj);
     if (vault) return vault;
+
+    // Cisco Umbrella before generic — needs action + domain + identities
+    const umbrella = parseCiscoUmbrella(obj);
+    if (umbrella) return umbrella;
+
+    // Cisco AMP — needs event_type + computer.hostname + computer.ip_addresses
+    const amp = parseCiscoAMP(obj);
+    if (amp) return amp;
+
+    // Cortex XDR — needs endpoint_id + event_type + actor_process_image_name
+    const cortex = parseCortexXDR(obj);
+    if (cortex) return cortex;
+
+    // Cylance — needs DeviceName + (SHA256 or FilePath)
+    const cylance = parseCylance(obj);
+    if (cylance) return cylance;
+
+    // Cybereason — needs malopId + suspicion
+    const cybereason = parseCybereason(obj);
+    if (cybereason) return cybereason;
+
+    // Malwarebytes — needs computerName + threatName/actionType
+    const malwarebytes = parseMalwarebytes(obj);
+    if (malwarebytes) return malwarebytes;
+
+    // Tenable / Nessus — needs pluginID + ip
+    const tenable = parseTenable(obj);
+    if (tenable) return tenable;
+
+    // Qualys VMDR — needs QID + Title + IP
+    const qualys = parseQualys(obj);
+    if (qualys) return qualys;
+
+    // Rapid7 InsightVM — needs vulnerabilityId + ipAddress
+    const rapid7 = parseRapid7(obj);
+    if (rapid7) return rapid7;
+
+    // ExtraHop — needs risk_score + categories + title
+    const extrahop = parseExtraHop(obj);
+    if (extrahop) return extrahop;
+
+    // Darktrace — needs pbid + score + device
+    const darktrace = parseDarktrace(obj);
+    if (darktrace) return darktrace;
+
+    // Netskope CASB — needs app + risk_level_id + type
+    const netskope = parseNetskope(obj);
+    if (netskope) return netskope;
+
+    // GitLab Audit — needs author_name + entity_type + action
+    const gitlab = parseGitLabAudit(obj);
+    if (gitlab) return gitlab;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -2604,6 +3281,84 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 49. Cisco FTD (Firepower Threat Defense)
+  if (/%FTD-/i.test(trimmed)) {
+    const parsed = parseCiscoFTD(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 50. Cisco ISE
+  if (/CISE_|Cisco\s+ISE|cise-/i.test(trimmed)) {
+    const parsed = parseCiscoISE(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 51. Barracuda NG Firewall
+  if (/Type=(TRAFFIC|ALERT|VPN|IPS|URL)/i.test(trimmed) && /Src-IP=|SrcIP=/i.test(trimmed)) {
+    const parsed = parseBarracudaNGFW(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 52. Huawei USG
+  if (/%%\d+\w+\/\d+\/|HUSRG|USG\d{4}/i.test(trimmed)) {
+    const parsed = parseHuaweiUSG(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 53. Forcepoint NGFW
+  if (/forcepoint|stonesoft|action=(DROP|ALLOW|DISCARD|REFUSE)/i.test(trimmed) && /src_ip=/i.test(trimmed)) {
+    const parsed = parseForcepoint(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 54. Hillstone Networks
+  if (/hillstone|iSG\d|StoneOS/i.test(trimmed) && /src=\S+.*dst=/i.test(trimmed)) {
+    const parsed = parseHillstone(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 55. Aruba ClearPass
+  if (/aruba|clearpass|ArubaOS|HPE.*NAC/i.test(trimmed)) {
+    const parsed = parseArubaClearPass(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 56. Microsoft IIS (W3C Extended Log Format)
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH)\s/i.test(trimmed)) {
+    const parsed = parseIIS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 57. Apache Tomcat
+  if (/^\d{2}-\w{3}-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(SEVERE|WARNING|INFO)\s+\[/i.test(trimmed)) {
+    const parsed = parseTomcat(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 58. RSA SecurID / Authentication Manager
+  if (/RSA.{0,20}(SecurID|ACE|Authentication\s+Manager)|SECURID/i.test(trimmed)) {
+    const parsed = parseRSASecurID(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 59. BeyondTrust PAM
+  if (/BeyondTrust|beyondtrust|PasswordSafe|Privilege\s+Management/i.test(trimmed)) {
+    const parsed = parseBeyondTrust(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 60. Delinea / Thycotic Secret Server
+  if (/SecretServer|Delinea|Thycotic|Action="SECRET/i.test(trimmed)) {
+    const parsed = parseDelinea(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 61. Jenkins
+  if (/hudson\.|jenkins\./i.test(trimmed)) {
+    const parsed = parseJenkins(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -2714,4 +3469,31 @@ export const PARSER_REGISTRY = [
   { name: "HashiCorp Vault Audit", format: "JSON", vendors: "HashiCorp Vault", detector: "type=request/response + request.operation in JSON" },
   { name: "Traefik", format: "JSON", vendors: "Traefik Proxy", detector: "RouterName/entryPointName + RequestAddr + DownstreamStatus in JSON" },
   { name: "GELF (Graylog)", format: "JSON", vendors: "Graylog, any GELF sender", detector: "version + host + short_message fields in JSON" },
+  // ── New parsers added in this batch ──────────────────────────────────────
+  { name: "Cisco Firepower / FTD", format: "Syslog", vendors: "Cisco Firepower Threat Defense", detector: "%FTD-severity-msgid format; separate from ASA — adds intrusion, malware, file event IDs" },
+  { name: "Cisco ISE", format: "Syslog", vendors: "Cisco Identity Services Engine", detector: "CISE_ prefix with RADIUS/802.1x/EAP authentication and authorization events" },
+  { name: "Cisco Umbrella", format: "JSON", vendors: "Cisco Umbrella DNS Security", detector: "action=BLOCKED/ALLOWED + domain + identities + categories in JSON" },
+  { name: "Cisco Secure Endpoint / AMP", format: "JSON", vendors: "Cisco Secure Endpoint (formerly AMP for Endpoints)", detector: "event_type + computer.hostname + computer.ip_addresses in JSON" },
+  { name: "Barracuda NG Firewall", format: "Key-value syslog", vendors: "Barracuda Networks NG Firewall (not email)", detector: "Type=TRAFFIC|ALERT|IPS with Src-IP=/Dst-IP= fields" },
+  { name: "Huawei USG", format: "Syslog", vendors: "Huawei Enterprise Firewall (USG series)", detector: "%%NNproduct/severity/MSGID or HUSRG/USG keyword" },
+  { name: "Forcepoint NGFW", format: "Key-value syslog", vendors: "Forcepoint (formerly Stonesoft/McAfee Firewall Enterprise)", detector: "action=DROP|ALLOW + src_ip= + dst_ip= fields" },
+  { name: "Hillstone Networks", format: "Key-value syslog", vendors: "Hillstone Networks NGFW (iSG series)", detector: "hillstone/iSG/StoneOS keyword + src=/dst= fields" },
+  { name: "Aruba ClearPass", format: "Key-value syslog", vendors: "HPE Aruba ClearPass NAC", detector: "aruba/clearpass/ArubaOS keyword with username= + src_ip= + action= fields" },
+  { name: "Microsoft IIS", format: "W3C Extended Log Format", vendors: "Microsoft Internet Information Services", detector: "YYYY-MM-DD HH:MM:SS server-ip HTTP-METHOD uri-stem ... status fields (space-separated)" },
+  { name: "Apache Tomcat", format: "Java logging", vendors: "Apache Tomcat", detector: "DD-Mon-YYYY HH:MM:SS.ms SEVERE|WARNING|INFO [thread] logger: message" },
+  { name: "RSA SecurID / Auth Manager", format: "Syslog", vendors: "RSA (now NetWitness) SecurID, Authentication Manager", detector: "RSA_ACE_SERVER or RSA Authentication Manager with user= status= node= fields" },
+  { name: "BeyondTrust PAM", format: "Key-value syslog", vendors: "BeyondTrust Privileged Access Management, Password Safe", detector: "BeyondTrust/PasswordSafe keyword with action= user= target= fields" },
+  { name: "Delinea / Thycotic", format: "Key-value syslog", vendors: "Delinea (Thycotic) Secret Server", detector: "SecretServer/Delinea/Thycotic keyword or Action=\"SECRET\" pattern" },
+  { name: "Jenkins", format: "Java logging", vendors: "Jenkins CI/CD", detector: "hudson.* or jenkins.* logger prefix in Java log format" },
+  { name: "Cortex XDR", format: "JSON", vendors: "Palo Alto Cortex XDR", detector: "endpoint_id + event_type + actor_process_image_name in JSON" },
+  { name: "Cylance / BlackBerry Protect", format: "JSON", vendors: "BlackBerry Cylance", detector: "DeviceName + Classification + (SHA256 or FilePath) in JSON" },
+  { name: "Cybereason EDR", format: "JSON", vendors: "Cybereason Defense Platform", detector: "malopId + suspicion + rootCauseElements in JSON" },
+  { name: "Malwarebytes", format: "JSON", vendors: "Malwarebytes", detector: "computerName + threatName + quarantineStatus in JSON" },
+  { name: "Tenable / Nessus", format: "JSON", vendors: "Tenable.sc, Tenable.io, Nessus", detector: "pluginID + ip + severity object in JSON" },
+  { name: "Qualys VMDR", format: "JSON", vendors: "Qualys Vulnerability Management", detector: "QID + Title + Severity + IP in JSON" },
+  { name: "Rapid7 InsightVM", format: "JSON", vendors: "Rapid7 InsightVM / Nexpose", detector: "vulnerabilityId + ipAddress + riskScore in JSON" },
+  { name: "ExtraHop RevealX", format: "JSON", vendors: "ExtraHop RevealX NDR", detector: "risk_score + categories + title + participants in JSON" },
+  { name: "Darktrace", format: "JSON", vendors: "Darktrace AI Security", detector: "pbid + score + device object in JSON" },
+  { name: "Netskope CASB", format: "JSON", vendors: "Netskope CASB / Security Service Edge", detector: "app + risk_level_id + type=application|alert|network in JSON" },
+  { name: "GitLab Audit", format: "JSON", vendors: "GitLab", detector: "author_name + entity_type + action + ip_address in JSON" },
 ];
