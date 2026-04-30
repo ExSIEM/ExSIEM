@@ -5379,6 +5379,114 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 58 — Sumo Logic, Coralogix, Graylog Enterprise, Cribl, Devo ───────────────────────────
+
+// Sumo Logic SIEM syslog
+//   sumologic: _collector=prod-collector _source=apache category=security_alerts event=AlertFired alertName="Brute Force Login" severity=High srcip=10.0.5.1
+function parseSumoLogicSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sumologic|sumo[.\-]logic)\b/i.test(line)) return null;
+  if (!/\b(?:_collector=|_source=|alertName=|_view=|logReduce)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const collector = /_collector=(\S+)/i.exec(line)?.[1] ?? "";
+  const source = /_source=(\S+)/i.exec(line)?.[1] ?? "";
+  const alertName = /alertName="([^"]+)"/i.exec(line)?.[1] ?? /alertName=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /srcip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /critical|high/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "sumo-logic",
+    level: lvl,
+    category: "siem",
+    message: `Sumo Logic ${event} alert="${alertName}" severity=${severity} collector=${collector} source=${source} src=${srcIp}`,
+    sourceIp: srcIp,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseSumoLogicSyslog",
+  };
+}
+
+// Coralogix log management platform syslog
+//   coralogix: applicationName=payments subsystemName=checkout severity=4 category=security text="SQL injection attempt detected" computerName=app-server-1
+function parseCoralogixSyslog(line: string): NormalizedLog | null {
+  if (!/\bcoralogix\b/i.test(line)) return null;
+  if (!/\b(?:applicationName=|subsystemName=|computerName=|coralogix.*severity)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const appName = /applicationName=(\S+)/i.exec(line)?.[1] ?? "";
+  const subsystem = /subsystemName=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\d)/i.exec(line)?.[1] ?? "";
+  const computer = /computerName=(\S+)/i.exec(line)?.[1] ?? "";
+  const category = /category=(\S+)/i.exec(line)?.[1] ?? "";
+  const text = /text="([^"]+)"/i.exec(line)?.[1] ?? "";
+  const sevNum = parseInt(severity || "0", 10);
+  const lvl: "error" | "warn" | "info" = sevNum >= 4 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "coralogix",
+    level: lvl,
+    category: "siem",
+    message: `Coralogix app=${appName} subsystem=${subsystem} severity=${severity} category=${category} host=${computer} text="${text}"`,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "parseCoralogixSyslog",
+  };
+}
+
+// Cribl Stream log pipeline syslog
+//   cribl: pipeline=security_enrichment worker_id=W-001 event_type=RouteBlocked source=syslog-tcp dest=splunk bytes_in=1024 bytes_out=0 reason=PolicyDrop
+function parseCriblSyslog(line: string): NormalizedLog | null {
+  if (!/\bcribl\b/i.test(line)) return null;
+  if (!/\b(?:pipeline=|worker_id=|RouteBlocked|bytes_in=|dest=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const pipeline = /pipeline=(\S+)/i.exec(line)?.[1] ?? "";
+  const eventType = /event_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcField = /source=(\S+)/i.exec(line)?.[1] ?? "";
+  const dest = /dest=(\S+)/i.exec(line)?.[1] ?? "";
+  const bytesIn = /bytes_in=(\d+)/i.exec(line)?.[1] ?? "0";
+  const reason = /reason=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /blocked|drop|error/i.test(eventType + reason) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cribl",
+    level: lvl,
+    category: "siem",
+    message: `Cribl ${eventType} pipeline=${pipeline} source=${srcField} dest=${dest} bytes=${bytesIn} reason=${reason}`,
+    action: eventType,
+    rawLine: line,
+    parserUsed: "parseCriblSyslog",
+  };
+}
+
+// Devo (formerly Logtrust) SIEM platform syslog
+//   devo: domain=security.ips table=ips.alerts event_type=BlockedAttack srcIp=203.0.113.5 dstIp=10.0.0.1 port=443 protocol=TCP country=CN score=92
+function parseDevoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:devo|logtrust)\b/i.test(line)) return null;
+  if (!/\b(?:domain=|table=|BlockedAttack|devo.*alert|score=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const domain = /domain=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const table = /table=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const eventType = /event_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /srcIp=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dstIp=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const port = /port=(\d+)/i.exec(line)?.[1] ?? "";
+  const score = /score=(\d+)/i.exec(line)?.[1] ?? "0";
+  const lvl: "error" | "warn" | "info" = parseInt(score || "0", 10) >= 75 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "devo",
+    level: lvl,
+    category: "siem",
+    message: `Devo ${eventType} domain=${domain} table=${table} src=${srcIp} dst=${dstIp} port=${port} score=${score}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: port ? parseInt(port, 10) : undefined,
+    action: eventType,
+    rawLine: line,
+    parserUsed: "parseDevoSyslog",
+  };
+}
+
 // ── Batch 57 — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ─────────
 
 // Rapid7 InsightIDR (SIEM/UEBA) syslog
@@ -10973,6 +11081,87 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 58 JSON parsers — Coralogix, Graylog Enterprise, Devo ─────────────────────────────────
+
+function parseCoralogixJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Coralogix JSON: applicationName + subsystemName + severity + text + computerName
+  const appName = obj.applicationName ?? obj.application_name ?? obj.app_name ?? "";
+  const subsystem = obj.subsystemName ?? obj.subsystem_name ?? "";
+  if (!appName && !subsystem) return null;
+  if (!obj.severity && !obj.text && !obj.computerName) return null;
+  const severity = Number(obj.severity ?? 0);
+  const text = obj.text ?? obj.message ?? "";
+  const computer = obj.computerName ?? obj.computer_name ?? obj.host ?? "";
+  const category = obj.category ?? "";
+  const lvl: "error" | "warn" | "info" = severity >= 5 ? "error" : severity >= 4 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "coralogix",
+    level: lvl,
+    category: "siem",
+    message: `Coralogix app=${appName} subsystem=${subsystem} severity=${severity} category=${category} host=${computer} text="${String(text).slice(0, 120)}"`,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCoralogixJson",
+  };
+}
+
+function parseGraylogJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Graylog GELF JSON: version + host + short_message + _facility + level
+  const version = obj.version ?? "";
+  const host = obj.host ?? "";
+  if (!version && !host) return null;
+  if (!obj.short_message && !obj.full_message) return null;
+  const shortMsg = obj.short_message ?? "";
+  const facility = obj._facility ?? obj.facility ?? "";
+  const level = Number(obj.level ?? 6);
+  const srcIp = obj._source_ip ?? obj._src_ip ?? obj._remote_addr ?? "";
+  const lvlMap: Record<number, "error" | "warn" | "info"> = {
+    0: "error", 1: "error", 2: "error", 3: "error", 4: "warn", 5: "warn", 6: "info", 7: "info",
+  };
+  return {
+    timestamp: obj.timestamp ? new Date(Number(obj.timestamp) * 1000) : new Date(),
+    source: "graylog",
+    level: lvlMap[level] ?? "info",
+    category: "siem",
+    message: `Graylog [${facility}] ${shortMsg}`,
+    hostname: host,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGraylogJson",
+  };
+}
+
+function parseDevoJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Devo (Logtrust) JSON: domain + table + srcIp/dstIp + score/category
+  const domain = obj.domain ?? obj.sourceDomain ?? "";
+  const table = obj.table ?? obj.sourceName ?? "";
+  if (!domain && !table) return null;
+  if (!obj.srcIp && !obj.eventdate && !obj.score) return null;
+  const srcIp = obj.srcIp ?? obj.src_ip ?? "";
+  const dstIp = obj.dstIp ?? obj.dst_ip ?? "";
+  const score = Number(obj.score ?? obj.riskScore ?? 0);
+  const eventType = obj.eventType ?? obj.type ?? obj.category ?? "";
+  const port = obj.dstPort ?? obj.port ?? 0;
+  const lvl: "error" | "warn" | "info" = score >= 75 ? "warn" : "info";
+  return {
+    timestamp: obj.eventdate ? new Date(obj.eventdate) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "devo",
+    level: lvl,
+    category: "siem",
+    message: `Devo ${eventType} domain=${domain} table=${table} src=${srcIp} dst=${dstIp} port=${port} score=${score}`,
+    sourceIp: String(srcIp),
+    destinationIp: String(dstIp),
+    port: port || undefined,
+    action: String(eventType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDevoJson",
   };
 }
 
@@ -22332,6 +22521,20 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 58 JSON parsers — Coralogix, Graylog Enterprise, Devo ──────────────────────────────
+
+    // Coralogix — needs applicationName + subsystemName + severity + text
+    const coralogixJ = parseCoralogixJson(obj);
+    if (coralogixJ) return coralogixJ;
+
+    // Graylog GELF — needs version + host + short_message + level
+    const graylogJ = parseGraylogJson(obj);
+    if (graylogJ) return graylogJ;
+
+    // Devo — needs domain + table + srcIp/eventdate + score
+    const devoJ = parseDevoJson(obj);
+    if (devoJ) return devoJ;
+
     // ── Batch 57 JSON parsers — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──
 
     // Rapid7 InsightIDR — needs event_type + asset_id/source_ip + user
@@ -25369,6 +25572,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 58 — Sumo Logic, Coralogix, Graylog Enterprise, Cribl, Devo ────────────────────────────
+
+  // 443. Sumo Logic SIEM syslog
+  if (/\b(?:sumologic|sumo[.\-]logic)\b/i.test(trimmed) && /\b(?:_collector=|_source=|alertName=|_view=|logReduce)\b/i.test(trimmed)) {
+    const parsed = parseSumoLogicSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 444. Coralogix log management syslog
+  if (/\bcoralogix\b/i.test(trimmed) && /\b(?:applicationName=|subsystemName=|computerName=|coralogix.*severity)\b/i.test(trimmed)) {
+    const parsed = parseCoralogixSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 445. Cribl Stream pipeline syslog
+  if (/\bcribl\b/i.test(trimmed) && /\b(?:pipeline=|worker_id=|RouteBlocked|bytes_in=|dest=)\b/i.test(trimmed)) {
+    const parsed = parseCriblSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 446. Devo (Logtrust) SIEM platform syslog
+  if (/\b(?:devo|logtrust)\b/i.test(trimmed) && /\b(?:domain=|table=|BlockedAttack|devo.*alert|score=)\b/i.test(trimmed)) {
+    const parsed = parseDevoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 57 — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──────────
 
   // 438. Rapid7 InsightIDR SIEM/UEBA
@@ -27053,6 +27282,15 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 58: Sumo Logic, Coralogix, Graylog Enterprise, Cribl, Devo ────────────────────────────
+  { name: "Sumo Logic (syslog)", format: "Syslog/Text", vendors: "Sumo Logic cloud SIEM alert syslog forwarded output", detector: "sumologic|sumo-logic keyword with _collector=|_source=|alertName= fields" },
+  { name: "Coralogix (syslog)", format: "Syslog/Text", vendors: "Coralogix log management platform syslog", detector: "coralogix keyword with applicationName=|subsystemName=|computerName= fields" },
+  { name: "Cribl Stream (syslog)", format: "Syslog/Text", vendors: "Cribl Stream log pipeline routing/block syslog", detector: "cribl keyword with pipeline=|worker_id=|RouteBlocked|bytes_in=|dest= fields" },
+  { name: "Devo SIEM (syslog)", format: "Syslog/Text", vendors: "Devo (Logtrust) SIEM platform detection syslog", detector: "devo|logtrust keyword with domain=|table=|BlockedAttack|score= fields" },
+  { name: "Coralogix (JSON)", format: "JSON", vendors: "Coralogix cloud log analytics platform JSON event", detector: "applicationName + subsystemName + severity + text + computerName in JSON" },
+  { name: "Graylog (JSON/GELF)", format: "JSON", vendors: "Graylog GELF (Graylog Extended Log Format) JSON message", detector: "version + host + short_message + level + _facility in GELF JSON" },
+  { name: "Devo SIEM (JSON)", format: "JSON", vendors: "Devo (Logtrust) SIEM domain/table event JSON", detector: "domain + table + srcIp/eventdate + score/eventType in JSON" },
 
   // ── Batch 57: Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ───────────
   { name: "Rapid7 InsightIDR (syslog)", format: "Syslog/Text", vendors: "Rapid7 InsightIDR SIEM/UEBA detection syslog", detector: "rapid7-insightidr|insightidr keyword with event_type=|asset_id=|rule= fields" },
