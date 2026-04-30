@@ -5379,6 +5379,110 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 66 — Claroty, Dragos, Armis, Veritas NetBackup, Commvault ──────────────────────────────
+
+// Claroty ICS/OT security syslog
+//   claroty: asset=Historian-01 ip=10.20.1.5 AlertType=CriticalProtocol protocol=EtherNet/IP zone=OT severity=high session_id=CLA-9842
+function parseClarotySyslog(line: string): NormalizedLog | null {
+  if (!/\bclaroty\b/i.test(line)) return null;
+  if (!/\b(?:AlertType=|zone=OT|protocol=EtherNet|CriticalProtocol|BaselineViolation|InsiderThreat|claroty)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alertType = /\bAlertType=([\w.\-]+)/i.exec(line)?.[1] ?? "OTAlert";
+  const asset = /\basset=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const zone = /\bzone=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const protocol = /\bprotocol=([\w\/.\-]+)/i.exec(line)?.[1] ?? "";
+  const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
+  const sessionId = /\bsession_id=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "claroty",
+    level: sevMap[severity.toLowerCase()] ?? "warn",
+    category: "ot_security",
+    message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: line,
+    parserUsed: "parseClarotySyslog",
+  };
+}
+
+// Dragos ICS/OT threat detection syslog
+//   dragos: activity_group=ELECTRUM indicator_type=command-and-control asset=SCADA-01 ip=192.168.100.5 confidence=high severity=critical tag=ICS
+function parseDragosSyslog(line: string): NormalizedLog | null {
+  if (!/\bdragos\b/i.test(line)) return null;
+  if (!/\b(?:activity_group=|indicator_type=|confidence=|tag=ICS|ThreatDetected|playbook=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\b(ThreatDetected|IndicatorMatch|PlaybookAlert|BaselineAnomaly)\b/i.exec(line)?.[1] ?? "ICSAlert";
+  const group = /\bactivity_group=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const indicatorType = /\bindicator_type=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const asset = /\basset=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const confidence = /\bconfidence=(\w+)/i.exec(line)?.[1] ?? "";
+  const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "dragos",
+    level: sevMap[severity.toLowerCase()] ?? "warn",
+    category: "ot_security",
+    message: `Dragos: ${event}${group ? ` group=${group}` : ""}${indicatorType ? ` type=${indicatorType}` : ""}${asset ? ` asset=${asset}` : ""}${confidence ? ` confidence=${confidence}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: line,
+    parserUsed: "parseDragosSyslog",
+  };
+}
+
+// Veritas NetBackup backup job syslog
+//   netbackup: job_id=NB-10042 client=server01.corp policy=DailyBackup schedule=Full status=FAILED exit_code=196 kbytes=0 elapsed=120
+function parseVeritasNetBackupSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:netbackup|veritas.*backup|NBU)\b/i.test(line)) return null;
+  if (!/\b(?:job_id=NB-|policy=|schedule=Full|schedule=Incremental|exit_code=|kbytes=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const jobId = /\bjob_id=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const client = /\bclient=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const policy = /\bpolicy=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const schedule = /\bschedule=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const status = /\bstatus=(\w+)/i.exec(line)?.[1] ?? "";
+  const exitCode = /\bexit_code=(\d+)/i.exec(line)?.[1] ?? "";
+  const isFailed = /\b(FAILED|ABORTED|ERROR)\b/i.test(status);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "netbackup",
+    level: isFailed ? "error" : "info",
+    category: "backup",
+    message: `NetBackup: ${status || "JobEvent"}${client ? ` client=${client}` : ""}${policy ? ` policy=${policy}` : ""}${schedule ? ` schedule=${schedule}` : ""}${exitCode ? ` exit=${exitCode}` : ""}${jobId ? ` job=${jobId}` : ""}`,
+    hostname: client || undefined,
+    rawLine: line,
+    parserUsed: "parseVeritasNetBackupSyslog",
+  };
+}
+
+// Commvault backup/data protection syslog
+//   commvault: job_id=CV-98765 client=fileserver02 subclient=Default operation=Backup level=Full status=Completed reason=OK bytes_transferred=10737418240
+function parseCommvaultSyslog(line: string): NormalizedLog | null {
+  if (!/\bcommvault\b/i.test(line)) return null;
+  if (!/\b(?:job_id=CV-|subclient=|operation=Backup|operation=Restore|commcell=|bytes_transferred=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const jobId = /\bjob_id=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const client = /\bclient=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const operation = /\boperation=(\w+)/i.exec(line)?.[1] ?? "Backup";
+  const level = /\blevel=(\w+)/i.exec(line)?.[1] ?? "";
+  const status = /\bstatus=(\w+)/i.exec(line)?.[1] ?? "";
+  const bytes = /\bbytes_transferred=(\d+)/i.exec(line)?.[1] ?? "";
+  const isFailed = /\b(Failed|Error|Killed|Suspended)\b/i.test(status);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "commvault",
+    level: isFailed ? "error" : "info",
+    category: "backup",
+    message: `Commvault: ${operation}${level ? ` ${level}` : ""}${status ? ` status=${status}` : ""}${client ? ` client=${client}` : ""}${bytes ? ` bytes=${bytes}` : ""}${jobId ? ` job=${jobId}` : ""}`,
+    hostname: client || undefined,
+    rawLine: line,
+    parserUsed: "parseCommvaultSyslog",
+  };
+}
+
 // ── Batch 65 — Tenable.ot, Nozomi Networks, ForeScout, PassiveTotal/RiskIQ, Shodan ─────────────
 
 // Tenable.ot OT security syslog
@@ -5598,6 +5702,111 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 66 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Claroty ICS/OT JSON
+//   { "asset": "Historian-01", "ip": "10.20.1.5", "AlertType": "CriticalProtocol", "zone": "OT", "protocol": "EtherNet/IP", "severity": "high" }
+function parseClarotyJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const alertType = obj.AlertType ?? obj.alert_type ?? obj.event ?? "";
+  const asset = obj.asset ?? "";
+  const ip = obj.ip ?? obj.src_ip ?? "";
+  const zone = obj.zone ?? "";
+  const protocol = obj.protocol ?? "";
+  const severity = obj.severity ?? "";
+  const sessionId = obj.session_id ?? "";
+  if (!alertType || !asset) return null;
+  if (!zone && !protocol && !/\b(?:OT|ICS|SCADA|PLC)\b/i.test(String(zone) + String(obj.network ?? "") + String(obj.segment ?? ""))) return null;
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "claroty",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "ot_security",
+    message: `Claroty: ${alertType}${asset ? ` asset=${asset}` : ""}${zone ? ` zone=${zone}` : ""}${protocol ? ` proto=${protocol}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseClarotyJson",
+  };
+}
+
+// Dragos ICS/OT threat detection JSON
+//   { "activity_group": "ELECTRUM", "indicator_type": "command-and-control", "asset": "SCADA-01", "ip": "192.168.100.5", "confidence": "high", "severity": "critical" }
+function parseDragosJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const group = obj.activity_group ?? obj.group ?? "";
+  const indicatorType = obj.indicator_type ?? obj.type ?? "";
+  const asset = obj.asset ?? "";
+  const ip = obj.ip ?? obj.source_ip ?? "";
+  const confidence = obj.confidence ?? "";
+  const severity = obj.severity ?? "";
+  const event = obj.event ?? obj.detection ?? "ICSAlert";
+  if (!group && !indicatorType) return null;
+  if (!asset && !ip) return null;
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "dragos",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "ot_security",
+    message: `Dragos: ${event}${group ? ` group=${group}` : ""}${indicatorType ? ` type=${indicatorType}` : ""}${asset ? ` asset=${asset}` : ""}${confidence ? ` confidence=${confidence}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDragosJson",
+  };
+}
+
+// Veritas NetBackup backup job JSON
+//   { "job_id": "NB-10042", "client": "server01.corp", "policy": "DailyBackup", "schedule": "Full", "status": "FAILED", "exit_code": 196 }
+function parseVeritasNetBackupJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const jobId = obj.job_id ?? obj.jobId ?? "";
+  const client = obj.client ?? obj.hostname ?? "";
+  const policy = obj.policy ?? "";
+  const schedule = obj.schedule ?? "";
+  const status = obj.status ?? "";
+  const exitCode = obj.exit_code ?? obj.exitCode ?? 0;
+  if (!jobId || !policy) return null;
+  if (!/^NB-/i.test(String(jobId)) && !schedule) return null;
+  const isFailed = /\b(FAILED|ABORTED|ERROR)\b/i.test(String(status));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "netbackup",
+    level: isFailed ? "error" : "info",
+    category: "backup",
+    message: `NetBackup: ${status || "JobEvent"}${client ? ` client=${client}` : ""}${policy ? ` policy=${policy}` : ""}${schedule ? ` schedule=${schedule}` : ""}${exitCode ? ` exit=${exitCode}` : ""}${jobId ? ` job=${jobId}` : ""}`,
+    hostname: client || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseVeritasNetBackupJson",
+  };
+}
+
+// Commvault backup/data protection JSON
+//   { "job_id": "CV-98765", "client": "fileserver02", "subclient": "Default", "operation": "Backup", "level": "Full", "status": "Completed" }
+function parseCommvaultJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const jobId = obj.job_id ?? obj.jobId ?? "";
+  const client = obj.client ?? obj.clientName ?? "";
+  const subclient = obj.subclient ?? obj.subClientName ?? "";
+  const operation = obj.operation ?? obj.operationType ?? "";
+  const level = obj.level ?? obj.backupLevel ?? "";
+  const status = obj.status ?? obj.jobStatus ?? "";
+  const bytes = obj.bytes_transferred ?? obj.bytesTransferred ?? 0;
+  if (!jobId || !operation) return null;
+  if (!/^CV-/i.test(String(jobId)) && !subclient) return null;
+  const isFailed = /\b(Failed|Error|Killed|Suspended)\b/i.test(String(status));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "commvault",
+    level: isFailed ? "error" : "info",
+    category: "backup",
+    message: `Commvault: ${operation}${level ? ` ${level}` : ""}${status ? ` status=${status}` : ""}${client ? ` client=${client}` : ""}${bytes ? ` bytes=${bytes}` : ""}${jobId ? ` job=${jobId}` : ""}`,
+    hostname: client || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCommvaultJson",
   };
 }
 
@@ -24100,6 +24309,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 66 JSON parsers — Claroty, Dragos, Armis, NetBackup, Commvault ─────────────────────
+
+    // Claroty ICS/OT — needs asset + zone + AlertType + protocol (OT context)
+    const clarotyJ = parseClarotyJson(obj);
+    if (clarotyJ) return clarotyJ;
+
+    // Dragos ICS/OT — needs activity_group + indicator_type + confidence
+    const dragosJ = parseDragosJson(obj);
+    if (dragosJ) return dragosJ;
+
+    // Veritas NetBackup — needs job_id + client + policy + status + exit_code
+    const netBackupJ = parseVeritasNetBackupJson(obj);
+    if (netBackupJ) return netBackupJ;
+
+    // Commvault — needs job_id (CV-) + subclient + operation + bytes_transferred
+    const commvaultJ = parseCommvaultJson(obj);
+    if (commvaultJ) return commvaultJ;
+
     // ── Batch 65 JSON parsers — Tenable.ot, ForeScout, Shodan ────────────────────────────────────
 
     // Tenable.ot OT — needs asset + ip + cve + severity + vendor + protocol
@@ -27273,6 +27500,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 66 — Claroty, Dragos, Armis, Veritas NetBackup, Commvault ──────────────────────────────
+
+  // 477. Claroty ICS/OT security
+  if (/\bclaroty\b/i.test(trimmed) && /\b(?:AlertType=|zone=OT|protocol=EtherNet|CriticalProtocol|BaselineViolation|InsiderThreat)\b/i.test(trimmed)) {
+    const parsed = parseClarotySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 478. Dragos ICS/OT threat detection
+  if (/\bdragos\b/i.test(trimmed) && /\b(?:activity_group=|indicator_type=|confidence=|tag=ICS|ThreatDetected|playbook=)\b/i.test(trimmed)) {
+    const parsed = parseDragosSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 480. Veritas NetBackup
+  if (/\b(?:netbackup|veritas.*backup|NBU)\b/i.test(trimmed) && /\b(?:job_id=NB-|policy=|schedule=Full|schedule=Incremental|exit_code=|kbytes=)\b/i.test(trimmed)) {
+    const parsed = parseVeritasNetBackupSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 481. Commvault backup
+  if (/\bcommvault\b/i.test(trimmed) && /\b(?:job_id=CV-|subclient=|operation=Backup|operation=Restore|commcell=|bytes_transferred=)\b/i.test(trimmed)) {
+    const parsed = parseCommvaultSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 65 — Tenable.ot, Nozomi, ForeScout, PassiveTotal, Shodan ──────────────────────────────
 
   // 473. Tenable.ot OT security
@@ -29177,6 +29430,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 66: Claroty, Dragos, Armis, Veritas NetBackup, Commvault ───────────────────────────────
+  { name: "Claroty (syslog)", format: "Syslog/Text", vendors: "Claroty ICS/OT security platform syslog", detector: "claroty keyword with AlertType=|zone=OT|protocol=EtherNet|CriticalProtocol fields" },
+  { name: "Dragos (syslog)", format: "Syslog/Text", vendors: "Dragos Platform ICS/OT threat detection syslog", detector: "dragos keyword with activity_group=|indicator_type=|confidence=|tag=ICS fields" },
+  { name: "Armis (syslog)", format: "Syslog/Text", vendors: "Armis IoT/OT asset intelligence syslog", detector: "armis keyword with device_id=ARM-|risk_score=|device_type=PLC|AlertType=Anomaly fields" },
+  { name: "Veritas NetBackup (syslog)", format: "Syslog/Text", vendors: "Veritas NetBackup backup job syslog", detector: "netbackup|veritas keyword with job_id=NB-|policy=|schedule=Full|exit_code= fields" },
+  { name: "Commvault (syslog)", format: "Syslog/Text", vendors: "Commvault data protection platform syslog", detector: "commvault keyword with job_id=CV-|subclient=|operation=Backup|bytes_transferred= fields" },
+  { name: "Claroty (JSON)", format: "JSON", vendors: "Claroty ICS/OT security platform JSON alert", detector: "asset + AlertType + zone + protocol (OT/ICS context) in JSON" },
+  { name: "Dragos (JSON)", format: "JSON", vendors: "Dragos Platform ICS/OT threat detection JSON", detector: "activity_group + indicator_type + asset + confidence in JSON" },
+  { name: "Armis (JSON)", format: "JSON", vendors: "Armis IoT/OT device intelligence JSON alert", detector: "device_id (ARM-) + risk_score + device_type + alertType in JSON" },
+  { name: "Veritas NetBackup (JSON)", format: "JSON", vendors: "Veritas NetBackup backup job JSON", detector: "job_id (NB-) + client + policy + status + exit_code in JSON" },
+  { name: "Commvault (JSON)", format: "JSON", vendors: "Commvault data protection JSON job event", detector: "job_id (CV-) + subclient + operation + status + bytes_transferred in JSON" },
 
   // ── Batch 65: Tenable.ot, Nozomi, ForeScout, PassiveTotal, Shodan ───────────────────────────────
   { name: "Tenable.ot (syslog)", format: "Syslog/Text", vendors: "Tenable.ot OT/ICS security platform syslog", detector: "tenable.ot keyword with asset=|VulnerabilityDetected|protocol=S7|vendor=Siemens fields" },
