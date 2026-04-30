@@ -5053,6 +5053,202 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 24 text parsers ─────────────────────────────────────────────────────
+
+// Kaspersky Security Center (KSC) / Kaspersky Endpoint Security syslog
+//   KES: host=... event=... severity=... threat=... result=Blocked|Allowed|Cleaned
+//   KSC: Computer=... Event=... TaskName=... Description=...
+function parseKaspersky(line: string): NormalizedLog | null {
+  if (!/kaspersky|Kaspersky|KES\d*|KSC\d*|KLMS|KATA/i.test(line)) return null;
+  if (!/event=|threat=|result=|TaskName=|Computer=|malware|detection/i.test(line)) return null;
+  const computer = line.match(/\bComputer[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bhost[=:\s]+([^\s,;]+)/i)?.[1];
+  const event = line.match(/\bEvent[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bevent[=:\s]+([^\s,;]+)/i)?.[1];
+  const threat = line.match(/\bthreat[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bmalware[=:\s]+([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bresult[=:\s]+(\w+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const isBlocked = /blocked|quarantine|cleaned|denied/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "kaspersky",
+    level: /critical|high/i.test(severity || "") || /malware|ransomware|trojan/i.test(threat || "") ? "error" : "warn",
+    category: "threat",
+    message: `[Kaspersky] event=${event || ""} threat="${threat || ""}" computer=${computer || ""} result=${result || ""}`,
+    hostname: computer,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "kaspersky",
+  };
+}
+
+// AWS Macie security finding syslog (CloudWatch Logs text export)
+//   AWS Macie: accountId=... region=... type=SensitiveData:S3Object/Multiple severity=HIGH bucket=...
+function parseAWSMacieSyslog(line: string): NormalizedLog | null {
+  if (!/macie|Macie|SensitiveData.*S3|AWS.*data.*classification/i.test(line)) return null;
+  if (!/accountId=|severity=|bucket=|SensitiveData|policyType|classificationJobId/i.test(line)) return null;
+  const account = line.match(/\baccountId[=:\s]+([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const bucket = line.match(/\bbucket[=:\s]+([^\s,;]+)/i)?.[1];
+  const findingType = line.match(/\btype[=:\s]+([^\s,;]+)/i)?.[1];
+  const region = line.match(/\bregion[=:\s]+([^\s,;]+)/i)?.[1];
+  const isHigh = /HIGH|CRITICAL/i.test(severity || "");
+  return {
+    timestamp: new Date(),
+    source: "aws-macie",
+    level: isHigh ? "error" : "warn",
+    category: "cloud",
+    message: `[AWS Macie] type=${findingType || ""} severity=${severity || ""} bucket=${bucket || ""} account=${account || ""} region=${region || ""}`,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "aws-macie-syslog",
+  };
+}
+
+// AWS Inspector v2 finding syslog (EventBridge / CloudWatch Logs text)
+//   AWSInspector: findingArn=... packageVulnerabilityDetails.cvss=... severity=CRITICAL|HIGH|MEDIUM
+function parseAWSInspectorSyslog(line: string): NormalizedLog | null {
+  if (!/inspector|Inspector|aws.*inspector/i.test(line)) return null;
+  if (!/findingArn=|packageVulnerabilityDetails|cvss|severity=|cve.*inspector/i.test(line)) return null;
+  const severity = line.match(/\bseverity[=:\s]+(\w+)/i)?.[1];
+  const cvss = line.match(/\bcvssScore[=:\s]+([\d.]+)/i)?.[1];
+  const cve = line.match(/\b(CVE-\d{4}-\d+)/i)?.[1];
+  const resource = line.match(/\bresourceId[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\binstanceId[=:\s]+([^\s,;]+)/i)?.[1];
+  const isHigh = /CRITICAL|HIGH/i.test(severity || "");
+  return {
+    timestamp: new Date(),
+    source: "aws-inspector",
+    level: isHigh ? "error" : "warn",
+    category: "vulnerability",
+    message: `[AWS Inspector] ${cve ? cve + " " : ""}severity=${severity || ""} cvss=${cvss || ""} resource=${resource || ""}`,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "aws-inspector-syslog",
+  };
+}
+
+// AWS Network Firewall stateful/stateless rule action syslog
+//   AWSNetworkFirewall: firewall-name=... type=alert|drop src=... dst=... action=PASS|DROP|ALERT
+function parseAWSNetworkFirewallSyslog(line: string): NormalizedLog | null {
+  if (!/aws.*network.*firewall|AWSNetworkFirewall|Network Firewall/i.test(line)) return null;
+  if (!/firewall.name=|type=alert|type=drop|action=PASS|action=DROP/i.test(line)) return null;
+  const srcIp = line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bsrcaddr[=:\s]+([\d.]+)/i)?.[1];
+  const dstIp = line.match(/\bdst[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bdestaddr[=:\s]+([\d.]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const protocol = line.match(/\bproto[=:\s]+(\w+)/i)?.[1];
+  const isDeny = /DROP|REJECT|ALERT/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "aws-network-firewall",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[AWS Network Firewall] action=${action || ""} src=${srcIp || ""} dst=${dstIp || ""} proto=${protocol || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "aws-network-firewall-syslog",
+  };
+}
+
+// Azure Key Vault audit log (diagnostic log text export)
+//   AzureKeyVault: operationName=VaultGet|SecretGet|CertificateGet resultType=Success|Failed
+//   callerIpAddress=... userId=... resourceId=...
+function parseAzureKeyVault(line: string): NormalizedLog | null {
+  if (!/azure.*key.*vault|AzureKeyVault|vaults\/[^/]+\//i.test(line)) return null;
+  if (!/operationName=|resultType=|SecretGet|CertificateGet|KeyGet|VaultGet/i.test(line)) return null;
+  const operation = line.match(/\boperationName[=:\s]+([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bresultType[=:\s]+(\w+)/i)?.[1];
+  const srcIp = line.match(/\bcallerIpAddress[=:\s]+([\d.]+)/i)?.[1];
+  const user = line.match(/\buserId[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bidentity\.[^\s]*?=([^\s,;]+)/i)?.[1];
+  const isFailure = /Failed|Unauthorized|Forbidden/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "azure-key-vault",
+    level: isFailure ? "warn" : "info",
+    category: "cloud",
+    message: `[Azure Key Vault] operation=${operation || ""} result=${result || ""} src=${srcIp || ""} user=${user || ""}`,
+    sourceIp: srcIp,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "azure-key-vault",
+  };
+}
+
+// Azure Front Door WAF policy syslog
+//   AzureFrontDoor-WAF: clientIP=... requestUri=... action=Block|Detect|Allow ruleName=... ruleGroupName=...
+function parseAzureFrontDoor(line: string): NormalizedLog | null {
+  if (!/azure.*front.*door|AzureFrontDoor|FrontDoor.*WAF/i.test(line)) return null;
+  if (!/action=(Block|Detect|Allow)|clientIP=|ruleName=|trackingReference=/i.test(line)) return null;
+  const srcIp = line.match(/\bclientIP[=:\s]+([\d.]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+(\w+)/i)?.[1];
+  const rule = line.match(/\bruleName[=:\s]+([^\s,;]+)/i)?.[1];
+  const uri = line.match(/\brequestUri[=:\s]+([^\s,;]+)/i)?.[1];
+  const isBlocked = /block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "azure-front-door",
+    level: isBlocked ? "warn" : "info",
+    category: "firewall",
+    message: `[Azure Front Door WAF] action=${action || ""} src=${srcIp || ""} rule=${rule || ""} uri=${uri || ""}`,
+    sourceIp: srcIp,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "azure-front-door",
+  };
+}
+
+// Cisco Firepower Management Center (FMC) event syslog
+//   FMC: Priority=<N> DeviceUUID=... EventType=... Classification=... SrcIP=... DstIP=...
+function parseCiscoFMC(line: string): NormalizedLog | null {
+  if (!/cisco.*fmc|FirepowerManagement|FMC\b/i.test(line)) return null;
+  if (!/DeviceUUID=|EventType=|Classification=|Priority=|SrcIP=|DstIP=/i.test(line)) return null;
+  const srcIp = line.match(/\bSrcIP[=:\s]+([\d.]+)/i)?.[1];
+  const dstIp = line.match(/\bDstIP[=:\s]+([\d.]+)/i)?.[1];
+  const eventType = line.match(/\bEventType[=:\s]+([^\s,;]+)/i)?.[1];
+  const classification = line.match(/\bClassification[=:\s]+([^\s,;]+)/i)?.[1];
+  const priority = line.match(/\bPriority[=:\s]+(\d+)/i)?.[1];
+  const action = line.match(/\bAction[=:\s]+([^\s,;]+)/i)?.[1];
+  const isThreat = /intrusion|malware|threat|block/i.test(eventType || classification || "");
+  return {
+    timestamp: new Date(),
+    source: "cisco-fmc",
+    level: isThreat ? "error" : priority && parseInt(priority) <= 2 ? "warn" : "info",
+    category: isThreat ? "threat" : "firewall",
+    message: `[Cisco FMC] type=${eventType || ""} classification=${classification || ""} src=${srcIp || ""} dst=${dstIp || ""} action=${action || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: /block|deny|drop/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cisco-fmc",
+  };
+}
+
+// Amazon CloudFront access log (standard W3C format)
+//   date time x-edge-location sc-bytes c-ip cs-method cs-host cs-uri-stem sc-status
+//   cs-referer cs-ua cs-query-string x-edge-result-type x-edge-request-id
+function parseCloudFrontAccessLog(line: string): NormalizedLog | null {
+  if (/^#/.test(line.trim())) return null;
+  const parts = line.split(/\t/);
+  if (parts.length < 12) return null;
+  const [date, time, edgeLoc, scBytes, clientIp, csMethod, csHost, csUri, scStatus] = parts;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || !/^\d{2}:\d{2}:\d{2}$/.test(time || "")) return null;
+  const status = parseInt(scStatus || "0");
+  if (!csHost || !clientIp || !csMethod) return null;
+  if (!/^[A-Z]{3,8}$/.test(csMethod)) return null;
+  const isError = status >= 400;
+  return {
+    timestamp: new Date(`${date}T${time}Z`),
+    source: "cloudfront",
+    level: status >= 500 ? "error" : isError ? "warn" : "info",
+    category: "network",
+    message: `[CloudFront] ${csMethod} ${csHost}${csUri || ""} status=${scStatus || ""} bytes=${scBytes || ""} edge=${edgeLoc || ""}`,
+    sourceIp: /^\d+\.\d+\.\d+\.\d+$/.test(clientIp || "") ? clientIp : undefined,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cloudfront",
+  };
+}
+
 // ── Batch 23 text parsers ─────────────────────────────────────────────────────
 
 // OPNsense (FreeBSD-based open-source firewall/router) filterlog
@@ -5688,7 +5884,193 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// ── Batch 23 JSON parsers ─────────────────────────────────────────────────────
+// ── Batch 24 JSON parsers ─────────────────────────────────────────────────────
+
+// Kaspersky Security Center / Kaspersky Endpoint Security event JSON
+//   { "computer": "...", "event": "...", "threatName": "...",
+//     "detectionResult": "Blocked|Quarantined|Allowed", "severity": "High|Medium|Low",
+//     "taskName": "...", "description": "..." }
+function parseKasperskyJson(obj: any): NormalizedLog | null {
+  if (!obj?.computer || !obj?.event) return null;
+  if (!obj?.detectionResult && !obj?.severity) return null;
+  if (obj?.threatName === undefined && !obj?.description) return null;
+  const isBlocked = /Blocked|Quarantined|Cleaned|Denied/i.test(obj.detectionResult || "");
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    source: "kaspersky",
+    level: /High/i.test(obj.severity || "") || /malware|ransomware|trojan/i.test(obj.threatName || "") ? "error" : "warn",
+    category: "threat",
+    message: `[Kaspersky] event=${obj.event} threat="${obj.threatName || ""}" computer=${obj.computer} result=${obj.detectionResult || ""}`,
+    hostname: obj.computer,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "kaspersky-json",
+  };
+}
+
+// AWS Macie finding JSON (Security Hub ASFF-wrapped or raw Macie API)
+//   { "type": "SensitiveData:S3Object/Multiple", "severity": { "score": 80, "description": "High" },
+//     "resourcesAffected": { "s3Bucket": { "name": "..." } }, "accountId": "...", "region": "..." }
+function parseAWSMacieJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || !String(obj.type).startsWith("SensitiveData:")) return null;
+  if (!obj?.severity?.description && !obj?.severity?.score) return null;
+  if (!obj?.resourcesAffected?.s3Bucket && !obj?.accountId) return null;
+  const severity = obj.severity?.description || "Medium";
+  const bucket = obj.resourcesAffected?.s3Bucket?.name || "";
+  const account = obj.accountId || "";
+  return {
+    timestamp: obj.updatedAt ? new Date(obj.updatedAt) : obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    source: "aws-macie",
+    level: /High|Critical/i.test(severity) ? "error" : "warn",
+    category: "cloud",
+    message: `[AWS Macie] type=${obj.type} severity=${severity} bucket=${bucket} account=${account} region=${obj.region || ""}`,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "aws-macie-json",
+  };
+}
+
+// AWS Inspector v2 finding JSON (EventBridge / API response)
+//   { "findingArn": "...", "type": "PACKAGE_VULNERABILITY|NETWORK_REACHABILITY",
+//     "severity": "CRITICAL|HIGH|MEDIUM|LOW", "status": "ACTIVE|SUPPRESSED|CLOSED",
+//     "packageVulnerabilityDetails": { "cvss": [{ "score": 9.8 }], "vulnerabilityId": "CVE-..." } }
+function parseAWSInspectorJson(obj: any): NormalizedLog | null {
+  if (!obj?.findingArn || !obj?.type) return null;
+  if (!/PACKAGE_VULNERABILITY|NETWORK_REACHABILITY|PACKAGE_VULNERABILITY/i.test(obj.type)) return null;
+  if (!obj?.severity || !/CRITICAL|HIGH|MEDIUM|LOW|INFORMATIONAL/i.test(obj.severity)) return null;
+  const cvssScore = obj.packageVulnerabilityDetails?.cvss?.[0]?.score;
+  const cve = obj.packageVulnerabilityDetails?.vulnerabilityId || "";
+  const resource = obj.resources?.[0]?.id || "";
+  return {
+    timestamp: obj.updatedAt ? new Date(obj.updatedAt) : new Date(),
+    source: "aws-inspector",
+    level: /CRITICAL|HIGH/i.test(obj.severity) ? "error" : /MEDIUM/i.test(obj.severity) ? "warn" : "info",
+    category: "vulnerability",
+    message: `[AWS Inspector] ${cve ? cve + " " : ""}type=${obj.type} severity=${obj.severity} cvss=${cvssScore || ""} resource=${resource}`,
+    action: /CRITICAL|HIGH/i.test(obj.severity) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "aws-inspector-json",
+  };
+}
+
+// AWS Network Firewall stateful/stateless alert JSON (CloudWatch Logs)
+//   { "firewall_name": "...", "availability_zone": "...", "event": {
+//     "alert": { "action": "blocked|alerted", "signature_id": N, "signature": "..." },
+//     "src_ip": "...", "dest_ip": "...", "proto": "TCP|UDP" } }
+function parseAWSNetworkFirewallJson(obj: any): NormalizedLog | null {
+  if (!obj?.firewall_name || !obj?.event) return null;
+  if (!obj?.event?.alert && !obj?.event?.src_ip) return null;
+  const ev = obj.event;
+  const alert = ev.alert || {};
+  const isBlocked = /blocked|drop/i.test(alert.action || "");
+  return {
+    timestamp: obj.event_timestamp ? new Date(Number(obj.event_timestamp) * 1000) : new Date(),
+    source: "aws-network-firewall",
+    level: isBlocked ? "warn" : "info",
+    category: "firewall",
+    message: `[AWS Network Firewall] firewall=${obj.firewall_name} action=${alert.action || ""} sig="${alert.signature || ""}" src=${ev.src_ip || ""} dst=${ev.dest_ip || ""}`,
+    sourceIp: ev.src_ip,
+    destinationIp: ev.dest_ip,
+    protocol: ev.proto,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "aws-network-firewall-json",
+  };
+}
+
+// Azure Key Vault diagnostic log JSON (Log Analytics / Monitor)
+//   { "operationName": "SecretGet", "resultType": "Success|Failed", "resultDescription": "...",
+//     "callerIpAddress": "...", "identity": { "claim": { "oid": "..." } }, "resourceId": "..." }
+function parseAzureKeyVaultJson(obj: any): NormalizedLog | null {
+  if (!obj?.operationName || !obj?.resultType) return null;
+  if (!/SecretGet|SecretSet|KeyCreate|CertificateGet|VaultGet|AccessPolicy/i.test(obj.operationName)) return null;
+  if (!obj?.callerIpAddress && !obj?.resourceId) return null;
+  const isFailure = /Failed|Unauthorized|Forbidden/i.test(obj.resultType);
+  const user = obj.identity?.claim?.oid || obj.identity?.claim?.appid || obj.identity?.claim?.unique_name;
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "azure-key-vault",
+    level: isFailure ? "warn" : "info",
+    category: "cloud",
+    message: `[Azure Key Vault] operation=${obj.operationName} result=${obj.resultType} src=${obj.callerIpAddress || ""} user=${user || ""}`,
+    sourceIp: obj.callerIpAddress,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "azure-key-vault-json",
+  };
+}
+
+// Azure Front Door WAF log JSON (diagnostic logs)
+//   { "properties": { "clientIp": "...", "requestUri": "...", "action": "Block|Log|Allow",
+//     "ruleName": "...", "ruleGroup": "...", "details": [{"matchVariableName":"...","matchVariableValue":"..."}] } }
+function parseAzureFrontDoorJson(obj: any): NormalizedLog | null {
+  if (!obj?.properties?.clientIp || !obj?.properties?.action) return null;
+  if (!/Block|Log|Allow|Redirect/i.test(obj.properties.action)) return null;
+  if (!obj?.properties?.requestUri && !obj?.properties?.ruleName) return null;
+  const p = obj.properties;
+  const isBlocked = /Block/i.test(p.action);
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "azure-front-door",
+    level: isBlocked ? "warn" : "info",
+    category: "firewall",
+    message: `[Azure Front Door WAF] action=${p.action} src=${p.clientIp} rule=${p.ruleName || ""} uri="${p.requestUri || ""}"`,
+    sourceIp: p.clientIp,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "azure-front-door-json",
+  };
+}
+
+// Cisco Firepower Management Center (FMC) / FTD event JSON (REST API / eStreamer)
+//   { "eventType": "Intrusion Event|Connection Event|Malware Event",
+//     "priority": N, "classification": "...", "srcIp": "...", "dstIp": "...",
+//     "blocked": true, "ruleId": N, "message": "..." }
+function parseCiscoFMCJson(obj: any): NormalizedLog | null {
+  if (!obj?.eventType || !obj?.srcIp) return null;
+  if (!/Intrusion|Connection|Malware|File Event|Security Intel/i.test(obj.eventType)) return null;
+  if (!obj?.priority === undefined && !obj?.ruleId) return null;
+  const isThreat = /Intrusion|Malware|File/i.test(obj.eventType);
+  const isBlocked = Boolean(obj.blocked) || /blocked|deny/i.test(obj.action || "");
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cisco-fmc",
+    level: isThreat ? "error" : "warn",
+    category: isThreat ? "threat" : "firewall",
+    message: `[Cisco FMC] type=${obj.eventType} classification="${obj.classification || ""}" src=${obj.srcIp} dst=${obj.dstIp || ""} blocked=${obj.blocked || false}`,
+    sourceIp: obj.srcIp,
+    destinationIp: obj.dstIp,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-fmc-json",
+  };
+}
+
+// Amazon CloudFront Logpush / real-time log JSON (distinct from access-log TSV format)
+//   { "timestamp": N, "c-ip": "...", "cs-method": "GET", "cs-host": "...",
+//     "cs-uri-stem": "...", "sc-status": 200, "x-edge-result-type": "Hit|Miss|Error" }
+function parseCloudFrontJson(obj: any): NormalizedLog | null {
+  if (!obj?.["c-ip"] || !obj?.["cs-method"]) return null;
+  if (!obj?.["cs-host"] || !obj?.["sc-status"]) return null;
+  if (!obj?.["x-edge-result-type"] && !obj?.["x-edge-location"]) return null;
+  const status = Number(obj["sc-status"]);
+  const isError = status >= 400;
+  return {
+    timestamp: obj.timestamp ? new Date(Number(obj.timestamp) * 1000) : new Date(),
+    source: "cloudfront",
+    level: status >= 500 ? "error" : isError ? "warn" : "info",
+    category: "network",
+    message: `[CloudFront JSON] ${obj["cs-method"]} ${obj["cs-host"]}${obj["cs-uri-stem"] || ""} status=${obj["sc-status"]} result=${obj["x-edge-result-type"] || ""}`,
+    sourceIp: obj["c-ip"],
+    action: isError ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cloudfront-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 23 JSON parsers ─────────────────────────────────────════════════════
 
 // AlgoSec Firewall Analyzer policy/change JSON
 //   { "changeRequestId": "...", "deviceName": "...", "changeType": "...",
@@ -10897,6 +11279,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 24 JSON parsers ────────────────────────────────────────────────
+
+    // Kaspersky KSC/KES event JSON — needs computer + event + detectionResult
+    const kasperskyJson = parseKasperskyJson(obj);
+    if (kasperskyJson) return kasperskyJson;
+
+    // AWS Macie finding JSON — needs type starting with SensitiveData: + severity.description
+    const awsMacieJson = parseAWSMacieJson(obj);
+    if (awsMacieJson) return awsMacieJson;
+
+    // AWS Inspector v2 finding JSON — needs findingArn + type=PACKAGE_VULNERABILITY + severity
+    const awsInspectorJson = parseAWSInspectorJson(obj);
+    if (awsInspectorJson) return awsInspectorJson;
+
+    // AWS Network Firewall alert JSON — needs firewall_name + event.alert.action
+    const awsNFWJson = parseAWSNetworkFirewallJson(obj);
+    if (awsNFWJson) return awsNFWJson;
+
+    // Azure Key Vault diagnostic JSON — needs operationName=SecretGet|KeyCreate + resultType
+    const azureKVJson = parseAzureKeyVaultJson(obj);
+    if (azureKVJson) return azureKVJson;
+
+    // Azure Front Door WAF JSON — needs properties.clientIp + properties.action=Block|Log
+    const azureFDJson = parseAzureFrontDoorJson(obj);
+    if (azureFDJson) return azureFDJson;
+
+    // Cisco FMC event JSON — needs eventType=Intrusion|Connection|Malware + srcIp
+    const ciscoFMCJson = parseCiscoFMCJson(obj);
+    if (ciscoFMCJson) return ciscoFMCJson;
+
+    // CloudFront real-time log JSON — needs c-ip + cs-method + cs-host + sc-status
+    const cloudFrontJson = parseCloudFrontJson(obj);
+    if (cloudFrontJson) return cloudFrontJson;
+
     // ── Batch 23 JSON parsers ────────────────────────────────────────────────
 
     // AlgoSec firewall change analysis — needs changeRequestId + deviceName + riskLevel
@@ -12754,6 +13170,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 24 text parsers ────────────────────────────────────────────────
+
+  // 246. Kaspersky Security Center / Kaspersky Endpoint Security syslog
+  if (/kaspersky|Kaspersky|KES\d*|KSC\d*|KLMS|KATA/i.test(trimmed) && /event=|threat=|result=|TaskName=|Computer=|malware|detection/i.test(trimmed)) {
+    const parsed = parseKaspersky(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 247. AWS Macie finding syslog (CloudWatch Logs text)
+  if (/macie|Macie|SensitiveData.*S3/i.test(trimmed) && /accountId=|severity=|bucket=|SensitiveData/i.test(trimmed)) {
+    const parsed = parseAWSMacieSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 248. AWS Inspector v2 finding syslog
+  if (/inspector|Inspector|aws.*inspector/i.test(trimmed) && /findingArn=|packageVulnerabilityDetails|cvss|severity=/i.test(trimmed)) {
+    const parsed = parseAWSInspectorSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 249. AWS Network Firewall syslog
+  if (/aws.*network.*firewall|AWSNetworkFirewall|Network Firewall/i.test(trimmed) && /firewall.name=|action=PASS|action=DROP/i.test(trimmed)) {
+    const parsed = parseAWSNetworkFirewallSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 250. Azure Key Vault audit log syslog export
+  if (/azure.*key.*vault|AzureKeyVault|vaults\/[^/]+\//i.test(trimmed) && /operationName=|resultType=|SecretGet|CertificateGet/i.test(trimmed)) {
+    const parsed = parseAzureKeyVault(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 251. Azure Front Door WAF syslog
+  if (/azure.*front.*door|AzureFrontDoor|FrontDoor.*WAF/i.test(trimmed) && /action=(Block|Detect|Allow)|clientIP=|ruleName=/i.test(trimmed)) {
+    const parsed = parseAzureFrontDoor(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 252. Cisco Firepower Management Center (FMC) syslog
+  if (/cisco.*fmc|FirepowerManagement|FMC\b/i.test(trimmed) && /DeviceUUID=|EventType=|Classification=|SrcIP=/i.test(trimmed)) {
+    const parsed = parseCiscoFMC(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 253. Amazon CloudFront access log (W3C TSV format)
+  if (/^\d{4}-\d{2}-\d{2}\t\d{2}:\d{2}:\d{2}\t/.test(trimmed) && /\t[A-Z]{3,8}\t/.test(trimmed)) {
+    const parsed = parseCloudFrontAccessLog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -13270,4 +13736,22 @@ export const PARSER_REGISTRY = [
   { name: "VMware vCenter (JSON)", format: "JSON", vendors: "VMware vCenter / vSphere EventManager REST API event", detector: "event_type ending in Event + userName + vm.name + datacenter.name in JSON" },
   { name: "Cohesity DataProtect (JSON)", format: "JSON", vendors: "Cohesity DataProtect REST API alert", detector: "alertType + severity=kCritical|kWarning|kInfo + alertState=kOpen|kResolved in JSON" },
   { name: "Nessus / Tenable.io Scan (JSON)", format: "JSON", vendors: "Nessus / Tenable.io vulnerability scan summary API", detector: "scan_id + hosts[] + critical + high + hosts_total in JSON" },
+
+  // ── Batch 24: Kaspersky, AWS services (Macie/Inspector/NFW), Azure (KV/FD), Cisco FMC, CloudFront ──
+  { name: "Kaspersky Security (syslog)", format: "Syslog/Text", vendors: "Kaspersky Security Center (KSC) / Kaspersky Endpoint Security (KES)", detector: "kaspersky|KES|KSC|KLMS keyword with event=|threat=|result=|Computer=|TaskName= fields" },
+  { name: "AWS Macie (syslog)", format: "Syslog/Text", vendors: "Amazon Macie sensitive data classification", detector: "macie|SensitiveData keyword with accountId=|severity=|bucket= fields" },
+  { name: "AWS Inspector (syslog)", format: "Syslog/Text", vendors: "Amazon Inspector v2 vulnerability scanner", detector: "inspector keyword with findingArn=|packageVulnerabilityDetails|cvss|severity= fields" },
+  { name: "AWS Network Firewall (syslog)", format: "Syslog/Text", vendors: "AWS Network Firewall stateful/stateless rules", detector: "AWSNetworkFirewall|aws.*network.*firewall with firewall-name=|action=PASS|DROP fields" },
+  { name: "Azure Key Vault (syslog)", format: "Syslog/Text", vendors: "Azure Key Vault secrets/keys/certificates audit", detector: "AzureKeyVault keyword with operationName=SecretGet|CertificateGet|resultType= fields" },
+  { name: "Azure Front Door WAF (syslog)", format: "Syslog/Text", vendors: "Azure Front Door WAF policy events", detector: "AzureFrontDoor|FrontDoor WAF keyword with action=Block|Detect|Allow + clientIP= fields" },
+  { name: "Cisco FMC (syslog)", format: "Syslog/Text", vendors: "Cisco Firepower Management Center (FMC) event log", detector: "cisco-fmc|FirepowerManagement keyword with DeviceUUID=|EventType=|Classification=|SrcIP= fields" },
+  { name: "Amazon CloudFront (access log)", format: "W3C TSV", vendors: "Amazon CloudFront CDN W3C access log", detector: "date\\ttime\\tedge-location\\tbytes\\tclient-ip\\tmethod\\thost tab-separated format" },
+  { name: "Kaspersky Security (JSON)", format: "JSON", vendors: "Kaspersky Security Center (KSC) / KES API event", detector: "computer + event + threatName + detectionResult=Blocked|Quarantined in JSON" },
+  { name: "AWS Macie Finding (JSON)", format: "JSON", vendors: "Amazon Macie finding (Security Hub ASFF or raw API)", detector: "type starting with SensitiveData: + severity.description + resourcesAffected.s3Bucket in JSON" },
+  { name: "AWS Inspector Finding (JSON)", format: "JSON", vendors: "Amazon Inspector v2 finding (EventBridge event)", detector: "findingArn + type=PACKAGE_VULNERABILITY|NETWORK_REACHABILITY + severity=CRITICAL|HIGH in JSON" },
+  { name: "AWS Network Firewall (JSON)", format: "JSON", vendors: "AWS Network Firewall CloudWatch Logs alert JSON", detector: "firewall_name + event.alert.action + event.src_ip + event.dest_ip in JSON" },
+  { name: "Azure Key Vault (JSON)", format: "JSON", vendors: "Azure Key Vault diagnostic log (Log Analytics / Monitor)", detector: "operationName=SecretGet|KeyCreate + resultType + callerIpAddress + resourceId in JSON" },
+  { name: "Azure Front Door WAF (JSON)", format: "JSON", vendors: "Azure Front Door WAF diagnostic log JSON", detector: "properties.clientIp + properties.action=Block|Log + properties.ruleName in JSON" },
+  { name: "Cisco FMC Event (JSON)", format: "JSON", vendors: "Cisco Firepower Management Center REST API / eStreamer event", detector: "eventType=Intrusion|Connection|Malware + srcIp + blocked(bool) + ruleId in JSON" },
+  { name: "Amazon CloudFront (JSON)", format: "JSON", vendors: "Amazon CloudFront real-time log delivery (Kinesis) JSON", detector: "c-ip + cs-method + cs-host + sc-status + x-edge-result-type in JSON" },
 ];
