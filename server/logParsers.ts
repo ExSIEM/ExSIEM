@@ -5379,6 +5379,109 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 71 — Elastic Security, IBM QRadar, LogRhythm, Exabeam, Securonix ──────────────────────
+
+// IBM QRadar SIEM syslog
+//   qradar: offense_id=12345 event_name=MultipleLoginFailures category=Authentication magnitude=8 source_ip=10.0.0.5 offense_source=10.0.0.5
+function parseIBMQRadarSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:qradar|ibm.*qradar)\b/i.test(line)) return null;
+  if (!/\b(?:offense_id=|magnitude=\d|event_name=|offense_source=|qradar.*offense)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const offenseId = /\boffense_id=(\d+)/i.exec(line)?.[1] ?? "";
+  const eventName = /\bevent_name=([\w_.\-]+)/i.exec(line)?.[1] ?? "QRadarEvent";
+  const magnitude = /\bmagnitude=(\d+)/i.exec(line)?.[1] ?? "";
+  const category = /\bcategory=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /\b(?:source_ip|offense_source)=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const mag = parseInt(magnitude);
+  const level = mag >= 8 ? "critical" : mag >= 6 ? "error" : mag >= 4 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "qradar",
+    level,
+    category: "siem",
+    message: `QRadar: ${eventName}${offenseId ? ` offense=${offenseId}` : ""}${magnitude ? ` magnitude=${magnitude}` : ""}${category ? ` category=${category}` : ""}`,
+    sourceIp: srcIp || undefined,
+    rawLine: line,
+    parserUsed: "parseIBMQRadarSyslog",
+  };
+}
+
+// LogRhythm SIEM syslog
+//   logrhythm: alarm_id=LR-78910 rule_name=Brute_Force_SSH risk_priority=High source_ip=203.0.113.5 entity=PROD_DC ai_engine=true
+function parseLogRhythmSyslog(line: string): NormalizedLog | null {
+  if (!/\blogrhythm\b/i.test(line)) return null;
+  if (!/\b(?:alarm_id=LR-|rule_name=|risk_priority=|ai_engine=|entity=|LogRhythm)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alarmId = /\balarm_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const ruleName = /\brule_name=([\w_.\-]+)/i.exec(line)?.[1] ?? "LRRule";
+  const priority = /\brisk_priority=(\w+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /\bsource_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const entity = /\bentity=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "logrhythm",
+    level: sevMap[priority.toLowerCase()] ?? "warn",
+    category: "siem",
+    message: `LogRhythm: ${ruleName}${priority ? ` priority=${priority}` : ""}${entity ? ` entity=${entity}` : ""}${alarmId ? ` alarm=${alarmId}` : ""}`,
+    sourceIp: srcIp || undefined,
+    rawLine: line,
+    parserUsed: "parseLogRhythmSyslog",
+  };
+}
+
+// Exabeam SIEM/UEBA syslog
+//   exabeam: session_id=EXA-20241201-001 user=jdoe risk_score=87 rule=RareCountryLogin asset=LAPTOP-01 session_type=VPN
+function parseExabeamSyslog(line: string): NormalizedLog | null {
+  if (!/\bexabeam\b/i.test(line)) return null;
+  if (!/\b(?:session_id=EXA-|risk_score=\d|rule=\w|SmartTimeline|exabeam)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const sessionId = /\bsession_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
+  const riskScore = /\brisk_score=(\d+)/i.exec(line)?.[1] ?? "";
+  const rule = /\brule=([\w_.\-]+)/i.exec(line)?.[1] ?? "ExabeamEvent";
+  const asset = /\basset=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const score = parseInt(riskScore);
+  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "exabeam",
+    level,
+    category: "ueba",
+    message: `Exabeam: ${rule}${user ? ` user=${user}` : ""}${riskScore ? ` risk=${riskScore}` : ""}${asset ? ` asset=${asset}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseExabeamSyslog",
+  };
+}
+
+// Securonix SIEM/UEBA syslog
+//   securonix: spotter_id=SEC-4567 threat_model=AccountCompromise risk_score=92 user=jdoe violator_ip=10.0.0.5 policy=RareActivity
+function parseSecuronixSyslog(line: string): NormalizedLog | null {
+  if (!/\bsecuronix\b/i.test(line)) return null;
+  if (!/\b(?:spotter_id=SEC-|threat_model=|risk_score=\d|violator_ip=|policy=\w|Securonix)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const spotterId = /\bspotter_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const threatModel = /\bthreat_model=([\w_.\-]+)/i.exec(line)?.[1] ?? "SecuronixAlert";
+  const riskScore = /\brisk_score=(\d+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
+  const ip = /\bviolator_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const policy = /\bpolicy=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const score = parseInt(riskScore);
+  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "securonix",
+    level,
+    category: "ueba",
+    message: `Securonix: ${threatModel}${user ? ` user=${user}` : ""}${riskScore ? ` risk=${riskScore}` : ""}${policy ? ` policy=${policy}` : ""}${spotterId ? ` id=${spotterId}` : ""}`,
+    sourceIp: ip || undefined,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseSecuronixSyslog",
+  };
+}
+
 // ── Batch 70 — ServiceNow, Jira Service Mgmt, BMC Remedy, PagerDuty, Opsgenie ──────────────────
 
 // ServiceNow ITSM syslog
@@ -6144,6 +6247,61 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 71 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// IBM QRadar JSON (offense export)
+//   { "id": 12345, "description": "Multiple Login Failures", "magnitude": 8, "categories": ["Authentication"], "source_address_ids": [...], "offense_source": "10.0.0.5" }
+function parseIBMQRadarJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const offenseId = obj.id ?? obj.offense_id ?? "";
+  const description = obj.description ?? obj.event_name ?? "";
+  const magnitude = obj.magnitude ?? 0;
+  const categories = Array.isArray(obj.categories) ? obj.categories.join(",") : (obj.category ?? "");
+  const offenseSource = obj.offense_source ?? obj.source_ip ?? "";
+  if (!offenseId || !description) return null;
+  if (!magnitude && !categories) return null;
+  if (!/\b(?:QRadar|qradar|offense|magnitude|source_address)\b/i.test(String(obj.source ?? "") + String(description) + String(Object.keys(obj).join(",")))) return null;
+  const mag = typeof magnitude === "number" ? magnitude : parseInt(String(magnitude), 10);
+  const level = mag >= 8 ? "critical" : mag >= 6 ? "error" : mag >= 4 ? "warn" : "info";
+  return {
+    timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
+    source: "qradar",
+    level,
+    category: "siem",
+    message: `QRadar: ${description}${offenseId ? ` offense=${offenseId}` : ""}${magnitude ? ` magnitude=${magnitude}` : ""}${categories ? ` categories=${categories}` : ""}`,
+    sourceIp: String(offenseSource) || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseIBMQRadarJson",
+  };
+}
+
+// Securonix UEBA JSON
+//   { "spotter_id": "SEC-4567", "threat_model": "AccountCompromise", "risk_score": 92, "user": "jdoe", "violator_ip": "10.0.0.5", "policy": "RareActivity" }
+function parseSecuronixJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const spotterId = obj.spotter_id ?? obj.spotterId ?? "";
+  const threatModel = obj.threat_model ?? obj.threatModel ?? obj.rule ?? "";
+  const riskScore = obj.risk_score ?? obj.riskScore ?? 0;
+  const user = obj.user ?? obj.username ?? "";
+  const ip = obj.violator_ip ?? obj.source_ip ?? "";
+  const policy = obj.policy ?? "";
+  if (!threatModel || !user) return null;
+  if (!/^SEC-/i.test(String(spotterId)) && !policy && !riskScore) return null;
+  const score = typeof riskScore === "number" ? riskScore : parseInt(String(riskScore), 10);
+  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "securonix",
+    level,
+    category: "ueba",
+    message: `Securonix: ${threatModel}${user ? ` user=${user}` : ""}${riskScore ? ` risk=${riskScore}` : ""}${policy ? ` policy=${policy}` : ""}${spotterId ? ` id=${spotterId}` : ""}`,
+    sourceIp: ip || undefined,
+    user: user || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSecuronixJson",
   };
 }
 
@@ -24991,6 +25149,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 71 JSON parsers — Elastic Security, QRadar, Exabeam, Securonix ─────────────────────
+
+    // Elastic Security — needs kibana.alert.rule.name + kibana.alert.severity + risk_score
+    const elasticSecJ = parseElasticSecurityJson(obj);
+    if (elasticSecJ) return elasticSecJ;
+
+    // IBM QRadar offense — needs id + magnitude + description + categories
+    const qradarJ = parseIBMQRadarJson(obj);
+    if (qradarJ) return qradarJ;
+
+    // Exabeam UEBA — needs rule + user + risk_score + session_id (EXA-)
+    const exabeamJ = parseExabeamJson(obj);
+    if (exabeamJ) return exabeamJ;
+
+    // Securonix UEBA — needs threat_model + user + risk_score + spotter_id (SEC-)
+    const securonixJ = parseSecuronixJson(obj);
+    if (securonixJ) return securonixJ;
+
     // ── Batch 70 JSON parsers — ServiceNow, PagerDuty, Opsgenie ─────────────────────────────────
 
     // ServiceNow ITSM — needs event (IncidentCreated etc.) + incident_id (INC*) + priority
@@ -28242,6 +28418,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 71 — Elastic Security, IBM QRadar, LogRhythm, Exabeam, Securonix ─────────────────────
+
+  // 502. Elastic Security (SIEM/Detection)
+  if (/\b(?:elastic[.\-]security|elastic.*siem|kibana.*alert)\b/i.test(trimmed) && /\b(?:rule_name=|alert_id=|risk_score=|mitre_tactic=|DetectionAlert)\b/i.test(trimmed)) {
+    const parsed = parseElasticSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 503. IBM QRadar SIEM
+  if (/\b(?:qradar|ibm.*qradar)\b/i.test(trimmed) && /\b(?:offense_id=|magnitude=\d|event_name=|offense_source=)\b/i.test(trimmed)) {
+    const parsed = parseIBMQRadarSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 504. LogRhythm SIEM
+  if (/\blogrhythm\b/i.test(trimmed) && /\b(?:alarm_id=LR-|rule_name=|risk_priority=|ai_engine=|entity=)\b/i.test(trimmed)) {
+    const parsed = parseLogRhythmSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 505. Exabeam SIEM/UEBA
+  if (/\bexabeam\b/i.test(trimmed) && /\b(?:session_id=EXA-|risk_score=\d|SmartTimeline)\b/i.test(trimmed)) {
+    const parsed = parseExabeamSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 506. Securonix SIEM/UEBA
+  if (/\bsecuronix\b/i.test(trimmed) && /\b(?:spotter_id=SEC-|threat_model=|risk_score=\d|violator_ip=)\b/i.test(trimmed)) {
+    const parsed = parseSecuronixSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 70 — ServiceNow, Jira SM, BMC Remedy, PagerDuty, Opsgenie ────────────────────────────
 
   // 497. ServiceNow ITSM
@@ -30300,6 +30508,17 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 71: Elastic Security, IBM QRadar, LogRhythm, Exabeam, Securonix ─────────────────────────
+  { name: "Elastic Security (syslog)", format: "Syslog/Text", vendors: "Elastic Security SIEM/Detection Engine syslog", detector: "elastic-security|elastic-siem keyword with rule_name=|alert_id=|risk_score=|mitre_tactic= fields" },
+  { name: "IBM QRadar (syslog)", format: "Syslog/Text", vendors: "IBM QRadar SIEM offense syslog", detector: "qradar keyword with offense_id=|magnitude=N|event_name=|offense_source= fields" },
+  { name: "LogRhythm (syslog)", format: "Syslog/Text", vendors: "LogRhythm SIEM/SOAR alarm syslog", detector: "logrhythm keyword with alarm_id=LR-|rule_name=|risk_priority=|ai_engine= fields" },
+  { name: "Exabeam (syslog)", format: "Syslog/Text", vendors: "Exabeam SIEM/UEBA SmartTimeline syslog", detector: "exabeam keyword with session_id=EXA-|risk_score=N|SmartTimeline fields" },
+  { name: "Securonix (syslog)", format: "Syslog/Text", vendors: "Securonix SIEM/UEBA Spotter alert syslog", detector: "securonix keyword with spotter_id=SEC-|threat_model=|risk_score=N|violator_ip= fields" },
+  { name: "Elastic Security (JSON)", format: "JSON", vendors: "Elastic Security detection alert JSON", detector: "kibana.alert.rule.name + kibana.alert.severity + risk_score + @timestamp in JSON" },
+  { name: "IBM QRadar (JSON)", format: "JSON", vendors: "IBM QRadar offense export JSON", detector: "id + magnitude + description + categories + offense_source in JSON" },
+  { name: "Exabeam (JSON)", format: "JSON", vendors: "Exabeam UEBA session/event JSON", detector: "session_id (EXA-) + rule + user + risk_score + asset in JSON" },
+  { name: "Securonix (JSON)", format: "JSON", vendors: "Securonix UEBA Spotter alert JSON", detector: "spotter_id (SEC-) + threat_model + user + risk_score + policy in JSON" },
 
   // ── Batch 70: ServiceNow, Jira Service Management, BMC Remedy, PagerDuty, Opsgenie ──────────────
   { name: "ServiceNow ITSM (syslog)", format: "Syslog/Text", vendors: "ServiceNow IT Service Management syslog", detector: "servicenow keyword with incident_id=INC|event=IncidentCreated|change_request=CHG fields" },
