@@ -5379,6 +5379,140 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 68 — Cisco IOS/IOS-XE, Arista EOS, Brocade, Dell EMC PowerScale, NetApp ONTAP ────────
+
+// Cisco IOS / IOS-XE syslog (platform events)
+//   %LINEPROTO-5-UPDOWN: Line protocol on Interface GigabitEthernet0/1, changed state to down
+//   %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: admin] [Source: 192.168.1.1] [localport: 22]
+function parseCiscoIOSSyslog(line: string): NormalizedLog | null {
+  if (!/^%[A-Z_]+-\d-[A-Z_]+:/i.test(line.trim()) && !/\b(?:ios|ios-xe|cisco.*router|cisco.*switch)\b/i.test(line)) return null;
+  if (!/^%[A-Z]/.test(line.trim())) return null;
+  const ts = extractTimestamp(line);
+  const facilityMatch = /^%([A-Z_]+)-(\d)-([A-Z_]+):?\s*(.*)$/i.exec(line.trim());
+  if (!facilityMatch) return null;
+  const facility = facilityMatch[1];
+  const severityNum = facilityMatch[2];
+  const mnemonic = facilityMatch[3];
+  const description = facilityMatch[4] ?? "";
+  const user = /\[user:\s*([\w.\-@]+)\]/i.exec(description)?.[1] ?? "";
+  const srcIp = /\[Source:\s*([\d.]+)\]/i.exec(description)?.[1] ?? "";
+  const iface = /Interface\s+([\w./]+)/i.exec(description)?.[1] ?? "";
+  const numMap: Record<string, string> = { "0": "critical", "1": "critical", "2": "critical", "3": "error", "4": "warn", "5": "info", "6": "info", "7": "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cisco-ios",
+    level: numMap[severityNum] ?? "info",
+    category: "network",
+    message: `Cisco IOS: %${facility}-${severityNum}-${mnemonic}: ${description.slice(0, 120)}`,
+    sourceIp: srcIp || undefined,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseCiscoIOSSyslog",
+  };
+}
+
+// Arista EOS network OS syslog
+//   Arista: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet1/1, changed state to up
+//   Arista: %BGP-5-ADJCHANGE: neighbor 10.0.0.1 Up
+function parseAristaEOSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:arista|eos)\b/i.test(line)) return null;
+  if (!/^.*%[A-Z_]+-\d-[A-Z_]+/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const facilityMatch = /%([A-Z_]+)-(\d)-([A-Z_]+):?\s*(.*)/i.exec(line);
+  if (!facilityMatch) return null;
+  const facility = facilityMatch[1];
+  const severityNum = facilityMatch[2];
+  const mnemonic = facilityMatch[3];
+  const description = facilityMatch[4] ?? "";
+  const iface = /Interface\s+([\w./]+)/i.exec(description)?.[1] ?? "";
+  const neighbor = /neighbor\s+([\d.]+)/i.exec(description)?.[1] ?? "";
+  const numMap: Record<string, string> = { "0": "critical", "1": "critical", "2": "critical", "3": "error", "4": "warn", "5": "info", "6": "info", "7": "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "arista-eos",
+    level: numMap[severityNum] ?? "info",
+    category: "network",
+    message: `Arista EOS: %${facility}-${severityNum}-${mnemonic}: ${description.slice(0, 120)}`,
+    sourceIp: neighbor || undefined,
+    rawLine: line,
+    parserUsed: "parseAristaEOSSyslog",
+  };
+}
+
+// Brocade / Broadcom SAN switch syslog
+//   brocade: raslog ZONE-1003 zone=Zone-A zoning_operation=ZoneActivate switch=FC-SW-01 fabric=PROD
+function parseBrocadeSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:brocade|broadcom.*san|FOS)\b/i.test(line)) return null;
+  if (!/\b(?:raslog|ZONE-|zone=|switch=FC-|fabric=|ZoneActivate|portstate=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\b(ZoneActivate|ZoneDeactivate|PortOnline|PortOffline|FabricChange|LoginSuccess|LoginFail)\b/i.exec(line)?.[1] ?? "SANEvent";
+  const zone = /\bzone=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const switchName = /\bswitch=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const fabric = /\bfabric=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const port = /\bport=([\w.\-/]+)/i.exec(line)?.[1] ?? "";
+  const raslog = /\braslog\s+([\w\-]+)/i.exec(line)?.[1] ?? "";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "brocade",
+    level: /\b(LoginFail|PortOffline|FabricChange)\b/i.test(event) ? "warn" : "info",
+    category: "storage_network",
+    message: `Brocade: ${event || raslog}${zone ? ` zone=${zone}` : ""}${switchName ? ` switch=${switchName}` : ""}${fabric ? ` fabric=${fabric}` : ""}${port ? ` port=${port}` : ""}`,
+    rawLine: line,
+    parserUsed: "parseBrocadeSyslog",
+  };
+}
+
+// Dell EMC PowerScale (Isilon) NAS syslog
+//   powerscale: audit_type=protocol event=write path=/ifs/data/finance.xlsx user=jdoe client_ip=10.0.0.5 bytes=102400 success=true
+function parseDellEMCPowerScaleSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:powerscale|isilon|dell.*ifs)\b/i.test(line)) return null;
+  if (!/\b(?:audit_type=protocol|path=\/ifs\/|smb_share=|quota_exceeded|zone_name=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=(\w+)/i.exec(line)?.[1] ?? "FSEvent";
+  const path = /\bpath=(\/ifs\/[\w\/.\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const clientIp = /\bclient_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const bytes = /\bbytes=(\d+)/i.exec(line)?.[1] ?? "";
+  const success = /\bsuccess=(\w+)/i.exec(line)?.[1] ?? "";
+  const isFailure = success === "false" || /\b(deny|fail|error)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "powerscale",
+    level: isFailure ? "warn" : "info",
+    category: "data_access",
+    message: `PowerScale: ${event}${path ? ` path=${path}` : ""}${user ? ` user=${user}` : ""}${bytes ? ` bytes=${bytes}` : ""}`,
+    sourceIp: clientIp || undefined,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseDellEMCPowerScaleSyslog",
+  };
+}
+
+// NetApp ONTAP storage syslog
+//   ontap: sv_type=audit event=file_create path=/vol/vol0/data/report.xlsx user=jdoe@corp client_ip=10.0.0.5 result=success
+function parseNetAppONTAPSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ontap|netapp|cluster-mode)\b/i.test(line)) return null;
+  if (!/\b(?:sv_type=audit|path=\/vol\/|cifs_share=|snapshot_create|aggregate=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=(\w+)/i.exec(line)?.[1] ?? "ONTAPEvent";
+  const path = /\bpath=(\/vol\/[\w\/.\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const clientIp = /\bclient_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const result = /\bresult=(\w+)/i.exec(line)?.[1] ?? "";
+  const isFailure = result === "failure" || /\b(deny|fail|error)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "netapp-ontap",
+    level: isFailure ? "warn" : "info",
+    category: "data_access",
+    message: `NetApp ONTAP: ${event}${path ? ` path=${path}` : ""}${user ? ` user=${user}` : ""}${result ? ` result=${result}` : ""}`,
+    sourceIp: clientIp || undefined,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseNetAppONTAPSyslog",
+  };
+}
+
 // ── Batch 67 — VMware vSphere, Nutanix, HPE Aruba, Juniper Mist, Extreme Networks ──────────────
 
 // VMware vSphere / vCenter syslog
@@ -5806,6 +5940,112 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 68 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Cisco IOS/IOS-XE JSON (structured syslog export via EEM/streaming telemetry)
+//   { "facility": "SEC_LOGIN", "severity": 5, "mnemonic": "LOGIN_SUCCESS", "user": "admin", "source_ip": "192.168.1.1" }
+function parseCiscoIOSJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const facility = obj.facility ?? obj.Facility ?? "";
+  const severityNum = obj.severity ?? obj.Severity ?? 0;
+  const mnemonic = obj.mnemonic ?? obj.Mnemonic ?? "";
+  const description = obj.description ?? obj.Description ?? obj.msg ?? "";
+  const user = obj.user ?? obj.username ?? "";
+  const srcIp = obj.source_ip ?? obj.src_ip ?? obj.sourceIp ?? "";
+  if (!facility || !mnemonic) return null;
+  if (!/\b(?:ios|SEC_LOGIN|LINEPROTO|BGP|OSPF|EIGRP|AAA|LINK|SYS)\b/i.test(String(facility))) return null;
+  const numMap: Record<number, string> = { 0: "critical", 1: "critical", 2: "critical", 3: "error", 4: "warn", 5: "info", 6: "info", 7: "info" };
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cisco-ios",
+    level: numMap[Number(severityNum)] ?? "info",
+    category: "network",
+    message: `Cisco IOS: %${facility}-${severityNum}-${mnemonic}: ${String(description).slice(0, 120)}`,
+    sourceIp: srcIp || undefined,
+    user: user || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCiscoIOSJson",
+  };
+}
+
+// Arista EOS JSON (CloudVision telemetry / event export)
+//   { "facility": "BGP", "severity": 5, "mnemonic": "ADJCHANGE", "description": "neighbor 10.0.0.1 Up", "device": "spine-01" }
+function parseAristaEOSJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const facility = obj.facility ?? obj.Facility ?? "";
+  const severityNum = obj.severity ?? obj.Severity ?? 0;
+  const mnemonic = obj.mnemonic ?? obj.Mnemonic ?? "";
+  const description = obj.description ?? obj.msg ?? "";
+  const device = obj.device ?? obj.hostname ?? obj.host ?? "";
+  if (!facility || !mnemonic) return null;
+  if (!/\b(?:arista|eos|CVP|cloudvision|BGP|LINEPROTO|STP|OSPF)\b/i.test(String(facility) + String(device) + String(obj.source ?? ""))) return null;
+  const numMap: Record<number, string> = { 0: "critical", 1: "critical", 2: "critical", 3: "error", 4: "warn", 5: "info", 6: "info", 7: "info" };
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "arista-eos",
+    level: numMap[Number(severityNum)] ?? "info",
+    category: "network",
+    message: `Arista EOS: %${facility}-${severityNum}-${mnemonic}: ${String(description).slice(0, 120)}`,
+    hostname: device || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAristaEOSJson",
+  };
+}
+
+// Dell EMC PowerScale (Isilon) JSON
+//   { "audit_type": "protocol", "event": "write", "path": "/ifs/data/finance.xlsx", "user": "jdoe", "client_ip": "10.0.0.5", "bytes": 102400 }
+function parseDellEMCPowerScaleJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const auditType = obj.audit_type ?? obj.auditType ?? "";
+  const event = obj.event ?? obj.operation ?? "";
+  const path = obj.path ?? "";
+  const user = obj.user ?? obj.username ?? "";
+  const clientIp = obj.client_ip ?? obj.clientIp ?? "";
+  const bytes = obj.bytes ?? 0;
+  const success = obj.success ?? obj.result ?? "";
+  if (!auditType || !event) return null;
+  if (!/^\/ifs\//i.test(String(path)) && !auditType) return null;
+  if (!/\b(?:protocol|data_access|smb|nfs)\b/i.test(String(auditType) + String(obj.source ?? ""))) return null;
+  const isFailure = success === false || /\b(false|failure|deny|error)\b/i.test(String(success));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "powerscale",
+    level: isFailure ? "warn" : "info",
+    category: "data_access",
+    message: `PowerScale: ${event}${path ? ` path=${path}` : ""}${user ? ` user=${user}` : ""}${bytes ? ` bytes=${bytes}` : ""}`,
+    sourceIp: clientIp || undefined,
+    user: user || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDellEMCPowerScaleJson",
+  };
+}
+
+// NetApp ONTAP JSON
+//   { "sv_type": "audit", "event": "file_create", "path": "/vol/vol0/data/report.xlsx", "user": "jdoe@corp", "client_ip": "10.0.0.5", "result": "success" }
+function parseNetAppONTAPJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const svType = obj.sv_type ?? obj.svType ?? "";
+  const event = obj.event ?? obj.operation ?? "";
+  const path = obj.path ?? "";
+  const user = obj.user ?? obj.username ?? "";
+  const clientIp = obj.client_ip ?? obj.clientIp ?? "";
+  const result = obj.result ?? "";
+  if (!event || !path) return null;
+  if (!/^\/vol\//i.test(String(path)) || (!svType && !event)) return null;
+  const isFailure = /\b(failure|deny|error)\b/i.test(String(result));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "netapp-ontap",
+    level: isFailure ? "warn" : "info",
+    category: "data_access",
+    message: `NetApp ONTAP: ${event}${path ? ` path=${path}` : ""}${user ? ` user=${user}` : ""}${result ? ` result=${result}` : ""}`,
+    sourceIp: clientIp || undefined,
+    user: user || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseNetAppONTAPJson",
   };
 }
 
@@ -24467,6 +24707,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 68 JSON parsers — Cisco IOS, Arista EOS, PowerScale, ONTAP ────────────────────────
+
+    // Cisco IOS/IOS-XE — needs facility (SEC_LOGIN/LINEPROTO etc.) + mnemonic
+    const ciscoIOSJ = parseCiscoIOSJson(obj);
+    if (ciscoIOSJ) return ciscoIOSJ;
+
+    // Arista EOS — needs facility + mnemonic + arista/eos/CVP context
+    const aristaEOSJ = parseAristaEOSJson(obj);
+    if (aristaEOSJ) return aristaEOSJ;
+
+    // Dell EMC PowerScale — needs audit_type + event + path=/ifs/ + client_ip
+    const powerScaleJ = parseDellEMCPowerScaleJson(obj);
+    if (powerScaleJ) return powerScaleJ;
+
+    // NetApp ONTAP — needs sv_type + event + path=/vol/ + client_ip
+    const ontapJ = parseNetAppONTAPJson(obj);
+    if (ontapJ) return ontapJ;
+
     // ── Batch 67 JSON parsers — VMware vSphere, HPE Aruba ────────────────────────────────────────
 
     // VMware vSphere/vCenter — needs event (vim.*|UserLogged*|LoginFail*) + vm/host
@@ -27668,6 +27926,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 68 — Cisco IOS/IOS-XE, Arista EOS, Brocade, Dell EMC PowerScale, NetApp ONTAP ──────
+
+  // 487. Cisco IOS / IOS-XE syslog (platform events starting with %)
+  if (/^%[A-Z_]+-\d-[A-Z_]+:/i.test(trimmed)) {
+    const parsed = parseCiscoIOSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 488. Arista EOS syslog (arista keyword + %FACILITY format)
+  if (/\b(?:arista|eos)\b/i.test(trimmed) && /%[A-Z_]+-\d-[A-Z_]+/i.test(trimmed)) {
+    const parsed = parseAristaEOSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 489. Brocade / Broadcom SAN switch
+  if (/\b(?:brocade|broadcom.*san|FOS)\b/i.test(trimmed) && /\b(?:raslog|ZONE-|zone=|switch=FC-|fabric=|ZoneActivate|portstate=)\b/i.test(trimmed)) {
+    const parsed = parseBrocadeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 490. Dell EMC PowerScale (Isilon)
+  if (/\b(?:powerscale|isilon|dell.*ifs)\b/i.test(trimmed) && /\b(?:audit_type=protocol|path=\/ifs\/|smb_share=|quota_exceeded|zone_name=)\b/i.test(trimmed)) {
+    const parsed = parseDellEMCPowerScaleSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 491. NetApp ONTAP
+  if (/\b(?:ontap|netapp|cluster-mode)\b/i.test(trimmed) && /\b(?:sv_type=audit|path=\/vol\/|cifs_share=|snapshot_create|aggregate=)\b/i.test(trimmed)) {
+    const parsed = parseNetAppONTAPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 67 — VMware vSphere, Nutanix, HPE Aruba, Juniper Mist, Extreme Networks ─────────────
 
   // 482. VMware vSphere / vCenter
@@ -29630,6 +29920,17 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 68: Cisco IOS/IOS-XE, Arista EOS, Brocade, Dell EMC PowerScale, NetApp ONTAP ──────────
+  { name: "Cisco IOS/IOS-XE (syslog)", format: "Syslog/Text", vendors: "Cisco IOS / IOS-XE platform syslog (%FACILITY-SEV-MNEMONIC format)", detector: "Line starting with %FACILITY-N-MNEMONIC: (standard IOS syslog format)" },
+  { name: "Arista EOS (syslog)", format: "Syslog/Text", vendors: "Arista EOS network OS syslog (CloudVision managed)", detector: "arista|eos keyword with %FACILITY-N-MNEMONIC format in line" },
+  { name: "Brocade/Broadcom SAN (syslog)", format: "Syslog/Text", vendors: "Brocade / Broadcom SAN switch syslog (FOS Fabric OS)", detector: "brocade|FOS keyword with raslog|ZONE-|zone=|switch=FC-|ZoneActivate fields" },
+  { name: "Dell EMC PowerScale (syslog)", format: "Syslog/Text", vendors: "Dell EMC PowerScale (Isilon) NAS audit syslog", detector: "powerscale|isilon keyword with audit_type=protocol|path=/ifs/|smb_share= fields" },
+  { name: "NetApp ONTAP (syslog)", format: "Syslog/Text", vendors: "NetApp ONTAP storage cluster audit syslog", detector: "ontap|netapp keyword with sv_type=audit|path=/vol/|cifs_share=|aggregate= fields" },
+  { name: "Cisco IOS/IOS-XE (JSON)", format: "JSON", vendors: "Cisco IOS/IOS-XE structured syslog JSON export", detector: "facility (SEC_LOGIN/LINEPROTO etc.) + severity + mnemonic in JSON" },
+  { name: "Arista EOS (JSON)", format: "JSON", vendors: "Arista EOS CloudVision telemetry JSON event", detector: "facility + mnemonic + arista/CVP/eos context in JSON" },
+  { name: "Dell EMC PowerScale (JSON)", format: "JSON", vendors: "Dell EMC PowerScale (Isilon) audit JSON", detector: "audit_type + event + path=/ifs/ + client_ip in JSON" },
+  { name: "NetApp ONTAP (JSON)", format: "JSON", vendors: "NetApp ONTAP audit JSON event", detector: "sv_type + event + path=/vol/ + client_ip + result in JSON" },
 
   // ── Batch 67: VMware vSphere, Nutanix, HPE Aruba, Juniper Mist, Extreme Networks ─────────────────
   { name: "VMware vSphere/vCenter (syslog)", format: "Syslog/Text", vendors: "VMware vSphere / vCenter Server syslog (vpxd events)", detector: "vpxd|vcenter|vsphere keyword with task=vim.*|vm=|host=esx|UserLoggedIn fields" },
