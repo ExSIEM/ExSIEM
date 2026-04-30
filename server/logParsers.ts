@@ -1954,6 +1954,190 @@ function parseBarracuda(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Check Point SmartLog / OPSEC LEA
+//    Key-value syslog: product= action= src= dst= orig=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCheckPoint(line: string): NormalizedLog | null {
+  if (!/product=|cp_mgmt|FW-\d+/i.test(line) || !/src=|dst=|orig=/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)="([^"]*?)"|(\w+)=(\S+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  const action = kv.action || kv.alert || "";
+  return {
+    timestamp: kv.time ? new Date(parseInt(kv.time) * 1000) : new Date(),
+    source: kv.product || kv.orig || "checkpoint",
+    level: /drop|reject|block|deny|malicious/i.test(action) ? "warn" : "info",
+    category: /vpn/i.test(kv.product || "") ? "vpn" : "firewall",
+    message: kv.message || kv.rule_name || kv.reason || line.substring(0, 300),
+    sourceIp: kv.src,
+    destinationIp: kv.dst,
+    port: kv.dport ? parseInt(kv.dport) : kv.service ? parseInt(kv.service) : undefined,
+    protocol: kv.proto,
+    action,
+    user: kv.user || kv.src_user_name,
+    hostname: kv.orig,
+    rawLine: line,
+    parserUsed: "checkpoint",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Fail2ban intrusion prevention
+//    <ts> <host> fail2ban.actions[pid]: NOTICE  [jail] Ban/Unban <ip>
+// ══════════════════════════════════════════════════════════════════════════════
+function parseFail2ban(line: string): NormalizedLog | null {
+  const m = line.match(/fail2ban\.\w+\[?\d*\]?:\s+\w+\s+\[(\S+)\]\s+(Ban|Unban|Found|Restore\s+Ban)\s+(\S+)/i);
+  if (!m) return null;
+  return {
+    timestamp: new Date(),
+    source: `fail2ban/${m[1]}`,
+    level: /^ban/i.test(m[2]) ? "warn" : "info",
+    category: "intrusion_prevention",
+    message: `${m[2]} ${m[3]} in jail ${m[1]}`,
+    sourceIp: m[3],
+    action: m[2].toLowerCase(),
+    rawLine: line,
+    parserUsed: "fail2ban",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Postfix Mail Server
+//    <ts> <host> postfix/<daemon>[pid]: <queueid>: message
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePostfix(line: string): NormalizedLog | null {
+  const m = line.match(/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[\d+\]:\s+(.+)/i);
+  if (!m) return null;
+  const daemon = m[1], msg = m[2];
+  const isReject = /reject:|NOQUEUE:\s+reject|status=bounced/i.test(msg);
+  const ips = extractIPs(msg);
+  const emailM = msg.match(/[\w.+%-]+@[\w.-]+/);
+  return {
+    timestamp: new Date(),
+    source: `postfix/${daemon}`,
+    level: isReject ? "warn" : "info",
+    category: "email",
+    message: msg.substring(0, 400),
+    sourceIp: ips[0],
+    action: isReject ? "reject" : /status=sent/i.test(msg) ? "deliver" : "process",
+    user: emailM ? emailM[0] : undefined,
+    rawLine: line,
+    parserUsed: "postfix",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Pulse Secure / Ivanti Connect Secure VPN
+//    Syslog: primaryUsername= realm= roles= remoteAddr=
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePulseSecure(line: string): NormalizedLog | null {
+  if (!/PulseSecure|ivanti|pulse_secure|Pulse\s+Secure|primaryUsername=|AUT\d{8}/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)="([^"]*)"|(\w+)=(\S+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  const msg = kv.msg || kv.message || line;
+  return {
+    timestamp: new Date(),
+    source: "pulse-secure-vpn",
+    level: /fail|denied|invalid|reject/i.test(msg) ? "warn" : "info",
+    category: "vpn",
+    message: msg.substring(0, 400),
+    sourceIp: kv.remoteAddr || extractIPs(line)[0],
+    action: /fail|denied/i.test(msg) ? "deny" : "allow",
+    user: kv.primaryUsername || kv.user,
+    rawLine: line,
+    parserUsed: "pulse-secure",
+  };
+}
+
+// ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Wazuh / OSSEC Agent JSON
+//    { "rule": { "id": "...", "level": N, "description": "..." }, "agent": {}, "data": {} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWazuh(obj: any): NormalizedLog | null {
+  if (!obj?.rule?.id || typeof obj.rule.description !== "string") return null;
+  const lvl = typeof obj.rule.level === "number" ? obj.rule.level : 0;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: obj.manager?.name || obj.agent?.name || "wazuh",
+    level: lvl >= 12 ? "error" : lvl >= 7 ? "warn" : "info",
+    category: "edr",
+    message: `[${obj.rule.id}] ${obj.rule.description}`,
+    sourceIp: obj.data?.srcip || obj.data?.src_ip,
+    user: obj.data?.dstuser || obj.data?.user,
+    hostname: obj.agent?.name,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "wazuh",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HashiCorp Vault Audit Log
+//    { "time": "...", "type": "request|response", "auth": {}, "request": { "operation": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseVaultAudit(obj: any): NormalizedLog | null {
+  if (!obj?.request?.operation || !["request", "response"].includes(obj.type)) return null;
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "vault",
+    level: obj.error ? "warn" : "info",
+    category: "iam",
+    message: `Vault ${obj.type}: ${obj.request.operation} ${obj.request?.path || ""}`,
+    sourceIp: obj.request?.remote_address,
+    action: obj.request?.operation,
+    user: obj.auth?.display_name || obj.auth?.entity_id,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "vault",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Traefik Access Log (JSON mode)
+//    { "RouterName": "...", "RequestAddr": "...", "DownstreamStatus": 200 }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTraefik(obj: any): NormalizedLog | null {
+  if ((!obj?.RouterName && !obj?.entryPointName) || (!obj?.RequestAddr && !obj?.RequestPath)) return null;
+  const status = obj.DownstreamStatus || obj.downstream_status_code || 0;
+  return {
+    timestamp: obj.time || obj.StartUTC ? new Date(obj.time || obj.StartUTC) : new Date(),
+    source: "traefik",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "webserver",
+    message: `${obj.RequestMethod || "GET"} ${obj.RequestAddr || obj.RequestPath} → ${status}`,
+    sourceIp: obj.ClientHost,
+    protocol: "HTTP",
+    action: status >= 400 ? "deny" : "allow",
+    user: obj.ClientUsername,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "traefik",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// GELF — Graylog Extended Log Format
+//    { "version": "1.1", "host": "...", "short_message": "...", "level": 1-7 }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGELF(obj: any): NormalizedLog | null {
+  if (!obj?.version || !obj?.short_message || !obj?.host) return null;
+  return {
+    timestamp: typeof obj.timestamp === "number" ? new Date(obj.timestamp * 1000) : new Date(),
+    source: obj.host,
+    level: normalizeLevel(String(obj.level ?? 6)),
+    category: obj._category || obj._facility || "application",
+    message: (obj.full_message || obj.short_message).substring(0, 500),
+    sourceIp: obj._src_ip || obj._source_ip || extractIPs(obj.short_message)[0],
+    user: obj._user || obj._username,
+    hostname: obj.host,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "gelf",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -2056,6 +2240,19 @@ function parseJSON(line: string): NormalizedLog | null {
 
     const container = parseContainerLog(obj);
     if (container) return container;
+
+    const wazuh = parseWazuh(obj);
+    if (wazuh) return wazuh;
+
+    const vault = parseVaultAudit(obj);
+    if (vault) return vault;
+
+    // GELF before Traefik — GELF requires version + host + short_message
+    const gelf = parseGELF(obj);
+    if (gelf) return gelf;
+
+    const traefik = parseTraefik(obj);
+    if (traefik) return traefik;
 
     // Generic JSON fallback
     return {
@@ -2383,6 +2580,30 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 45. Check Point SmartLog / OPSEC LEA
+  if (/product=|cp_mgmt|FW-\d+/i.test(trimmed) && /src=|dst=|orig=/i.test(trimmed)) {
+    const parsed = parseCheckPoint(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 46. Fail2ban
+  if (/fail2ban/i.test(trimmed)) {
+    const parsed = parseFail2ban(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 47. Postfix mail server
+  if (/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[/i.test(trimmed)) {
+    const parsed = parsePostfix(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 48. Pulse Secure / Ivanti VPN
+  if (/PulseSecure|ivanti|pulse_secure|primaryUsername=|AUT\d{8}/i.test(trimmed)) {
+    const parsed = parsePulseSecure(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -2485,4 +2706,12 @@ export const PARSER_REGISTRY = [
   { name: "OneLogin", format: "JSON", vendors: "OneLogin", detector: "event_type_id + actor_user_name in JSON" },
   { name: "Mimecast", format: "JSON", vendors: "Mimecast", detector: "senderAddress + recipientAddress + route in JSON" },
   { name: "Barracuda Email", format: "Syslog", vendors: "Barracuda Networks", detector: "barracuda/bsf with RECV/SCAN/SEND and email addresses" },
+  { name: "Check Point", format: "Key-value syslog", vendors: "Check Point Software", detector: "product= with src=/dst=/orig= key-value fields (SmartLog / OPSEC LEA)" },
+  { name: "Fail2ban", format: "Syslog", vendors: "Fail2ban", detector: "fail2ban.actions[pid] with [jail] Ban/Unban/Found <ip>" },
+  { name: "Postfix", format: "Syslog", vendors: "Postfix MTA", detector: "postfix/smtpd|smtp|cleanup|qmgr[pid]: queue-id: message" },
+  { name: "Pulse Secure / Ivanti VPN", format: "Syslog", vendors: "Pulse Secure, Ivanti Connect Secure", detector: "PulseSecure or primaryUsername= / AUT event codes" },
+  { name: "Wazuh / OSSEC", format: "JSON", vendors: "Wazuh, OSSEC", detector: "rule.id + rule.description + agent fields in JSON" },
+  { name: "HashiCorp Vault Audit", format: "JSON", vendors: "HashiCorp Vault", detector: "type=request/response + request.operation in JSON" },
+  { name: "Traefik", format: "JSON", vendors: "Traefik Proxy", detector: "RouterName/entryPointName + RequestAddr + DownstreamStatus in JSON" },
+  { name: "GELF (Graylog)", format: "JSON", vendors: "Graylog, any GELF sender", detector: "version + host + short_message fields in JSON" },
 ];
