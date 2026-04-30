@@ -5379,6 +5379,137 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 79 — Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix Gateway, ZeroTier ──────
+
+// Cisco AnyConnect VPN syslog
+//   cisco-anyconnect: user=jdoe group=CORP src=203.0.113.5 dst=10.1.1.1 action=VPN_session_started duration=3600 bytes=1048576
+function parseCiscoAnyConnectSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cisco[.\-]anyconnect|anyconnect[.\-]vpn|asa.*anyconnect|asdm.*anyconnect)\b/i.test(line)) return null;
+  if (!/\b(?:VPN_session_started|VPN_session_ended|anyconnect_login|anyconnect_logout|GROUP=|DAP_select)\b/i.test(line)) return null;
+  const user = line.match(/\buser(?:name)?=([^\s,]+)/i)?.[1];
+  const group = line.match(/\b(?:group|GROUP)=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1] || line.match(/\bClientAddress=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const duration = line.match(/\bduration=(\d+)/i)?.[1];
+  const isStart = /start|login|connect/i.test(action || line);
+  return {
+    timestamp: new Date(),
+    source: "cisco-anyconnect",
+    level: "info",
+    category: "vpn",
+    message: `[AnyConnect] ${action || "session"} user=${user || ""} group=${group || ""} src=${srcIp || ""} duration=${duration || ""}s`,
+    sourceIp: srcIp,
+    user,
+    protocol: "ssl/tls",
+    action: isStart ? "allow" : "allow",
+    rawLine: line,
+    parserUsed: "cisco-anyconnect-syslog",
+  };
+}
+
+// FortiClient VPN syslog
+//   forticlient-vpn: user=jdoe srcip=203.0.113.5 tunnel_type=SSL action=tunnel-up group=CORP_VPN vpntype=ssl
+function parseFortiClientVPNSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:forticlient[.\-]vpn|fortigate.*vpn|fct[.\-]vpn|ems[.\-]vpn)\b/i.test(line)) return null;
+  if (!/\b(?:tunnel_type=|action=tunnel[.\-]up|action=tunnel[.\-]down|vpntype=ssl|vpntype=ipsec|action=ssl-login)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrcip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const tunnelType = line.match(/\b(?:tunnel_type|vpntype)=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const group = line.match(/\bgroup=([^\s,]+)/i)?.[1];
+  const isConnected = /up|login|connected/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "forticlient-vpn",
+    level: "info",
+    category: "vpn",
+    message: `[FortiClientVPN] action=${action || ""} user=${user || ""} src=${srcIp || ""} type=${tunnelType || ""} group=${group || ""}`,
+    sourceIp: srcIp,
+    user,
+    protocol: tunnelType?.toLowerCase(),
+    action: isConnected ? "allow" : "allow",
+    rawLine: line,
+    parserUsed: "forticlient-vpn-syslog",
+  };
+}
+
+// Check Point VPN Gateway syslog
+//   checkpoint-vpn: user=jdoe client_ip=203.0.113.5 product=VPN-1 message=IKE_success method=IKEv2 encryption=AES-256
+function parseCheckPointVPNSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:checkpoint[.\-]vpn|check[.\-]point.*vpn|cp[.\-]vpn|smartdashboard.*vpn)\b/i.test(line)) return null;
+  if (!/\b(?:product=VPN-1|IKE_success|IKE_fail|message=IKE|encryption=AES|method=IKEv|SmartDefense)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\b(?:client_ip|src)=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const method = line.match(/\bmethod=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const encryption = line.match(/\bencryption=([^\s,]+)/i)?.[1];
+  const isFailure = /fail|error|denied/i.test(message || "");
+  return {
+    timestamp: new Date(),
+    source: "checkpoint-vpn",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `[CheckPointVPN] ${message || "event"} user=${user || ""} src=${clientIp || ""} method=${method || ""} enc=${encryption || ""}`,
+    sourceIp: clientIp,
+    user,
+    protocol: method?.toLowerCase(),
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "checkpoint-vpn-syslog",
+  };
+}
+
+// Citrix Gateway (NetScaler Gateway) syslog
+//   citrix-gateway: user=jdoe clientip=203.0.113.5 vserver=GW_vserver policy=Default_VPN action=LOGIN_PASS sessionid=abc123
+function parseCitrixGatewaySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:citrix[.\-]gateway|netscaler[.\-]gateway|cag[.\-]vpn|ns[.\-]vpn)\b/i.test(line)) return null;
+  if (!/\b(?:action=LOGIN_PASS|action=LOGIN_FAIL|action=LOGOUT|vserver=|sessionid=|Gateway.*user=)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclientip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const vserver = line.match(/\bvserver=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const sessionId = line.match(/\bsessionid=([^\s,]+)/i)?.[1];
+  const isFailure = /fail|error/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "citrix-gateway",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `[CitrixGateway] action=${action || ""} user=${user || ""} src=${clientIp || ""} vserver=${vserver || ""}`,
+    sourceIp: clientIp,
+    user,
+    protocol: "ssl/tls",
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "citrix-gateway-syslog",
+  };
+}
+
+// ZeroTier SDN network syslog
+//   zerotier: network_id=abc1234567890123 member_id=def456789012 action=ACCEPT src=203.0.113.5 dst=10.144.1.5 rule=allow_corp
+function parseZeroTierSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zerotier[.\-]one|zerotier[.\-]net|zt[.\-]network)\b/i.test(line)) return null;
+  if (!/\b(?:network_id=|member_id=|zerotier_network=|zt_action=|flow_action=)\b/i.test(line)) return null;
+  const networkId = line.match(/\bnetwork_id=([a-f0-9]+)/i)?.[1];
+  const memberId = line.match(/\bmember_id=([a-f0-9]+)/i)?.[1];
+  const action = line.match(/\b(?:action|zt_action|flow_action)=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstIp = line.match(/\bdst=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const isBlock = /drop|deny|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "zerotier",
+    level: isBlock ? "warn" : "info",
+    category: "vpn",
+    message: `[ZeroTier] network=${networkId?.substring(0, 8) || ""} member=${memberId?.substring(0, 8) || ""} action=${action || ""} src=${srcIp || ""} dst=${dstIp || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "zerotier-syslog",
+  };
+}
+
 // ── Batch 78 — Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ────────────────────────────────────
 
 // Kyverno Kubernetes policy engine syslog
@@ -7123,6 +7254,122 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 79 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Cisco AnyConnect VPN JSON session event
+//   { "user": "jdoe", "group": "CORP", "client_ip": "203.0.113.5",
+//     "action": "VPN_session_started", "duration": 3600, "bytes_in": 524288, "bytes_out": 1048576 }
+function parseCiscoAnyConnectJson(obj: any): NormalizedLog | null {
+  if (!obj?.action?.includes("VPN") && !obj?.anyconnect_action) return null;
+  if (!obj?.client_ip && !obj?.ClientAddress) return null;
+  const ip = obj.client_ip || obj.ClientAddress;
+  const isStart = /start|login|connect/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cisco-anyconnect",
+    level: "info",
+    category: "vpn",
+    message: `[AnyConnect] ${obj.action || "session"} user=${obj.user || ""} group=${obj.group || ""} src=${ip || ""} duration=${obj.duration || ""}s`,
+    sourceIp: ip,
+    user: obj.user || obj.username,
+    protocol: "ssl/tls",
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-anyconnect-json",
+  };
+}
+
+// FortiClient VPN JSON session event
+//   { "user": "jdoe", "srcip": "203.0.113.5", "tunnel_type": "SSL",
+//     "action": "tunnel-up", "group": "CORP_VPN", "vpntype": "ssl", "duration": 7200 }
+function parseFortiClientVPNJson(obj: any): NormalizedLog | null {
+  if (!obj?.vpntype && !obj?.tunnel_type && !obj?.forticlient_vpn) return null;
+  if (!obj?.action && !obj?.srcip) return null;
+  if (!/ssl|ipsec|l2tp|pptp/i.test(obj.vpntype || obj.tunnel_type || "")) return null;
+  const isConnected = /up|login|connected/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "forticlient-vpn",
+    level: "info",
+    category: "vpn",
+    message: `[FortiClientVPN] action=${obj.action || ""} user=${obj.user || ""} src=${obj.srcip || ""} type=${obj.vpntype || obj.tunnel_type || ""}`,
+    sourceIp: obj.srcip,
+    user: obj.user,
+    protocol: (obj.vpntype || obj.tunnel_type || "").toLowerCase(),
+    action: isConnected ? "allow" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "forticlient-vpn-json",
+  };
+}
+
+// Check Point VPN JSON event
+//   { "user": "jdoe", "client_ip": "203.0.113.5", "product": "VPN-1",
+//     "message": "IKE_success", "method": "IKEv2", "encryption": "AES-256", "auth": "SHA256" }
+function parseCheckPointVPNJson(obj: any): NormalizedLog | null {
+  if (obj?.product !== "VPN-1" && !obj?.checkpoint_vpn && !obj?.vpn_method) return null;
+  if (!obj?.message && !obj?.method) return null;
+  if (!/ike|ssl|vpn|tunnel/i.test(obj.message || obj.method || "")) return null;
+  const isFailure = /fail|error|denied/i.test(obj.message || "");
+  return {
+    timestamp: obj.time ? new Date(obj.time * 1000) : new Date(),
+    source: "checkpoint-vpn",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `[CheckPointVPN] ${obj.message || "event"} user=${obj.user || ""} src=${obj.client_ip || ""} method=${obj.method || ""}`,
+    sourceIp: obj.client_ip,
+    user: obj.user,
+    protocol: obj.method?.toLowerCase(),
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "checkpoint-vpn-json",
+  };
+}
+
+// Citrix Gateway JSON session event
+//   { "user": "jdoe", "clientip": "203.0.113.5", "vserver": "GW_vserver",
+//     "action": "LOGIN_PASS", "sessionid": "abc123", "authtype": "LDAP" }
+function parseCitrixGatewayJson(obj: any): NormalizedLog | null {
+  if (!obj?.vserver && !obj?.citrix_gateway_event) return null;
+  if (!obj?.action && !obj?.clientip) return null;
+  if (!/login|logout|session/i.test(obj.action || "")) return null;
+  const isFailure = /fail|error/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "citrix-gateway",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `[CitrixGateway] action=${obj.action || ""} user=${obj.user || ""} src=${obj.clientip || ""} vserver=${obj.vserver || ""}`,
+    sourceIp: obj.clientip,
+    user: obj.user,
+    protocol: "ssl/tls",
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "citrix-gateway-json",
+  };
+}
+
+// ZeroTier SDN JSON network event
+//   { "network_id": "abc1234567890123", "member_id": "def456789012",
+//     "action": "ACCEPT", "src": "203.0.113.5", "dst": "10.144.1.5", "rule": "allow_corp" }
+function parseZeroTierJson(obj: any): NormalizedLog | null {
+  if (!obj?.network_id && !obj?.zerotier_network) return null;
+  if (!obj?.member_id && !obj?.zerotier_member) return null;
+  if (!obj?.action) return null;
+  const isBlock = /drop|deny|block/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "zerotier",
+    level: isBlock ? "warn" : "info",
+    category: "vpn",
+    message: `[ZeroTier] network=${(obj.network_id || "").substring(0, 8)} member=${(obj.member_id || "").substring(0, 8)} action=${obj.action || ""} src=${obj.src || ""} dst=${obj.dst || ""}`,
+    sourceIp: obj.src,
+    destinationIp: obj.dst,
+    action: isBlock ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "zerotier-json",
   };
 }
 
@@ -26747,6 +26994,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 79 JSON parsers — Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix, ZeroTier
+
+    // Cisco AnyConnect VPN — needs action (VPN_session_*) + client_ip|ClientAddress
+    const anyConnectJ = parseCiscoAnyConnectJson(obj);
+    if (anyConnectJ) return anyConnectJ;
+
+    // FortiClient VPN — needs vpntype|tunnel_type (ssl|ipsec) + action + srcip
+    const fortiClientVPNJ = parseFortiClientVPNJson(obj);
+    if (fortiClientVPNJ) return fortiClientVPNJ;
+
+    // Check Point VPN — needs product=VPN-1 + message (IKE*) + method (IKEv2)
+    const cpVPNJ = parseCheckPointVPNJson(obj);
+    if (cpVPNJ) return cpVPNJ;
+
+    // Citrix Gateway — needs vserver + action (LOGIN_PASS|LOGIN_FAIL|LOGOUT) + clientip
+    const citrixGatewayJ = parseCitrixGatewayJson(obj);
+    if (citrixGatewayJ) return citrixGatewayJ;
+
+    // ZeroTier SDN — needs network_id + member_id + action
+    const zeroTierJ = parseZeroTierJson(obj);
+    if (zeroTierJ) return zeroTierJ;
+
     // ── Batch 78 JSON parsers — Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ─────────────────────
 
     // Kyverno policy engine — needs policy + action (blocked|allowed) + resource object
@@ -30166,6 +30435,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 79 — Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix Gateway, ZeroTier ──────
+
+  // 542. Cisco AnyConnect VPN session
+  if (/\b(?:cisco[.\-]anyconnect|anyconnect[.\-]vpn|asa.*anyconnect|asdm.*anyconnect)\b/i.test(trimmed) && /\b(?:VPN_session_started|VPN_session_ended|anyconnect_login|anyconnect_logout|GROUP=|DAP_select)\b/i.test(trimmed)) {
+    const parsed = parseCiscoAnyConnectSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 543. FortiClient VPN session
+  if (/\b(?:forticlient[.\-]vpn|fortigate.*vpn|fct[.\-]vpn|ems[.\-]vpn)\b/i.test(trimmed) && /\b(?:tunnel_type=|action=tunnel[.\-]up|action=tunnel[.\-]down|vpntype=ssl|vpntype=ipsec|action=ssl-login)\b/i.test(trimmed)) {
+    const parsed = parseFortiClientVPNSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 544. Check Point VPN Gateway
+  if (/\b(?:checkpoint[.\-]vpn|check[.\-]point.*vpn|cp[.\-]vpn|smartdashboard.*vpn)\b/i.test(trimmed) && /\b(?:product=VPN-1|IKE_success|IKE_fail|message=IKE|encryption=AES|method=IKEv|SmartDefense)\b/i.test(trimmed)) {
+    const parsed = parseCheckPointVPNSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 545. Citrix Gateway (NetScaler)
+  if (/\b(?:citrix[.\-]gateway|netscaler[.\-]gateway|cag[.\-]vpn|ns[.\-]vpn)\b/i.test(trimmed) && /\b(?:action=LOGIN_PASS|action=LOGIN_FAIL|action=LOGOUT|vserver=|sessionid=|Gateway.*user=)\b/i.test(trimmed)) {
+    const parsed = parseCitrixGatewaySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 546. ZeroTier SDN network
+  if (/\b(?:zerotier[.\-]one|zerotier[.\-]net|zt[.\-]network)\b/i.test(trimmed) && /\b(?:network_id=|member_id=|zerotier_network=|zt_action=|flow_action=)\b/i.test(trimmed)) {
+    const parsed = parseZeroTierSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 78 — Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ────────────────────────────────────
 
   // 537. Kyverno Kubernetes policy engine
@@ -32480,6 +32781,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 79: Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix Gateway, ZeroTier ──────────
+  { name: "Cisco AnyConnect VPN (syslog)", format: "Syslog/Text", vendors: "Cisco AnyConnect SSL VPN session syslog", detector: "cisco-anyconnect|anyconnect-vpn keyword with VPN_session_started|ended|anyconnect_login|GROUP= fields" },
+  { name: "FortiClient VPN (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiClient VPN tunnel syslog", detector: "forticlient-vpn|fortigate-vpn keyword with tunnel_type=|action=tunnel-up|down|vpntype=ssl|ipsec fields" },
+  { name: "Check Point VPN Gateway (syslog)", format: "Syslog/Text", vendors: "Check Point VPN-1 Gateway IKE/SSL syslog", detector: "checkpoint-vpn keyword with product=VPN-1|IKE_success|IKE_fail|encryption=AES|method=IKEv fields" },
+  { name: "Citrix Gateway (syslog)", format: "Syslog/Text", vendors: "Citrix NetScaler Gateway VPN session syslog", detector: "citrix-gateway|netscaler-gateway keyword with action=LOGIN_PASS|FAIL|LOGOUT|vserver=|sessionid= fields" },
+  { name: "ZeroTier SDN Network (syslog)", format: "Syslog/Text", vendors: "ZeroTier software-defined network flow syslog", detector: "zerotier-one|zerotier-net keyword with network_id=|member_id=|zt_action=|flow_action= fields" },
+  { name: "Cisco AnyConnect VPN (JSON)", format: "JSON", vendors: "Cisco AnyConnect VPN session JSON event", detector: "action (VPN_session_*) + client_ip|ClientAddress + user + group in JSON" },
+  { name: "FortiClient VPN (JSON)", format: "JSON", vendors: "Fortinet FortiClient VPN tunnel JSON event", detector: "vpntype|tunnel_type (ssl|ipsec) + action + srcip + user in JSON" },
+  { name: "Check Point VPN Gateway (JSON)", format: "JSON", vendors: "Check Point VPN-1 Gateway JSON IKE event", detector: "product=VPN-1 + message (IKE*) + method (IKEv2) + client_ip in JSON" },
+  { name: "Citrix Gateway (JSON)", format: "JSON", vendors: "Citrix NetScaler Gateway VPN JSON session", detector: "vserver + action (LOGIN_PASS|FAIL|LOGOUT) + clientip in JSON" },
+  { name: "ZeroTier SDN Network (JSON)", format: "JSON", vendors: "ZeroTier software-defined network JSON flow event", detector: "network_id + member_id + action (ACCEPT|DROP) + src + dst in JSON" },
 
   // ── Batch 78: Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ──────────────────────────────────────
   { name: "Kyverno Policy Engine (syslog)", format: "Syslog/Text", vendors: "Kyverno Kubernetes policy engine admission event syslog", detector: "kyverno-io keyword with kind=ClusterPolicy|Policy|action=Blocked|Allowed|resource=pod|policy= fields" },
