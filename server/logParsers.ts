@@ -5379,6 +5379,130 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 84 — Apigee API GW, Tyk API GW, MuleSoft API GW, AWS API Gateway, Azure API Management ──
+
+// Apigee API Gateway syslog
+//   apigee-edge: org=myorg env=prod apiproxy=CustomerAPI client_ip=198.51.100.5 status=403 fault=RaiseFault policy=Spike-Arrest latency_ms=12
+function parseApigeeGatewaySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:apigee[.\-]edge|apigee[.\-]x|apigee[.\-]hybrid|apigee[.\-]api)\b/i.test(line)) return null;
+  if (!/\b(?:apiproxy=|fault=|apigee_proxy=|spike_arrest=|oauth_error=|apigee_env=)\b/i.test(line)) return null;
+  const apiProxy = line.match(/\bapiproxy=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const status = line.match(/\bstatus=(\d{3})/i)?.[1];
+  const fault = line.match(/\bfault=([^\s,]+)/i)?.[1];
+  const org = line.match(/\borg=([^\s,]+)/i)?.[1];
+  const latency = line.match(/\blatency_ms=(\d+)/i)?.[1];
+  const level = parseInt(status || "200") >= 400 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "apigee",
+    level,
+    category: "api-gateway",
+    message: `Apigee ${apiProxy || "API"} ${status || "request"} from ${clientIp || "unknown"}${fault ? " fault=" + fault : ""}${latency ? " latency=" + latency + "ms" : ""}${org ? " org=" + org : ""}`,
+    sourceIp: clientIp,
+    action: status && parseInt(status) >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "apigee-syslog",
+  };
+}
+
+// Tyk API Gateway syslog
+//   tyk-gateway: api_id=abc123 api_name=PetStore org_id=default client_ip=203.0.113.7 status=429 error=rate_limit_exceeded key_id=xyz
+function parseTykGatewaySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tyk[.\-]gateway|tyk[.\-]api|tyk[.\-]dashboard)\b/i.test(line)) return null;
+  if (!/\b(?:api_id=|org_id=|tyk_error=|error=rate_limit|key_id=|tyk_api=|quota_exceeded=)\b/i.test(line)) return null;
+  const apiName = line.match(/\bapi_name=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const status = line.match(/\bstatus=(\d{3})/i)?.[1];
+  const error = line.match(/\berror=([^\s,]+)/i)?.[1];
+  const keyId = line.match(/\bkey_id=([^\s,]+)/i)?.[1];
+  const level = parseInt(status || "200") >= 400 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "tyk-gateway",
+    level,
+    category: "api-gateway",
+    message: `Tyk ${apiName || "API"} ${status || "request"} from ${clientIp || "unknown"}${error ? " error=" + error : ""}${keyId ? " key=" + keyId : ""}`,
+    sourceIp: clientIp,
+    action: status && parseInt(status) >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "tyk-gateway-syslog",
+  };
+}
+
+// MuleSoft API Gateway syslog
+//   mulesoft-gw: app=customer-api worker=mule-worker-1 status=401 message="Unauthorized" client_ip=10.1.2.3 api_version=v2 policy=client-id-enforcement
+function parseMuleSoftGatewaySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:mulesoft[.\-]gw|mulesoft[.\-]api|anypoint[.\-]gw|mule[.\-]gateway)\b/i.test(line)) return null;
+  if (!/\b(?:policy=|mule_worker|api_version=|anypoint_policy=|mulesoft_action=|mule_app=)\b/i.test(line)) return null;
+  const app = line.match(/\bapp=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const status = line.match(/\bstatus=(\d{3})/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const apiVersion = line.match(/\bapi_version=([^\s,]+)/i)?.[1];
+  const level = parseInt(status || "200") >= 400 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "mulesoft-gateway",
+    level,
+    category: "api-gateway",
+    message: `MuleSoft ${app || "API"} ${status || "request"} from ${clientIp || "unknown"}${policy ? " policy=" + policy : ""}${apiVersion ? " ver=" + apiVersion : ""}`,
+    sourceIp: clientIp,
+    action: status && parseInt(status) >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "mulesoft-gateway-syslog",
+  };
+}
+
+// AWS API Gateway syslog (CloudWatch exported)
+//   aws-apigw: requestId=abc-123 apiId=xyz789 stage=prod resourcePath=/users method=POST status=403 ip=198.51.100.9 latency=45
+function parseAWSAPIGatewaySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]apigw|aws[.\-]api[.\-]gateway|apigateway[.\-]aws|awsapigateway)\b/i.test(line)) return null;
+  if (!/\b(?:requestId=|apiId=|resourcePath=|aws_apigw=|apigw_stage=|restApiId=)\b/i.test(line)) return null;
+  const apiId = line.match(/\bapiId=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const status = line.match(/\bstatus=(\d{3})/i)?.[1];
+  const method = line.match(/\bmethod=([^\s,]+)/i)?.[1];
+  const path = line.match(/\bresourcePath=([^\s,]+)/i)?.[1];
+  const latency = line.match(/\blatency=(\d+)/i)?.[1];
+  const level = parseInt(status || "200") >= 400 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "aws-api-gateway",
+    level,
+    category: "api-gateway",
+    message: `AWS API GW ${method || "?"} ${path || "/"} ${status || "?"} from ${clientIp || "unknown"}${latency ? " latency=" + latency + "ms" : ""}${apiId ? " apiId=" + apiId : ""}`,
+    sourceIp: clientIp,
+    action: status && parseInt(status) >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "aws-api-gateway-syslog",
+  };
+}
+
+// Azure API Management syslog
+//   azure-apim: service=my-apim-instance api=EcommerceAPI operation=GetProduct client_ip=203.0.113.12 status=401 subscription_key=REDACTED
+function parseAzureAPIManagementSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]apim|azure[.\-]api[.\-]management|apim[.\-]azure|microsoft[.\-]apim)\b/i.test(line)) return null;
+  if (!/\b(?:subscription_key=|apim_service=|operation=|apim_product=|azure_apim=|apim_api=)\b/i.test(line)) return null;
+  const api = line.match(/\bapi=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const status = line.match(/\bstatus=(\d{3})/i)?.[1];
+  const operation = line.match(/\boperation=([^\s,]+)/i)?.[1];
+  const service = line.match(/\bservice=([^\s,]+)/i)?.[1];
+  const level = parseInt(status || "200") >= 400 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "azure-apim",
+    level,
+    category: "api-gateway",
+    message: `Azure APIM ${api || "API"} ${operation || "request"} ${status || "?"} from ${clientIp || "unknown"}${service ? " service=" + service : ""}`,
+    sourceIp: clientIp,
+    action: status && parseInt(status) >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "azure-apim-syslog",
+  };
+}
+
 // ── Batch 83 — Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb ───────────
 
 // Imperva Cloud WAF syslog
@@ -7770,6 +7894,131 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 84 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Apigee API Gateway JSON event
+//   { "organization": "myorg", "environment": "prod", "apiproxy": "CustomerAPI", "client_ip": "198.51.100.5", "status": 403, "fault": "RaiseFault" }
+function parseApigeeGatewayJson(obj: any): NormalizedLog | null {
+  if (!obj?.apiproxy && !obj?.apigee_proxy) return null;
+  if (!obj?.organization && !obj?.org && !obj?.apigee_org) return null;
+  const apiProxy: string = obj.apiproxy || obj.apigee_proxy || "unknown";
+  const clientIp: string = obj.client_ip || obj.clientIp || obj.sourceIp || "";
+  const status: number = parseInt(obj.status || obj.responseCode || "200");
+  const fault: string = obj.fault || obj.error || "";
+  const org: string = obj.organization || obj.org || obj.apigee_org || "";
+  const level = status >= 400 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "apigee",
+    level,
+    category: "api-gateway",
+    message: `Apigee ${apiProxy} status=${status} from ${clientIp || "unknown"}${fault ? " fault=" + fault : ""}${org ? " org=" + org : ""}`,
+    sourceIp: clientIp || undefined,
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "apigee-json",
+  };
+}
+
+// Tyk API Gateway JSON event
+//   { "api_id": "abc123", "api_name": "PetStore", "org_id": "default", "client_ip": "203.0.113.7", "status": 429, "error": "rate_limit_exceeded" }
+function parseTykGatewayJson(obj: any): NormalizedLog | null {
+  if (!obj?.api_id && !obj?.tyk_api_id) return null;
+  if (!obj?.org_id && !obj?.tyk_org) return null;
+  const apiName: string = obj.api_name || obj.tyk_api_name || "unknown";
+  const clientIp: string = obj.client_ip || obj.clientIp || "";
+  const status: number = parseInt(obj.status || obj.response_code || "200");
+  const error: string = obj.error || obj.tyk_error || "";
+  const keyId: string = obj.key_id || obj.tyk_key || "";
+  const level = status >= 400 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "tyk-gateway",
+    level,
+    category: "api-gateway",
+    message: `Tyk ${apiName} status=${status} from ${clientIp || "unknown"}${error ? " error=" + error : ""}${keyId ? " key=" + keyId : ""}`,
+    sourceIp: clientIp || undefined,
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "tyk-gateway-json",
+  };
+}
+
+// MuleSoft API Gateway JSON event
+//   { "app": "customer-api", "policy": "client-id-enforcement", "status": 401, "client_ip": "10.1.2.3", "api_version": "v2", "worker": "mule-worker-1" }
+function parseMuleSoftGatewayJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy && !obj?.anypoint_policy) return null;
+  if (!obj?.app && !obj?.mule_app) return null;
+  if (!obj?.api_version && !obj?.anypoint_api) return null;
+  const app: string = obj.app || obj.mule_app || "unknown";
+  const clientIp: string = obj.client_ip || obj.clientIp || "";
+  const status: number = parseInt(obj.status || obj.http_status || "200");
+  const policy: string = obj.policy || obj.anypoint_policy || "";
+  const level = status >= 400 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "mulesoft-gateway",
+    level,
+    category: "api-gateway",
+    message: `MuleSoft ${app} status=${status} from ${clientIp || "unknown"}${policy ? " policy=" + policy : ""}`,
+    sourceIp: clientIp || undefined,
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mulesoft-gateway-json",
+  };
+}
+
+// AWS API Gateway JSON event (CloudWatch Logs Insights export)
+//   { "requestId": "abc-123", "apiId": "xyz789", "stage": "prod", "resourcePath": "/users", "httpMethod": "POST", "status": 403, "ip": "198.51.100.9" }
+function parseAWSAPIGatewayJson(obj: any): NormalizedLog | null {
+  if (!obj?.apiId && !obj?.restApiId && !obj?.aws_apigw_id) return null;
+  if (!obj?.requestId && !obj?.aws_request_id) return null;
+  if (!obj?.resourcePath && !obj?.routeKey) return null;
+  const apiId: string = obj.apiId || obj.restApiId || obj.aws_apigw_id || "unknown";
+  const clientIp: string = obj.ip || obj.sourceIp || obj.identitySourceIp || "";
+  const status: number = parseInt(obj.status || obj.responseStatus || "200");
+  const method: string = obj.httpMethod || obj.method || "";
+  const path: string = obj.resourcePath || obj.routeKey || obj.path || "/";
+  const latency: number = parseInt(obj.latency || obj.responseLatency || "0");
+  const level = status >= 400 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "aws-api-gateway",
+    level,
+    category: "api-gateway",
+    message: `AWS API GW ${method} ${path} ${status} from ${clientIp || "unknown"}${latency ? " latency=" + latency + "ms" : ""} apiId=${apiId}`,
+    sourceIp: clientIp || undefined,
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "aws-api-gateway-json",
+  };
+}
+
+// Azure API Management JSON event
+//   { "service": "my-apim-instance", "api": "EcommerceAPI", "operation": "GetProduct", "client_ip": "203.0.113.12", "status": 401, "subscriptionName": "basic-tier" }
+function parseAzureAPIManagementJson(obj: any): NormalizedLog | null {
+  if (!obj?.service && !obj?.apim_service) return null;
+  if (!obj?.api && !obj?.apim_api) return null;
+  if (!obj?.operation && !obj?.apim_operation) return null;
+  const api: string = obj.api || obj.apim_api || "unknown";
+  const clientIp: string = obj.client_ip || obj.clientIp || obj.callerIpAddress || "";
+  const status: number = parseInt(obj.status || obj.responseCode || "200");
+  const operation: string = obj.operation || obj.apim_operation || "";
+  const service: string = obj.service || obj.apim_service || "";
+  const level = status >= 400 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "azure-apim",
+    level,
+    category: "api-gateway",
+    message: `Azure APIM ${api} ${operation} ${status} from ${clientIp || "unknown"}${service ? " service=" + service : ""}`,
+    sourceIp: clientIp || undefined,
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "azure-apim-json",
   };
 }
 
@@ -27970,6 +28219,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 84 JSON parsers — Apigee, Tyk, MuleSoft, AWS API GW, Azure APIM ──────────────────────
+
+    // Apigee — needs apiproxy + organization + status
+    const apigeeGatewayJ = parseApigeeGatewayJson(obj);
+    if (apigeeGatewayJ) return apigeeGatewayJ;
+
+    // Tyk — needs api_id + org_id + status
+    const tykGatewayJ = parseTykGatewayJson(obj);
+    if (tykGatewayJ) return tykGatewayJ;
+
+    // MuleSoft — needs policy + app + api_version + status
+    const muleSoftGatewayJ = parseMuleSoftGatewayJson(obj);
+    if (muleSoftGatewayJ) return muleSoftGatewayJ;
+
+    // AWS API Gateway — needs apiId + requestId + resourcePath + status
+    const awsAPIGatewayJ = parseAWSAPIGatewayJson(obj);
+    if (awsAPIGatewayJ) return awsAPIGatewayJ;
+
+    // Azure APIM — needs service + api + operation + status
+    const azureAPIManagementJ = parseAzureAPIManagementJson(obj);
+    if (azureAPIManagementJ) return azureAPIManagementJ;
+
     // ── Batch 83 JSON parsers — Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb
 
     // Imperva Cloud WAF — needs site_id + attack_type + action (REQ_BLOCKED)
@@ -31499,6 +31770,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 84 — Apigee API GW, Tyk API GW, MuleSoft API GW, AWS API Gateway, Azure APIM ───────────
+
+  // 567. Apigee API Gateway
+  if (/\b(?:apigee[.\-]edge|apigee[.\-]x|apigee[.\-]hybrid|apigee[.\-]api)\b/i.test(trimmed) && /\b(?:apiproxy=|fault=|apigee_proxy=|spike_arrest=|oauth_error=|apigee_env=)\b/i.test(trimmed)) {
+    const parsed = parseApigeeGatewaySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 568. Tyk API Gateway
+  if (/\b(?:tyk[.\-]gateway|tyk[.\-]api|tyk[.\-]dashboard)\b/i.test(trimmed) && /\b(?:api_id=|org_id=|tyk_error=|error=rate_limit|key_id=|tyk_api=|quota_exceeded=)\b/i.test(trimmed)) {
+    const parsed = parseTykGatewaySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 569. MuleSoft API Gateway
+  if (/\b(?:mulesoft[.\-]gw|mulesoft[.\-]api|anypoint[.\-]gw|mule[.\-]gateway)\b/i.test(trimmed) && /\b(?:policy=|mule_worker|api_version=|anypoint_policy=|mulesoft_action=|mule_app=)\b/i.test(trimmed)) {
+    const parsed = parseMuleSoftGatewaySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 570. AWS API Gateway (CloudWatch exported syslog)
+  if (/\b(?:aws[.\-]apigw|aws[.\-]api[.\-]gateway|apigateway[.\-]aws|awsapigateway)\b/i.test(trimmed) && /\b(?:requestId=|apiId=|resourcePath=|aws_apigw=|apigw_stage=|restApiId=)\b/i.test(trimmed)) {
+    const parsed = parseAWSAPIGatewaySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 571. Azure API Management
+  if (/\b(?:azure[.\-]apim|azure[.\-]api[.\-]management|apim[.\-]azure|microsoft[.\-]apim)\b/i.test(trimmed) && /\b(?:subscription_key=|apim_service=|operation=|apim_product=|azure_apim=|apim_api=)\b/i.test(trimmed)) {
+    const parsed = parseAzureAPIManagementSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 83 — Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb ───────────
 
   // 562. Imperva Cloud WAF (Incapsula)
@@ -33973,6 +34276,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 84: Apigee API GW, Tyk API GW, MuleSoft API GW, AWS API Gateway, Azure APIM ──────────────────
+  { name: "Apigee API Gateway (syslog)", format: "Syslog/Text", vendors: "Google Apigee Edge/X API Gateway syslog", detector: "apigee-edge|apigee-x|apigee-hybrid keyword with apiproxy=|fault=|spike_arrest=|oauth_error= fields" },
+  { name: "Tyk API Gateway (syslog)", format: "Syslog/Text", vendors: "Tyk API Gateway syslog", detector: "tyk-gateway|tyk-api|tyk-dashboard keyword with api_id=|org_id=|error=rate_limit|key_id= fields" },
+  { name: "MuleSoft API Gateway (syslog)", format: "Syslog/Text", vendors: "MuleSoft Anypoint API Gateway syslog", detector: "mulesoft-gw|anypoint-gw|mule-gateway keyword with policy=|mule_worker|api_version=|mule_app= fields" },
+  { name: "AWS API Gateway (syslog)", format: "Syslog/Text", vendors: "AWS API Gateway CloudWatch-exported syslog", detector: "aws-apigw|aws-api-gateway keyword with requestId=|apiId=|resourcePath=|restApiId= fields" },
+  { name: "Azure API Management (syslog)", format: "Syslog/Text", vendors: "Azure API Management Gateway syslog", detector: "azure-apim|azure-api-management keyword with subscription_key=|apim_service=|operation=|apim_api= fields" },
+  { name: "Apigee API Gateway (JSON)", format: "JSON", vendors: "Google Apigee Edge/X API Gateway JSON event", detector: "apiproxy + organization + status + client_ip in JSON" },
+  { name: "Tyk API Gateway (JSON)", format: "JSON", vendors: "Tyk API Gateway JSON event", detector: "api_id + org_id + status + error in JSON" },
+  { name: "MuleSoft API Gateway (JSON)", format: "JSON", vendors: "MuleSoft Anypoint API Gateway JSON event", detector: "policy + app + api_version + status in JSON" },
+  { name: "AWS API Gateway (JSON)", format: "JSON", vendors: "AWS API Gateway CloudWatch Logs JSON event", detector: "apiId + requestId + resourcePath + status + ip in JSON" },
+  { name: "Azure API Management (JSON)", format: "JSON", vendors: "Azure API Management JSON diagnostic log", detector: "service + api + operation + status + client_ip in JSON" },
 
   // ── Batch 83: Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb ─────────────────
   { name: "Imperva Cloud WAF (syslog)", format: "Syslog/Text", vendors: "Imperva (Incapsula) Cloud WAF syslog", detector: "incapsula|imperva-cloud|imperva-waf keyword with rule_id=N|action=REQ_BLOCKED|attack_type= fields" },
