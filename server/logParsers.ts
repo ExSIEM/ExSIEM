@@ -4704,6 +4704,153 @@ function parseTraefik(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 14 JSON parsers ─────────────────────────────────────────────────────
+
+// Sophos XG / SFOS JSON (UTM events via Sophos Central API)
+//   { "type": "Event::Firewall::Allowed", "source_ip": "...", "destination_ip": "...", "date": "..." }
+function parseSophosXGJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.date) return null;
+  if (!/^Event::(?:Firewall|Network|Web|Application|Email|ATP|IPS|VPN|Policy|System)/i.test(obj.type)) return null;
+  const isDeny = /Blocked|Denied|Rejected|Dropped/i.test(obj.type);
+  return {
+    timestamp: new Date(obj.date),
+    source: "sophos-xg",
+    level: /ATP|IPS|Malware/i.test(obj.type) ? "error" : isDeny ? "warn" : "info",
+    category: /ATP|IPS/i.test(obj.type) ? "threat" : "firewall",
+    message: `[${obj.type}] src=${obj.source_ip || ""} dst=${obj.destination_ip || ""} user=${obj.user || ""}`,
+    sourceIp: obj.source_ip,
+    destinationIp: obj.destination_ip,
+    user: obj.user,
+    action: isDeny ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sophos-xg-json",
+  };
+}
+
+// ExtraHop Reveal(x) / ECTD JSON alert
+//   { "id": "...", "risk_score": 85, "categories": [...], "participants": [...], "title": "..." }
+function parseExtraHopJson(obj: any): NormalizedLog | null {
+  if (!obj?.risk_score || !obj?.participants || !obj?.categories) return null;
+  if (!Array.isArray(obj.participants) || !Array.isArray(obj.categories)) return null;
+  const srcPart = obj.participants.find((p: any) => p.role === "offender" || p.role === "client");
+  const src = srcPart?.object_value || srcPart?.ipaddr || "";
+  return {
+    timestamp: obj.update_time ? new Date(obj.update_time) : new Date(),
+    source: "extrahop",
+    level: obj.risk_score >= 80 ? "error" : obj.risk_score >= 50 ? "warn" : "info",
+    category: "ndr",
+    message: `${obj.title || obj.detection_type || "detection"} risk=${obj.risk_score} cats=${obj.categories.join(",")}`,
+    sourceIp: src,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "extrahop-json",
+  };
+}
+
+// Vectra AI JSON detection
+//   { "type": "host", "threat": 85, "certainty": 72, "src_ip": "...", "category": "..." }
+function parseVectraJson(obj: any): NormalizedLog | null {
+  if (obj?.threat === undefined || obj?.certainty === undefined) return null;
+  if (!obj?.src_ip && !obj?.account_name && !obj?.host_name) return null;
+  if (typeof obj.threat !== "number") return null;
+  return {
+    timestamp: obj.last_detection_timestamp ? new Date(obj.last_detection_timestamp) : new Date(),
+    source: "vectra",
+    level: obj.threat >= 80 ? "error" : obj.threat >= 50 ? "warn" : "info",
+    category: "ndr",
+    message: `[${obj.type || "detection"}] ${obj.name || obj.detection_type || ""} threat=${obj.threat} certainty=${obj.certainty} src=${obj.src_ip || obj.account_name || ""}`,
+    sourceIp: obj.src_ip,
+    user: obj.account_name,
+    hostname: obj.host_name,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "vectra-json",
+  };
+}
+
+// ThreatLocker application control JSON
+//   { "type": "ApplicationBlocked|FileBlocked|NetworkBlocked", "computer": "...", "user": "...", "application": "..." }
+function parseThreatLocker(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.computer || !obj?.application) return null;
+  if (!/Blocked|Allowed|Denied|Ringfenced/i.test(obj.type)) return null;
+  const isBlock = /Blocked|Denied/i.test(obj.type);
+  return {
+    timestamp: obj.timestamp || obj.date ? new Date(obj.timestamp || obj.date) : new Date(),
+    source: "threatlocker",
+    level: isBlock ? "warn" : "info",
+    category: "application-control",
+    message: `[${obj.type}] app=${obj.application} computer=${obj.computer} user=${obj.user || ""}`,
+    user: obj.user,
+    hostname: obj.computer,
+    action: isBlock ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "threatlocker",
+  };
+}
+
+// Cyberark PAS / Vault JSON (audit)
+//   { "Type": "CyberArk", "Reason": "...", "Username": "...", "SourceType": "...", "Address": "..." }
+function parseCyberArkJson(obj: any): NormalizedLog | null {
+  if (obj?.Type !== "CyberArk" && !obj?.PAMActionID) return null;
+  if (!obj?.Username && !obj?.User) return null;
+  const user = obj.Username || obj.User;
+  const reason = obj.Reason || obj.ActionType || obj.FailureReason || "";
+  const isFailure = /fail|error|reject/i.test(reason);
+  return {
+    timestamp: obj.Timestamp || obj.RequestorAddress ? new Date(obj.Timestamp || Date.now()) : new Date(),
+    source: "cyberark",
+    level: isFailure ? "warn" : "info",
+    category: "pam",
+    message: `[CyberArk] ${reason} user=${user} src=${obj.Address || obj.ClientAddress || ""}`,
+    sourceIp: obj.Address || obj.ClientAddress,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cyberark-json",
+  };
+}
+
+// Deception technology — Attivo Networks / Smokescreen JSON
+//   { "alert_type": "...", "attacker_ip": "...", "victim_ip": "...", "severity": "critical|high|..." }
+function parseDeception(obj: any): NormalizedLog | null {
+  if (!obj?.attacker_ip || !obj?.alert_type) return null;
+  if (!obj?.severity && !obj?.confidence) return null;
+  const sev = String(obj.severity || "").toLowerCase();
+  return {
+    timestamp: obj.timestamp || obj.event_time ? new Date(obj.timestamp || obj.event_time) : new Date(),
+    source: obj.product || "deception",
+    level: /critical|high/i.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    category: "deception",
+    message: `[${obj.alert_type}] attacker=${obj.attacker_ip} victim=${obj.victim_ip || ""} sev=${obj.severity || "?"}`,
+    sourceIp: obj.attacker_ip,
+    destinationIp: obj.victim_ip,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "deception",
+  };
+}
+
+// Sumo Logic CSE (Cloud SIEM Enterprise) signal / insight JSON
+//   { "signalId": "...", "ruleId": "...", "severity": 5, "timestamp": "...", "entities": [...] }
+function parseSumoCSE(obj: any): NormalizedLog | null {
+  if (!obj?.signalId || !obj?.ruleId || obj?.severity === undefined) return null;
+  if (typeof obj.severity !== "number") return null;
+  const entity = (obj.entities || [])[0];
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "sumo-cse",
+    level: obj.severity >= 4 ? "error" : obj.severity >= 2 ? "warn" : "info",
+    category: "siem",
+    message: `[${obj.ruleId}] ${obj.name || obj.signalId} sev=${obj.severity} entity=${entity?.value || ""}`,
+    sourceIp: entity?.type === "ip" ? entity.value : undefined,
+    user: entity?.type === "username" ? entity.value : undefined,
+    action: obj.severity >= 3 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sumo-cse",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 13 JSON parsers ─────────────────────────────────────────────────────
 
 // AWS CloudWatch Logs Insights / CWL API JSON
@@ -4814,6 +4961,156 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
     action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "panther-siem",
+  };
+}
+
+// ── Batch 14 text parsers ─────────────────────────────────────────────────────
+
+// Sophos XG / SFOS firewall syslog
+//   device="SFW" date=... log_type="Firewall" log_component="Firewall Rule" ...
+function parseSophosXG(line: string): NormalizedLog | null {
+  if (!/device="SFW"|sophos.*xg|SFOS|SophosFirewall/i.test(line)) return null;
+  const ts = line.match(/date=(\d{4}-\d{2}-\d{2})\s+time=(\d{2}:\d{2}:\d{2})/);
+  const logType = line.match(/log_type="([^"]+)"/)?.[1];
+  const action = line.match(/\baction="?(\w+)"?/i)?.[1] || line.match(/\bstatus="?(\w+)"?/i)?.[1];
+  const src = line.match(/\bsrc_ip=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bsrcip=([0-9a-fA-F.:]+)/)?.[1];
+  const dst = line.match(/\bdst_ip=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bdstip=([0-9a-fA-F.:]+)/)?.[1];
+  const user = line.match(/\buser(?:name)?="?([^"\s]+)"?/i)?.[1];
+  const msg = line.match(/\bmessage="([^"]+)"/)?.[1] || `${logType || "event"} ${action || ""}`;
+  const isDeny = /deny|drop|block/i.test(action || "");
+  return {
+    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}`) : new Date(),
+    source: "sophos-xg",
+    level: isDeny ? "warn" : "info",
+    category: /threat|malware|intrusion|ips/i.test(logType || "") ? "threat" : "firewall",
+    message: msg.substring(0, 300),
+    sourceIp: src,
+    destinationIp: dst,
+    user,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "sophos-xg",
+  };
+}
+
+// Check Point syslog (native, non-CEF)
+//   action="Accept" src: 10.0.0.1 dst: 192.168.1.1 proto: TCP ...
+function parseCheckPointSyslog(line: string): NormalizedLog | null {
+  if (!/check.?point|CheckPoint|SmartCenter|fw_mgmt/i.test(line) &&
+      !/\baction="(?:Accept|Drop|Reject|Block)"/i.test(line)) return null;
+  if (/CEF:|LEEF:/i.test(line)) return null;
+  const action = line.match(/\baction="?(\w+)"?/i)?.[1];
+  const src = line.match(/\bsrc:\s*([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bsrc=([0-9a-fA-F.:]+)/)?.[1];
+  const dst = line.match(/\bdst:\s*([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bdst=([0-9a-fA-F.:]+)/)?.[1];
+  const rule = line.match(/\brule(?:name|_name|num)?[=:]\s*"?([^"\s,]+)"?/i)?.[1];
+  const product = line.match(/\bproduct[=:]\s*"?([^"\s,]+)"?/i)?.[1] || "CheckPoint";
+  const isDeny = /drop|reject|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "checkpoint",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `${product} action=${action || "unknown"} src=${src || ""} dst=${dst || ""} rule=${rule || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "checkpoint-syslog",
+  };
+}
+
+// Fortinet FortiProxy / FortiManager syslog
+//   devname="FortiProxy" type=traffic subtype=forward action=accept srcip=...
+function parseFortiProxy(line: string): NormalizedLog | null {
+  if (!/FortiProxy|fortiproxy|FortiManager|fortimanager|FortiAnalyzer/i.test(line)) return null;
+  const ts = line.match(/date=(\d{4}-\d{2}-\d{2})\s+time=(\d{2}:\d{2}:\d{2})/);
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const src = line.match(/\bsrcip=([0-9a-fA-F.:]+)/)?.[1];
+  const dst = line.match(/\bdstip=([0-9a-fA-F.:]+)/)?.[1];
+  const user = line.match(/\buser="?([^"\s]+)"?/i)?.[1];
+  const dtype = line.match(/\btype=(\S+)/i)?.[1];
+  const isDeny = /deny|block|drop/i.test(action || "");
+  return {
+    timestamp: ts ? new Date(`${ts[1]}T${ts[2]}`) : new Date(),
+    source: "fortiproxy",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[${dtype || "event"}] action=${action || ""} src=${src || ""} dst=${dst || ""} user=${user || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    user,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "fortiproxy",
+  };
+}
+
+// F5 BIG-IP ASM / WAF syslog
+//   unit_hostname=... management_ip_address=... policy_name=... violations=...
+function parseF5ASM(line: string): NormalizedLog | null {
+  if (!/unit_hostname=.*policy_name=|ASM:|f5.*asm|bigip.*asm/i.test(line)) return null;
+  const host = line.match(/\bunit_hostname=([^\s,]+)/)?.[1];
+  const policy = line.match(/\bpolicy_name="?([^",\s]+)"?/i)?.[1];
+  const src = line.match(/\bclient_ip=([0-9a-fA-F.:]+)/)?.[1];
+  const violations = line.match(/\bviolations="?([^",]+)"?/i)?.[1];
+  const requestStatus = line.match(/\brequest_status="?([^",\s]+)"?/i)?.[1];
+  const isBlock = /blocked|reject/i.test(requestStatus || "");
+  return {
+    timestamp: new Date(),
+    source: "f5-asm",
+    level: violations ? "warn" : "info",
+    category: "waf",
+    message: `[ASM] policy=${policy || ""} violations=${violations || "none"} status=${requestStatus || ""} src=${src || ""}`,
+    sourceIp: src,
+    hostname: host,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "f5-asm",
+  };
+}
+
+// ExtraHop Reveal(x) network detection (syslog/text)
+//   ExtraHop: alert_id=... type=... title=... src_addr=...
+function parseExtraHopSyslog(line: string): NormalizedLog | null {
+  if (!/extrahop|ExtraHop|reveal.?x/i.test(line)) return null;
+  const title = line.match(/\btitle="?([^"\n]+)"?/i)?.[1] || line.match(/\bdetection="?([^"\n]+)"?/i)?.[1];
+  const src = line.match(/\bsrc_addr=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bsrc[=:]([0-9a-fA-F.:]+)/)?.[1];
+  const risk = line.match(/\brisk_score=(\d+)/i)?.[1];
+  const sevStr = line.match(/\bseverity="?(\w+)"?/i)?.[1];
+  const riskNum = parseInt(risk || "0");
+  return {
+    timestamp: new Date(),
+    source: "extrahop",
+    level: riskNum >= 80 || /critical|high/i.test(sevStr || "") ? "error" : riskNum >= 50 || /medium/i.test(sevStr || "") ? "warn" : "info",
+    category: "ndr",
+    message: `${title || "detection"} risk=${risk || "?"} src=${src || ""}`,
+    sourceIp: src,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "extrahop",
+  };
+}
+
+// Vectra AI network threat detection (syslog/text)
+//   vectra: threat=... certainty=... src_ip=... account=... category=...
+function parseVectraSyslog(line: string): NormalizedLog | null {
+  if (!/vectra|Vectra|cognito.*detect/i.test(line)) return null;
+  const threat = line.match(/\bthreat=(\d+)/i)?.[1];
+  const certainty = line.match(/\bcertainty=(\d+)/i)?.[1];
+  const src = line.match(/\bsrc_ip=([0-9a-fA-F.:]+)/)?.[1];
+  const cat = line.match(/\bcategory="?([^"\s,]+)"?/i)?.[1];
+  const name = line.match(/\bname="?([^"\n]+)"?/i)?.[1] || line.match(/\bdetection_type="?([^"\n]+)"?/i)?.[1];
+  const tScore = parseInt(threat || "0");
+  return {
+    timestamp: new Date(),
+    source: "vectra",
+    level: tScore >= 80 ? "error" : tScore >= 50 ? "warn" : "info",
+    category: "ndr",
+    message: `${name || "detection"} threat=${threat || "?"} certainty=${certainty || "?"} cat=${cat || ""} src=${src || ""}`,
+    sourceIp: src,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "vectra",
   };
 }
 
@@ -7508,6 +7805,36 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 14 JSON parsers ────────────────────────────────────────────────
+
+    // Sophos XG JSON — needs type=Event::Firewall|ATP|IPS + date
+    const sophosXGJson = parseSophosXGJson(obj);
+    if (sophosXGJson) return sophosXGJson;
+
+    // ExtraHop Reveal(x) JSON — needs risk_score + participants[] + categories[]
+    const extraHopJson = parseExtraHopJson(obj);
+    if (extraHopJson) return extraHopJson;
+
+    // Vectra AI JSON — needs threat(number) + certainty(number) + src_ip|account_name
+    const vectraJson = parseVectraJson(obj);
+    if (vectraJson) return vectraJson;
+
+    // ThreatLocker — needs type=*Blocked|Allowed + computer + application
+    const threatlocker = parseThreatLocker(obj);
+    if (threatlocker) return threatlocker;
+
+    // CyberArk PAS — needs Type=CyberArk or PAMActionID + Username
+    const cyberarkJson = parseCyberArkJson(obj);
+    if (cyberarkJson) return cyberarkJson;
+
+    // Deception (Attivo/Smokescreen) — needs attacker_ip + alert_type + severity
+    const deception = parseDeception(obj);
+    if (deception) return deception;
+
+    // Sumo Logic CSE — needs signalId + ruleId + severity(number)
+    const sumoCSE = parseSumoCSE(obj);
+    if (sumoCSE) return sumoCSE;
+
     // ── Batch 13 JSON parsers ────────────────────────────────────────────────
 
     // AWS CloudWatch Logs JSON — needs @logGroup or logGroup + @message/message
@@ -8549,6 +8876,55 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 159. Sophos XG / SFOS firewall
+  if (/device="SFW"|SFOS|SophosFirewall/i.test(trimmed)) {
+    const parsed = parseSophosXG(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 160. Check Point syslog (native, non-CEF)
+  if (/action="(?:Accept|Drop|Reject|Block)"|SmartCenter|fw_mgmt/i.test(trimmed) &&
+      !(/CEF:|LEEF:/i.test(trimmed))) {
+    const parsed = parseCheckPointSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 161. Fortinet FortiProxy / FortiManager / FortiAnalyzer
+  if (/FortiProxy|fortiproxy|FortiManager|FortiAnalyzer/i.test(trimmed)) {
+    const parsed = parseFortiProxy(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 162. Citrix ADC / NetScaler
+  if (/NetScaler|Citrix ADC|NSSYSLOG|SSLVPN\s*:\s*User\s/i.test(trimmed)) {
+    const parsed = parseCitrixADC(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 163. Pulse Connect Secure (legacy Ivanti Pulse)
+  if (/PulseSecure|Pulse Secure|pulse.*secure|ivanti.*pulse/i.test(trimmed)) {
+    const parsed = parsePulseSecure(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 164. F5 BIG-IP ASM / WAF
+  if (/unit_hostname=.*policy_name=|ASM:/i.test(trimmed)) {
+    const parsed = parseF5ASM(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 165. ExtraHop Reveal(x) syslog/text
+  if (/extrahop|ExtraHop|reveal.?x/i.test(trimmed)) {
+    const parsed = parseExtraHopSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 166. Vectra AI syslog/text
+  if (/vectra|Vectra|cognito.*detect/i.test(trimmed)) {
+    const parsed = parseVectraSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -8889,4 +9265,21 @@ export const PARSER_REGISTRY = [
   { name: "Snyk Security", format: "JSON", vendors: "Snyk open source, code, container, IaC security", detector: "issueType=vuln|license|config + pkgName + severity in JSON" },
   { name: "Sysdig Secure / Falco Cloud", format: "JSON", vendors: "Sysdig Secure, Falco (cloud policy events)", detector: "rule + priority=WARNING|CRITICAL + output + source=syscall|k8s_audit in JSON" },
   { name: "Panther SIEM", format: "JSON", vendors: "Panther cloud-native SIEM", detector: "p_log_type + p_severity + p_rule_id + p_event_time in JSON" },
+  // ── Batch 14: endpoint/network/deception security, policy enforcement ────────
+  { name: "Sophos XG (text)", format: "Syslog/KV", vendors: "Sophos XG Firewall, SFOS", detector: "device=\"SFW\" or SFOS keyword with date= time= log_type= action= fields" },
+  { name: "Check Point (native syslog)", format: "Syslog/Text", vendors: "Check Point NGFW, SmartCenter (non-CEF)", detector: "action=\"Accept|Drop|Reject\" with src: dst: rule= fields (no CEF/LEEF prefix)" },
+  { name: "Fortinet FortiProxy / FortiManager", format: "Syslog/KV", vendors: "Fortinet FortiProxy, FortiManager, FortiAnalyzer", detector: "FortiProxy|FortiManager|FortiAnalyzer keyword with type= action= srcip= dstip= fields" },
+  { name: "Citrix ADC / NetScaler", format: "Syslog/Text", vendors: "Citrix ADC (NetScaler), NetScaler Gateway", detector: "NetScaler|NSSYSLOG|SSLVPN : User  keyword with Remote_ip= Reason= fields" },
+  { name: "Pulse Connect Secure", format: "Syslog/Text", vendors: "Pulse Connect Secure (legacy Ivanti Pulse Secure VPN)", detector: "PulseSecure|Pulse Secure keyword with user= ip= realm= fields" },
+  { name: "F5 BIG-IP ASM / WAF", format: "Syslog/Text", vendors: "F5 BIG-IP Application Security Manager (ASM) WAF", detector: "unit_hostname= + policy_name= with violations= request_status= fields" },
+  { name: "ExtraHop Reveal(x) (text)", format: "Syslog/Text", vendors: "ExtraHop Reveal(x) NDR, ExtraHop EDA", detector: "extrahop/Reveal(x) keyword with title= risk_score= src_addr= fields" },
+  { name: "Vectra AI (text)", format: "Syslog/Text", vendors: "Vectra AI Cognito Detect (NDR)", detector: "vectra/Vectra/cognito keyword with threat= certainty= src_ip= category= fields" },
+  { name: "Sophos XG (JSON)", format: "JSON", vendors: "Sophos XG Firewall / Sophos Central API", detector: "type=Event::Firewall|ATP|IPS|Web|Email + source_ip + date in JSON" },
+  { name: "ExtraHop Reveal(x) (JSON)", format: "JSON", vendors: "ExtraHop Reveal(x) ECTD / Detections API", detector: "risk_score + participants[] + categories[] in JSON" },
+  { name: "Vectra AI (JSON)", format: "JSON", vendors: "Vectra AI Cognito Detect API", detector: "threat(number) + certainty(number) + src_ip|account_name|host_name in JSON" },
+  { name: "Illumio PCE", format: "JSON", vendors: "Illumio Policy Compute Engine (microsegmentation)", detector: "policy_decision + src_ip/dst_ip + proto in JSON flow events" },
+  { name: "ThreatLocker", format: "JSON", vendors: "ThreatLocker application allowlisting / ringfencing", detector: "type=*Blocked|Allowed|Ringfenced + computer + application in JSON" },
+  { name: "CyberArk PAS (JSON)", format: "JSON", vendors: "CyberArk Privileged Access Security (PAM Vault)", detector: "Type=CyberArk or PAMActionID + Username + Reason in JSON" },
+  { name: "Deception (Attivo / Smokescreen)", format: "JSON", vendors: "Attivo Networks ThreatDefend, Smokescreen, deception platforms", detector: "attacker_ip + alert_type + severity in JSON" },
+  { name: "Sumo Logic CSE", format: "JSON", vendors: "Sumo Logic Cloud SIEM Enterprise (CSE)", detector: "signalId + ruleId + severity(number) + entities[] in JSON" },
 ];
