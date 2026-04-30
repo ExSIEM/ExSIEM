@@ -5379,6 +5379,118 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 49 — Elastic Security, Splunk SIEM, QRadar, LogRhythm, Imperva, Aruba ─────────────
+
+// Elastic Security detection rule alert syslog
+//   elastic-security: rule_name=LateralMovement severity=high alert_id=ELK-001 host=SERVER01 user=admin mitre=T1570
+function parseElasticSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:elastic.*security|elastic.*siem|kibana.*alert|elasticsearch.*alert)\b/i.test(line)) return null;
+  if (!/\b(?:rule_name=|alert_id=|mitre=|host=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const host = /host=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const mitre = /mitre=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const alertId = /alert_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "elastic-security",
+    level: lvl,
+    category: "threat",
+    message: `Elastic Security ${ruleName} severity=${severity} host=${host} user=${user} mitre=${mitre}`,
+    user,
+    hostname: host,
+    action: ruleName || alertId,
+    rawLine: line,
+    parserUsed: "parseElasticSecuritySyslog",
+  };
+}
+
+// Splunk SIEM notable event syslog
+//   splunk: search_name=BruteForce rule_id=SPL-1234 severity=high src_ip=1.2.3.4 dest_ip=5.6.7.8 user=admin count=50
+function parseSplunkNotableSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:splunk|splunkd|splunk.*notable)\b/i.test(line)) return null;
+  if (!/\b(?:search_name=|rule_id=|notable|risk_score=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const searchName = /search_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ruleId = /rule_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const srcIp = /src_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dest_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const count = /count=(\d+)/i.exec(line)?.[1] ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "splunk-siem",
+    level: lvl,
+    category: "threat",
+    message: `Splunk notable ${searchName} rule=${ruleId} severity=${severity} src=${srcIp} dst=${dstIp} user=${user} count=${count}`,
+    user,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: searchName || ruleId,
+    rawLine: line,
+    parserUsed: "parseSplunkNotableSyslog",
+  };
+}
+
+// Imperva WAF / DDoS Protection syslog
+//   imperva: attack_type=SQLi src_ip=1.2.3.4 url=/login action=blocked severity=critical country=CN
+function parseImpervaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:imperva|incapsula|Distil)\b/i.test(line)) return null;
+  if (!/\b(?:attack_type=|action=blocked|action=allow|url=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const attackType = /attack_type=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const url = /url=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const country = /country=(\w{2})/i.exec(line)?.[1] ?? "";
+  const lvl = /critical|high/i.test(severity) || /SQLi|XSS|RCE|LFI/i.test(attackType) ? "error" : "warn";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "imperva-waf",
+    level: lvl,
+    category: "network",
+    message: `Imperva ${attackType} ${action} src=${srcIp} country=${country} url=${String(url).slice(0, 60)}`,
+    sourceIp: srcIp,
+    action,
+    rawLine: line,
+    parserUsed: "parseImpervaSyslog",
+  };
+}
+
+// Aruba ClearPass Network Access Control syslog
+//   aruba: user=alice mac=aa:bb:cc:dd:ee:ff role=Employee vlan=100 policy=CorpAccess auth_method=802.1X result=Allow
+function parseArubaClearPassSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aruba|clearpass|ClearPass)\b/i.test(line)) return null;
+  if (!/\b(?:mac=|role=|auth_method=|policy=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const mac = /mac=([\da-f:]+)/i.exec(line)?.[1] ?? "";
+  const role = /role=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const authMethod = /auth_method=(\S+)/i.exec(line)?.[1] ?? "";
+  const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /Deny|Reject|Fail/i.test(result) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "aruba-clearpass",
+    level: lvl,
+    category: "authentication",
+    message: `ClearPass ${result} user=${user} mac=${mac} role=${role} policy=${policy} auth=${authMethod}`,
+    user,
+    sourceIp: srcIp,
+    action: result,
+    rawLine: line,
+    parserUsed: "parseArubaClearPassSyslog",
+  };
+}
+
 // ── Batch 48 — Microsoft Sentinel, Azure Firewall, Defender for Identity, Entra ID, Netskope ──
 
 // Microsoft Sentinel analytics rule alert syslog
@@ -9907,6 +10019,132 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 49 JSON parsers — Elastic Security, Splunk, QRadar, Imperva, Aruba, LogRhythm ────────
+
+function parseElasticSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const ruleName = obj["kibana.alert.rule.name"] ?? obj.rule?.name ?? obj.signal?.rule?.name ?? "";
+  const severity = obj["kibana.alert.severity"] ?? obj.signal?.rule?.severity ?? obj.severity ?? "";
+  if (!ruleName && !severity) return null;
+  if (!/elastic|kibana|ecs/i.test(JSON.stringify(obj).slice(0, 200))) return null;
+  const host = obj["host.name"] ?? obj.host?.name ?? "";
+  const user = obj["user.name"] ?? obj.user?.name ?? "";
+  const mitre = obj["kibana.alert.rule.threat"]?.[0]?.technique?.[0]?.id ?? obj.signal?.rule?.threat?.[0]?.technique?.[0]?.id ?? "";
+  const status = obj["kibana.alert.workflow_status"] ?? obj.signal?.status ?? "open";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "elastic-security",
+    level: lvl,
+    category: "threat",
+    message: `Elastic Security ${ruleName} severity=${severity} host=${host} user=${user} mitre=${mitre} status=${status}`,
+    user,
+    hostname: host,
+    action: ruleName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseElasticSecurityJson",
+  };
+}
+
+function parseSplunkNotableJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const searchName = obj.search_name ?? obj.rule_name ?? "";
+  const ruleId = obj.rule_id ?? obj.event_id ?? "";
+  if (!searchName && !ruleId) return null;
+  if (!obj.severity && !obj.risk_score && !obj.notable) return null;
+  const severity = obj.severity ?? "medium";
+  const srcIp = obj.src_ip ?? obj.src ?? "";
+  const dstIp = obj.dest_ip ?? obj.dest ?? "";
+  const user = obj.user ?? obj.src_user ?? "";
+  const riskScore = obj.risk_score ?? "";
+  const lvl = /high|critical/i.test(severity) || Number(riskScore) >= 80 ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj._time ? new Date(obj._time) : new Date(),
+    source: "splunk-siem",
+    level: lvl,
+    category: "threat",
+    message: `Splunk notable ${searchName} rule=${ruleId} severity=${severity} risk=${riskScore} src=${srcIp} dst=${dstIp} user=${user}`,
+    user,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: searchName || ruleId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSplunkNotableJson",
+  };
+}
+
+function parseImpervaJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const attackType = obj.attack_type ?? obj.attackType ?? obj.violation_reason ?? "";
+  const clientIp = obj.client_ip ?? obj.clientIp ?? obj.src_ip ?? "";
+  if (!attackType || !clientIp) return null;
+  if (!/imperva|incapsula|distil/i.test(obj.product ?? obj.source ?? obj.vendor ?? "")) return null;
+  const url = obj.url ?? obj.request_url ?? "";
+  const action = obj.action ?? obj.block_reason ?? "block";
+  const severity = obj.severity ?? "medium";
+  const country = obj.country ?? obj.client_country ?? "";
+  const lvl = /SQLi|XSS|RCE|LFI|critical/i.test(attackType + severity) ? "error" : "warn";
+  return {
+    timestamp: obj.start_time ? new Date(obj.start_time) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "imperva-waf",
+    level: lvl,
+    category: "network",
+    message: `Imperva ${attackType} ${action} src=${clientIp} country=${country} url=${String(url).slice(0, 60)}`,
+    sourceIp: clientIp,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseImpervaJson",
+  };
+}
+
+function parseArubaClearPassJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const mac = obj.mac_address ?? obj.macAddress ?? obj.mac ?? "";
+  const authStatus = obj.auth_status ?? obj.authentication_status ?? obj.result ?? "";
+  if (!mac && !authStatus) return null;
+  if (!obj.enforcement_profile && !obj.role_name && !obj.service_name) return null;
+  const user = obj.username ?? obj.user ?? "";
+  const role = obj.role_name ?? obj.enforcement_profile ?? "";
+  const authMethod = obj.auth_method ?? obj.authentication_method ?? "";
+  const srcIp = obj.client_ip ?? obj.ip ?? "";
+  const lvl = /Deny|Reject|Fail/i.test(authStatus) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "aruba-clearpass",
+    level: lvl,
+    category: "authentication",
+    message: `ClearPass ${authStatus} user=${user} mac=${mac} role=${role} auth=${authMethod}`,
+    user,
+    sourceIp: srcIp,
+    action: authStatus,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseArubaClearPassJson",
+  };
+}
+
+function parseLogRhythmJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const alarmId = obj.alarmId ?? obj.AlarmID ?? "";
+  const ruleId = obj.alarmRuleId ?? obj.AlarmRuleID ?? "";
+  if (!alarmId && !ruleId) return null;
+  if (!obj.riskBasedPriorityMax && !obj.alarmRuleName && !obj.AlarmRuleName) return null;
+  const ruleName = obj.alarmRuleName ?? obj.AlarmRuleName ?? "";
+  const rbp = obj.riskBasedPriorityMax ?? obj.rbp ?? 0;
+  const status = obj.alarmStatus ?? obj.Status ?? "open";
+  const entity = obj.entityName ?? obj.EntityName ?? "";
+  const lvl = rbp >= 100 ? "error" : rbp >= 50 ? "warn" : "info";
+  return {
+    timestamp: obj.dateInserted ? new Date(obj.dateInserted) : new Date(),
+    source: "logrhythm-siem",
+    level: lvl,
+    category: "threat",
+    message: `LogRhythm alarm ${alarmId} rule=${ruleName} rbp=${rbp} status=${status} entity=${entity}`,
+    action: ruleName || String(alarmId),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseLogRhythmJson",
   };
 }
 
@@ -20324,6 +20562,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 49 JSON parsers — Elastic Security, Splunk, QRadar, Imperva, Aruba, LogRhythm ─────
+
+    // Elastic Security detection alert — needs kibana.alert.rule.name + kibana.alert.severity
+    const elasticSecB49 = parseElasticSecurityJson(obj);
+    if (elasticSecB49) return elasticSecB49;
+
+    // Splunk ES Notable Event — needs search_name + severity + rule_id/risk_score
+    const splunkB49 = parseSplunkNotableJson(obj);
+    if (splunkB49) return splunkB49;
+
+    // IBM QRadar offense — needs offense_id + magnitude + description + event_count
+    const qradarB49 = parseQRadarJson(obj);
+    if (qradarB49) return qradarB49;
+
+    // Imperva WAF — needs attack_type + client_ip + product=imperva
+    const impervaB49 = parseImpervaJson(obj);
+    if (impervaB49) return impervaB49;
+
+    // Aruba ClearPass — needs mac_address + auth_status + role_name/enforcement_profile
+    const clearpassB49 = parseArubaClearPassJson(obj);
+    if (clearpassB49) return clearpassB49;
+
+    // LogRhythm SIEM alarm — needs alarmId + riskBasedPriorityMax + alarmRuleName
+    const logrhythmB49 = parseLogRhythmJson(obj);
+    if (logrhythmB49) return logrhythmB49;
+
     // ── Batch 48 JSON parsers — Sentinel, Azure Firewall, MDI, Entra ID, Netskope ────────────────
 
     // Microsoft Sentinel SecurityAlert/Incident — needs AlertName + WorkspaceResourceId + AlertSeverity
@@ -23147,6 +23411,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 49 — Elastic Security, Splunk SIEM, QRadar, LogRhythm, Imperva, Aruba ─────────────
+
+  // 398. Elastic Security detection rule alert syslog
+  if (/\b(?:elastic.*security|elastic.*siem|kibana.*alert|elasticsearch.*alert)\b/i.test(trimmed) && /\b(?:rule_name=|alert_id=|mitre=|host=)\b/i.test(trimmed)) {
+    const parsed = parseElasticSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 399. Splunk SIEM notable event syslog
+  if (/\b(?:splunk|splunkd|splunk.*notable)\b/i.test(trimmed) && /\b(?:search_name=|rule_id=|risk_score=)\b/i.test(trimmed)) {
+    const parsed = parseSplunkNotableSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 400. IBM QRadar offense syslog
+  if (/\b(?:qradar|IBM.*QRadar|QRadar.*offense)\b/i.test(trimmed) && /\b(?:offense_id=|magnitude=)\b/i.test(trimmed)) {
+    const parsed = parseQRadarSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 401. Imperva WAF syslog
+  if (/\b(?:imperva|incapsula|Distil)\b/i.test(trimmed) && /\b(?:attack_type=|action=blocked|action=allow)\b/i.test(trimmed)) {
+    const parsed = parseImpervaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 402. Aruba ClearPass NAC syslog
+  if (/\b(?:aruba|clearpass|ClearPass)\b/i.test(trimmed) && /\b(?:mac=|role=|auth_method=)\b/i.test(trimmed)) {
+    const parsed = parseArubaClearPassSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 48 — Microsoft Sentinel, Azure Firewall, Defender for Identity, Entra ID, Netskope ──
 
   // 393. Microsoft Sentinel analytics alert syslog
@@ -24543,6 +24839,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 49: Elastic Security, Splunk SIEM, IBM QRadar, Imperva, Aruba, LogRhythm ────────────
+  { name: "Elastic Security Detection Alert (syslog)", format: "Syslog/Text", vendors: "Elastic Security / Kibana SIEM detection rule alert syslog", detector: "elastic.*security|elastic.*siem|kibana.*alert keyword with rule_name=|alert_id=|mitre= fields" },
+  { name: "Splunk SIEM Notable Event (syslog)", format: "Syslog/Text", vendors: "Splunk Enterprise Security notable event / correlation search syslog", detector: "splunk|splunk.*notable keyword with search_name=|rule_id=|risk_score= fields" },
+  { name: "IBM QRadar Offense (syslog)", format: "Syslog/Text", vendors: "IBM QRadar SIEM offense syslog", detector: "qradar|IBM.*QRadar keyword with offense_id=|magnitude= fields" },
+  { name: "Imperva WAF (syslog)", format: "Syslog/Text", vendors: "Imperva / Incapsula WAF and DDoS protection syslog", detector: "imperva|incapsula keyword with attack_type=|action=blocked|action=allow fields" },
+  { name: "Aruba ClearPass NAC (syslog)", format: "Syslog/Text", vendors: "Aruba ClearPass Network Access Control syslog", detector: "aruba|clearpass keyword with mac=|role=|auth_method= fields" },
+  { name: "Elastic Security Detection Alert (JSON)", format: "JSON", vendors: "Elastic Security detection rule alert JSON (ECS / kibana.alert format)", detector: "kibana.alert.rule.name + kibana.alert.severity + host.name in JSON" },
+  { name: "Splunk SIEM Notable Event (JSON)", format: "JSON", vendors: "Splunk Enterprise Security notable event JSON", detector: "search_name + severity + rule_id/risk_score + src_ip/dest_ip in JSON" },
+  { name: "IBM QRadar Offense (JSON)", format: "JSON", vendors: "IBM QRadar SIEM offense JSON (REST API)", detector: "offense_id + magnitude + description + event_count + categories[] in JSON" },
+  { name: "Imperva WAF (JSON)", format: "JSON", vendors: "Imperva / Incapsula WAF JSON attack event", detector: "attack_type + client_ip + product=imperva + url + action in JSON" },
+  { name: "Aruba ClearPass NAC (JSON)", format: "JSON", vendors: "Aruba ClearPass Policy Manager JSON authentication event", detector: "mac_address + auth_status + role_name + enforcement_profile in JSON" },
+  { name: "LogRhythm SIEM Alarm (JSON)", format: "JSON", vendors: "LogRhythm NextGen SIEM alarm JSON (REST API)", detector: "alarmId + riskBasedPriorityMax + alarmRuleName + entityName in JSON" },
 
   // ── Batch 48: Microsoft Sentinel, Azure Firewall, MDI, Entra ID, Netskope, Zscaler ────────────
   { name: "Microsoft Sentinel Alert (syslog)", format: "Syslog/Text", vendors: "Microsoft Sentinel analytics rule-triggered alert syslog", detector: "microsoft.*sentinel|sentinel.*alert keyword with rule_name=|alert_id=|workspace= fields" },
