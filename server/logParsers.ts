@@ -5257,6 +5257,129 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 37 — Incident Mgmt, AIOps, Network Traffic, More SAST ──────────────
+
+// OpsGenie alert syslog
+//   opsgenie: alert_id=... alias=... priority=... status=... message=...
+function parseOpsGenieSyslog(line: string): NormalizedLog | null {
+  if (!/\bopsgenie\b/i.test(line)) return null;
+  const alertId = line.match(/\balert_id=([^\s,;]+)/i)?.[1];
+  const priority = line.match(/\bpriority=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const message = line.match(/\bmessage=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const sourceField = line.match(/\bsource=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    P1: "error", P2: "error", P3: "warn", P4: "info", P5: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "opsgenie",
+    level: sevMap[(priority ?? "").toUpperCase()] ?? "info",
+    category: "incident_management",
+    message: `OpsGenie: [${priority ?? "?"}] ${message ?? alertId ?? "alert"} — ${status ?? "new"}${sourceField ? ` (from ${sourceField})` : ""}`,
+    rawLine: line,
+    parserUsed: "opsgenie-syslog",
+  };
+}
+
+// ntopng network traffic analysis syslog
+//   ntopng: alert_type=... severity=... src_ip=... dst_ip=... proto=... info=...
+function parseNtopngSyslog(line: string): NormalizedLog | null {
+  if (!/\bntopng\b/i.test(line)) return null;
+  const alertType = line.match(/\balert_type=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
+  const dstIp = line.match(/\bdst_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[1];
+  const proto = line.match(/\bproto=([^\s,;]+)/i)?.[1];
+  const info = line.match(/\binfo=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    error: "error", warning: "warn", info: "info", notice: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "ntopng",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    category: "network_security",
+    message: `ntopng: ${alertType ?? "traffic alert"}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${proto ? ` [${proto}]` : ""}${info ? ` — ${info}` : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    protocol: proto,
+    rawLine: line,
+    parserUsed: "ntopng-syslog",
+  };
+}
+
+// Semgrep SAST syslog
+//   semgrep: rule_id=... severity=... file=... line=... message=...
+function parseSemgrepSyslog(line: string): NormalizedLog | null {
+  if (!/\bsemgrep\b/i.test(line)) return null;
+  const ruleId = line.match(/\brule_id=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
+  const message = line.match(/\bmessage=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    error: "error", warning: "warn", info: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "semgrep",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    category: "application_security",
+    message: `Semgrep: [${severity ?? "?"}] ${ruleId ?? "finding"}${file ? ` in ${file}` : ""}${message ? ` — ${message}` : ""}`,
+    rawLine: line,
+    parserUsed: "semgrep-syslog",
+  };
+}
+
+// GitLab security scan syslog
+//   gitlab: scan_type=... severity=... vulnerability=... project=... branch=...
+function parseGitLabSyslog(line: string): NormalizedLog | null {
+  if (!/\bgitlab\b/i.test(line)) return null;
+  const scanType = line.match(/\bscan_type=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const vulnerability = line.match(/\bvulnerability=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const project = line.match(/\bproject=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const event = line.match(/\bevent=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "gitlab",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    category: "application_security",
+    message: `GitLab ${scanType ?? event ?? "security"}: [${severity ?? "?"}] ${vulnerability ?? "finding"}${project ? ` in ${project}` : ""}`,
+    user,
+    rawLine: line,
+    parserUsed: "gitlab-syslog",
+  };
+}
+
+// xMatters flow designer syslog
+//   xmatters: event_id=... event_type=... priority=... status=... recipient=...
+function parseXMatters(line: string): NormalizedLog | null {
+  if (!/\bxmatters\b/i.test(line)) return null;
+  const eventId = line.match(/\bevent_id=([^\s,;]+)/i)?.[1];
+  const eventType = line.match(/\bevent_type=([^\s,;]+)/i)?.[1];
+  const priority = line.match(/\bpriority=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const recipient = line.match(/\brecipient=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "xmatters",
+    level: sevMap[(priority ?? "").toUpperCase()] ?? "info",
+    category: "incident_management",
+    message: `xMatters: ${eventType ?? "event"} [${priority ?? "?"}] — ${status ?? "created"}${recipient ? ` → ${recipient}` : ""}${eventId ? ` (${eventId})` : ""}`,
+    user: recipient,
+    rawLine: line,
+    parserUsed: "xmatters",
+  };
+}
+
 // ── Batch 35 — CSPM/IaC, MDM, AV, Secrets Management, Vulnerability Mgmt ──────
 
 // Prowler CSPM syslog
@@ -8210,6 +8333,286 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 37 JSON parsers — Incident Mgmt, AIOps, Network Traffic, SAST ────────
+
+// OpsGenie JSON webhook alert
+//   { "alert": { "alertId": "...", "alias": "...", "message": "...", "priority": "P2", "source": "...", "status": "open" } }
+function parseOpsGenieJson(obj: any): NormalizedLog | null {
+  const alert = obj?.alert ?? obj;
+  if (!alert?.alertId && !alert?.alias) return null;
+  if (!alert?.priority && !alert?.status) return null;
+  const message = String(alert.message ?? "");
+  const priority = String(alert.priority ?? "").toUpperCase();
+  const status = String(alert.status ?? "");
+  const source = String(alert.source ?? alert.integrationName ?? "");
+  const alertId = String(alert.alertId ?? "");
+  const action = String(obj.action ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    P1: "error", P2: "error", P3: "warn", P4: "info", P5: "info",
+  };
+  return {
+    timestamp: new Date(alert.createdAt ?? obj.timestamp ?? Date.now()),
+    source: "opsgenie",
+    level: sevMap[priority] ?? "info",
+    category: "incident_management",
+    message: `OpsGenie${action ? ` ${action}` : ""}: [${priority}] ${message || alertId} — ${status}${source ? ` (${source})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "opsgenie-json",
+  };
+}
+
+// Splunk On-Call (formerly VictorOps) JSON alert
+//   { "message_type": "CRITICAL|WARNING|INFO", "entity_id": "...", "entity_display_name": "...",
+//     "state_message": "...", "monitoring_tool": "...", "routing_key": "..." }
+function parseVictorOpsJson(obj: any): NormalizedLog | null {
+  if (!obj?.message_type && !obj?.entity_id) return null;
+  if (!obj?.entity_display_name && !obj?.state_message) return null;
+  const msgType = String(obj.message_type ?? "").toUpperCase();
+  const entityName = String(obj.entity_display_name ?? obj.entity_id ?? "");
+  const stateMsg = String(obj.state_message ?? "");
+  const tool = String(obj.monitoring_tool ?? "");
+  const routingKey = String(obj.routing_key ?? "");
+  const levelMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", WARNING: "warn", INFO: "info", ACKNOWLEDGEMENT: "info", RECOVERY: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ? obj.timestamp * 1000 : Date.now()),
+    source: "splunk-oncall",
+    level: levelMap[msgType] ?? "warn",
+    category: "incident_management",
+    message: `Splunk On-Call: [${msgType}] ${entityName}${stateMsg ? ` — ${stateMsg}` : ""}${tool ? ` (${tool})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "victorops-json",
+  };
+}
+
+// BigPanda AIOps incident JSON
+//   { "incidents": [{ "id": "...", "status": "ok|critical|warning", "description": "...", "source_systems": [...],
+//     "start": 1234567890, "end": null }] }
+//   or single incident
+function parseBigPandaJson(obj: any): NormalizedLog | null {
+  const incident = obj?.incident ?? (Array.isArray(obj?.incidents) ? obj.incidents[0] : obj);
+  if (!incident?.status || !incident?.id) return null;
+  if (!incident?.description && !incident?.source_systems) return null;
+  const status = String(incident.status ?? "").toLowerCase();
+  const description = String(incident.description ?? "");
+  const id = String(incident.id ?? "");
+  const sources = Array.isArray(incident.source_systems) ? incident.source_systems.join(", ") : String(incident.source_systems ?? "");
+  const levelMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", warning: "warn", ok: "info", unknown: "info",
+  };
+  return {
+    timestamp: new Date(incident.start ? incident.start * 1000 : Date.now()),
+    source: "bigpanda",
+    level: levelMap[status] ?? "info",
+    category: "incident_management",
+    message: `BigPanda: incident ${id} [${status}] ${description}${sources ? ` (${sources})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "bigpanda-json",
+  };
+}
+
+// Freshservice ITSM JSON webhook
+//   { "freshservice_webhook": { "ticket_id": 123, "ticket_subject": "...", "ticket_priority_name": "High",
+//     "ticket_status_name": "Open", "ticket_type": "...", "requester_name": "..." } }
+function parseFreshserviceJson(obj: any): NormalizedLog | null {
+  const ticket = obj?.freshservice_webhook ?? obj;
+  if (!ticket?.ticket_id && !ticket?.id) return null;
+  if (!ticket?.ticket_subject && !ticket?.subject) return null;
+  const ticketId = String(ticket.ticket_id ?? ticket.id ?? "");
+  const subject = String(ticket.ticket_subject ?? ticket.subject ?? "");
+  const priority = String(ticket.ticket_priority_name ?? ticket.priority?.name ?? "Medium").toUpperCase();
+  const status = String(ticket.ticket_status_name ?? ticket.status?.name ?? "");
+  const type = String(ticket.ticket_type ?? ticket.type ?? "");
+  const requester = String(ticket.requester_name ?? ticket.requester?.name ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    URGENT: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(ticket.ticket_created_at ?? ticket.created_at ?? Date.now()),
+    source: "freshservice",
+    level: sevMap[priority] ?? "info",
+    category: "incident_management",
+    message: `Freshservice: #${ticketId} [${priority}] ${subject}${type ? ` (${type})` : ""} — ${status}`,
+    user: requester || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "freshservice-json",
+  };
+}
+
+// BMC Helix ITSM JSON
+//   { "Incident_Number": "INC000001", "Priority": "1-Critical", "Status": "Assigned",
+//     "Summary": "...", "Assigned_Group": "...", "Submit_Date": "..." }
+function parseBMCHelixJson(obj: any): NormalizedLog | null {
+  if (!obj?.Incident_Number && !obj?.Request_ID && !obj?.Problem_Number) return null;
+  if (!obj?.Priority && !obj?.Summary) return null;
+  const id = String(obj.Incident_Number ?? obj.Request_ID ?? obj.Problem_Number ?? "");
+  const priority = String(obj.Priority ?? "").toLowerCase();
+  const status = String(obj.Status ?? "");
+  const summary = String(obj.Summary ?? "");
+  const group = String(obj.Assigned_Group ?? "");
+  const assignee = String(obj.Assignee ?? "");
+  const isCritical = /1-critical|critical|emergency/i.test(priority);
+  const isHigh = /2-high|high/i.test(priority);
+  return {
+    timestamp: new Date(obj.Submit_Date ?? obj.Last_Modified_Date ?? Date.now()),
+    source: "bmc-helix",
+    level: isCritical ? "error" : isHigh ? "warn" : "info",
+    category: "incident_management",
+    message: `BMC Helix: ${id} [${priority}] ${summary} — ${status}${group ? ` (${group})` : ""}`,
+    user: assignee || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "bmc-helix-json",
+  };
+}
+
+// ntopng network traffic analysis JSON alert
+//   { "alert_type": "...", "severity": "error|warning|notice", "src_ip": "...", "dst_ip": "...",
+//     "proto": "TCP", "info": "...", "cli_host": "...", "srv_host": "..." }
+function parseNtopngJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type && !obj?.alert_entity) return null;
+  if (!obj?.severity && !obj?.score) return null;
+  if (!obj?.src_ip && !obj?.cli_ip && !obj?.cli_host) return null;
+  const alertType = String(obj.alert_type ?? obj.alert_name ?? "");
+  const severity = String(obj.severity ?? "notice").toLowerCase();
+  const srcIp = String(obj.src_ip ?? obj.cli_ip ?? "");
+  const dstIp = String(obj.dst_ip ?? obj.srv_ip ?? "");
+  const proto = String(obj.proto ?? obj.l4_proto ?? "");
+  const info = String(obj.info ?? obj.msg ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    error: "error", warning: "warn", notice: "info",
+  };
+  return {
+    timestamp: new Date(obj.tstamp ?? obj.timestamp ?? Date.now()),
+    source: "ntopng",
+    level: sevMap[severity] ?? "info",
+    category: "network_security",
+    message: `ntopng: ${alertType}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${proto ? ` [${proto}]` : ""}${info ? ` — ${info}` : ""}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    protocol: proto || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ntopng-json",
+  };
+}
+
+// Arkime (Moloch) PCAP session JSON
+//   { "node": "...", "srcIp": "...", "dstIp": "...", "srcPort": 443, "dstPort": 65000, "protocol": 6,
+//     "totBytes": 1234, "tags": [...], "threat": "...", "network.community_id": "..." }
+function parseArkimeMolochJson(obj: any): NormalizedLog | null {
+  if (!obj?.srcIp && !obj?.source?.ip) return null;
+  if (!obj?.dstIp && !obj?.destination?.ip) return null;
+  if (!obj?.totBytes && !obj?.network?.bytes && !obj?.dstPort) return null;
+  const srcIp = String(obj.srcIp ?? obj.source?.ip ?? "");
+  const dstIp = String(obj.dstIp ?? obj.destination?.ip ?? "");
+  const srcPort = Number(obj.srcPort ?? obj.source?.port ?? 0);
+  const dstPort = Number(obj.dstPort ?? obj.destination?.port ?? 0);
+  const bytes = Number(obj.totBytes ?? obj.network?.bytes ?? 0);
+  const tags = Array.isArray(obj.tags) ? obj.tags : [];
+  const threat = String(obj.threat ?? tags.find((t: string) => /threat|malware|c2/i.test(t)) ?? "");
+  const proto = Number(obj.protocol) === 6 ? "TCP" : Number(obj.protocol) === 17 ? "UDP" : String(obj.protocol ?? "");
+  return {
+    timestamp: new Date(obj.firstPacket ?? obj.timestamp ?? Date.now()),
+    source: "arkime",
+    level: threat ? "warn" : "info",
+    category: "network_security",
+    message: `Arkime: ${srcIp}:${srcPort} → ${dstIp}:${dstPort} ${proto} ${bytes} bytes${threat ? ` [${threat}]` : ""}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    port: dstPort || undefined,
+    protocol: proto || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "arkime-json",
+  };
+}
+
+// Semgrep SAST JSON result
+//   { "results": [{ "check_id": "...", "severity": "ERROR|WARNING|INFO", "path": "...",
+//     "extra": { "message": "...", "metadata": { "cwe": "..." } } }] }
+//   or single finding
+function parseSemgrepJson(obj: any): NormalizedLog | null {
+  if (obj?.results && Array.isArray(obj.results)) {
+    const result = obj.results[0];
+    if (!result) return null;
+    return parseSemgrepJson(result);
+  }
+  if (!obj?.check_id && !obj?.rule_id) return null;
+  if (!obj?.severity && !obj?.extra?.severity) return null;
+  const checkId = String(obj.check_id ?? obj.rule_id ?? "");
+  const severity = String(obj.severity ?? obj.extra?.severity ?? "").toUpperCase();
+  const path = String(obj.path ?? obj.location?.path ?? "");
+  const message = String(obj.extra?.message ?? obj.message ?? "");
+  const cwe = String(obj.extra?.metadata?.cwe ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    ERROR: "error", WARNING: "warn", INFO: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ?? Date.now()),
+    source: "semgrep",
+    level: sevMap[severity] ?? "info",
+    category: "application_security",
+    message: `Semgrep: [${severity}] ${checkId}${path ? ` in ${path}` : ""}${message ? ` — ${message.slice(0, 80)}` : ""}${cwe ? ` (${cwe})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "semgrep-json",
+  };
+}
+
+// GitLab security scan JSON (vulnerability report API)
+//   { "category": "sast|dast|container_scanning|dependency_scanning", "severity": "critical|high|medium|low",
+//     "name": "...", "description": "...", "location": { "file": "..." }, "identifiers": [{ "name": "...", "type": "cwe" }] }
+function parseGitLabSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.category && !obj?.scanner) return null;
+  if (!obj?.severity && !obj?.name) return null;
+  if (!obj?.location && !obj?.identifiers && !obj?.cve) return null;
+  const category = String(obj.category ?? obj.scanner?.id ?? "");
+  const severity = String(obj.severity ?? "").toUpperCase();
+  const name = String(obj.name ?? "");
+  const file = String(obj.location?.file ?? obj.location?.path ?? "");
+  const cve = String(obj.cve ?? obj.identifiers?.find((i: any) => i.type === "cve")?.name ?? "");
+  const project = String(obj.project?.name ?? obj.project_id ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+  };
+  return {
+    timestamp: new Date(obj.discovered_at ?? obj.created_at ?? Date.now()),
+    source: "gitlab",
+    level: sevMap[severity] ?? "info",
+    category: "application_security",
+    message: `GitLab ${category}: [${severity}] ${name}${file ? ` in ${file}` : ""}${cve ? ` (${cve})` : ""}${project ? ` — ${project}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gitlab-security-json",
+  };
+}
+
+// AWS DevOps Guru insight JSON
+//   { "detail": { "insightId": "...", "insightSeverity": "HIGH", "insightStatus": "ONGOING",
+//     "insightType": "REACTIVE|PROACTIVE", "resourceArn": "...", "region": "...", "accountId": "..." } }
+function parseAWSDevOpsGuru(obj: any): NormalizedLog | null {
+  const detail = obj?.detail ?? obj;
+  if (!detail?.insightId && !detail?.InsightId) return null;
+  if (!detail?.insightSeverity && !detail?.InsightSeverity) return null;
+  const insightId = String(detail.insightId ?? detail.InsightId ?? "");
+  const severity = String(detail.insightSeverity ?? detail.InsightSeverity ?? "").toUpperCase();
+  const status = String(detail.insightStatus ?? detail.InsightStatus ?? "");
+  const type = String(detail.insightType ?? detail.InsightType ?? "");
+  const resource = String(detail.resourceArn ?? detail.ResourceArn ?? "");
+  const region = String(detail.region ?? detail.Region ?? "");
+  const account = String(detail.accountId ?? detail.AccountId ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(obj.time ?? detail.startTime ?? Date.now()),
+    source: "aws-devops-guru",
+    level: sevMap[severity] ?? "info",
+    category: "cloud_security",
+    message: `AWS DevOps Guru: [${severity}] ${type} insight ${insightId} — ${status}${resource ? ` on ${resource}` : ""}${region ? ` in ${region}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "aws-devops-guru-json",
   };
 }
 
@@ -16173,6 +16576,48 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 37 JSON parsers — Incident Mgmt, AIOps, Network Traffic, SAST ────────
+
+    // OpsGenie JSON webhook — needs alert.alertId + alert.priority
+    const opsgenie = parseOpsGenieJson(obj);
+    if (opsgenie) return opsgenie;
+
+    // Splunk On-Call (VictorOps) JSON — needs message_type + entity_display_name
+    const victorops = parseVictorOpsJson(obj);
+    if (victorops) return victorops;
+
+    // BigPanda AIOps incident JSON — needs incident.status + incident.id + description
+    const bigpanda = parseBigPandaJson(obj);
+    if (bigpanda) return bigpanda;
+
+    // Freshservice ITSM JSON — needs ticket_id + ticket_subject
+    const freshservice = parseFreshserviceJson(obj);
+    if (freshservice) return freshservice;
+
+    // BMC Helix ITSM JSON — needs Incident_Number + Priority + Summary
+    const bmchelix = parseBMCHelixJson(obj);
+    if (bmchelix) return bmchelix;
+
+    // ntopng JSON alert — needs alert_type + severity + src_ip
+    const ntopng = parseNtopngJson(obj);
+    if (ntopng) return ntopng;
+
+    // Arkime/Moloch PCAP session JSON — needs srcIp + dstIp + totBytes
+    const arkime = parseArkimeMolochJson(obj);
+    if (arkime) return arkime;
+
+    // Semgrep SAST JSON — needs check_id + severity + path
+    const semgrepB37 = parseSemgrepJson(obj);
+    if (semgrepB37) return semgrepB37;
+
+    // GitLab security scan JSON — needs category + severity + name + location
+    const gitlabSecB37 = parseGitLabSecurityJson(obj);
+    if (gitlabSecB37) return gitlabSecB37;
+
+    // AWS DevOps Guru JSON — needs detail.insightId + insightSeverity
+    const devopsGuruB37 = parseAWSDevOpsGuru(obj);
+    if (devopsGuruB37) return devopsGuruB37;
+
     // ── Batch 36 JSON parsers — Container Security, K8s, IaC, VPN, Scanners ────────
 
     // Grype container vulnerability scanner JSON — needs matches[] + source.target
@@ -18572,6 +19017,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 37 — Incident Mgmt, AIOps, Network Traffic, More SAST ─────────────
+
+  // 340. OpsGenie alert syslog
+  if (/\bopsgenie\b/i.test(trimmed) && /\b(?:alert_id|priority|status|message)=/i.test(trimmed)) {
+    const parsed = parseOpsGenieSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 341. ntopng network traffic analysis syslog
+  if (/\bntopng\b/i.test(trimmed) && /\b(?:alert_type|severity|src_ip|proto)=/i.test(trimmed)) {
+    const parsed = parseNtopngSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 342. Semgrep SAST syslog
+  if (/\bsemgrep\b/i.test(trimmed) && /\b(?:rule_id|severity|file|message)=/i.test(trimmed)) {
+    const parsed = parseSemgrepSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 343. GitLab security scan syslog
+  if (/\bgitlab\b/i.test(trimmed) && /\b(?:scan_type|severity|vulnerability|project|event)=/i.test(trimmed)) {
+    const parsed = parseGitLabSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 344. xMatters flow designer syslog
+  if (/\bxmatters\b/i.test(trimmed) && /\b(?:event_id|event_type|priority|status|recipient)=/i.test(trimmed)) {
+    const parsed = parseXMatters(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 36 — Container Security, K8s, IaC Scanning, VPN, Scanner Outputs ────
 
   // 336. NeuVector container runtime security syslog
@@ -19596,6 +20073,23 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 37: Incident Mgmt, AIOps, Network Traffic, More SAST ────────────────
+  { name: "OpsGenie (syslog)", format: "Syslog/Text", vendors: "Atlassian OpsGenie on-call and alert management", detector: "opsgenie keyword with alert_id=|priority=|status=|message= fields" },
+  { name: "ntopng Network Traffic Analysis (syslog)", format: "Syslog/Text", vendors: "ntopng network traffic analysis and security monitoring", detector: "ntopng keyword with alert_type=|severity=|src_ip=|proto= fields" },
+  { name: "Semgrep SAST (syslog)", format: "Syslog/Text", vendors: "Semgrep lightweight static analysis / SAST", detector: "semgrep keyword with rule_id=|severity=|file=|message= fields" },
+  { name: "GitLab Security Scan (syslog)", format: "Syslog/Text", vendors: "GitLab built-in security scanning (SAST/DAST/container/dependency)", detector: "gitlab keyword with scan_type=|severity=|vulnerability=|project= fields" },
+  { name: "xMatters Notification (syslog)", format: "Syslog/Text", vendors: "xMatters intelligent communication platform", detector: "xmatters keyword with event_id=|event_type=|priority=|status= fields" },
+  { name: "OpsGenie (JSON webhook)", format: "JSON", vendors: "Atlassian OpsGenie alert webhook", detector: "alert.alertId + alert.priority (P1-P5) + alert.status in JSON" },
+  { name: "Splunk On-Call / VictorOps (JSON)", format: "JSON", vendors: "Splunk On-Call (formerly VictorOps) incident alert", detector: "message_type (CRITICAL|WARNING) + entity_display_name + state_message in JSON" },
+  { name: "BigPanda AIOps (JSON)", format: "JSON", vendors: "BigPanda AI-powered incident correlation and AIOps", detector: "incident.status + incident.id + description + source_systems in JSON" },
+  { name: "Freshservice ITSM (JSON webhook)", format: "JSON", vendors: "Freshservice IT service management webhook", detector: "freshservice_webhook.ticket_id + ticket_subject + ticket_priority_name in JSON" },
+  { name: "BMC Helix ITSM (JSON)", format: "JSON", vendors: "BMC Helix ITSM (formerly BMC Remedy) incident API", detector: "Incident_Number + Priority + Status + Summary in JSON" },
+  { name: "ntopng Network Traffic Analysis (JSON)", format: "JSON", vendors: "ntopng network traffic monitoring JSON alert", detector: "alert_type + severity + src_ip/cli_ip + proto in JSON" },
+  { name: "Arkime / Moloch PCAP (JSON)", format: "JSON", vendors: "Arkime (formerly Moloch) full packet capture session", detector: "srcIp + dstIp + totBytes + srcPort/dstPort in JSON" },
+  { name: "Semgrep SAST (JSON)", format: "JSON", vendors: "Semgrep SAST JSON result output", detector: "check_id + severity + path + extra.message in JSON (or results[] array)" },
+  { name: "GitLab Security Scan (JSON)", format: "JSON", vendors: "GitLab vulnerability report API — SAST/DAST/container/dependency", detector: "category + severity + name + location.file + identifiers in JSON" },
+  { name: "AWS DevOps Guru (JSON)", format: "JSON", vendors: "AWS DevOps Guru ML-powered operational insight", detector: "detail.insightId + insightSeverity + insightStatus + insightType in JSON" },
 
   // ── Batch 36: Container Security, K8s, IaC Scanning, VPN, Scanner Outputs ────
   { name: "NeuVector Container Security (syslog)", format: "Syslog/Text", vendors: "NeuVector / SUSE NeuVector container runtime security", detector: "neuvector keyword with category=|threat=|from=|to=|action=|severity= fields" },
