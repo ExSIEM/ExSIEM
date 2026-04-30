@@ -5262,6 +5262,219 @@ function parseVelociraptor(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 27 — More Endpoint & Email Security (Harfanglab, Cynet, Blackpoint, CP Harmony, Sublime, Cofense, Ironscales, Sekoia) ──
+
+// Harfanglab EDR agent syslog event
+//   harfanglab: agent_id=... hostname=... rule_name=... process_name=... threat_score=...
+function parseHarfanglab(line: string): NormalizedLog | null {
+  if (!/harfanglab|HarfangLab|harfang/i.test(line)) return null;
+  if (!/agent_id=|rule_name=|threat_score=|process_name=/i.test(line)) return null;
+  const ruleName = line.match(/\brule_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\bhostname[=:\s]+([^\s,;]+)/i)?.[1];
+  const processName = line.match(/\bprocess_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const score = line.match(/\bthreat_score[=:\s]+([\d.]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;]+)/i)?.[1] ?? "detected";
+  const user = line.match(/\b(?:username|user_name|user)[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:src_ip|source_ip|local_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const level = /blocked|killed/i.test(status) ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "harfanglab",
+    level,
+    category: "endpoint",
+    message: `HarfangLab EDR: ${ruleName ?? "unknown rule"} on ${hostname ?? "unknown host"} [${processName ?? ""}] score=${score ?? "?"}`,
+    sourceIp: srcIp,
+    user,
+    hostname,
+    action: status,
+    rawLine: line,
+    parserUsed: "harfanglab",
+  };
+}
+
+// Cynet 360 autonomous breach protection syslog alert
+//   cynet: alert_type=... host=... threat_name=... status=... severity=...
+function parseCynet360(line: string): NormalizedLog | null {
+  if (!/cynet|Cynet/i.test(line)) return null;
+  if (!/alert_type=|threat_name=|cynet_id=|endpoint_name=/i.test(line)) return null;
+  const alertType = line.match(/\balert_type[=:\s]+([^\s,;]+)/i)?.[1];
+  const threatName = line.match(/\bthreat_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const endpoint = line.match(/\b(?:endpoint_name|host|hostname)[=:\s]+([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:src_ip|source_ip|ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const user = line.match(/\b(?:username|user)[=:\s]+([^\s,;]+)/i)?.[1];
+  const level = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "cynet-360",
+    level,
+    category: "endpoint",
+    message: `Cynet 360: ${alertType ?? "alert"} — ${threatName ?? "unknown threat"} on ${endpoint ?? "unknown"}`,
+    sourceIp: srcIp,
+    user,
+    hostname: endpoint,
+    action: status,
+    rawLine: line,
+    parserUsed: "cynet-360",
+  };
+}
+
+// Blackpoint Cyber MDR syslog alert
+//   blackpoint: incident_id=... threat_type=... endpoint=... status=... severity=...
+function parseBlackpointCyber(line: string): NormalizedLog | null {
+  if (!/blackpoint|Blackpoint/i.test(line)) return null;
+  if (!/incident_id=|threat_type=|endpoint=|blackpoint_id=/i.test(line)) return null;
+  const incidentId = line.match(/\b(?:incident_id|blackpoint_id)[=:\s]+([^\s,;]+)/i)?.[1];
+  const threatType = line.match(/\bthreat_type[=:\s]+([^\s,;]+)/i)?.[1];
+  const endpoint = line.match(/\bendpoint[=:\s]+([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:src_ip|ip_address|host_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const level = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "blackpoint-cyber",
+    level,
+    category: "endpoint",
+    message: `Blackpoint Cyber MDR: ${threatType ?? "incident"} [${incidentId ?? "?"}] on ${endpoint ?? "unknown"}`,
+    sourceIp: srcIp,
+    hostname: endpoint,
+    action: status,
+    rawLine: line,
+    parserUsed: "blackpoint-cyber",
+  };
+}
+
+// Check Point Harmony Endpoint (SandBlast Agent) syslog alert
+//   cp_harmony: blade=ThreatEmulation|AntiBot|AntiVirus severity=... protection_name=... host=...
+function parseCheckPointHarmony(line: string): NormalizedLog | null {
+  if (!/harmony.*endpoint|Harmony.*Endpoint|SandBlast.*Agent|check.*point.*harmony|checkpoint.*harmony/i.test(line)) return null;
+  if (!/blade=|protection_name=|confidence_level=|malware_action=/i.test(line)) return null;
+  const blade = line.match(/\bblade[=:\s]+([^\s,;]+)/i)?.[1];
+  const protection = line.match(/\bprotection_name[=:\s]+([^\s,;"]+)/i)?.[1];
+  const host = line.match(/\b(?:host|hostname|endpoint)[=:\s]+([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\b(?:action|malware_action)[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:src|src_ip|source_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const user = line.match(/\b(?:user|username|src_user)[=:\s]+([^\s,;]+)/i)?.[1];
+  const level = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "checkpoint-harmony-endpoint",
+    level,
+    category: "endpoint",
+    message: `CP Harmony Endpoint [${blade ?? "unknown blade"}]: ${protection ?? "unknown"} on ${host ?? "unknown"}`,
+    sourceIp: srcIp,
+    user,
+    hostname: host,
+    action,
+    rawLine: line,
+    parserUsed: "checkpoint-harmony-endpoint",
+  };
+}
+
+// Sublime Security email platform syslog alert
+//   sublime: message_id=... rule=... action=... from=... to=...
+function parseSublimeSecurity(line: string): NormalizedLog | null {
+  if (!/sublime.*security|Sublime.*Security|sublimesecurity/i.test(line)) return null;
+  if (!/message_id=|rule=|from_address=|sublime_score=/i.test(line)) return null;
+  const rule = line.match(/\brule[=:\s]+([^\s,;"]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
+  const from = line.match(/\b(?:from_address|from|sender)[=:\s]+([^\s,;]+)/i)?.[1];
+  const to = line.match(/\b(?:to_address|to|recipient)[=:\s]+([^\s,;]+)/i)?.[1];
+  const score = line.match(/\bsublime_score[=:\s]+([\d.]+)/i)?.[1];
+  const msgId = line.match(/\bmessage_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const level = /block|quarantine/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "sublime-security",
+    level,
+    category: "email",
+    message: `Sublime Security: rule=${rule ?? "?"} action=${action ?? "?"} from=${from ?? "?"} to=${to ?? "?"} score=${score ?? "?"}`,
+    user: from,
+    action,
+    rawLine: line,
+    parserUsed: "sublime-security",
+  };
+}
+
+// Cofense Phishing Intelligence / Triage syslog report
+//   cofense: report_id=... category=... reporter=... subject=... threat_type=...
+function parseCofense(line: string): NormalizedLog | null {
+  if (!/cofense|Cofense|PhishMe/i.test(line)) return null;
+  if (!/report_id=|threat_type=|reporter=|phish_score=/i.test(line)) return null;
+  const reportId = line.match(/\breport_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const threatType = line.match(/\bthreat_type[=:\s]+([^\s,;]+)/i)?.[1];
+  const category = line.match(/\bcategory[=:\s]+([^\s,;]+)/i)?.[1];
+  const reporter = line.match(/\breporter[=:\s]+([^\s,;]+)/i)?.[1];
+  const subject = line.match(/\bsubject[=:\s]+"?([^";,]+)"?/i)?.[1];
+  const score = line.match(/\bphish_score[=:\s]+([\d.]+)/i)?.[1];
+  const level = /malicious|phishing/i.test(category ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "cofense",
+    level,
+    category: "email",
+    message: `Cofense: ${threatType ?? "report"} [${reportId ?? "?"}] reporter=${reporter ?? "?"} subject="${subject ?? "?"}" score=${score ?? "?"}`,
+    user: reporter,
+    action: category,
+    rawLine: line,
+    parserUsed: "cofense",
+  };
+}
+
+// Ironscales anti-phishing platform syslog incident
+//   ironscales: incident_id=... threat_type=... mailbox=... status=... severity=...
+function parseIronscales(line: string): NormalizedLog | null {
+  if (!/ironscales|IRONSCALES/i.test(line)) return null;
+  if (!/incident_id=|threat_type=|mailbox=|ironscales_id=/i.test(line)) return null;
+  const incidentId = line.match(/\b(?:incident_id|ironscales_id)[=:\s]+([^\s,;]+)/i)?.[1];
+  const threatType = line.match(/\bthreat_type[=:\s]+([^\s,;]+)/i)?.[1];
+  const mailbox = line.match(/\b(?:mailbox|recipient)[=:\s]+([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;]+)/i)?.[1];
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "ironscales",
+    level,
+    category: "email",
+    message: `Ironscales: ${threatType ?? "incident"} [${incidentId ?? "?"}] mailbox=${mailbox ?? "?"}`,
+    user: mailbox,
+    action: status,
+    rawLine: line,
+    parserUsed: "ironscales",
+  };
+}
+
+// Sekoia.io XDR/SIEM intelligence center syslog alert
+//   sekoia: rule_uuid=... severity=... name=... source_ip=... intake_key=...
+function parseSekoiaIO(line: string): NormalizedLog | null {
+  if (!/sekoia|Sekoia/i.test(line)) return null;
+  if (!/rule_uuid=|intake_key=|sekoiaio|sekoia\.io/i.test(line)) return null;
+  const ruleName = line.match(/\b(?:rule_name|name)[=:\s]+([^\s,;"]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:source_ip|src_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const dstIp = line.match(/\b(?:destination_ip|dst_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const user = line.match(/\b(?:user|username)[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
+  const level = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "sekoia-io",
+    level,
+    category: "siem",
+    message: `Sekoia.io XDR: ${ruleName ?? "alert"} severity=${severity ?? "?"}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    user,
+    action,
+    rawLine: line,
+    parserUsed: "sekoia-io",
+  };
+}
+
 // ── Batch 25 text parsers ─────────────────────────────────────────────────────
 
 // GCP Cloud Armor WAF syslog (httpRequest + securityPolicy in Cloud Logging text export)
@@ -6278,6 +6491,220 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 27 JSON parsers — More Endpoint & Email Security ───────────────────
+
+// Harfanglab EDR API alert JSON
+//   { "agent_id": "...", "rule": { "name": "...", "score": 95 }, "process": { "name": "..." }, "status": "detected" }
+function parseHarfanglabJson(obj: any): NormalizedLog | null {
+  if (!obj?.agent_id || !obj?.rule?.name) return null;
+  if (typeof obj.rule.score !== "number" && !obj.process?.name) return null;
+  const hostname = obj.hostname ?? obj.endpoint ?? obj.host ?? "unknown";
+  const ruleName = obj.rule.name;
+  const score = obj.rule.score ?? obj.threat_score;
+  const processName = obj.process?.name ?? obj.process_name;
+  const status = obj.status ?? obj.action ?? "detected";
+  const user = obj.username ?? obj.user ?? obj.owner;
+  const srcIp = obj.local_ip ?? obj.src_ip ?? obj.ip;
+  const level = score >= 80 ? "error" : score >= 50 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "harfanglab",
+    level,
+    category: "endpoint",
+    message: `HarfangLab EDR: ${ruleName} on ${hostname} [${processName ?? ""}] score=${score ?? "?"}`,
+    sourceIp: srcIp,
+    user,
+    hostname,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "harfanglab-json",
+  };
+}
+
+// Cynet 360 API alert JSON
+//   { "alert_type": "Ransomware", "endpoint_name": "...", "threat_name": "...", "severity": "High", "status": "Resolved" }
+function parseCynet360Json(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type || !obj?.endpoint_name) return null;
+  if (!obj?.threat_name && !obj?.cynet_id) return null;
+  const alertType = obj.alert_type;
+  const endpoint = obj.endpoint_name ?? obj.hostname ?? obj.host;
+  const threatName = obj.threat_name ?? alertType;
+  const severity = obj.severity ?? obj.risk_level ?? "Medium";
+  const status = obj.status ?? obj.resolution ?? "detected";
+  const srcIp = obj.ip_address ?? obj.host_ip ?? obj.src_ip;
+  const user = obj.username ?? obj.user;
+  const level = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cynet-360",
+    level,
+    category: "endpoint",
+    message: `Cynet 360: ${alertType} — ${threatName} on ${endpoint}`,
+    sourceIp: srcIp,
+    user,
+    hostname: endpoint,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cynet-360-json",
+  };
+}
+
+// Blackpoint Cyber MDR webhook JSON
+//   { "incident_id": "...", "threat_type": "Lateral Movement", "endpoint": "...", "severity": "High", "status": "Active" }
+function parseBlackpointCyberJson(obj: any): NormalizedLog | null {
+  if (!obj?.incident_id || !obj?.threat_type) return null;
+  if (!obj?.endpoint && !obj?.hostname) return null;
+  const incidentId = obj.incident_id;
+  const threatType = obj.threat_type;
+  const endpoint = obj.endpoint ?? obj.hostname ?? obj.host;
+  const severity = obj.severity ?? "Medium";
+  const status = obj.status ?? "active";
+  const srcIp = obj.ip_address ?? obj.host_ip ?? obj.src_ip;
+  const level = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "blackpoint-cyber",
+    level,
+    category: "endpoint",
+    message: `Blackpoint Cyber MDR: ${threatType} [${incidentId}] on ${endpoint}`,
+    sourceIp: srcIp,
+    hostname: endpoint,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "blackpoint-cyber-json",
+  };
+}
+
+// Check Point Harmony Endpoint JSON (SmartEvent / Management API alert)
+//   { "blade": "Anti-Bot", "protection_name": "...", "host": "...", "severity": "Critical", "action": "Prevent" }
+function parseCheckPointHarmonyJson(obj: any): NormalizedLog | null {
+  if (!obj?.blade || !obj?.protection_name) return null;
+  if (!/Anti-Bot|Anti-Virus|Threat Emulation|Sandblast|Harmony/i.test(obj.blade ?? obj.product ?? "")) return null;
+  const blade = obj.blade ?? obj.product;
+  const protection = obj.protection_name ?? obj.malware_name;
+  const host = obj.host ?? obj.endpoint_name ?? obj.src_machine_name;
+  const severity = obj.severity ?? obj.confidence_level ?? "Medium";
+  const action = obj.action ?? obj.prevention_key ?? "detect";
+  const srcIp = obj.src ?? obj.src_ip ?? obj.origin_ip;
+  const user = obj.src_user_name ?? obj.user_name ?? obj.user;
+  const level = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time * 1000) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "checkpoint-harmony-endpoint",
+    level,
+    category: "endpoint",
+    message: `CP Harmony Endpoint [${blade}]: ${protection} on ${host ?? "unknown"}`,
+    sourceIp: srcIp,
+    user,
+    hostname: host,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "checkpoint-harmony-endpoint-json",
+  };
+}
+
+// Sublime Security API alert JSON
+//   { "id": "...", "rule": { "name": "..." }, "message": { "from": { "email": "..." } }, "action": "move_to_spam", "score": 0.93 }
+function parseSublimeSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule?.name || !obj?.action) return null;
+  if (!obj?.message?.from?.email && !obj?.sender && !obj?.from_address) return null;
+  const ruleName = obj.rule.name;
+  const action = obj.action;
+  const from = obj.message?.from?.email ?? obj.sender ?? obj.from_address;
+  const to = obj.message?.to?.[0]?.email ?? obj.recipient ?? obj.to_address;
+  const score = obj.score ?? obj.rule?.score;
+  const severity = obj.severity ?? (score >= 0.9 ? "high" : score >= 0.6 ? "medium" : "low");
+  const level = /block|quarantine|move_to_spam/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "sublime-security",
+    level,
+    category: "email",
+    message: `Sublime Security: ${ruleName} → ${action} | from=${from ?? "?"} to=${to ?? "?"}`,
+    user: from,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "sublime-security-json",
+  };
+}
+
+// Cofense Triage / Intelligence API report JSON
+//   { "report_id": 1234, "category": "Malicious", "threat_type": "Phishing", "reporter": "user@example.com", "phish_score": 0.95 }
+function parseCofenseJson(obj: any): NormalizedLog | null {
+  if (!obj?.report_id || !obj?.threat_type) return null;
+  if (!obj?.reporter && !obj?.reporter_email) return null;
+  const reportId = obj.report_id;
+  const threatType = obj.threat_type;
+  const category = obj.category ?? obj.classification ?? "unknown";
+  const reporter = obj.reporter ?? obj.reporter_email;
+  const subject = obj.subject ?? obj.email_subject;
+  const score = obj.phish_score ?? obj.score;
+  const level = /malicious|phishing/i.test(category) ? "warn" : "info";
+  return {
+    timestamp: obj.reported_at ? new Date(obj.reported_at) : new Date(),
+    source: "cofense",
+    level,
+    category: "email",
+    message: `Cofense: ${threatType} [#${reportId}] from reporter=${reporter} subject="${subject ?? "?"}" score=${score ?? "?"}`,
+    user: reporter,
+    action: category,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cofense-json",
+  };
+}
+
+// Ironscales API incident JSON
+//   { "incident_id": "...", "threat_type": "Phishing", "mailbox": "user@company.com", "severity": "High", "status": "Auto-Remediated" }
+function parseIronscalesJson(obj: any): NormalizedLog | null {
+  if (!obj?.incident_id || !obj?.threat_type) return null;
+  if (!obj?.mailbox && !obj?.recipient) return null;
+  const incidentId = obj.incident_id;
+  const threatType = obj.threat_type;
+  const mailbox = obj.mailbox ?? obj.recipient;
+  const severity = obj.severity ?? obj.risk_level ?? "Medium";
+  const status = obj.status ?? obj.resolution ?? "detected";
+  const level = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "ironscales",
+    level,
+    category: "email",
+    message: `Ironscales: ${threatType} [${incidentId}] mailbox=${mailbox}`,
+    user: mailbox,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ironscales-json",
+  };
+}
+
+// Sekoia.io Intelligence Center / XDR API alert JSON
+//   { "rule": { "uuid": "...", "name": "..." }, "severity": 80, "source": { "ip": "..." }, "status": "ongoing" }
+function parseSekoiaIOJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule?.uuid || !obj?.rule?.name) return null;
+  if (typeof obj.severity === "undefined" && !obj.status) return null;
+  const ruleName = obj.rule.name;
+  const severity = obj.severity ?? obj.urgency?.value ?? 50;
+  const status = obj.status ?? "ongoing";
+  const srcIp = obj.source?.ip ?? obj.source_ip ?? obj.src_ip;
+  const dstIp = obj.target?.ip ?? obj.destination_ip ?? obj.dst_ip;
+  const user = obj.source?.user ?? obj.username ?? obj.user;
+  const level = severity >= 80 ? "error" : severity >= 50 ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "sekoia-io",
+    level,
+    category: "siem",
+    message: `Sekoia.io XDR: ${ruleName} [severity=${severity}] status=${status}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    user,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "sekoia-io-json",
   };
 }
 
@@ -12066,6 +12493,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 27 JSON parsers — More Endpoint & Email Security ──────────────
+
+    // Harfanglab EDR JSON — needs agent_id + rule.name + rule.score/process.name
+    const harfanglabJson = parseHarfanglabJson(obj);
+    if (harfanglabJson) return harfanglabJson;
+
+    // Cynet 360 JSON — needs alert_type + endpoint_name + threat_name/cynet_id
+    const cynet360Json = parseCynet360Json(obj);
+    if (cynet360Json) return cynet360Json;
+
+    // Blackpoint Cyber MDR JSON — needs incident_id + threat_type + endpoint/hostname
+    const blackpointCyberJson = parseBlackpointCyberJson(obj);
+    if (blackpointCyberJson) return blackpointCyberJson;
+
+    // Check Point Harmony Endpoint JSON — needs blade=Anti-Bot|Anti-Virus|Threat Emulation + protection_name
+    const checkPointHarmonyJson = parseCheckPointHarmonyJson(obj);
+    if (checkPointHarmonyJson) return checkPointHarmonyJson;
+
+    // Sublime Security JSON — needs rule.name + action + message.from.email/sender
+    const sublimeSecurityJson = parseSublimeSecurityJson(obj);
+    if (sublimeSecurityJson) return sublimeSecurityJson;
+
+    // Cofense Triage JSON — needs report_id + threat_type + reporter/reporter_email
+    const cofenseJson = parseCofenseJson(obj);
+    if (cofenseJson) return cofenseJson;
+
+    // Ironscales JSON — needs incident_id + threat_type + mailbox/recipient
+    const ironscalesJson = parseIronscalesJson(obj);
+    if (ironscalesJson) return ironscalesJson;
+
+    // Sekoia.io XDR JSON — needs rule.uuid + rule.name + severity/status
+    const sekoiaIOJson = parseSekoiaIOJson(obj);
+    if (sekoiaIOJson) return sekoiaIOJson;
+
     // ── Batch 26 JSON parsers — Endpoint Security ────────────────────────────
 
     // CrowdStrike Falcon Streaming API JSON — needs metadata.eventType + event.ComputerName
@@ -14125,6 +14586,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 27 — More Endpoint & Email Security syslog parsers ────────────────
+
+  // 270. Harfanglab EDR syslog
+  if (/harfanglab|HarfangLab|harfang/i.test(trimmed) && /agent_id=|rule_name=|threat_score=|process_name=/i.test(trimmed)) {
+    const parsed = parseHarfanglab(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 271. Cynet 360 endpoint syslog
+  if (/cynet|Cynet/i.test(trimmed) && /alert_type=|threat_name=|cynet_id=|endpoint_name=/i.test(trimmed)) {
+    const parsed = parseCynet360(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 272. Blackpoint Cyber MDR syslog
+  if (/blackpoint|Blackpoint/i.test(trimmed) && /incident_id=|threat_type=|endpoint=|blackpoint_id=/i.test(trimmed)) {
+    const parsed = parseBlackpointCyber(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 273. Check Point Harmony Endpoint syslog
+  if (/harmony.*endpoint|Harmony.*Endpoint|SandBlast.*Agent|check.*point.*harmony|checkpoint.*harmony/i.test(trimmed) && /blade=|protection_name=|confidence_level=|malware_action=/i.test(trimmed)) {
+    const parsed = parseCheckPointHarmony(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 274. Sublime Security email platform syslog
+  if (/sublime.*security|Sublime.*Security|sublimesecurity/i.test(trimmed) && /message_id=|rule=|from_address=|sublime_score=/i.test(trimmed)) {
+    const parsed = parseSublimeSecurity(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 275. Cofense Phishing Intelligence / Triage syslog
+  if (/cofense|Cofense|PhishMe/i.test(trimmed) && /report_id=|threat_type=|reporter=|phish_score=/i.test(trimmed)) {
+    const parsed = parseCofense(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 276. Ironscales anti-phishing syslog
+  if (/ironscales|IRONSCALES/i.test(trimmed) && /incident_id=|threat_type=|mailbox=|ironscales_id=/i.test(trimmed)) {
+    const parsed = parseIronscales(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 277. Sekoia.io XDR syslog
+  if (/sekoia|Sekoia/i.test(trimmed) && /rule_uuid=|intake_key=|sekoiaio|sekoia\.io/i.test(trimmed)) {
+    const parsed = parseSekoiaIO(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 26 — Endpoint Security syslog parsers ───────────────────────────
 
   // 262. CrowdStrike Falcon sensor / streaming API syslog
@@ -14727,6 +15238,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 27: More Endpoint & Email Security — Harfanglab, Cynet, Blackpoint, CP Harmony, Sublime, Cofense, Ironscales, Sekoia ──
+  { name: "Harfanglab EDR (syslog)", format: "Syslog/Text", vendors: "Harfanglab ANSSI-certified endpoint detection & response", detector: "harfanglab|HarfangLab keyword with agent_id=|rule_name=|threat_score=|process_name= fields" },
+  { name: "Cynet 360 (syslog)", format: "Syslog/Text", vendors: "Cynet 360 autonomous breach protection platform", detector: "cynet|Cynet keyword with alert_type=|threat_name=|cynet_id=|endpoint_name= fields" },
+  { name: "Blackpoint Cyber MDR (syslog)", format: "Syslog/Text", vendors: "Blackpoint Cyber managed detection & response", detector: "blackpoint|Blackpoint keyword with incident_id=|threat_type=|endpoint=|blackpoint_id= fields" },
+  { name: "Check Point Harmony Endpoint (syslog)", format: "Syslog/Text", vendors: "Check Point Harmony Endpoint / SandBlast Agent", detector: "harmony.*endpoint|SandBlast.*Agent keyword with blade=|protection_name=|confidence_level=|malware_action= fields" },
+  { name: "Sublime Security (syslog)", format: "Syslog/Text", vendors: "Sublime Security AI-native email security platform", detector: "sublime.*security|sublimesecurity keyword with message_id=|rule=|from_address=|sublime_score= fields" },
+  { name: "Cofense Triage (syslog)", format: "Syslog/Text", vendors: "Cofense PhishMe / Triage phishing intelligence platform", detector: "cofense|Cofense|PhishMe keyword with report_id=|threat_type=|reporter=|phish_score= fields" },
+  { name: "Ironscales (syslog)", format: "Syslog/Text", vendors: "Ironscales AI-powered anti-phishing platform", detector: "ironscales|IRONSCALES keyword with incident_id=|threat_type=|mailbox=|ironscales_id= fields" },
+  { name: "Sekoia.io XDR (syslog)", format: "Syslog/Text", vendors: "Sekoia.io Intelligence Center / XDR SIEM platform", detector: "sekoia|Sekoia keyword with rule_uuid=|intake_key=|sekoiaio|sekoia.io fields" },
+  { name: "Harfanglab EDR (JSON)", format: "JSON", vendors: "Harfanglab ANSSI-certified EDR API alert", detector: "agent_id + rule.name + rule.score/process.name in JSON" },
+  { name: "Cynet 360 (JSON)", format: "JSON", vendors: "Cynet 360 autonomous breach protection API alert", detector: "alert_type + endpoint_name + threat_name/cynet_id in JSON" },
+  { name: "Blackpoint Cyber MDR (JSON)", format: "JSON", vendors: "Blackpoint Cyber MDR webhook alert", detector: "incident_id + threat_type + endpoint/hostname in JSON" },
+  { name: "Check Point Harmony Endpoint (JSON)", format: "JSON", vendors: "Check Point Harmony Endpoint / SandBlast Agent SmartEvent alert", detector: "blade=Anti-Bot|Anti-Virus|Threat Emulation + protection_name in JSON" },
+  { name: "Sublime Security (JSON)", format: "JSON", vendors: "Sublime Security email platform API alert", detector: "rule.name + action + message.from.email/sender in JSON" },
+  { name: "Cofense Triage (JSON)", format: "JSON", vendors: "Cofense Triage API phishing report", detector: "report_id + threat_type + reporter/reporter_email in JSON" },
+  { name: "Ironscales (JSON)", format: "JSON", vendors: "Ironscales API incident webhook", detector: "incident_id + threat_type + mailbox/recipient in JSON" },
+  { name: "Sekoia.io XDR (JSON)", format: "JSON", vendors: "Sekoia.io Intelligence Center / XDR API alert", detector: "rule.uuid + rule.name + severity/status in JSON" },
 
   // ── Batch 26: Endpoint Security — CrowdStrike, Cortex XDR, Trellix/McAfee, Morphisec, Velociraptor ──
   { name: "CrowdStrike Falcon (syslog)", format: "Syslog/Text", vendors: "CrowdStrike Falcon sensor / Streaming API", detector: "crowdstrike|CrowdStrike|falcon.*sensor|event_simpleName= keyword with ComputerName=|aid=|cid= fields" },
