@@ -5379,6 +5379,136 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 59 — Sectigo, DigiCert, AppViewX, cert-manager, Let's Encrypt / Venafi PKI ───────────
+
+// Sectigo Certificate Manager syslog
+//   sectigo: event=CertificateIssued cn="app.corp.com" serial=0A1B2C3D validTo=2025-12-31 template=WebServer requester=alice@corp.com ca=Sectigo-SubCA
+function parseSectigoSyslog(line: string): NormalizedLog | null {
+  if (!/\bsectigo\b/i.test(line)) return null;
+  if (!/\b(?:CertificateIssued|CertificateRevoked|cn=|serial=|validTo=|template=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const cn = /cn="([^"]+)"/i.exec(line)?.[1] ?? /cn=(\S+)/i.exec(line)?.[1] ?? "";
+  const serial = /serial=(\S+)/i.exec(line)?.[1] ?? "";
+  const validTo = /validTo=(\S+)/i.exec(line)?.[1] ?? "";
+  const template = /template=(\S+)/i.exec(line)?.[1] ?? "";
+  const requester = /requester=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /revoked|expired|denied/i.test(event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "sectigo",
+    level: lvl,
+    category: "security",
+    message: `Sectigo ${event} cn="${cn}" serial=${serial} validTo=${validTo} template=${template} requester=${requester}`,
+    user: requester,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseSectigoSyslog",
+  };
+}
+
+// DigiCert CertCentral syslog
+//   digicert: event=OrderApproved order_id=OD-12345 cn="api.corp.com" product_type=OV-SSL requester=bob@corp.com status=issued expiry=2025-06-30
+function parseDigiCertSyslog(line: string): NormalizedLog | null {
+  if (!/\bdigicert\b/i.test(line)) return null;
+  if (!/\b(?:order_id=|OrderApproved|OrderRevoked|product_type=|expiry=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const orderId = /order_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const cn = /cn="([^"]+)"/i.exec(line)?.[1] ?? /cn=(\S+)/i.exec(line)?.[1] ?? "";
+  const product = /product_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const requester = /requester=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const expiry = /expiry=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /revok|deny|fail|expired/i.test(event + status) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "digicert",
+    level: lvl,
+    category: "security",
+    message: `DigiCert ${event} order=${orderId} cn="${cn}" product=${product} requester=${requester} status=${status} expiry=${expiry}`,
+    user: requester,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseDigiCertSyslog",
+  };
+}
+
+// AppViewX certificate lifecycle management syslog
+//   appviewx: event=CertRenewalTriggered cert_id=CRT-999 cn="db.corp.com" days_to_expiry=15 owner=sre@corp.com workflow=AutoRenew status=initiated
+function parseAppViewXSyslog(line: string): NormalizedLog | null {
+  if (!/\bappviewx\b/i.test(line)) return null;
+  if (!/\b(?:cert_id=|days_to_expiry=|CertRenewal|workflow=|owner=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const certId = /cert_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const cn = /cn="([^"]+)"/i.exec(line)?.[1] ?? /cn=(\S+)/i.exec(line)?.[1] ?? "";
+  const days = /days_to_expiry=(\d+)/i.exec(line)?.[1] ?? "";
+  const owner = /owner=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const workflow = /workflow=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = parseInt(days || "100", 10) <= 30 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "appviewx",
+    level: lvl,
+    category: "security",
+    message: `AppViewX ${event} cert=${certId} cn="${cn}" days_left=${days} owner=${owner} workflow=${workflow}`,
+    user: owner,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseAppViewXSyslog",
+  };
+}
+
+// Kubernetes cert-manager syslog
+//   cert-manager: namespace=production name=api-tls issuer=letsencrypt-prod reason=Issued message="Certificate issued successfully" duration=30s not_after=2025-09-01
+function parseCertManagerSyslog(line: string): NormalizedLog | null {
+  if (!/\bcert[.\-]manager\b/i.test(line)) return null;
+  if (!/\b(?:issuer=|not_after=|Certificate.*issued|CertificateRequest|namespace=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const namespace = /namespace=(\S+)/i.exec(line)?.[1] ?? "";
+  const name = /\bname=(\S+)/i.exec(line)?.[1] ?? "";
+  const issuer = /issuer=(\S+)/i.exec(line)?.[1] ?? "";
+  const reason = /reason=(\S+)/i.exec(line)?.[1] ?? "";
+  const notAfter = /not_after=(\S+)/i.exec(line)?.[1] ?? "";
+  const msg = /message="([^"]+)"/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /fail|error|denied|expired/i.test(reason + msg) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cert-manager",
+    level: lvl,
+    category: "security",
+    message: `cert-manager namespace=${namespace} cert=${name} issuer=${issuer} reason=${reason} notAfter=${notAfter} ${msg}`,
+    action: reason,
+    rawLine: line,
+    parserUsed: "parseCertManagerSyslog",
+  };
+}
+
+// Let's Encrypt / ACME challenge syslog
+//   letsencrypt: domain=app.corp.com challenge_type=http-01 status=valid order_url=https://acme-v02... expiry=2025-07-15 renew_before=30
+function parseLetsEncryptSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:letsencrypt|let.*encrypt|acme[.\-]v\d|certbot)\b/i.test(line)) return null;
+  if (!/\b(?:challenge_type=|order_url=|renew_before=|acme.*challenge|certbot.*renew)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const domain = /domain=(\S+)/i.exec(line)?.[1] ?? "";
+  const challenge = /challenge_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const expiry = /expiry=(\S+)/i.exec(line)?.[1] ?? "";
+  const renewBefore = /renew_before=(\d+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /fail|invalid|error/i.test(status) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "letsencrypt",
+    level: lvl,
+    category: "security",
+    message: `Let's Encrypt domain=${domain} challenge=${challenge} status=${status} expiry=${expiry} renewBefore=${renewBefore}`,
+    action: status,
+    rawLine: line,
+    parserUsed: "parseLetsEncryptSyslog",
+  };
+}
+
 // ── Batch 58 — Sumo Logic, Coralogix, Graylog Enterprise, Cribl, Devo ───────────────────────────
 
 // Sumo Logic SIEM syslog
@@ -11081,6 +11211,136 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 59 JSON parsers — Venafi, Sectigo, DigiCert, AppViewX, cert-manager ───────────────────
+
+function parseVenafiJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Venafi TLS Protect JSON: CertificateDN + EventName + Result + RequestedBy
+  const certDN = obj.CertificateDN ?? obj.certificateDN ?? obj.certificate_dn ?? "";
+  const eventName = obj.EventName ?? obj.event_name ?? obj.EventType ?? "";
+  if (!certDN && !eventName) return null;
+  if (!obj.Result && !obj.KeyAlgorithm && !obj.ValidTo && !obj.IssuingCA) return null;
+  const result = obj.Result ?? obj.result ?? "";
+  const requester = obj.RequestedBy ?? obj.requested_by ?? obj.user ?? "";
+  const cn = obj.CN ?? obj.SubjectCN ?? obj.subject_cn ?? "";
+  const validTo = obj.ValidTo ?? obj.valid_to ?? obj.expiry ?? "";
+  const issuingCA = obj.IssuingCA ?? obj.issuing_ca ?? "";
+  const lvl: "error" | "warn" | "info" = /fail|revok|deny/i.test(String(result) + String(eventName)) ? "warn" : "info";
+  return {
+    timestamp: obj.EventDate ? new Date(obj.EventDate) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "venafi",
+    level: lvl,
+    category: "security",
+    message: `Venafi ${eventName} cn="${cn}" result=${result} requester=${requester} validTo=${validTo} ca=${issuingCA}`,
+    user: requester,
+    action: String(result),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseVenafiJson",
+  };
+}
+
+function parseSectigoJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Sectigo Certificate Manager API JSON: event + cn + serialNumber + validTo + template
+  const event = obj.event ?? obj.eventType ?? obj.action ?? "";
+  const cn = obj.cn ?? obj.commonName ?? obj.subjectDN ?? "";
+  if (!event && !cn) return null;
+  if (!obj.serialNumber && !obj.validTo && !obj.template) return null;
+  const serial = obj.serialNumber ?? obj.serial ?? "";
+  const validTo = obj.validTo ?? obj.expires ?? obj.expirationDate ?? "";
+  const template = obj.template ?? obj.certificateType ?? "";
+  const requester = obj.requester ?? obj.requestedBy ?? obj.email ?? "";
+  const lvl: "error" | "warn" | "info" = /revok|fail|expir/i.test(String(event)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "sectigo",
+    level: lvl,
+    category: "security",
+    message: `Sectigo ${event} cn="${cn}" serial=${serial} validTo=${validTo} template=${template} requester=${requester}`,
+    user: requester,
+    action: String(event),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSectigoJson",
+  };
+}
+
+function parseDigiCertJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // DigiCert CertCentral API JSON: order_id + common_name + product_name_id + status + date_created
+  const orderId = obj.order_id ?? obj.orderId ?? obj.id ?? "";
+  const cn = obj.common_name ?? obj.commonName ?? obj.certificate?.common_name ?? "";
+  if (!orderId && !cn) return null;
+  if (!obj.status && !obj.product_name_id && !obj.date_created) return null;
+  const product = obj.product_name_id ?? obj.product?.name ?? "";
+  const status = obj.status ?? obj.order_status ?? "";
+  const requester = obj.requester?.email ?? obj.email ?? "";
+  const validTill = obj.certificate?.valid_till ?? obj.valid_till ?? "";
+  const lvl: "error" | "warn" | "info" = /revok|fail|expired/i.test(String(status)) ? "warn" : "info";
+  return {
+    timestamp: obj.date_created ? new Date(obj.date_created) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "digicert",
+    level: lvl,
+    category: "security",
+    message: `DigiCert order=${orderId} cn="${cn}" product=${product} status=${status} requester=${requester} validTill=${validTill}`,
+    user: requester,
+    action: String(status),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDigiCertJson",
+  };
+}
+
+function parseAppViewXJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // AppViewX JSON: event + certId + commonName + daysToExpiry + owner + workflowName
+  const event = obj.event ?? obj.eventType ?? obj.action ?? "";
+  const certId = obj.certId ?? obj.cert_id ?? obj.id ?? "";
+  if (!event && !certId) return null;
+  if (!obj.commonName && !obj.daysToExpiry && !obj.workflowName) return null;
+  const cn = obj.commonName ?? obj.common_name ?? "";
+  const days = Number(obj.daysToExpiry ?? obj.days_to_expiry ?? 100);
+  const owner = obj.owner ?? obj.email ?? "";
+  const workflow = obj.workflowName ?? obj.workflow ?? "";
+  const lvl: "error" | "warn" | "info" = days <= 30 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "appviewx",
+    level: lvl,
+    category: "security",
+    message: `AppViewX ${event} cert=${certId} cn="${cn}" daysLeft=${days} owner=${owner} workflow=${workflow}`,
+    user: owner,
+    action: String(event),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAppViewXJson",
+  };
+}
+
+function parseCertManagerJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // cert-manager Kubernetes JSON: kind=Certificate + spec.dnsNames + spec.issuerRef + status.conditions
+  const kind = obj.kind ?? "";
+  if (kind !== "Certificate" && kind !== "CertificateRequest" && kind !== "Order") return null;
+  const name = obj.metadata?.name ?? obj.name ?? "";
+  const namespace = obj.metadata?.namespace ?? obj.namespace ?? "";
+  if (!name && !namespace) return null;
+  const issuerRef = obj.spec?.issuerRef?.name ?? obj.issuer ?? "";
+  const dnsNames = Array.isArray(obj.spec?.dnsNames) ? obj.spec.dnsNames[0] : (obj.spec?.commonName ?? "");
+  const conditions = Array.isArray(obj.status?.conditions) ? obj.status.conditions : [];
+  const readyCond = conditions.find((c: any) => c.type === "Ready");
+  const reason = readyCond?.reason ?? obj.reason ?? "";
+  const condStatus = readyCond?.status ?? obj.status ?? "";
+  const lvl: "error" | "warn" | "info" = /false|fail|error/i.test(String(condStatus)) ? "warn" : "info";
+  return {
+    timestamp: obj.metadata?.creationTimestamp ? new Date(obj.metadata.creationTimestamp) : new Date(),
+    source: "cert-manager",
+    level: lvl,
+    category: "security",
+    message: `cert-manager ${kind} namespace=${namespace} name=${name} dns=${dnsNames} issuer=${issuerRef} reason=${reason} ready=${condStatus}`,
+    action: reason,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCertManagerJson",
   };
 }
 
@@ -22521,6 +22781,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 59 JSON parsers — Venafi, Sectigo, DigiCert, AppViewX, cert-manager ────────────────
+
+    // Venafi TLS Protect — needs CertificateDN + EventName + Result + RequestedBy
+    const venafiJ = parseVenafiJson(obj);
+    if (venafiJ) return venafiJ;
+
+    // Sectigo CA — needs event + cn + serialNumber + validTo + template
+    const sectigoJ = parseSectigoJson(obj);
+    if (sectigoJ) return sectigoJ;
+
+    // DigiCert CertCentral — needs order_id + common_name + status + product_name_id
+    const digiCertJ = parseDigiCertJson(obj);
+    if (digiCertJ) return digiCertJ;
+
+    // AppViewX — needs event + certId + commonName + daysToExpiry
+    const appViewXJ = parseAppViewXJson(obj);
+    if (appViewXJ) return appViewXJ;
+
+    // cert-manager k8s — needs kind=Certificate/CertificateRequest + metadata.name + spec.issuerRef
+    const certMgrJ = parseCertManagerJson(obj);
+    if (certMgrJ) return certMgrJ;
+
     // ── Batch 58 JSON parsers — Coralogix, Graylog Enterprise, Devo ──────────────────────────────
 
     // Coralogix — needs applicationName + subsystemName + severity + text
@@ -25572,6 +25854,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 59 — Sectigo, DigiCert, AppViewX, cert-manager, Let's Encrypt / Venafi PKI ───────────
+
+  // 447. Sectigo Certificate Manager
+  if (/\bsectigo\b/i.test(trimmed) && /\b(?:CertificateIssued|CertificateRevoked|cn=|serial=|validTo=|template=)\b/i.test(trimmed)) {
+    const parsed = parseSectigoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 448. DigiCert CertCentral
+  if (/\bdigicert\b/i.test(trimmed) && /\b(?:order_id=|OrderApproved|OrderRevoked|product_type=|expiry=)\b/i.test(trimmed)) {
+    const parsed = parseDigiCertSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 449. AppViewX certificate lifecycle
+  if (/\bappviewx\b/i.test(trimmed) && /\b(?:cert_id=|days_to_expiry=|CertRenewal|workflow=|owner=)\b/i.test(trimmed)) {
+    const parsed = parseAppViewXSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 450. Kubernetes cert-manager
+  if (/\bcert[.\-]manager\b/i.test(trimmed) && /\b(?:issuer=|not_after=|Certificate.*issued|CertificateRequest|namespace=)\b/i.test(trimmed)) {
+    const parsed = parseCertManagerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 451. Let's Encrypt / ACME / certbot
+  if (/\b(?:letsencrypt|let.*encrypt|acme[.\-]v\d|certbot)\b/i.test(trimmed) && /\b(?:challenge_type=|order_url=|renew_before=|acme.*challenge|certbot.*renew)\b/i.test(trimmed)) {
+    const parsed = parseLetsEncryptSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 58 — Sumo Logic, Coralogix, Graylog Enterprise, Cribl, Devo ────────────────────────────
 
   // 443. Sumo Logic SIEM syslog
@@ -27282,6 +27596,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 59: Sectigo, DigiCert, AppViewX, cert-manager, Let's Encrypt / Venafi PKI ─────────────
+  { name: "Sectigo Certificate Manager (syslog)", format: "Syslog/Text", vendors: "Sectigo CA certificate lifecycle syslog", detector: "sectigo keyword with CertificateIssued|CertificateRevoked|cn=|serial=|validTo= fields" },
+  { name: "DigiCert CertCentral (syslog)", format: "Syslog/Text", vendors: "DigiCert CertCentral certificate order syslog", detector: "digicert keyword with order_id=|OrderApproved|product_type=|expiry= fields" },
+  { name: "AppViewX (syslog)", format: "Syslog/Text", vendors: "AppViewX certificate lifecycle management syslog", detector: "appviewx keyword with cert_id=|days_to_expiry=|CertRenewal|workflow= fields" },
+  { name: "cert-manager (syslog)", format: "Syslog/Text", vendors: "Kubernetes cert-manager certificate event syslog", detector: "cert-manager keyword with issuer=|not_after=|Certificate issued|namespace= fields" },
+  { name: "Let's Encrypt / ACME (syslog)", format: "Syslog/Text", vendors: "Let's Encrypt / certbot ACME challenge syslog", detector: "letsencrypt|acme-v2|certbot keyword with challenge_type=|renew_before=|order_url= fields" },
+  { name: "Venafi TLS Protect (JSON)", format: "JSON", vendors: "Venafi TLS Protect REST API certificate event JSON", detector: "CertificateDN + EventName + Result + RequestedBy in JSON" },
+  { name: "Sectigo Certificate Manager (JSON)", format: "JSON", vendors: "Sectigo CM API certificate event JSON", detector: "event + cn + serialNumber + validTo + template in JSON" },
+  { name: "DigiCert CertCentral (JSON)", format: "JSON", vendors: "DigiCert CertCentral API order/certificate JSON", detector: "order_id + common_name + product_name_id + status + date_created in JSON" },
+  { name: "AppViewX (JSON)", format: "JSON", vendors: "AppViewX certificate lifecycle API event JSON", detector: "event + certId + commonName + daysToExpiry + workflowName in JSON" },
+  { name: "cert-manager (JSON)", format: "JSON", vendors: "Kubernetes cert-manager Certificate/CertificateRequest resource JSON", detector: "kind=Certificate + metadata.name + spec.issuerRef + status.conditions in JSON" },
 
   // ── Batch 58: Sumo Logic, Coralogix, Graylog Enterprise, Cribl, Devo ────────────────────────────
   { name: "Sumo Logic (syslog)", format: "Syslog/Text", vendors: "Sumo Logic cloud SIEM alert syslog forwarded output", detector: "sumologic|sumo-logic keyword with _collector=|_source=|alertName= fields" },
