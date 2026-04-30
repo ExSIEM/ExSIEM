@@ -5379,6 +5379,138 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 50 — HashiCorp Vault, Kubernetes Audit, Prisma Cloud, F5 BIG-IP, Cisco Duo ──────────
+
+// HashiCorp Vault audit syslog
+//   vault: path=secret/data/prod op=read client_token=s.abc123 remote_addr=10.1.2.3 user=app-service auth_type=token
+function parseHashiCorpVaultSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vault|hashicorp.*vault)\b/i.test(line)) return null;
+  if (!/\b(?:path=|op=|client_token=|auth_type=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const path = /path=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const op = /op=(\w+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /remote_addr=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const authType = /auth_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const error = /error=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = error ? "warn" : /delete|revoke|unseal/i.test(op) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "hashicorp-vault",
+    level: lvl,
+    category: "identity",
+    message: `Vault ${op} path=${path} user=${user} auth=${authType} src=${srcIp}${error ? ` error=${error}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    action: op,
+    rawLine: line,
+    parserUsed: "parseHashiCorpVaultSyslog",
+  };
+}
+
+// Prisma Cloud (CSPM/CWPP) syslog
+//   prisma: policy_name=S3BucketPublic severity=high resource_id=arn:aws:s3:::my-bucket account_id=123456 status=open
+function parsePrismaCloudSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:prisma.*cloud|palo.*prisma|twistlock)\b/i.test(line)) return null;
+  if (!/\b(?:policy_name=|resource_id=|account_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const policy = /policy_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const resourceId = /resource_id=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const accountId = /account_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "prisma-cloud",
+    level: lvl,
+    category: "vulnerability",
+    message: `Prisma Cloud ${policy} severity=${severity} resource=${resourceId} account=${accountId} status=${status}`,
+    action: policy,
+    rawLine: line,
+    parserUsed: "parsePrismaCloudSyslog",
+  };
+}
+
+// F5 BIG-IP ASM / LTM syslog
+//   bigip: unit_hostname=bigip01 attack_type=SQL+Injection severity=critical src_ip=1.2.3.4 uri=/login support_id=12345
+function parseF5BIGIPSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:bigip|f5.*bigip|BIG-IP|ltm\b|asm\b)\b/i.test(line)) return null;
+  if (!/\b(?:unit_hostname=|attack_type=|support_id=|virtual_server=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const hostname = /unit_hostname=(\S+)/i.exec(line)?.[1] ?? "";
+  const attackType = /attack_type=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const srcIp = /src_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const uri = /uri=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "block";
+  const lvl = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "f5-bigip",
+    level: lvl,
+    category: "network",
+    message: `F5 BIG-IP ${attackType} ${action} src=${srcIp} uri=${String(uri).slice(0, 60)} severity=${severity} host=${hostname}`,
+    sourceIp: srcIp,
+    hostname,
+    action,
+    rawLine: line,
+    parserUsed: "parseF5BIGIPSyslog",
+  };
+}
+
+// Cisco Duo MFA syslog
+//   duo: user=alice@corp.com result=SUCCESS factor=Duo+Push application=VPN ip=1.2.3.4 reason=user_approved integration=Palo
+function parseCiscoDuoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:duo|cisco.*duo|Duo.*Security)\b/i.test(line)) return null;
+  if (!/\b(?:result=|factor=|integration=|reason=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
+  const factor = /factor=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const application = /application=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ip = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const reason = /reason=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /FAILURE|FRAUD|DENY/i.test(result) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cisco-duo",
+    level: lvl,
+    category: "authentication",
+    message: `Duo MFA ${result} user=${user} factor=${factor} app=${application} ip=${ip} reason=${reason}`,
+    user,
+    sourceIp: ip,
+    action: result,
+    rawLine: line,
+    parserUsed: "parseCiscoDuoSyslog",
+  };
+}
+
+// Lacework CSPM/CWPP syslog
+//   lacework: alert_id=LW-123 severity=high policy=LW_Policy_1 resource=i-abc123 account=123456 category=AWS_Config
+function parseLaceworkSyslog(line: string): NormalizedLog | null {
+  if (!/\blacework\b/i.test(line)) return null;
+  if (!/\b(?:alert_id=|policy=|resource=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alertId = /alert_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const resource = /resource=(\S+)/i.exec(line)?.[1] ?? "";
+  const account = /account=(\S+)/i.exec(line)?.[1] ?? "";
+  const category = /category=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "lacework",
+    level: lvl,
+    category: "vulnerability",
+    message: `Lacework ${alertId} policy=${policy} severity=${severity} resource=${resource} account=${account} category=${category}`,
+    action: policy || alertId,
+    rawLine: line,
+    parserUsed: "parseLaceworkSyslog",
+  };
+}
+
 // ── Batch 49 — Elastic Security, Splunk SIEM, QRadar, LogRhythm, Imperva, Aruba ─────────────
 
 // Elastic Security detection rule alert syslog
@@ -10019,6 +10151,160 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 50 JSON parsers — HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework ─────
+
+function parseHashiCorpVaultJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Vault audit JSON: type=request|response + auth.display_name + request.path
+  const type = obj.type ?? "";
+  if (type !== "request" && type !== "response") return null;
+  if (!obj.request?.path && !obj.auth?.display_name) return null;
+  const path = obj.request?.path ?? "";
+  const op = obj.request?.operation ?? "";
+  const user = obj.auth?.display_name ?? obj.auth?.entity_alias?.name ?? "";
+  const srcIp = obj.request?.remote_address ?? "";
+  const authType = obj.auth?.accessor ?? obj.auth?.token_type ?? "";
+  const errMsg = obj.error ?? obj.response?.data?.error ?? "";
+  const lvl = errMsg ? "warn" : /delete|revoke|unseal/i.test(op) ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "hashicorp-vault",
+    level: lvl,
+    category: "identity",
+    message: `Vault ${type} ${op} path=${path} user=${user} auth=${authType}${errMsg ? ` error=${String(errMsg).slice(0, 60)}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    action: op || type,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseHashiCorpVaultJson",
+  };
+}
+
+function parsePrismaCloudJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Prisma Cloud alert: policy.name + resource.name + severity + status
+  const policyName = obj.policy?.name ?? obj.policyName ?? obj.policy_name ?? "";
+  const resourceId = obj.resource?.rrn ?? obj.resource?.id ?? obj.resource_id ?? "";
+  if (!policyName && !resourceId) return null;
+  if (!obj.severity && !obj.status && !obj.reason) return null;
+  const severity = obj.severity ?? obj.policy?.severity ?? "medium";
+  const account = obj.resource?.account ?? obj.accountId ?? "";
+  const status = obj.status ?? obj.alertStatus ?? "open";
+  const cloud = obj.resource?.cloudType ?? obj.cloudType ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.alertTime ? new Date(obj.alertTime) : obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
+    source: "prisma-cloud",
+    level: lvl,
+    category: "vulnerability",
+    message: `Prisma Cloud ${policyName} severity=${severity} resource=${resourceId} account=${account} cloud=${cloud} status=${status}`,
+    action: policyName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parsePrismaCloudJson",
+  };
+}
+
+function parseF5BIGIPJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // F5 BIG-IP ASM JSON: unit_hostname + attack_type + request.uri
+  const hostname = obj.unit_hostname ?? obj.hostname ?? "";
+  const attackType = obj.attack_type ?? obj.sig_name ?? "";
+  if (!hostname && !attackType) return null;
+  if (!/bigip|f5|asm/i.test(hostname + (obj.management_ip_address ?? "") + (obj.request?.uri ?? ""))) return null;
+  const srcIp = obj.ip_client ?? obj.src_ip ?? "";
+  const uri = obj.request?.uri ?? obj.uri ?? "";
+  const action = obj.action ?? obj.policy_action ?? "block";
+  const severity = obj.severity ?? obj.violation_rating ?? "medium";
+  const lvl = /critical|high/i.test(severity) || /SQL|XSS|RCE/i.test(attackType) ? "error" : "warn";
+  return {
+    timestamp: obj.date_time ? new Date(obj.date_time) : new Date(),
+    source: "f5-bigip",
+    level: lvl,
+    category: "network",
+    message: `F5 BIG-IP ${attackType} ${action} src=${srcIp} uri=${String(uri).slice(0, 60)} severity=${severity}`,
+    sourceIp: srcIp,
+    hostname,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseF5BIGIPJson",
+  };
+}
+
+function parseCiscoDuoJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Cisco Duo auth log JSON: result + factor + user.name + access_device.ip
+  const result = obj.result ?? obj.auth_result ?? "";
+  const factor = obj.factor ?? "";
+  const user = obj.user?.name ?? obj.username ?? "";
+  if (!result || !user) return null;
+  if (!factor && !obj.application?.name && !obj.integration) return null;
+  const app = obj.application?.name ?? obj.application ?? "";
+  const srcIp = obj.access_device?.ip ?? obj.ip ?? "";
+  const reason = obj.reason ?? "";
+  const lvl = /FAILURE|FRAUD|DENY/i.test(result) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
+    source: "cisco-duo",
+    level: lvl,
+    category: "authentication",
+    message: `Duo MFA ${result} user=${user} factor=${factor} app=${app} ip=${srcIp} reason=${reason}`,
+    user,
+    sourceIp: srcIp,
+    action: result,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCiscoDuoJson",
+  };
+}
+
+function parseLaceworkJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Lacework alert: alertId + severity + policyId + entityMap
+  const alertId = obj.alertId ?? obj.ALERT_ID ?? "";
+  const policyId = obj.policyId ?? obj.POLICY_ID ?? "";
+  if (!alertId && !policyId) return null;
+  if (!obj.severity && !obj.SEVERITY && !obj.alertType) return null;
+  const severity = obj.severity ?? obj.SEVERITY ?? "medium";
+  const alertType = obj.alertType ?? obj.ALERT_TYPE ?? "";
+  const status = obj.status ?? obj.STATUS ?? "open";
+  const account = obj.account ?? obj.tenantName ?? "";
+  const lvl = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.startTime ? new Date(obj.startTime) : new Date(),
+    source: "lacework",
+    level: lvl,
+    category: "vulnerability",
+    message: `Lacework alert=${alertId} policy=${policyId} severity=${severity} type=${alertType} account=${account} status=${status}`,
+    action: policyId || alertType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseLaceworkJson",
+  };
+}
+
+function parseWizJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Wiz cloud security: id + severity + status + resource.type + sourceRules[]
+  const id = obj.id ?? "";
+  const severity = obj.severity ?? "";
+  if (!id || !severity) return null;
+  if (!obj.type && !obj.sourceRules && !obj.resource?.type) return null;
+  const issueType = obj.type ?? "";
+  const resourceType = obj.resource?.type ?? "";
+  const resourceId = obj.resource?.id ?? "";
+  const status = obj.status ?? "OPEN";
+  const cloud = obj.subscriptionId ?? obj.project?.id ?? "";
+  const lvl = /CRITICAL/i.test(severity) ? "error" : /HIGH/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    source: "wiz-cloud",
+    level: lvl,
+    category: "vulnerability",
+    message: `Wiz issue ${id} type=${issueType} severity=${severity} resource=${resourceType}:${resourceId} cloud=${cloud} status=${status}`,
+    action: issueType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseWizJson",
   };
 }
 
@@ -20562,6 +20848,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 50 JSON parsers — HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework ────
+
+    // HashiCorp Vault audit — needs type=request|response + request.path + auth.display_name
+    const vaultB50 = parseHashiCorpVaultJson(obj);
+    if (vaultB50) return vaultB50;
+
+    // Prisma Cloud alert — needs policy.name + resource.rrn + severity + status
+    const prismaB50 = parsePrismaCloudJson(obj);
+    if (prismaB50) return prismaB50;
+
+    // F5 BIG-IP ASM — needs unit_hostname + attack_type + ip_client
+    const f5B50 = parseF5BIGIPJson(obj);
+    if (f5B50) return f5B50;
+
+    // Cisco Duo auth log — needs result + factor + user.name + access_device.ip
+    const duoB50 = parseCiscoDuoJson(obj);
+    if (duoB50) return duoB50;
+
+    // Lacework alert — needs alertId/policyId + severity + alertType
+    const laceworkB50 = parseLaceworkJson(obj);
+    if (laceworkB50) return laceworkB50;
+
+    // Wiz cloud security issue — needs id + severity + resource.type + status
+    const wizB50 = parseWizJson(obj);
+    if (wizB50) return wizB50;
+
     // ── Batch 49 JSON parsers — Elastic Security, Splunk, QRadar, Imperva, Aruba, LogRhythm ─────
 
     // Elastic Security detection alert — needs kibana.alert.rule.name + kibana.alert.severity
@@ -23411,6 +23723,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 50 — HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework ───────────────
+
+  // 403. HashiCorp Vault audit syslog
+  if (/\b(?:vault|hashicorp.*vault)\b/i.test(trimmed) && /\b(?:path=|op=|client_token=|auth_type=)\b/i.test(trimmed)) {
+    const parsed = parseHashiCorpVaultSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 404. Prisma Cloud CSPM/CWPP syslog
+  if (/\b(?:prisma.*cloud|palo.*prisma|twistlock)\b/i.test(trimmed) && /\b(?:policy_name=|resource_id=|account_id=)\b/i.test(trimmed)) {
+    const parsed = parsePrismaCloudSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 405. F5 BIG-IP ASM/LTM syslog
+  if (/\b(?:bigip|f5.*bigip|BIG-IP)\b/i.test(trimmed) && /\b(?:unit_hostname=|attack_type=|support_id=)\b/i.test(trimmed)) {
+    const parsed = parseF5BIGIPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 406. Cisco Duo MFA syslog
+  if (/\b(?:duo|cisco.*duo|Duo.*Security)\b/i.test(trimmed) && /\b(?:result=|factor=|integration=|reason=)\b/i.test(trimmed)) {
+    const parsed = parseCiscoDuoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 407. Lacework CSPM/CWPP syslog
+  if (/\blacework\b/i.test(trimmed) && /\b(?:alert_id=|policy=|resource=)\b/i.test(trimmed)) {
+    const parsed = parseLaceworkSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 49 — Elastic Security, Splunk SIEM, QRadar, LogRhythm, Imperva, Aruba ─────────────
 
   // 398. Elastic Security detection rule alert syslog
@@ -24839,6 +25183,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 50: HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework, Wiz ─────────────
+  { name: "HashiCorp Vault Audit (syslog)", format: "Syslog/Text", vendors: "HashiCorp Vault secrets management audit syslog", detector: "vault|hashicorp.*vault keyword with path=|op=|client_token=|auth_type= fields" },
+  { name: "Prisma Cloud CSPM Alert (syslog)", format: "Syslog/Text", vendors: "Prisma Cloud (Palo Alto Networks) CSPM/CWPP policy alert syslog", detector: "prisma.*cloud|twistlock keyword with policy_name=|resource_id=|account_id= fields" },
+  { name: "F5 BIG-IP ASM/LTM (syslog)", format: "Syslog/Text", vendors: "F5 BIG-IP Application Security Manager / Local Traffic Manager syslog", detector: "bigip|f5.*bigip keyword with unit_hostname=|attack_type=|support_id= fields" },
+  { name: "Cisco Duo MFA (syslog)", format: "Syslog/Text", vendors: "Cisco Duo Security MFA authentication syslog", detector: "duo|cisco.*duo keyword with result=|factor=|integration=|reason= fields" },
+  { name: "Lacework CSPM/CWPP (syslog)", format: "Syslog/Text", vendors: "Lacework cloud security platform CSPM/CWPP alert syslog", detector: "lacework keyword with alert_id=|policy=|resource= fields" },
+  { name: "HashiCorp Vault Audit (JSON)", format: "JSON", vendors: "HashiCorp Vault audit log JSON (type=request|response)", detector: "type=request|response + request.path + auth.display_name + request.remote_address in JSON" },
+  { name: "Prisma Cloud CSPM Alert (JSON)", format: "JSON", vendors: "Prisma Cloud policy alert JSON (API v1 / webhook)", detector: "policy.name + resource.rrn + severity + status + accountId in JSON" },
+  { name: "F5 BIG-IP ASM (JSON)", format: "JSON", vendors: "F5 BIG-IP Application Security Manager JSON event", detector: "unit_hostname + attack_type + ip_client + request.uri + action in JSON" },
+  { name: "Cisco Duo MFA (JSON)", format: "JSON", vendors: "Cisco Duo Security auth log JSON (Admin API)", detector: "result + factor + user.name + access_device.ip + application.name in JSON" },
+  { name: "Lacework Cloud Security (JSON)", format: "JSON", vendors: "Lacework CSPM/CWPP alert JSON (API / webhook)", detector: "alertId + policyId + severity + alertType + status in JSON" },
+  { name: "Wiz Cloud Security Issue (JSON)", format: "JSON", vendors: "Wiz cloud security platform issue JSON (API / webhook)", detector: "id + severity + type + resource.type + resource.id + status=OPEN in JSON" },
 
   // ── Batch 49: Elastic Security, Splunk SIEM, IBM QRadar, Imperva, Aruba, LogRhythm ────────────
   { name: "Elastic Security Detection Alert (syslog)", format: "Syslog/Text", vendors: "Elastic Security / Kibana SIEM detection rule alert syslog", detector: "elastic.*security|elastic.*siem|kibana.*alert keyword with rule_name=|alert_id=|mitre= fields" },
