@@ -5379,6 +5379,114 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 55 — SailPoint IdentityNow, BeyondTrust PAM, One Identity, Saviynt, Entrust HSM ──────
+
+// SailPoint IdentityNow (cloud IGA) syslog
+//   identitynow: event=ProvisioningComplete identity=bob.smith entitlement=SalesforceAdmin approver=alice action=granted
+function parseSailPointINowSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:identitynow|sailpoint.*cloud|SailPoint.*IdentityNow)\b/i.test(line)) return null;
+  if (!/\b(?:event=|identity=|entitlement=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const identity = /identity=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const entitlement = /entitlement=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const approver = /approver=(\S+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /revoke|reject|violation/i.test(action + event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "sailpoint-identitynow",
+    level: lvl,
+    category: "identity",
+    message: `IdentityNow ${event} identity=${identity} entitlement=${entitlement} approver=${approver} action=${action} policy=${policy}`,
+    user: identity,
+    action,
+    rawLine: line,
+    parserUsed: "parseSailPointINowSyslog",
+  };
+}
+
+// BeyondTrust PAM / Privileged Remote Access syslog
+//   beyondtrust: session_id=S123 user=alice target=PROD-DB-01 protocol=RDP duration=30m action=recorded policy=PrivAccess
+function parseBeyondTrustSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:beyondtrust|BeyondTrust|BT-PAM)\b/i.test(line)) return null;
+  if (!/\b(?:session_id=|target=|protocol=RDP|protocol=SSH)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const sessionId = /session_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const target = /target=(\S+)/i.exec(line)?.[1] ?? "";
+  const protocol = /protocol=(\w+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /denied|blocked|failed/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "beyondtrust-pam",
+    level: lvl,
+    category: "identity",
+    message: `BeyondTrust ${action} ${protocol} user=${user} target=${target} session=${sessionId} policy=${policy}`,
+    user,
+    hostname: target,
+    protocol,
+    action,
+    rawLine: line,
+    parserUsed: "parseBeyondTrustSyslog",
+  };
+}
+
+// One Identity Safeguard / Active Roles syslog
+//   oneidentity: event_type=PasswordRequest user=alice asset=WIN-SRV01 account=Administrator ticket=TKT-42 result=approved
+function parseOneIdentitySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:oneidentity|one.*identity|safeguard|active.*roles)\b/i.test(line)) return null;
+  if (!/\b(?:event_type=|asset=|account=|ticket=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const eventType = /event_type=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const asset = /asset=(\S+)/i.exec(line)?.[1] ?? "";
+  const account = /account=(\S+)/i.exec(line)?.[1] ?? "";
+  const ticket = /ticket=(\S+)/i.exec(line)?.[1] ?? "";
+  const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /denied|rejected|failed/i.test(result) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "one-identity",
+    level: lvl,
+    category: "identity",
+    message: `OneIdentity ${eventType} user=${user} asset=${asset} account=${account} ticket=${ticket} result=${result}`,
+    user,
+    hostname: asset,
+    action: eventType,
+    rawLine: line,
+    parserUsed: "parseOneIdentitySyslog",
+  };
+}
+
+// Entrust HSM / nShield syslog
+//   entrust-hsm: module=nShield operation=KeyGeneration key_id=KEY-001 user=hsm-admin status=success audit_log=enabled
+function parseEntrustHSMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:entrust.*hsm|nshield|nShield|luna.*hsm|thales.*luna)\b/i.test(line)) return null;
+  if (!/\b(?:operation=|key_id=|module=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const module = /module=(\S+)/i.exec(line)?.[1] ?? "";
+  const operation = /operation=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const keyId = /key_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /fail|error|tamper/i.test(status + operation) ? "error" : /KeyDeletion|KeyExport/i.test(operation) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "entrust-hsm",
+    level: lvl,
+    category: "identity",
+    message: `Entrust HSM ${operation} module=${module} key=${keyId} user=${user} status=${status}`,
+    user,
+    action: operation,
+    rawLine: line,
+    parserUsed: "parseEntrustHSMSyslog",
+  };
+}
+
 // ── Batch 54 — Cisco Meraki, Palo Alto Panorama, Checkpoint, Juniper Mist, New Relic ───────────
 
 // Cisco Meraki MX/MR syslog
@@ -10594,6 +10702,84 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 55 JSON parsers — SailPoint IdentityNow, BeyondTrust, OneIdentity, Saviynt, Entrust ───
+
+function parseSailPointINowJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // SailPoint IdentityNow event JSON: event + identityId + entitlementName + status
+  const event = obj.event ?? obj.eventType ?? obj.type ?? "";
+  const identityId = obj.identityId ?? obj.identityName ?? obj.requesterId ?? "";
+  if (!event && !identityId) return null;
+  if (!obj.entitlementName && !obj.applicationName && !obj.action) return null;
+  const entitlement = obj.entitlementName ?? obj.applicationName ?? "";
+  const approver = obj.requestedByDisplayName ?? obj.approver ?? "";
+  const action = obj.action ?? obj.decision ?? "";
+  const status = obj.status ?? "";
+  const lvl = /revoke|reject|violation/i.test(action + event) ? "warn" : "info";
+  return {
+    timestamp: obj.created ? new Date(obj.created) : obj.modified ? new Date(obj.modified) : new Date(),
+    source: "sailpoint-identitynow",
+    level: lvl,
+    category: "identity",
+    message: `IdentityNow ${event} identity=${identityId} entitlement=${entitlement} approver=${approver} action=${action} status=${status}`,
+    user: identityId,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSailPointINowJson",
+  };
+}
+
+function parseOneIdentityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // One Identity Safeguard JSON: EventType + Asset + User + Account + TicketNumber
+  const eventType = obj.EventType ?? obj.event_type ?? obj.Type ?? "";
+  const asset = obj.Asset ?? obj.HostName ?? obj.AssetName ?? "";
+  if (!eventType && !asset) return null;
+  if (!obj.User && !obj.Account && !obj.Principal) return null;
+  const user = obj.User ?? obj.Principal ?? obj.RequestingUser ?? "";
+  const account = obj.Account ?? obj.AccountName ?? "";
+  const ticket = obj.TicketNumber ?? obj.Ticket ?? obj.Request?.Number ?? "";
+  const result = obj.Result ?? obj.Status ?? "";
+  const lvl = /denied|rejected|failed/i.test(result) ? "warn" : "info";
+  return {
+    timestamp: obj.Timestamp ? new Date(obj.Timestamp) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "one-identity",
+    level: lvl,
+    category: "identity",
+    message: `OneIdentity ${eventType} user=${user} asset=${asset} account=${account} ticket=${ticket} result=${result}`,
+    user,
+    hostname: asset,
+    action: eventType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseOneIdentityJson",
+  };
+}
+
+
+function parseEntrustHSMJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Entrust HSM / nShield JSON: operation + keyId + user + status
+  const operation = obj.operation ?? obj.Operation ?? obj.eventType ?? "";
+  const keyId = obj.keyId ?? obj.key_id ?? obj.objectLabel ?? "";
+  if (!operation && !keyId) return null;
+  if (!/hsm|nshield|luna|entrust|pkcs11/i.test(obj.module ?? obj.source ?? obj.device ?? JSON.stringify(obj).slice(0, 100))) return null;
+  const user = obj.user ?? obj.operator ?? obj.userName ?? "";
+  const module = obj.module ?? obj.device ?? "";
+  const status = obj.status ?? obj.result ?? "";
+  const lvl = /fail|error|tamper/i.test(status) ? "error" : /KeyDeletion|KeyExport|Destroy/i.test(operation) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "entrust-hsm",
+    level: lvl,
+    category: "identity",
+    message: `Entrust HSM ${operation} module=${module} key=${keyId} user=${user} status=${status}`,
+    user,
+    action: operation,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseEntrustHSMJson",
   };
 }
 
@@ -21635,6 +21821,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 55 JSON parsers — SailPoint IdentityNow, BeyondTrust, OneIdentity, Saviynt, Entrust ──
+
+    // SailPoint IdentityNow — needs event + identityId + entitlementName/applicationName
+    const inowB55 = parseSailPointINowJson(obj);
+    if (inowB55) return inowB55;
+
+    // BeyondTrust PAM — needs session_id + username + system_name/target + session_type
+    const btB55 = parseBeyondTrustJson(obj);
+    if (btB55) return btB55;
+
+    // One Identity Safeguard — needs EventType + Asset + User + Account + TicketNumber
+    const oneIdB55 = parseOneIdentityJson(obj);
+    if (oneIdB55) return oneIdB55;
+
+    // Saviynt IGA — needs requestType + requestor + entitlement + riskScore
+    const saviyntB55 = parseSaviyntJson(obj);
+    if (saviyntB55) return saviyntB55;
+
+    // Entrust HSM / nShield — needs operation + keyId + module includes hsm/nshield
+    const entrustB55 = parseEntrustHSMJson(obj);
+    if (entrustB55) return entrustB55;
+
     // ── Batch 54 JSON parsers — Cisco Meraki, Panorama, Checkpoint, Juniper Mist, New Relic ────────
 
     // Cisco Meraki event — needs type + organizationName/deviceName includes meraki + srcIp
@@ -24610,6 +24818,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 55 — SailPoint IdentityNow, BeyondTrust, One Identity, Saviynt, Entrust HSM ──────────
+
+  // 428. SailPoint IdentityNow cloud IGA syslog
+  if (/\b(?:identitynow|sailpoint.*cloud)\b/i.test(trimmed) && /\b(?:event=|identity=|entitlement=)\b/i.test(trimmed)) {
+    const parsed = parseSailPointINowSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 429. BeyondTrust PAM syslog
+  if (/\b(?:beyondtrust|BT-PAM)\b/i.test(trimmed) && /\b(?:session_id=|target=|protocol=RDP|protocol=SSH)\b/i.test(trimmed)) {
+    const parsed = parseBeyondTrustSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 430. One Identity Safeguard syslog
+  if (/\b(?:oneidentity|one.*identity|safeguard|active.*roles)\b/i.test(trimmed) && /\b(?:event_type=|asset=|account=|ticket=)\b/i.test(trimmed)) {
+    const parsed = parseOneIdentitySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 431. Saviynt Enterprise Identity Cloud syslog
+  if (/\bsaviynt\b/i.test(trimmed) && /\b(?:request_type=|requestor=|entitlement=)\b/i.test(trimmed)) {
+    const parsed = parseSaviyntSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 432. Entrust HSM / nShield syslog
+  if (/\b(?:entrust.*hsm|nshield|luna.*hsm|thales.*luna)\b/i.test(trimmed) && /\b(?:operation=|key_id=|module=)\b/i.test(trimmed)) {
+    const parsed = parseEntrustHSMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 54 — Cisco Meraki, Palo Alto Panorama, Checkpoint, Juniper Mist, New Relic ───────────
 
   // 423. Cisco Meraki MX/MR syslog
@@ -26198,6 +26438,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 55: SailPoint IdentityNow, BeyondTrust PAM, One Identity, Saviynt, Entrust HSM ────────
+  { name: "SailPoint IdentityNow (syslog)", format: "Syslog/Text", vendors: "SailPoint IdentityNow cloud IGA provisioning syslog", detector: "identitynow|sailpoint.*cloud keyword with event=|identity=|entitlement= fields" },
+  { name: "BeyondTrust PAM (syslog)", format: "Syslog/Text", vendors: "BeyondTrust Privileged Remote Access / PAM session syslog", detector: "beyondtrust|BT-PAM keyword with session_id=|target=|protocol=RDP|SSH fields" },
+  { name: "One Identity Safeguard (syslog)", format: "Syslog/Text", vendors: "One Identity Safeguard / Active Roles privileged access syslog", detector: "oneidentity|safeguard|active.*roles keyword with event_type=|asset=|account= fields" },
+  { name: "Saviynt Enterprise IGA (syslog)", format: "Syslog/Text", vendors: "Saviynt Enterprise Identity Cloud IGA syslog", detector: "saviynt keyword with request_type=|requestor=|entitlement= fields" },
+  { name: "Entrust HSM / nShield (syslog)", format: "Syslog/Text", vendors: "Entrust nShield / Luna HSM key management syslog", detector: "entrust.*hsm|nshield|luna.*hsm keyword with operation=|key_id=|module= fields" },
+  { name: "SailPoint IdentityNow (JSON)", format: "JSON", vendors: "SailPoint IdentityNow event JSON (API / webhook)", detector: "event + identityId + entitlementName/applicationName + action in JSON" },
+  { name: "BeyondTrust PAM (JSON)", format: "JSON", vendors: "BeyondTrust Privileged Remote Access JSON session event", detector: "session_id + username + system_name + session_type + policy_name in JSON" },
+  { name: "One Identity Safeguard (JSON)", format: "JSON", vendors: "One Identity Safeguard privileged access JSON audit", detector: "EventType + Asset + User + Account + TicketNumber in JSON" },
+  { name: "Saviynt Enterprise IGA (JSON)", format: "JSON", vendors: "Saviynt cloud IGA access request / certification JSON", detector: "requestType + requestor + beneficiary + entitlement + riskScore in JSON" },
+  { name: "Entrust HSM / nShield (JSON)", format: "JSON", vendors: "Entrust nShield / Thales Luna HSM audit log JSON", detector: "operation + keyId + module includes hsm/nshield + user + status in JSON" },
 
   // ── Batch 54: Cisco Meraki, Palo Alto Panorama, Checkpoint, Juniper Mist, New Relic, Dynatrace ──
   { name: "Cisco Meraki MX/MR (syslog)", format: "Syslog/Text", vendors: "Cisco Meraki security appliance / wireless access point syslog", detector: "meraki keyword with src=|dst=|pattern=|flows fields" },
