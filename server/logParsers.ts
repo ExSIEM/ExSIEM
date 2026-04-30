@@ -5379,6 +5379,169 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 42 — Deep Endpoint Security: CrowdStrike, Palo XDR, McAfee/Trellix, Defender ──
+
+// CrowdStrike Falcon Device Control syslog
+//   CrowdStrikeFalconDeviceControl: DeviceId=... Policy=... USBVendorId=... ProductId=... Action=allowed|blocked
+function parseCrowdStrikeDeviceControl(line: string): NormalizedLog | null {
+  if (!/\bcrowdstrike\b/i.test(line) && !/\bFalconDeviceControl\b/.test(line)) return null;
+  if (!/\b(?:USB|DeviceControl|device.control)\b/i.test(line)) return null;
+  const deviceId = line.match(/\bDeviceId=([^\s,;]+)/i)?.[1];
+  const policy = line.match(/\bPolicy=([^\s,;]+)/i)?.[1];
+  const usbVendor = line.match(/\bUSBVendorId=([^\s,;]+)/i)?.[1];
+  const productId = line.match(/\bProductId=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\bAction=([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\b(?:ComputerName|Hostname)=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\b(?:UserName|UserPrincipalName)=([^\s,;]+)/i)?.[1];
+  if (!deviceId && !usbVendor) return null;
+  return {
+    timestamp: new Date(),
+    source: "crowdstrike-device-control",
+    level: action === "blocked" ? "warn" : "info",
+    category: "endpoint",
+    message: `CrowdStrike Device Control: ${action ?? "event"} USB VendorId=${usbVendor ?? "?"} ProductId=${productId ?? "?"} policy=${policy ?? "?"} host=${hostname ?? "?"}`,
+    user: user,
+    hostname: hostname,
+    action: action,
+    rawLine: line,
+    parserUsed: "parseCrowdStrikeDeviceControl",
+  };
+}
+
+// CrowdStrike Falcon Real Time Response (RTR) syslog
+//   CrowdStrikeRTR: SessionId=... SessionType=... CommandName=... CommandLine=... Operator=... Status=...
+function parseCrowdStrikeRTR(line: string): NormalizedLog | null {
+  if (!/\b(?:crowdstrike|falcon)\b/i.test(line)) return null;
+  if (!/\b(?:RTR|RealTimeResponse|real.time.response|SessionId=)\b/i.test(line)) return null;
+  const sessionId = line.match(/\bSessionId=([^\s,;]+)/i)?.[1];
+  const cmdName = line.match(/\bCommandName=([^\s,;]+)/i)?.[1];
+  const cmdLine = line.match(/\bCommandLine=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const operator = line.match(/\bOperator(?:Name)?=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bStatus=([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\b(?:HostName|ComputerName)=([^\s,;]+)/i)?.[1];
+  if (!sessionId && !cmdName) return null;
+  return {
+    timestamp: new Date(),
+    source: "crowdstrike-rtr",
+    level: "warn",
+    category: "endpoint",
+    message: `CrowdStrike RTR: ${cmdName ?? "command"} on ${hostname ?? "?"} by ${operator ?? "?"} status=${status ?? "?"}${cmdLine ? " cmd=" + cmdLine.slice(0, 80) : ""}`,
+    user: operator,
+    hostname: hostname,
+    rawLine: line,
+    parserUsed: "parseCrowdStrikeRTR",
+  };
+}
+
+// CrowdStrike Falcon OverWatch managed threat hunting syslog
+//   CrowdStrikeOverWatch: ActivityType=... ThreatName=... Severity=... Hostname=... TacticName=... TechniqueName=...
+function parseCrowdStrikeOverWatch(line: string): NormalizedLog | null {
+  if (!/\b(?:crowdstrike|falcon)\b/i.test(line)) return null;
+  if (!/\b(?:OverWatch|overwatch|ThreatName=|ActivityType=)\b/i.test(line)) return null;
+  const activity = line.match(/\bActivityType=([^\s,;]+)/i)?.[1];
+  const threat = line.match(/\bThreatName=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bSeverity=([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\b(?:Hostname|ComputerName)=([^\s,;]+)/i)?.[1];
+  const tactic = line.match(/\bTacticName=([^\s,;]+)/i)?.[1];
+  const technique = line.match(/\bTechniqueName=([^\s,;]+)/i)?.[1];
+  if (!activity && !threat) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "crowdstrike-overwatch",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "endpoint",
+    message: `CrowdStrike OverWatch: ${activity ?? "threat"} threat=${threat ?? "?"} host=${hostname ?? "?"} tactic=${tactic ?? "?"} technique=${technique ?? "?"}`,
+    hostname: hostname,
+    rawLine: line,
+    parserUsed: "parseCrowdStrikeOverWatch",
+  };
+}
+
+// Trellix (McAfee) DLP syslog
+//   McAfeeDLP: PolicyName=... RuleName=... Severity=... SourceUser=... DestinationHost=... Action=...
+function parseTrellixDLP(line: string): NormalizedLog | null {
+  if (!/\b(?:trellix|mcafee)\b/i.test(line)) return null;
+  if (!/\b(?:DLP|data.loss|data.leak|PolicyName=|RuleName=)\b/i.test(line)) return null;
+  const policy = line.match(/\bPolicyName=([^\s,;]+)/i)?.[1];
+  const rule = line.match(/\bRuleName=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bSeverity=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\bSource(?:User|Name)=([^\s,;]+)/i)?.[1];
+  const destHost = line.match(/\bDest(?:ination)?(?:Host|Addr)=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\bAction=([^\s,;]+)/i)?.[1];
+  const fileType = line.match(/\bFileType=([^\s,;]+)/i)?.[1];
+  if (!policy && !rule) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "trellix-dlp",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "endpoint",
+    message: `Trellix DLP: policy="${policy ?? "?"}" rule="${rule ?? "?"}" user=${user ?? "?"} dest=${destHost ?? "?"} action=${action ?? "?"}${fileType ? " type=" + fileType : ""}`,
+    user: user,
+    destinationIp: destHost,
+    action: action,
+    rawLine: line,
+    parserUsed: "parseTrellixDLP",
+  };
+}
+
+// Microsoft Defender for Endpoint (MDE) syslog streaming
+//   MicrosoftDefenderATP: DeviceId=... AlertId=... Category=... Severity=... Title=... ProcessName=...
+function parseMSDefenderATPSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:Microsoft.Defender|MicrosoftDefender|DefenderATP|MDE)\b/i.test(line)) return null;
+  const alertId = line.match(/\bAlertId=([^\s,;]+)/i)?.[1];
+  const title = line.match(/\bTitle=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const category = line.match(/\bCategory=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bSeverity=([^\s,;]+)/i)?.[1];
+  const deviceId = line.match(/\bDeviceId=([^\s,;]+)/i)?.[1];
+  const process = line.match(/\bProcessName=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\b(?:AccountName|UserName)=([^\s,;]+)/i)?.[1];
+  if (!alertId && !title) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "ms-defender-atp",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "endpoint",
+    message: `Defender ATP: ${title ?? alertId ?? "alert"} severity=${severity ?? "?"} device=${deviceId ?? "?"} process=${process ?? "?"}`,
+    user: user,
+    rawLine: line,
+    parserUsed: "parseMSDefenderATPSyslog",
+  };
+}
+
+// SentinelOne Deep Visibility syslog
+//   SentinelOne DeepViz: event_type=... src_ip=... dst_ip=... process_name=... file_path=... sha256=...
+function parseSentinelOneDeepVizSyslog(line: string): NormalizedLog | null {
+  if (!/\bsentinelone\b/i.test(line)) return null;
+  if (!/\b(?:deep.viz|DeepVisibility|deep_visibility|telemetry)\b/i.test(line)) return null;
+  const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc(?:_ip)?=([^\s,;]+)/i)?.[1];
+  const dstIp = line.match(/\bdst(?:_ip)?=([^\s,;]+)/i)?.[1];
+  const process = line.match(/\bprocess(?:_name)?=([^\s,;]+)/i)?.[1];
+  const filePath = line.match(/\bfile(?:_path)?=([^\s,;]+)/i)?.[1];
+  const sha256 = line.match(/\bsha256=([^\s,;]+)/i)?.[1];
+  if (!evtType && !process) return null;
+  return {
+    timestamp: new Date(),
+    source: "sentinelone-deep-visibility",
+    level: "info",
+    category: "endpoint",
+    message: `SentinelOne Deep Visibility: ${evtType ?? "event"} process=${process ?? "?"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: line,
+    parserUsed: "parseSentinelOneDeepVizSyslog",
+  };
+}
+
 // ── Batch 40 — HIDS, Runtime Security, Cloud WAF, Compliance Scanning ─────────
 
 // OSSEC / OSSEC+ host-based IDS syslog
@@ -9071,6 +9234,280 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 42 JSON parsers — Deep Endpoint: CrowdStrike, Palo XDR, Trellix, Defender ────────
+
+// CrowdStrike Falcon Device Control JSON event
+//   { "event_type": "DeviceControlBlocked", "DeviceId": "...", "Policy": "...", "USBVendorId": "...", "HostName": "...", "UserName": "..." }
+function parseCrowdStrikeDeviceControlJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.event_type ?? obj?.EventType;
+  const deviceId = obj?.DeviceId ?? obj?.device_id;
+  const policy = obj?.Policy ?? obj?.policy_name;
+  const usbVendor = obj?.USBVendorId ?? obj?.usb_vendor_id;
+  const action = obj?.Action ?? obj?.action;
+  const hostname = obj?.HostName ?? obj?.ComputerName ?? obj?.host_name;
+  const user = obj?.UserName ?? obj?.user_name;
+  if (!deviceId && !usbVendor) return null;
+  if (!evtType && !policy) return null;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "crowdstrike-device-control",
+    level: /block/i.test(action ?? evtType ?? "") ? "warn" : "info",
+    category: "endpoint",
+    message: `CrowdStrike Device Control: ${evtType ?? action ?? "event"} USB vendor=${usbVendor ?? "?"} policy=${policy ?? "?"} host=${hostname ?? "?"}`,
+    user: user,
+    hostname: hostname,
+    action: action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCrowdStrikeDeviceControlJson",
+  };
+}
+
+// CrowdStrike Falcon RTR (Real Time Response) JSON
+//   { "event_type": "RemoteResponseSessionStarted", "SessionId": "...", "CommandName": "ls", "OperatorName": "admin", "HostName": "...", "Status": "Success" }
+function parseCrowdStrikeRTRJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.event_type ?? obj?.EventType;
+  const sessionId = obj?.SessionId ?? obj?.session_id;
+  const cmdName = obj?.CommandName ?? obj?.command_name;
+  const operator = obj?.OperatorName ?? obj?.operator ?? obj?.operator_name;
+  const hostname = obj?.HostName ?? obj?.host_name ?? obj?.ComputerName;
+  const status = obj?.Status ?? obj?.status;
+  if (!sessionId && !cmdName) return null;
+  if (!evtType && !operator) return null;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "crowdstrike-rtr",
+    level: "warn",
+    category: "endpoint",
+    message: `CrowdStrike RTR: ${evtType ?? cmdName ?? "command"} on ${hostname ?? "?"} by ${operator ?? "?"} status=${status ?? "?"}`,
+    user: operator,
+    hostname: hostname,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCrowdStrikeRTRJson",
+  };
+}
+
+// CrowdStrike OverWatch managed threat hunting JSON
+//   { "ActivityType": "CriticalEnvironmentBreachAttempted", "ThreatName": "FANCY BEAR", "Severity": "Critical", "Hostname": "...", "TacticName": "Credential Access", "TechniqueName": "...", "Objective": "..." }
+function parseCrowdStrikeOverWatchJson(obj: any): NormalizedLog | null {
+  const activity = obj?.ActivityType ?? obj?.activity_type;
+  const threat = obj?.ThreatName ?? obj?.threat_name ?? obj?.AdversaryName;
+  const severity = obj?.Severity ?? obj?.severity;
+  const hostname = obj?.Hostname ?? obj?.ComputerName ?? obj?.host_name;
+  const tactic = obj?.TacticName ?? obj?.tactic;
+  const technique = obj?.TechniqueName ?? obj?.technique;
+  if (!activity && !threat) return null;
+  if (!hostname && !tactic) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "crowdstrike-overwatch",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "endpoint",
+    message: `CrowdStrike OverWatch: ${activity ?? "threat"} adversary="${threat ?? "unknown"}" host=${hostname ?? "?"} tactic=${tactic ?? "?"} technique=${technique ?? "?"}`,
+    hostname: hostname,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCrowdStrikeOverWatchJson",
+  };
+}
+
+// CrowdStrike Falcon LogScale / Next-Gen SIEM JSON
+//   { "#event_simpleName": "ProcessRollup2", "FileName": "cmd.exe", "CommandLine": "...", "SHA256HashData": "...", "UserName": "...", "ComputerName": "...", "ParentBaseFileName": "...", "Timestamp": 1234567890 }
+function parseCrowdStrikeLogscaleJson(obj: any): NormalizedLog | null {
+  const eventName = obj?.["#event_simpleName"] ?? obj?.event_simpleName;
+  const fileName = obj?.FileName ?? obj?.file_name;
+  const cmdLine = obj?.CommandLine ?? obj?.command_line;
+  const sha256 = obj?.SHA256HashData ?? obj?.sha256;
+  const user = obj?.UserName ?? obj?.user_name;
+  const computer = obj?.ComputerName ?? obj?.computer_name;
+  const parentFile = obj?.ParentBaseFileName ?? obj?.parent_base_file_name;
+  if (!eventName || !computer) return null;
+  const isRisky = /shell|cmd|powershell|wscript|cscript|mshta|regsvr|rundll|schtask|service/i.test(fileName ?? "");
+  return {
+    timestamp: obj?.Timestamp ? new Date(Number(obj.Timestamp) > 1e12 ? obj.Timestamp : obj.Timestamp * 1000) : new Date(),
+    source: "crowdstrike-logscale",
+    level: isRisky ? "warn" : "info",
+    category: "endpoint",
+    message: `CrowdStrike LogScale: ${eventName} file=${fileName ?? "?"} parent=${parentFile ?? "?"} user=${user ?? "?"} host=${computer}${cmdLine ? " cmd=" + cmdLine.slice(0, 60) : ""}`,
+    user: user,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCrowdStrikeLogscaleJson",
+  };
+}
+
+// Trellix (McAfee) DLP JSON event
+//   { "event_type": "dlp_incident", "policy_name": "...", "rule_name": "...", "severity": "High", "source_user": "...", "action": "blocked", "file_name": "...", "content_type": "...", "destination": "..." }
+function parseTrellixDLPJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.event_type ?? obj?.EventType;
+  const policyName = obj?.policy_name ?? obj?.PolicyName;
+  const ruleName = obj?.rule_name ?? obj?.RuleName;
+  const severity = obj?.severity ?? obj?.Severity;
+  const user = obj?.source_user ?? obj?.SourceUser ?? obj?.user;
+  const action = obj?.action ?? obj?.Action;
+  const fileName = obj?.file_name ?? obj?.FileName;
+  if (!policyName && !ruleName) return null;
+  if (!evtType && !severity) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "trellix-dlp",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "endpoint",
+    message: `Trellix DLP: ${evtType ?? "incident"} policy="${policyName ?? "?"}" rule="${ruleName ?? "?"}" user=${user ?? "?"} action=${action ?? "?"}${fileName ? " file=" + fileName : ""}`,
+    user: user,
+    action: action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTrellixDLPJson",
+  };
+}
+
+// Trellix ATD (Advanced Threat Defense) sandbox JSON
+//   { "Summary": { "Subject": { "md5": "...", "sha256": "...", "Name": "malware.exe", "Type": "PE32" }, "Verdict": { "Severity": 4, "Description": "High Risk" } } }
+function parseTrellixATDJson(obj: any): NormalizedLog | null {
+  const summary = obj?.Summary ?? obj;
+  const subject = summary?.Subject;
+  const verdict = summary?.Verdict;
+  if (!subject?.md5 && !subject?.sha256) return null;
+  if (!verdict?.Severity && !verdict?.Description) return null;
+  const severity = verdict?.Severity ?? 0;
+  const desc = verdict?.Description ?? verdict?.description;
+  const name = subject?.Name ?? subject?.name;
+  const md5 = subject?.md5;
+  const sha256 = subject?.sha256;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "trellix-atd",
+    level: severity >= 4 ? "error" : severity >= 2 ? "warn" : "info",
+    category: "endpoint",
+    message: `Trellix ATD: "${name ?? "sample"}" verdict=${desc ?? severity} md5=${md5 ?? "?"} sha256=${sha256 ? sha256.slice(0, 16) + "..." : "?"}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTrellixATDJson",
+  };
+}
+
+// Microsoft Defender for Endpoint rich alert JSON (MDE streaming API)
+//   { "AlertId": "...", "Title": "...", "Category": "DefenseEvasion", "Severity": "High", "Status": "New",
+//     "ThreatFamilyName": "...", "MitreTechniques": ["T1059"], "ComputerName": "...", "AccountName": "..." }
+function parseMSDefenderEndpointRich(obj: any): NormalizedLog | null {
+  const alertId = obj?.AlertId ?? obj?.alert_id ?? obj?.id;
+  const title = obj?.Title ?? obj?.title;
+  const category = obj?.Category ?? obj?.category;
+  const severity = obj?.Severity ?? obj?.severity;
+  const status = obj?.Status ?? obj?.status;
+  const threatFamily = obj?.ThreatFamilyName ?? obj?.threat_family ?? obj?.ThreatName;
+  const mitre = obj?.MitreTechniques ?? obj?.mitreTechniques;
+  const computer = obj?.ComputerName ?? obj?.computer_name ?? obj?.DeviceName ?? obj?.hostname;
+  const account = obj?.AccountName ?? obj?.account_name ?? obj?.InitiatingProcessAccountName;
+  if (!alertId || !title) return null;
+  if (!computer && !category) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  const mitreStr = Array.isArray(mitre) ? mitre.slice(0, 3).join(",") : String(mitre ?? "");
+  return {
+    timestamp: obj?.AlertTime ?? obj?.alertTime ? new Date(obj.AlertTime ?? obj.alertTime) : new Date(),
+    source: "ms-defender-endpoint",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "endpoint",
+    message: `Defender MDE: [${severity}] "${title}" cat=${category ?? "?"} host=${computer ?? "?"} user=${account ?? "?"} family=${threatFamily ?? "?"}${mitreStr ? " MITRE=" + mitreStr : ""}`,
+    user: account,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMSDefenderEndpointRich",
+  };
+}
+
+// SentinelOne Deep Visibility telemetry JSON
+//   { "event_type": "DNS", "src_ip": "10.0.0.1", "dst_ip": "8.8.8.8", "process_name": "svchost.exe", "file_path": "...", "sha256": "...", "network_direction": "outbound" }
+function parseSentinelOneDeepVizJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.event_type ?? obj?.eventType ?? obj?.type;
+  const srcIp = obj?.src_ip ?? obj?.sourceIp ?? obj?.source?.ip;
+  const dstIp = obj?.dst_ip ?? obj?.destinationIp ?? obj?.destination?.ip;
+  const processName = obj?.process_name ?? obj?.processName ?? obj?.process?.name;
+  const filePath = obj?.file_path ?? obj?.filePath;
+  const sha256 = obj?.sha256 ?? obj?.sha256Hash;
+  const agentId = obj?.agent_id ?? obj?.agentId;
+  if (!evtType || !processName) return null;
+  if (!agentId && !srcIp && !filePath) return null;
+  const isSuspicious = /cmd|powershell|wscript|mshta|regsvr|rundll/i.test(processName);
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "sentinelone-deep-visibility",
+    level: isSuspicious ? "warn" : "info",
+    category: "endpoint",
+    message: `S1 Deep Visibility: ${evtType} process=${processName} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSentinelOneDeepVizJson",
+  };
+}
+
+// Palo Alto Cortex XDR alert enriched JSON
+//   { "alert_id": "...", "name": "...", "category": "...", "severity": "high", "actor_process_image_name": "...",
+//     "actor_primary_username": "...", "local_ip": "...", "mitre_tactic_id_and_name": [...] }
+function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
+  const alertId = obj?.alert_id ?? obj?.alertId;
+  const name = obj?.name ?? obj?.alert_name;
+  const severity = obj?.severity;
+  const category = obj?.category;
+  const actor = obj?.actor_process_image_name ?? obj?.actor_process_image_path?.split("/")?.pop()?.split("\\")?.pop();
+  const user = obj?.actor_primary_username ?? obj?.actor_effective_username;
+  const localIp = obj?.local_ip ?? obj?.actor_process_image_md5;
+  const mitre = obj?.mitre_tactic_id_and_name ?? obj?.mitre_technique_id_and_name;
+  if (!alertId || !name) return null;
+  if (!severity && !category) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  const mitreStr = Array.isArray(mitre) ? mitre.slice(0, 2).join(",") : String(mitre ?? "");
+  return {
+    timestamp: obj?.detection_timestamp ? new Date(obj.detection_timestamp) : obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cortex-xdr",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "endpoint",
+    message: `Cortex XDR: [${severity}] "${name}" cat=${category ?? "?"} actor=${actor ?? "?"} user=${user ?? "?"} ip=${localIp ?? "?"}${mitreStr ? " MITRE=" + mitreStr.slice(0, 60) : ""}`,
+    user: user,
+    sourceIp: localIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCortexXDREnrichedJson",
+  };
+}
+
+// VMware Carbon Black Enterprise EDR JSON (process/network/file events)
+//   { "type": "endpoint.event.procstart", "process_name": "...", "cmdline": "...", "username": "...", "device_name": "...", "device_external_ip": "...", "sha256": "..." }
+function parseCarbonBlackEDRJson(obj: any): NormalizedLog | null {
+  const evtType = obj?.type ?? obj?.event_type;
+  const processName = obj?.process_name ?? obj?.process?.name;
+  const cmdLine = obj?.cmdline ?? obj?.cmd_line;
+  const user = obj?.username ?? obj?.process?.username;
+  const device = obj?.device_name ?? obj?.deviceName;
+  const sha256 = obj?.sha256 ?? obj?.process?.sha256;
+  const extIp = obj?.device_external_ip ?? obj?.externalIp;
+  if (!evtType || !processName) return null;
+  if (!device && !user) return null;
+  const isSuspicious = /endpoint\.event\.(?:net|injectcode|crossproc|tamper|filelessscript)/i.test(evtType);
+  const isProc = /procstart|process/i.test(evtType);
+  const isShellCmd = /cmd|powershell|wscript|mshta/i.test(processName);
+  return {
+    timestamp: obj?.backend_timestamp ? new Date(obj.backend_timestamp) : obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "carbon-black-edr",
+    level: isSuspicious || isShellCmd ? "warn" : "info",
+    category: "endpoint",
+    message: `CB EDR: ${evtType} process=${processName} user=${user ?? "?"} host=${device ?? "?"}${cmdLine ? " cmd=" + cmdLine.slice(0, 60) : ""}${sha256 ? " sha256=" + sha256.slice(0, 16) + "..." : ""}`,
+    user: user,
+    hostname: device,
+    sourceIp: extIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCarbonBlackEDRJson",
   };
 }
 
@@ -17974,6 +18411,48 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 42 JSON parsers — Deep Endpoint: CrowdStrike, Palo XDR, Trellix, Defender ──────
+
+    // CrowdStrike Falcon Device Control JSON — needs DeviceId/USBVendorId + Policy/EventType
+    const csDevCtrlB42 = parseCrowdStrikeDeviceControlJson(obj);
+    if (csDevCtrlB42) return csDevCtrlB42;
+
+    // CrowdStrike RTR JSON — needs SessionId/CommandName + OperatorName/EventType
+    const csRTRB42 = parseCrowdStrikeRTRJson(obj);
+    if (csRTRB42) return csRTRB42;
+
+    // CrowdStrike OverWatch JSON — needs ActivityType/ThreatName + Hostname/TacticName
+    const csOWB42 = parseCrowdStrikeOverWatchJson(obj);
+    if (csOWB42) return csOWB42;
+
+    // CrowdStrike LogScale (Next-Gen SIEM) JSON — needs #event_simpleName + ComputerName
+    const csLogscaleB42 = parseCrowdStrikeLogscaleJson(obj);
+    if (csLogscaleB42) return csLogscaleB42;
+
+    // Trellix DLP JSON — needs policy_name/rule_name + event_type/severity
+    const trellixDLPB42 = parseTrellixDLPJson(obj);
+    if (trellixDLPB42) return trellixDLPB42;
+
+    // Trellix ATD sandbox JSON — needs Summary.Subject.sha256 + Summary.Verdict.Severity
+    const trellixATDB42 = parseTrellixATDJson(obj);
+    if (trellixATDB42) return trellixATDB42;
+
+    // Microsoft Defender MDE rich JSON — needs AlertId + Title + ComputerName/Category
+    const mdeRichB42 = parseMSDefenderEndpointRich(obj);
+    if (mdeRichB42) return mdeRichB42;
+
+    // SentinelOne Deep Visibility JSON — needs event_type + process_name + agent_id/src_ip/file_path
+    const s1DeepVizB42 = parseSentinelOneDeepVizJson(obj);
+    if (s1DeepVizB42) return s1DeepVizB42;
+
+    // Cortex XDR enriched alert JSON — needs alert_id + name + severity/category
+    const cortexEnrichedB42 = parseCortexXDREnrichedJson(obj);
+    if (cortexEnrichedB42) return cortexEnrichedB42;
+
+    // Carbon Black Enterprise EDR JSON — needs type + process_name + device_name/username
+    const cbEDRB42 = parseCarbonBlackEDRJson(obj);
+    if (cbEDRB42) return cbEDRB42;
+
     // ── Batch 41 JSON parsers — ZTNA, IaC Security, Container Supply Chain, K8s Policy ─────
 
     // Twingate ZTNA JSON — needs event_type + resource + user/connector_id
@@ -20563,6 +21042,44 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 42 — Deep Endpoint: CrowdStrike, Palo XDR, McAfee/Trellix, Defender ────────
+
+  // 367. CrowdStrike Falcon Device Control syslog
+  if (/\b(?:crowdstrike|falcon)\b/i.test(trimmed) && /\b(?:USB|DeviceControl|device.control)\b/i.test(trimmed)) {
+    const parsed = parseCrowdStrikeDeviceControl(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 368. CrowdStrike RTR (Real Time Response) syslog
+  if (/\b(?:crowdstrike|falcon)\b/i.test(trimmed) && /\b(?:RTR|RealTimeResponse|real.time.response|SessionId=)\b/i.test(trimmed)) {
+    const parsed = parseCrowdStrikeRTR(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 369. CrowdStrike OverWatch managed threat hunting syslog
+  if (/\b(?:crowdstrike|falcon)\b/i.test(trimmed) && /\b(?:OverWatch|overwatch|ThreatName=|ActivityType=)\b/i.test(trimmed)) {
+    const parsed = parseCrowdStrikeOverWatch(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 370. Trellix DLP syslog
+  if (/\b(?:trellix|mcafee)\b/i.test(trimmed) && /\b(?:DLP|data.loss|PolicyName=|RuleName=)\b/i.test(trimmed)) {
+    const parsed = parseTrellixDLP(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 371. Microsoft Defender ATP syslog streaming
+  if (/\b(?:Microsoft.Defender|MicrosoftDefender|DefenderATP|MDE)\b/i.test(trimmed) && /\bAlertId=\w/i.test(trimmed)) {
+    const parsed = parseMSDefenderATPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 372. SentinelOne Deep Visibility syslog
+  if (/\bsentinelone\b/i.test(trimmed) && /\b(?:deep.viz|DeepVisibility|deep_visibility|telemetry)\b/i.test(trimmed)) {
+    const parsed = parseSentinelOneDeepVizSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 41 — ZTNA, IaC Security, Container Supply Chain, Kubernetes Policy ───────
 
   // 362. Twingate ZTNA syslog
@@ -21759,6 +22276,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 42: Deep Endpoint — CrowdStrike, Palo XDR, McAfee/Trellix, Defender ─────────
+  { name: "CrowdStrike Falcon Device Control (syslog)", format: "Syslog/Text", vendors: "CrowdStrike Falcon Device Control USB/peripheral management", detector: "crowdstrike|falcon keyword with USB|DeviceControl + DeviceId=|USBVendorId= fields" },
+  { name: "CrowdStrike Falcon RTR — Real Time Response (syslog)", format: "Syslog/Text", vendors: "CrowdStrike Falcon Real Time Response live session", detector: "crowdstrike|falcon keyword with RTR|RealTimeResponse|SessionId= fields" },
+  { name: "CrowdStrike Falcon OverWatch (syslog)", format: "Syslog/Text", vendors: "CrowdStrike OverWatch managed threat hunting service", detector: "crowdstrike|falcon keyword with OverWatch|ThreatName=|ActivityType= fields" },
+  { name: "Trellix (McAfee) DLP (syslog)", format: "Syslog/Text", vendors: "Trellix / McAfee Data Loss Prevention endpoint/network", detector: "trellix|mcafee keyword with DLP|PolicyName=|RuleName= fields" },
+  { name: "Microsoft Defender ATP Streaming (syslog)", format: "Syslog/Text", vendors: "Microsoft Defender for Endpoint streaming API syslog", detector: "Microsoft.Defender|DefenderATP|MDE keyword with AlertId= field" },
+  { name: "SentinelOne Deep Visibility (syslog)", format: "Syslog/Text", vendors: "SentinelOne Deep Visibility telemetry syslog output", detector: "sentinelone keyword with DeepVisibility|deep_visibility|telemetry keyword" },
+  { name: "CrowdStrike Falcon Device Control (JSON)", format: "JSON", vendors: "CrowdStrike Falcon Device Control JSON event", detector: "DeviceId/USBVendorId + Policy/EventType in JSON" },
+  { name: "CrowdStrike Falcon RTR — Real Time Response (JSON)", format: "JSON", vendors: "CrowdStrike RTR JSON session event", detector: "SessionId/CommandName + OperatorName/EventType in JSON" },
+  { name: "CrowdStrike Falcon OverWatch (JSON)", format: "JSON", vendors: "CrowdStrike OverWatch managed threat hunting JSON alert", detector: "ActivityType/ThreatName + Hostname/TacticName + Severity in JSON" },
+  { name: "CrowdStrike Falcon LogScale / Next-Gen SIEM (JSON)", format: "JSON", vendors: "CrowdStrike Falcon LogScale (formerly Humio) process telemetry", detector: "#event_simpleName + FileName + ComputerName + SHA256HashData in JSON" },
+  { name: "Trellix (McAfee) DLP (JSON)", format: "JSON", vendors: "Trellix Data Loss Prevention JSON incident event", detector: "policy_name/PolicyName + rule_name/RuleName + severity in JSON" },
+  { name: "Trellix ATD Sandbox (JSON)", format: "JSON", vendors: "Trellix (McAfee) Advanced Threat Defense sandbox verdict", detector: "Summary.Subject.sha256/md5 + Summary.Verdict.Severity in JSON" },
+  { name: "Microsoft Defender for Endpoint Rich Alert (JSON)", format: "JSON", vendors: "Microsoft Defender for Endpoint streaming API full alert JSON", detector: "AlertId + Title + Severity + ComputerName/DeviceName + ThreatFamilyName in JSON" },
+  { name: "SentinelOne Deep Visibility (JSON)", format: "JSON", vendors: "SentinelOne Deep Visibility telemetry event JSON", detector: "event_type + process_name + agent_id/src_ip/file_path in JSON" },
+  { name: "Palo Alto Cortex XDR Enriched Alert (JSON)", format: "JSON", vendors: "Palo Alto Cortex XDR enriched alert with MITRE mappings", detector: "alert_id + name + severity + actor_process_image_name + mitre_tactic_id_and_name in JSON" },
+  { name: "VMware Carbon Black Enterprise EDR (JSON)", format: "JSON", vendors: "VMware Carbon Black Enterprise EDR process/network/file event", detector: "type (endpoint.event.*) + process_name + device_name/username in JSON" },
 
   // ── Batch 41: ZTNA, IaC Security, Container Supply Chain, Kubernetes Policy ─────────
   { name: "Twingate ZTNA (syslog)", format: "Syslog/Text", vendors: "Twingate zero-trust network access platform", detector: "twingate keyword with event_type=|user=|resource=|result= fields" },
