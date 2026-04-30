@@ -3363,6 +3363,170 @@ function parsePanorama(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// VMware NSX-T (network virtualization / micro-segmentation)
+//   Syslog: hostname nsxmgr/nsx-manager: [module] LEVEL message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNSXT(line: string): NormalizedLog | null {
+  if (!/nsx|NSX-T|NSX\s*Manager|nsxmgr|nsx-manager|nsx-edge/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+  const srcIp = line.match(/src[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const dstIp = line.match(/dst[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+(\S+)/i)?.[1] || (line.match(/ALLOW|DENY|REJECT|DROP/i)?.[0]);
+  const isBlocked = /deny|drop|reject|DENY|DROP/i.test(action || "");
+  return {
+    timestamp: m ? new Date(m[1]) : new Date(),
+    source: "nsx-t",
+    level: isBlocked ? "warn" : "info",
+    category: "microsegmentation",
+    message: line.replace(/^[<\d>]*/, "").trim().substring(0, 300),
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "nsx-t",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco SD-WAN (vManage) audit log
+//   Syslog: vManage audit: user=... activity=... status=success|failure ip=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoSDWAN(line: string): NormalizedLog | null {
+  if (!/vManage|vmanage|SD.WAN|SDWAN|vedge|vbond|vsmart/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const activity = line.match(/activity[=:\s]+"?([^"',]+)"?/i)?.[1];
+  const status = line.match(/status[=:\s]+"?(\S+)"?/i)?.[1];
+  const ip = line.match(/ip[=:\s]+"?([0-9a-fA-F.:]+)"?/i)?.[1];
+  const isFailure = /fail|error|denied|reject/i.test(status || line);
+  return {
+    timestamp: new Date(),
+    source: "cisco-sdwan",
+    level: isFailure ? "warn" : "info",
+    category: "network",
+    message: `${activity || "event"} user=${user || ""} status=${status || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cisco-sdwan",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HashiCorp Consul (service mesh / service discovery)
+//   Text log: YYYY/MM/DD HH:MM:SS [LEVEL] agent: message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseConsul(line: string): NormalizedLog | null {
+  if (!/consul|Consul/i.test(line)) return null;
+  const m = line.match(/(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+(.*)/i);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1].replace(/\//g, "-")),
+    source: "consul",
+    level: normalizeLevel(m[2]),
+    category: "network",
+    message: m[3].substring(0, 300),
+    rawLine: line,
+    parserUsed: "consul",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Veeam Backup & Replication
+//   Text/Syslog: Veeam/VeeamAgent with Job|Task|Session + success/warning/failed
+// ══════════════════════════════════════════════════════════════════════════════
+function parseVeeam(line: string): NormalizedLog | null {
+  if (!/veeam|Veeam|VeeamAgent/i.test(line)) return null;
+  if (!/job|backup|restore|task|session|replication/i.test(line)) return null;
+  const job = line.match(/[Jj]ob[=:\s]+"?([^"',\n]+)"?/)?.[1]?.trim();
+  const status = line.match(/\b(Success|Warning|Failed|Error|Running)\b/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "veeam",
+    level: /failed|error/i.test(status || "") ? "error" : /warning/i.test(status || "") ? "warn" : "info",
+    category: "backup",
+    message: `${status || "event"}: ${job || line.substring(0, 200)}`,
+    rawLine: line,
+    parserUsed: "veeam",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// OpenLDAP / 389-DS (LDAP directory access)
+//   Syslog: hostname slapd[pid]: ACCEPT fd=N IP=x.x.x.x:NN
+//   Or: hostname slapd[pid]: conn=N op=N BIND dn="..." method=128
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOpenLDAP(line: string): NormalizedLog | null {
+  if (!/slapd|openldap|389-ds|dirsrv|LDAP/i.test(line)) return null;
+  const ip = line.match(/IP=([0-9a-fA-F.:]+)/)?.[1] || line.match(/(?:from|ACCEPT\s+fd=\d+\s+IP=)([0-9a-fA-F.:]+)/)?.[1];
+  const dn = line.match(/dn="([^"]+)"/)?.[1];
+  const method = line.match(/method=(\d+)/)?.[1];
+  const result = line.match(/err=(\d+)/)?.[1];
+  const isFailure = result && result !== "0";
+  return {
+    timestamp: new Date(),
+    source: "openldap",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `LDAP ${isFailure ? "bind_failure" : "bind"} dn=${dn || ""} ip=${ip || ""} err=${result || "0"}`,
+    sourceIp: ip,
+    user: dn,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "openldap",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// vsftpd / ProFTPD (FTP server audit)
+//   Syslog: vsftpd[pid]: [pid/hostname] FAIL LOGIN: Client "x.x.x.x"
+//   Or: proftpd[pid]: hostname - hostname[ip] - USER user (Login failed):
+// ══════════════════════════════════════════════════════════════════════════════
+function parseFTP(line: string): NormalizedLog | null {
+  if (!/vsftpd|proftpd|pure-ftpd|ftpd/i.test(line)) return null;
+  const ip = line.match(/\b([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\b/)?.[1];
+  const user = line.match(/(?:USER|user)\s+"?([^"'\s,]+)/)?.[1];
+  const isFailure = /FAIL|failed|Failed|invalid/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "ftp",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `FTP ${isFailure ? "login_failure" : "login"} user=${user || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "ftp",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Samba / CIFS (Windows file sharing on Linux)
+//   Syslog: smbd[pid]: ... smb_buf_len=N AUTHENTICATE_USER: user=... workstation=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSamba(line: string): NormalizedLog | null {
+  if (!/\bsmbd\b|\bsamba\b|\bnmbd\b|SAMBA|winbindd/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ws = line.match(/workstation[=:\s]+"?([^"',\s]+)/i)?.[1] || line.match(/machine[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/\b([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\b/)?.[1];
+  const isFailure = /failed|FAILED|denied|invalid|rejected/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "samba",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `SMB ${isFailure ? "auth_failure" : "access"} user=${user || ""} workstation=${ws || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    hostname: ws,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "samba",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -4669,6 +4833,180 @@ function parseHuntress(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Wiz Security (cloud CSPM / vulnerability management)
+//    { "id": "...", "severity": "CRITICAL|HIGH|...", "type": "...", "status": "OPEN|RESOLVED", "resource": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWiz(obj: any): NormalizedLog | null {
+  if (!obj?.severity || !obj?.status || !obj?.resource) return null;
+  if (!obj?.type && !obj?.control?.name) return null;
+  if (obj?.status !== "OPEN" && obj?.status !== "RESOLVED" && obj?.status !== "IN_PROGRESS") return null;
+  const sev = String(obj.severity).toLowerCase();
+  const resource = obj.resource?.name || obj.resource?.cloudPlatform || "";
+  return {
+    timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    source: "wiz",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "cloud_security",
+    message: `[${sev}] ${obj.type || obj.control?.name || "finding"} resource=${resource} status=${obj.status}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "wiz",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Orca Security (cloud attack surface / CSPM)
+//    { "state": { "alert_severity": "critical|high|...", "alert_labels": [...] }, "asset": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOrca(obj: any): NormalizedLog | null {
+  if (!obj?.state?.alert_severity || !obj?.asset) return null;
+  if (!obj?.subject && !obj?.title && !obj?.model) return null;
+  const sev = String(obj.state.alert_severity).toLowerCase();
+  return {
+    timestamp: obj.state?.created_at ? new Date(obj.state.created_at) : new Date(),
+    source: "orca",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "cloud_security",
+    message: `[${sev}] ${obj.title || obj.subject || obj.model}: asset=${obj.asset?.name || ""} account=${obj.asset?.cloud_account || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "orca",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Slack Enterprise Audit (Enterprise Grid)
+//    { "id": "...", "action": "...", "actor": { "type": "user", "user": {...} }, "entity": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSlackAudit(obj: any): NormalizedLog | null {
+  if (!obj?.action || !obj?.actor?.type) return null;
+  if (!obj?.entity?.type && !obj?.context?.ip_address) return null;
+  if (!obj?.actor?.user?.email && !obj?.actor?.admin) return null;
+  const isRisky = /member_left|channel_deleted|admin|role_change|app_install|bulk_export|email_change|password_change/i.test(obj.action);
+  return {
+    timestamp: obj.date_create ? new Date(parseInt(obj.date_create) * 1000) : new Date(),
+    source: "slack-enterprise",
+    level: isRisky ? "warn" : "info",
+    category: "application",
+    message: `${obj.action}: entity=${obj.entity?.type || ""} user=${obj.actor?.user?.email || obj.actor?.user?.name || ""}`,
+    sourceIp: obj.context?.ip_address,
+    user: obj.actor?.user?.email || obj.actor?.user?.name,
+    action: obj.action,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "slack-enterprise",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Box Events (cloud storage audit)
+//    { "type": "event", "event_type": "LOGIN|UPLOAD|DOWNLOAD|...", "created_by": {...}, "ip_address": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBoxEvents(obj: any): NormalizedLog | null {
+  if (obj?.type !== "event" || !obj?.event_type) return null;
+  if (!obj?.created_by?.login && !obj?.ip_address) return null;
+  const isRisky = /FAILED|SHIELD_ALERT|ABNORMAL|malware|UPLOAD_MALWARE|policy_violation|LOGIN_FAILURE/i.test(obj.event_type);
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "box",
+    level: isRisky ? "warn" : "info",
+    category: "application",
+    message: `${obj.event_type}: ${obj.source?.name || ""} user=${obj.created_by?.login || ""}`,
+    sourceIp: obj.ip_address,
+    user: obj.created_by?.login,
+    action: isRisky ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "box",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Kubernetes Audit Log (k8s API server audit)
+//    { "kind": "Event", "apiVersion": "audit.k8s.io/v1", "verb": "...", "user": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseK8sAudit(obj: any): NormalizedLog | null {
+  if (obj?.kind !== "Event") return null;
+  if (!obj?.apiVersion?.includes("audit.k8s.io")) return null;
+  if (!obj?.verb || !obj?.user?.username) return null;
+  const isFailure = obj.responseStatus?.code >= 400;
+  const resource = obj.objectRef?.resource || "";
+  return {
+    timestamp: obj.requestReceivedTimestamp ? new Date(obj.requestReceivedTimestamp) : new Date(),
+    source: "k8s-audit",
+    level: isFailure ? "warn" : "info",
+    category: "kubernetes",
+    message: `${obj.verb} ${resource}/${obj.objectRef?.name || ""} by ${obj.user?.username} code=${obj.responseStatus?.code || ""}`,
+    sourceIp: obj.sourceIPs?.[0],
+    user: obj.user?.username,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "k8s-audit",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Microsoft Defender for Identity (MDI / ATA)
+//    { "Category": "SuspiciousActivity", "Severity": "High|Medium|Low", "ExternalId": N }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDefenderIdentity(obj: any): NormalizedLog | null {
+  if (!obj?.Category || !obj?.ExternalId || !obj?.Severity) return null;
+  if (!obj?.Entities && !obj?.DetectionTime) return null;
+  const sev = String(obj.Severity).toLowerCase();
+  const src = (obj.Entities || []).find((e: any) => e.Type === "Ip")?.Address;
+  const user = (obj.Entities || []).find((e: any) => e.Type === "User")?.Name;
+  return {
+    timestamp: obj.DetectionTime ? new Date(obj.DetectionTime) : new Date(),
+    source: "defender-identity",
+    level: /high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "identity_threat",
+    message: `[${sev}] ${obj.Title || obj.Category}: ${(obj.Description || "").substring(0, 200)}`,
+    sourceIp: src,
+    user: user,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "defender-identity",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Azure Sentinel (Microsoft Sentinel) incident
+//    { "id": "...", "properties": { "severity": "High|Medium|Low", "title": "...", "status": "New|Active|Closed" } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAzureSentinel(obj: any): NormalizedLog | null {
+  const p = obj?.properties;
+  if (!p?.severity || !p?.title || !p?.status) return null;
+  if (!p?.incidentNumber && !p?.alertIds) return null;
+  const sev = String(p.severity).toLowerCase();
+  return {
+    timestamp: p.createdTimeUtc ? new Date(p.createdTimeUtc) : new Date(),
+    source: "azure-sentinel",
+    level: /high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "threat_detection",
+    message: `[${sev}] Incident #${p.incidentNumber}: ${p.title} status=${p.status}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "azure-sentinel",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Zscaler Private Access (ZPA) — different from Zscaler Internet Access
+//    { "SessionStatus": "ZPN_STATUS_...", "User": "...", "ClientPublicIp": "...", "AppName": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseZscalerZPA(obj: any): NormalizedLog | null {
+  if (!obj?.SessionStatus || !obj?.User || !obj?.AppName) return null;
+  if (!obj?.ClientPublicIp && !obj?.ZENCountry) return null;
+  const isFailure = /CLOSED|FAILED|TIMEOUT/i.test(obj.SessionStatus);
+  return {
+    timestamp: obj.LogTimestamp ? new Date(parseInt(obj.LogTimestamp) * 1000) : new Date(),
+    source: "zscaler-zpa",
+    level: isFailure ? "warn" : "info",
+    category: "vpn",
+    message: `${obj.SessionStatus} user=${obj.User} app=${obj.AppName} ip=${obj.ClientPublicIp || ""}`,
+    sourceIp: obj.ClientPublicIp,
+    user: obj.User,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "zscaler-zpa",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -5001,6 +5339,38 @@ function parseJSON(line: string): NormalizedLog | null {
     // Huntress MDR — needs headline + account_name + severity
     const huntress = parseHuntress(obj);
     if (huntress) return huntress;
+
+    // Wiz CSPM — needs severity + status=OPEN|RESOLVED + resource + (type or control.name)
+    const wiz = parseWiz(obj);
+    if (wiz) return wiz;
+
+    // Orca Security — needs state.alert_severity + asset + (subject or title)
+    const orca = parseOrca(obj);
+    if (orca) return orca;
+
+    // Slack Enterprise Audit — needs action + actor.user.email + entity.type
+    const slack = parseSlackAudit(obj);
+    if (slack) return slack;
+
+    // Box Events — needs type=event + event_type + created_by.login
+    const box = parseBoxEvents(obj);
+    if (box) return box;
+
+    // Kubernetes Audit Log — needs kind=Event + apiVersion=audit.k8s.io + verb + user
+    const k8sAudit = parseK8sAudit(obj);
+    if (k8sAudit) return k8sAudit;
+
+    // Microsoft Defender for Identity — needs Category + ExternalId + Severity + Entities
+    const mdi = parseDefenderIdentity(obj);
+    if (mdi) return mdi;
+
+    // Azure Sentinel incidents — needs properties.severity + properties.title + properties.incidentNumber
+    const sentinel = parseAzureSentinel(obj);
+    if (sentinel) return sentinel;
+
+    // Zscaler Private Access (ZPA) — needs SessionStatus + User + AppName + ClientPublicIp
+    const zpa = parseZscalerZPA(obj);
+    if (zpa) return zpa;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -5689,6 +6059,48 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 104. VMware NSX-T (network virtualization)
+  if (/nsx|NSX-T|NSX\s*Manager|nsxmgr|nsx-edge/i.test(trimmed)) {
+    const parsed = parseNSXT(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 105. Cisco SD-WAN (vManage)
+  if (/vManage|vmanage|SD.WAN|SDWAN|vedge|vbond|vsmart/i.test(trimmed)) {
+    const parsed = parseCiscoSDWAN(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 106. HashiCorp Consul
+  if (/\bconsul\b|Consul/i.test(trimmed)) {
+    const parsed = parseConsul(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 107. Veeam Backup & Replication
+  if (/veeam|Veeam|VeeamAgent/i.test(trimmed) && /job|backup|restore|task|session/i.test(trimmed)) {
+    const parsed = parseVeeam(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 108. OpenLDAP / 389-DS
+  if (/slapd|openldap|389-ds|dirsrv/i.test(trimmed)) {
+    const parsed = parseOpenLDAP(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 109. FTP servers (vsftpd / ProFTPD)
+  if (/vsftpd|proftpd|pure-ftpd|ftpd/i.test(trimmed)) {
+    const parsed = parseFTP(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 110. Samba / CIFS
+  if (/\bsmbd\b|\bsamba\b|\bnmbd\b|winbindd/i.test(trimmed)) {
+    const parsed = parseSamba(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -5915,4 +6327,20 @@ export const PARSER_REGISTRY = [
   { name: "Terraform Cloud / Enterprise", format: "JSON", vendors: "HashiCorp Terraform Cloud, Terraform Enterprise", detector: "type=audit_trail_event + attributes.action.type + attributes.actor in JSON" },
   { name: "Sumo Logic", format: "JSON", vendors: "Sumo Logic SaaS log analytics", detector: "AlertName + ResultCount + AlertCondition in JSON scheduled search alert" },
   { name: "Huntress MDR", format: "JSON", vendors: "Huntress Managed Detection & Response", detector: "headline + account_name + severity + created_at in JSON" },
+  // ── Batch 7: cloud CSPM, SaaS audit, network virtualization, infrastructure ──
+  { name: "VMware NSX-T", format: "Syslog", vendors: "VMware NSX-T Data Center (network virtualization / micro-seg)", detector: "nsx/NSX-T/nsxmgr/nsx-edge keyword with ALLOW|DENY and src=/dst= fields" },
+  { name: "Cisco SD-WAN (vManage)", format: "Syslog/Text", vendors: "Cisco SD-WAN (vManage, vEdge, vBond, vSmart)", detector: "vManage/vmanage/SD-WAN/SDWAN keyword with user= activity= status= fields" },
+  { name: "HashiCorp Consul", format: "Text", vendors: "HashiCorp Consul service mesh", detector: "YYYY/MM/DD HH:MM:SS [LEVEL] consul: message format" },
+  { name: "Veeam Backup & Replication", format: "Syslog/Text", vendors: "Veeam Backup & Replication, Veeam Agent", detector: "veeam/VeeamAgent keyword with job/backup/restore events and Success|Warning|Failed status" },
+  { name: "OpenLDAP / 389-DS", format: "Syslog", vendors: "OpenLDAP, Red Hat 389-DS, Apache Directory Server", detector: "slapd/openldap/389-ds/dirsrv with ACCEPT/BIND/conn/op audit events" },
+  { name: "FTP Server (vsftpd/ProFTPD)", format: "Syslog", vendors: "vsftpd, ProFTPD, Pure-FTPd", detector: "vsftpd/proftpd/pure-ftpd/ftpd process name with login/failure events" },
+  { name: "Samba / CIFS", format: "Syslog", vendors: "Samba (smbd, nmbd, winbindd)", detector: "smbd/samba/nmbd/winbindd keyword with user= workstation= authentication events" },
+  { name: "Wiz Security", format: "JSON", vendors: "Wiz cloud security platform (CSPM/CNAPP)", detector: "severity + status=OPEN|RESOLVED + resource + (type or control.name) in JSON" },
+  { name: "Orca Security", format: "JSON", vendors: "Orca Security cloud attack surface management", detector: "state.alert_severity + asset + (subject or title or model) in JSON" },
+  { name: "Slack Enterprise Audit", format: "JSON", vendors: "Slack Enterprise Grid audit logs", detector: "action + actor.type + actor.user.email + entity.type in JSON" },
+  { name: "Box Events", format: "JSON", vendors: "Box cloud content management", detector: "type=event + event_type + created_by.login + ip_address in JSON" },
+  { name: "Kubernetes Audit Log", format: "JSON", vendors: "Kubernetes API server audit", detector: "kind=Event + apiVersion=audit.k8s.io + verb + user.username in JSON" },
+  { name: "Microsoft Defender for Identity", format: "JSON", vendors: "Microsoft Defender for Identity (MDI), Azure ATP", detector: "Category + ExternalId + Severity + Entities[] in JSON" },
+  { name: "Azure Sentinel / Microsoft Sentinel", format: "JSON", vendors: "Microsoft Sentinel (Azure Sentinel) SIEM", detector: "properties.severity + properties.title + properties.incidentNumber in JSON incident" },
+  { name: "Zscaler Private Access (ZPA)", format: "JSON", vendors: "Zscaler Private Access (zero trust network access)", detector: "SessionStatus + User + AppName + ClientPublicIp in JSON (distinct from Zscaler Internet Access)" },
 ];
