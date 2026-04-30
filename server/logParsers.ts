@@ -3883,6 +3883,201 @@ function parseVersa(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Dell EMC / PowerEdge iDRAC (server management BMC)
+//   Syslog: idrac|IDRAC|iDRAC with EventCode= Message= Severity=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseiDRAC(line: string): NormalizedLog | null {
+  if (!/idrac|IDRAC|iDRAC|dell\s*emc|poweredge/i.test(line)) return null;
+  const evCode = line.match(/EventCode[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const severity = line.match(/Severity[=:\s]+"?(\S+)"?/i)?.[1];
+  const message = line.match(/Message[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "idrac",
+    level: /critical|error|warning/i.test(severity || "") ? (/critical|error/i.test(severity || "") ? "error" : "warn") : "info",
+    category: "infrastructure",
+    message: `${evCode || "event"}: ${message || line.substring(0, 200)}`,
+    rawLine: line,
+    parserUsed: "idrac",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HPE iLO (Integrated Lights-Out) server management
+//   Syslog: ilo|ILO|iLO with event_class= event_id= description=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseHPEiLO(line: string): NormalizedLog | null {
+  if (!/\bilo\b|iLO|HP\s*iLO|hpe.ilo/i.test(line)) return null;
+  const evClass = line.match(/event_class[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const desc = line.match(/description[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
+  const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "hpe-ilo",
+    level: /critical|error/i.test(severity || "") ? "error" : /caution|warning/i.test(severity || "") ? "warn" : "info",
+    category: "infrastructure",
+    message: `${evClass || "ilo_event"}: ${desc || line.substring(0, 200)}`,
+    rawLine: line,
+    parserUsed: "hpe-ilo",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Nutanix HCI (hyperconverged infrastructure)
+//   Syslog: nutanix|Nutanix with cluster_name= vm_name= operation= severity=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNutanix(line: string): NormalizedLog | null {
+  if (!/nutanix|Nutanix|NTNX|AOS\b/i.test(line)) return null;
+  const op = line.match(/operation[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const vm = line.match(/vm_name[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const cluster = line.match(/cluster_name[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "nutanix",
+    level: /critical|error/i.test(severity || "") ? "error" : /warning|warn/i.test(severity || "") ? "warn" : "info",
+    category: "infrastructure",
+    message: `${op || "event"} vm=${vm || ""} cluster=${cluster || ""}`,
+    rawLine: line,
+    parserUsed: "nutanix",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto Cortex Analytics (XSIAM behavioural analytics)
+//   Syslog KV: x-forwarded-for= threat_name= category= confidence= action=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCortexAnalytics(line: string): NormalizedLog | null {
+  if (!/cortex.?analytics|XSIAM|XDR.?analytics|cortex_analytics/i.test(line)) return null;
+  const threat = line.match(/threat_name[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const confidence = parseFloat(line.match(/confidence[=:\s]+([\d.]+)/i)?.[1] || "0");
+  const action = line.match(/action[=:\s]+"?(\S+)"?/i)?.[1];
+  const srcIp = line.match(/src_ip[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const isBlocked = /block|deny/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "cortex-analytics",
+    level: isBlocked ? "warn" : confidence >= 0.8 ? "error" : "info",
+    category: "threat_detection",
+    message: `${threat || "threat"} confidence=${confidence} action=${action || ""} src=${srcIp || ""}`,
+    sourceIp: srcIp,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "cortex-analytics",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco DNA Center (network automation / assurance)
+//   Syslog: dnac|DNAC|DNA\s*Center with severity= description= type=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoDNAC(line: string): NormalizedLog | null {
+  if (!/dnac|DNAC|DNA\s*Center|Cisco.*DNA/i.test(line)) return null;
+  const desc = line.match(/description[=:\s]+"?([^"'\n]{1,200})/i)?.[1];
+  const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
+  const type = line.match(/type[=:\s]+"?([^"',\s]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "cisco-dnac",
+    level: /critical|p1/i.test(severity || "") ? "error" : /warn|high|p2/i.test(severity || "") ? "warn" : "info",
+    category: "network",
+    message: `${type || "event"}: ${desc || line.substring(0, 200)}`,
+    rawLine: line,
+    parserUsed: "cisco-dnac",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Azure Application Gateway / WAF (distinct from Azure Firewall)
+//   Syslog: ApplicationGateway with category=ApplicationGatewayFirewallLog
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAzureAppGW(line: string): NormalizedLog | null {
+  if (!/ApplicationGateway|appGW|app-gateway/i.test(line)) return null;
+  if (!/Firewall|WAF|Access|Performance/i.test(line)) return null;
+  const ruleId = line.match(/ruleId[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+"?(\S+)"?/i)?.[1];
+  const clientIp = line.match(/clientIP[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const requestUri = line.match(/requestUri[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isBlocked = /block|deny/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "azure-appgw",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `${action || "access"} ruleId=${ruleId || ""} uri=${requestUri || ""} ip=${clientIp || ""}`,
+    sourceIp: clientIp,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "azure-appgw",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco ACI (Application Centric Infrastructure — SDN)
+//   Syslog: ACI|apic|APIC with fault code fltCode= severity= dn=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoACI(line: string): NormalizedLog | null {
+  if (!/\bACI\b|\bAPIC\b|cisco.aci|applicationPolicy|fltCode/i.test(line)) return null;
+  const flt = line.match(/fltCode[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
+  const dn = line.match(/\bdn[=:\s]+"?([^"',\s]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "cisco-aci",
+    level: /major|critical/i.test(severity || "") ? "error" : /minor|warning/i.test(severity || "") ? "warn" : "info",
+    category: "network",
+    message: `${flt || "aci_event"} severity=${severity || ""} dn=${dn || ""}`,
+    rawLine: line,
+    parserUsed: "cisco-aci",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Commvault (enterprise backup)
+//   Syslog/text: commvault|CommServe with jobId= status= operation= client=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCommvault(line: string): NormalizedLog | null {
+  if (!/commvault|CommServe|Commvault|CommCell/i.test(line)) return null;
+  const jobId = line.match(/jobId[=:\s]+"?(\d+)/i)?.[1];
+  const status = line.match(/status[=:\s]+"?(\S+)"?/i)?.[1];
+  const client = line.match(/client[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const op = line.match(/operation[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /fail|error|killed|failed/i.test(status || line);
+  return {
+    timestamp: new Date(),
+    source: "commvault",
+    level: isFailure ? "error" : "info",
+    category: "backup",
+    message: `${op || "backup"} job=${jobId || ""} client=${client || ""} status=${status || ""}`,
+    hostname: client,
+    rawLine: line,
+    parserUsed: "commvault",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Veritas NetBackup
+//   Syslog/text: netbackup|NetBackup|nbpemreq with status=N client= policy=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNetBackup(line: string): NormalizedLog | null {
+  if (!/netbackup|NetBackup|nbpem|nbu\b/i.test(line)) return null;
+  const status = line.match(/status[=:\s]+(\d+)/i)?.[1];
+  const client = line.match(/client[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const policy = line.match(/policy[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const statusNum = parseInt(status || "0");
+  return {
+    timestamp: new Date(),
+    source: "netbackup",
+    level: statusNum > 0 ? (statusNum >= 20 ? "error" : "warn") : "info",
+    category: "backup",
+    message: `backup status=${statusNum} client=${client || ""} policy=${policy || ""}`,
+    hostname: client,
+    rawLine: line,
+    parserUsed: "netbackup",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -5681,6 +5876,152 @@ function parseCatoJson(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Nutanix Prism (HCI) JSON events
+//    { "operationType": "CREATE|UPDATE|DELETE", "entityType": "vm|storage|...", "clusterUuid": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNutanixJson(obj: any): NormalizedLog | null {
+  if (!obj?.operationType || !obj?.entityType || !obj?.clusterUuid) return null;
+  if (!obj?.entityList && !obj?.status) return null;
+  const isFailure = /fail|error/i.test(obj.status || "");
+  return {
+    timestamp: obj.startTime ? new Date(obj.startTime) : new Date(),
+    source: "nutanix",
+    level: isFailure ? "error" : "info",
+    category: "infrastructure",
+    message: `${obj.operationType} ${obj.entityType} status=${obj.status || ""} cluster=${obj.clusterUuid?.substring(0, 8)}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "nutanix",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Google Chronicle (SIEM detection alert)
+//    { "id": "...", "type": "RULE_DETECTION|IOC_MATCHES|...", "detection": { "ruleName": "...", "severity": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseChronicle(obj: any): NormalizedLog | null {
+  if (!obj?.detection?.ruleName || !obj?.type) return null;
+  if (!["RULE_DETECTION", "IOC_MATCHES", "GCTI_FINDING"].includes(obj.type)) return null;
+  const sev = String(obj.detection.severity || "medium").toLowerCase();
+  const srcIp = obj.collectionElements?.find((e: any) => e.label === "src")?.references?.[0]?.event?.principal?.ip;
+  return {
+    timestamp: obj.detectionTimestamp ? new Date(obj.detectionTimestamp) : new Date(),
+    source: "google-chronicle",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "threat_detection",
+    message: `[${sev}] ${obj.detection.ruleName}: ${(obj.detection.alertState || "").toLowerCase()} type=${obj.type}`,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "google-chronicle",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Tenable.io / Tenable Security Center (vulnerability JSON — cloud API format)
+//    { "id": "...", "severity": 0-4, "plugin": { "id": N, "name": "..." }, "asset": { "ipv4": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTenableCloud(obj: any): NormalizedLog | null {
+  if (!obj?.plugin?.name || obj?.severity === undefined) return null;
+  if (!obj?.asset?.ipv4 && !obj?.asset?.hostname) return null;
+  if (!obj?.plugin?.id) return null;
+  const sev = parseInt(obj.severity) || 0;
+  const sevLabels = ["info", "low", "medium", "high", "critical"];
+  return {
+    timestamp: obj.last_found ? new Date(obj.last_found) : new Date(),
+    source: "tenable-cloud",
+    level: sev >= 4 ? "error" : sev >= 3 ? "error" : sev >= 2 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[${sevLabels[sev] || "unknown"}] Plugin ${obj.plugin.id}: ${obj.plugin.name} on ${obj.asset?.ipv4 || obj.asset?.hostname}`,
+    sourceIp: obj.asset?.ipv4,
+    hostname: obj.asset?.hostname,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "tenable-cloud",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cribl (log pipeline / data plane) internal events
+//    { "channel": "cribl", "level": "...", "message": "...", "worker": "...", "sourcetype": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCribl(obj: any): NormalizedLog | null {
+  if (obj?.channel !== "cribl" && !obj?.cribl_host) return null;
+  if (!obj?.message && !obj?.msg) return null;
+  return {
+    timestamp: obj.time ? new Date(parseFloat(obj.time) * 1000) : new Date(),
+    source: "cribl",
+    level: normalizeLevel(obj.level || obj.severity || "info"),
+    category: "log_pipeline",
+    message: obj.message || obj.msg || "",
+    hostname: obj.worker || obj.cribl_host,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cribl",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Elastic Security (detection engine alerts)
+//    { "kibana.alert.rule.name": "...", "kibana.alert.severity": "...", "kibana.alert.status": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseElasticSecurity(obj: any): NormalizedLog | null {
+  const ruleName = obj?.["kibana.alert.rule.name"] || obj?.["signal.rule.name"];
+  const sev = obj?.["kibana.alert.severity"] || obj?.["signal.rule.severity"];
+  if (!ruleName || !sev) return null;
+  if (!obj?.["kibana.alert.status"] && !obj?.["signal.status"]) return null;
+  const srcIp = obj?.["source.ip"] || obj?.["client.ip"];
+  return {
+    timestamp: obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "elastic-security",
+    level: /critical|high/.test(String(sev).toLowerCase()) ? "error" : /medium/.test(String(sev).toLowerCase()) ? "warn" : "info",
+    category: "threat_detection",
+    message: `[${sev}] ${ruleName}: ${obj?.["kibana.alert.reason"] || obj?.["signal.rule.description"] || ""}`.substring(0, 300),
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "elastic-security",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Abnormal Security (cloud email / business email compromise)
+//    { "threatId": "...", "attackType": "...", "severity": "...", "recipientAddress": "...", "senderAddress": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAbnormalSecurity(obj: any): NormalizedLog | null {
+  if (!obj?.threatId || !obj?.attackType || !obj?.severity) return null;
+  if (!obj?.recipientAddress && !obj?.senderAddress) return null;
+  const sev = String(obj.severity).toLowerCase();
+  return {
+    timestamp: obj.firstObserved ? new Date(obj.firstObserved) : new Date(),
+    source: "abnormal-security",
+    level: /extreme|high/.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    category: "email_security",
+    message: `[${sev}] ${obj.attackType}: from=${obj.senderAddress || ""} to=${obj.recipientAddress || ""}`,
+    user: obj.recipientAddress,
+    action: obj.remediationStatus || "detected",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "abnormal-security",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Area 1 / Cloudflare Email Security
+//    { "alert": { "type": "BEC|PHISHING|MALWARE", "score": N, "sender": "...", "recipient": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseArea1(obj: any): NormalizedLog | null {
+  const alert = obj?.alert || obj;
+  if (!alert?.type || !alert?.score || !alert?.sender) return null;
+  if (!["BEC", "PHISHING", "MALWARE", "SPAM", "BULK"].includes(alert.type)) return null;
+  const score = parseFloat(alert.score) || 0;
+  return {
+    timestamp: alert.ts ? new Date(alert.ts) : new Date(),
+    source: "cloudflare-email",
+    level: score >= 0.9 ? "error" : score >= 0.7 ? "warn" : "info",
+    category: "email_security",
+    message: `[${alert.type}] score=${score} from=${alert.sender} to=${alert.recipient || ""}`,
+    action: alert.disposition || "detected",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "area1-email",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -6105,6 +6446,34 @@ function parseJSON(line: string): NormalizedLog | null {
     // Cato Networks SASE JSON — needs event_type + account_id + (src_ip or dst_ip)
     const catoJson = parseCatoJson(obj);
     if (catoJson) return catoJson;
+
+    // Nutanix Prism JSON — needs operationType + entityType + clusterUuid
+    const nutanixJson = parseNutanixJson(obj);
+    if (nutanixJson) return nutanixJson;
+
+    // Google Chronicle detection — needs detection.ruleName + type=RULE_DETECTION
+    const chronicle = parseChronicle(obj);
+    if (chronicle) return chronicle;
+
+    // Tenable.io cloud API — needs plugin.name + severity + asset.ipv4
+    const tenableCloud = parseTenableCloud(obj);
+    if (tenableCloud) return tenableCloud;
+
+    // Cribl log pipeline — needs channel=cribl or cribl_host + message
+    const cribl = parseCribl(obj);
+    if (cribl) return cribl;
+
+    // Elastic Security alerts — needs kibana.alert.rule.name + kibana.alert.severity
+    const elasticSecurity = parseElasticSecurity(obj);
+    if (elasticSecurity) return elasticSecurity;
+
+    // Abnormal Security BEC/email — needs threatId + attackType + severity
+    const abnormal = parseAbnormalSecurity(obj);
+    if (abnormal) return abnormal;
+
+    // Area 1 / Cloudflare Email Security — needs alert.type=BEC|PHISHING + score + sender
+    const area1 = parseArea1(obj);
+    if (area1) return area1;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -6925,6 +7294,60 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 126. Dell EMC iDRAC (server management)
+  if (/idrac|IDRAC|iDRAC|poweredge/i.test(trimmed)) {
+    const parsed = parseiDRAC(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 127. HPE iLO
+  if (/\bilo\b|iLO|HP\s*iLO|hpe.ilo/i.test(trimmed)) {
+    const parsed = parseHPEiLO(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 128. Nutanix HCI (text/syslog)
+  if (/nutanix|Nutanix|NTNX|AOS\b/i.test(trimmed)) {
+    const parsed = parseNutanix(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 129. Palo Alto Cortex Analytics / XSIAM
+  if (/cortex.?analytics|XSIAM|XDR.?analytics/i.test(trimmed)) {
+    const parsed = parseCortexAnalytics(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 130. Cisco DNA Center
+  if (/dnac|DNAC|DNA\s*Center/i.test(trimmed)) {
+    const parsed = parseCiscoDNAC(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 131. Azure Application Gateway / WAF
+  if (/ApplicationGateway|appGW|app-gateway/i.test(trimmed) && /Firewall|WAF|Access/i.test(trimmed)) {
+    const parsed = parseAzureAppGW(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 132. Cisco ACI (SDN)
+  if (/\bACI\b|\bAPIC\b|fltCode/i.test(trimmed)) {
+    const parsed = parseCiscoACI(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 133. Commvault backup
+  if (/commvault|CommServe|CommCell/i.test(trimmed)) {
+    const parsed = parseCommvault(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 134. Veritas NetBackup
+  if (/netbackup|NetBackup|nbpem|nbu\b/i.test(trimmed)) {
+    const parsed = parseNetBackup(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -7199,4 +7622,21 @@ export const PARSER_REGISTRY = [
   { name: "Workday HCM", format: "JSON", vendors: "Workday Human Capital Management (signon events)", detector: "signon.sysAccount + signon.networkAddress + signon.successful in JSON" },
   { name: "ServiceNow SecOps", format: "JSON", vendors: "ServiceNow Security Operations, ITSM", detector: "number=INC*/CHG*/PRB*/SEC* + category + severity in JSON" },
   { name: "Cisco SecureX / XDR", format: "JSON", vendors: "Cisco SecureX, Cisco XDR threat response", detector: "observable + disposition + type=judgement|verdict|indicator|sighting in JSON" },
+  // ── Batch 10: infrastructure, backup, email security, specialized ────────────
+  { name: "Dell EMC iDRAC", format: "Syslog", vendors: "Dell EMC PowerEdge iDRAC (BMC/IPMI)", detector: "idrac/IDRAC/iDRAC/poweredge keyword with EventCode= Severity= Message= fields" },
+  { name: "HPE iLO", format: "Syslog", vendors: "HPE Integrated Lights-Out (iLO) server management", detector: "ilo/iLO/HP iLO keyword with event_class= description= severity= fields" },
+  { name: "Nutanix HCI (text)", format: "Syslog/Text", vendors: "Nutanix AOS, Prism Central/Element", detector: "nutanix/NTNX/AOS keyword with operation= severity= vm_name= cluster_name= fields" },
+  { name: "Nutanix HCI (JSON)", format: "JSON", vendors: "Nutanix Prism Central REST API", detector: "operationType + entityType + clusterUuid + (entityList or status) in JSON" },
+  { name: "Palo Alto Cortex Analytics / XSIAM", format: "Syslog/KV", vendors: "Palo Alto Cortex Analytics, Cortex XSIAM", detector: "cortex-analytics/XSIAM keyword with threat_name= confidence= action= fields" },
+  { name: "Cisco DNA Center", format: "Syslog/Text", vendors: "Cisco Digital Network Architecture Center (DNAC)", detector: "dnac/DNAC/DNA Center keyword with severity= description= type= fields" },
+  { name: "Azure Application Gateway WAF", format: "Syslog/Text", vendors: "Azure Application Gateway WAF (distinct from Azure Firewall)", detector: "ApplicationGateway + Firewall|WAF keywords with ruleId= action= clientIP= requestUri= fields" },
+  { name: "Cisco ACI / APIC", format: "Syslog", vendors: "Cisco Application Centric Infrastructure (ACI), APIC", detector: "ACI/APIC/fltCode keyword with fault code, severity= and dn= fields" },
+  { name: "Commvault", format: "Syslog/Text", vendors: "Commvault Complete Data Protection", detector: "commvault/CommServe/CommCell keyword with jobId= status= operation= client= fields" },
+  { name: "Veritas NetBackup", format: "Syslog/Text", vendors: "Veritas NetBackup enterprise backup", detector: "netbackup/NetBackup/nbpem keyword with status=N client= policy= fields" },
+  { name: "Google Chronicle SIEM", format: "JSON", vendors: "Google Chronicle Security Operations (SIEM)", detector: "detection.ruleName + type=RULE_DETECTION|IOC_MATCHES|GCTI_FINDING in JSON" },
+  { name: "Tenable.io Cloud API", format: "JSON", vendors: "Tenable.io cloud vulnerability management API", detector: "plugin.name + plugin.id + severity(0-4) + asset.ipv4 in JSON (cloud API format)" },
+  { name: "Cribl Stream", format: "JSON", vendors: "Cribl Stream log pipeline", detector: "channel=cribl or cribl_host + message in JSON" },
+  { name: "Elastic Security Alerts", format: "JSON", vendors: "Elastic Security (detection engine), Elastic SIEM", detector: "kibana.alert.rule.name + kibana.alert.severity + kibana.alert.status in JSON" },
+  { name: "Abnormal Security", format: "JSON", vendors: "Abnormal Security (BEC/email security)", detector: "threatId + attackType + severity + recipientAddress/senderAddress in JSON" },
+  { name: "Area 1 / Cloudflare Email Security", format: "JSON", vendors: "Area 1 Security, Cloudflare Email Security", detector: "alert.type=BEC|PHISHING|MALWARE + score + sender in JSON" },
 ];
