@@ -5379,6 +5379,79 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 44 — Microsoft 365, Azure AD PIM, Azure Services, Exchange Online ──────────────
+
+// Exchange Online transport/mail flow rule syslog
+//   Exchange: event_type=MessageBlocked sender=... recipient=... subject=... rule_name=... action=...
+function parseExchangeOnlineSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:exchange.*online|exchange.*transport|ExchangeOnline)\b/i.test(line)) return null;
+  const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
+  const sender = line.match(/\bsender=([^\s,;]+)/i)?.[1];
+  const recipient = line.match(/\brecipient=([^\s,;]+)/i)?.[1];
+  const subject = line.match(/\bsubject=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const ruleName = line.match(/\brule(?:_name)?=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
+  if (!sender && !evtType) return null;
+  const isBlocked = /block|reject|quarantine|deny/i.test(action ?? evtType ?? "");
+  return {
+    timestamp: new Date(),
+    source: "exchange-online",
+    level: isBlocked ? "warn" : "info",
+    category: "email",
+    message: `Exchange Online: ${evtType ?? "event"} from=${sender ?? "?"} to=${recipient ?? "?"} rule="${ruleName ?? "?"}" action=${action ?? "?"}${subject ? " subject=" + subject.slice(0, 40) : ""}`,
+    user: sender,
+    action: action,
+    rawLine: line,
+    parserUsed: "parseExchangeOnlineSyslog",
+  };
+}
+
+// Azure AD Privileged Identity Management (PIM) syslog
+//   AzureAD-PIM: category=RoleManagement operation=Add member eligible user=... role=... requestor=...
+function parseAzureADPIMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure.*pim|pim.*azure|privileged.*identity|AzurePIM)\b/i.test(line)) return null;
+  const operation = line.match(/\boperation=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const role = line.match(/\brole=([^\s,;]+)/i)?.[1];
+  const requestor = line.match(/\brequestor=([^\s,;]+)/i)?.[1];
+  const justification = line.match(/\bjustification=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  if (!operation && !role) return null;
+  const isRisky = /add|assign|activate|eligible/i.test(operation ?? "");
+  return {
+    timestamp: new Date(),
+    source: "azure-ad-pim",
+    level: isRisky ? "warn" : "info",
+    category: "identity",
+    message: `Azure PIM: ${operation ?? "event"} role="${role ?? "?"}" user=${user ?? "?"} requestor=${requestor ?? "?"}${justification ? " justification=" + justification.slice(0, 40) : ""}`,
+    user: user,
+    rawLine: line,
+    parserUsed: "parseAzureADPIMSyslog",
+  };
+}
+
+// Microsoft Teams audit syslog
+//   MicrosoftTeams: operation=MemberAdded team=... user=... initiator=... channel=...
+function parseMSTeamsSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:microsoft.teams|MicrosoftTeams|MSTeams)\b/i.test(line)) return null;
+  const operation = line.match(/\boperation=([^\s,;]+)/i)?.[1];
+  const team = line.match(/\bteam=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const initiator = line.match(/\binitiator=([^\s,;]+)/i)?.[1];
+  const channel = line.match(/\bchannel=([^\s,;]+)/i)?.[1];
+  if (!operation && !team) return null;
+  const isRisky = /delete|remove|external|guest|sharelink|export/i.test(operation ?? "");
+  return {
+    timestamp: new Date(),
+    source: "ms-teams",
+    level: isRisky ? "warn" : "info",
+    category: "cloud",
+    message: `Teams: ${operation ?? "event"} team=${team ?? "?"} user=${user ?? initiator ?? "?"} channel=${channel ?? "?"}`,
+    user: user ?? initiator,
+    rawLine: line,
+    parserUsed: "parseMSTeamsSyslog",
+  };
+}
+
 // ── Batch 43 — Windows Security Telemetry, Sysmon, PowerShell, WMI, Lateral Movement ─────
 
 // Sysmon enhanced syslog (enriched beyond basic parseSysmon)
@@ -9403,6 +9476,212 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 44 JSON parsers — M365, Azure AD PIM, Azure Services, Exchange Online ──────────────
+
+// Exchange Online Unified Audit Log JSON (Office 365 Management API)
+//   { "CreationTime": "...", "Operation": "Send", "UserId": "...", "MailboxOwnerUPN": "...", "Subject": "...", "InternetMessageId": "..." }
+function parseExchangeOnlineJson(obj: any): NormalizedLog | null {
+  const operation = obj?.Operation ?? obj?.operation;
+  const userId = obj?.UserId ?? obj?.userId ?? obj?.user;
+  const mailbox = obj?.MailboxOwnerUPN ?? obj?.TargetMailboxOwnerUPN;
+  const subject = obj?.Subject ?? obj?.MailboxItemProperties?.Subject;
+  const workload = obj?.Workload ?? obj?.workload;
+  if (!operation || !(userId || mailbox)) return null;
+  if (workload && !/exchange|mail/i.test(workload)) return null;
+  if (!workload && !subject && !obj?.InternetMessageId && !obj?.MailboxGuid) return null;
+  const isRisky = /InboxRule|Redirect|Forward|PurgedMessage|HardDelete|SearchQueryInitiated/i.test(operation);
+  return {
+    timestamp: obj?.CreationTime ? new Date(obj.CreationTime) : new Date(),
+    source: "exchange-online",
+    level: isRisky ? "warn" : "info",
+    category: "email",
+    message: `Exchange Online: ${operation} user=${userId ?? mailbox ?? "?"} subject="${subject ? subject.slice(0, 50) : "?"}"`,
+    user: userId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseExchangeOnlineJson",
+  };
+}
+
+// Microsoft Teams audit JSON (Office 365 Unified Audit Log)
+//   { "Operation": "MemberAdded", "Workload": "MicrosoftTeams", "UserId": "...", "CommunicationType": "...", "TeamName": "..." }
+function parseMSTeamsJson(obj: any): NormalizedLog | null {
+  const operation = obj?.Operation ?? obj?.operation;
+  const workload = obj?.Workload ?? obj?.workload;
+  const userId = obj?.UserId ?? obj?.userId;
+  const teamName = obj?.TeamName ?? obj?.teamName;
+  const channelName = obj?.ChannelName ?? obj?.channelName;
+  if (!operation || !userId) return null;
+  if (workload && !/teams/i.test(workload)) return null;
+  if (!workload && !teamName && !channelName && !obj?.CommunicationType) return null;
+  const isRisky = /MemberRemoved|ChannelDeleted|TeamDeleted|BotAddedToTeam|ExternalSharing|MessageDeleted/i.test(operation);
+  return {
+    timestamp: obj?.CreationTime ? new Date(obj.CreationTime) : new Date(),
+    source: "ms-teams",
+    level: isRisky ? "warn" : "info",
+    category: "cloud",
+    message: `Teams: ${operation} user=${userId} team=${teamName ?? "?"} channel=${channelName ?? "?"}`,
+    user: userId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMSTeamsJson",
+  };
+}
+
+// Azure AD Privileged Identity Management (PIM) JSON
+//   { "category": "RoleManagement", "operationName": "Add eligible member to role in PIM", "properties": { "role": "...", "user": "...", "requestor": "..." } }
+function parseAzureADPIMJson(obj: any): NormalizedLog | null {
+  const category = obj?.category ?? obj?.Category;
+  const operationName = obj?.operationName ?? obj?.OperationName;
+  const props = obj?.properties ?? obj?.Properties;
+  if (category !== "RoleManagement" && !/pim|privileged.*identity/i.test(category ?? operationName ?? "")) return null;
+  const role = props?.role ?? props?.roleName ?? props?.targetResources?.[0]?.displayName ?? obj?.targetResources?.[0]?.displayName;
+  const user = props?.user ?? props?.initiatedBy?.user?.userPrincipalName ?? obj?.initiatedBy?.user?.userPrincipalName;
+  const targetUser = props?.targetUser ?? props?.targetResources?.find((r: any) => r.type === "User")?.userPrincipalName;
+  if (!role && !operationName) return null;
+  const isRisky = /add|assign|activate|permanent/i.test(operationName ?? "");
+  return {
+    timestamp: obj?.createdDateTime ?? obj?.eventDateTime ? new Date(obj?.createdDateTime ?? obj?.eventDateTime) : new Date(),
+    source: "azure-ad-pim",
+    level: isRisky ? "warn" : "info",
+    category: "identity",
+    message: `Azure PIM: ${operationName ?? "event"} role="${role ?? "?"}" user=${targetUser ?? "?"} requestor=${user ?? "?"}`,
+    user: targetUser ?? user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureADPIMJson",
+  };
+}
+
+// Azure AD Identity Protection risk event JSON
+//   { "riskLevel": "high", "riskState": "atRisk", "riskEventType": "unfamiliarFeatures", "userPrincipalName": "...", "ipAddress": "...", "location": { "city": "...", "countryOrRegion": "..." } }
+function parseAzureADRiskEventJson(obj: any): NormalizedLog | null {
+  const riskLevel = obj?.riskLevel ?? obj?.risk_level;
+  const riskState = obj?.riskState ?? obj?.risk_state;
+  const riskType = obj?.riskEventType ?? obj?.risk_event_type ?? obj?.riskType;
+  const upn = obj?.userPrincipalName ?? obj?.userDisplayName;
+  const ipAddr = obj?.ipAddress ?? obj?.location?.ipAddress;
+  if (!riskType || !upn) return null;
+  if (!riskLevel && !riskState) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", medium: "warn", low: "info", none: "info",
+  };
+  const location = obj?.location ? `${obj.location.city ?? "?"},${obj.location.countryOrRegion ?? "?"}` : "?";
+  return {
+    timestamp: obj?.detectedDateTime ?? obj?.activityDateTime ? new Date(obj?.detectedDateTime ?? obj?.activityDateTime) : new Date(),
+    source: "azure-ad-identity-protection",
+    level: sevMap[(riskLevel ?? "").toLowerCase()] ?? "warn",
+    category: "authentication",
+    message: `Azure AD Risk: ${riskType} user=${upn} riskLevel=${riskLevel ?? "?"} state=${riskState ?? "?"} from=${ipAddr ?? "?"} loc=${location}`,
+    user: upn,
+    sourceIp: ipAddr,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureADRiskEventJson",
+  };
+}
+
+// Azure SQL Database audit JSON
+//   { "category": "SQLSecurityAuditEvents", "action_name": "SELECT", "database_name": "...", "server_principal_name": "...", "client_ip": "...", "statement": "..." }
+function parseAzureSQLAuditJson(obj: any): NormalizedLog | null {
+  const category = obj?.category ?? obj?.Category;
+  const action = obj?.action_name ?? obj?.ActionName ?? obj?.event_type;
+  const dbName = obj?.database_name ?? obj?.databaseName;
+  const principal = obj?.server_principal_name ?? obj?.serverPrincipalName ?? obj?.client_app_name;
+  const clientIp = obj?.client_ip ?? obj?.clientIp ?? obj?.properties?.clientIpAddress;
+  const statement = obj?.statement ?? obj?.sql_text;
+  if (!/sql.*security|sql.*audit|sqlaudit/i.test(category ?? "") && !dbName) return null;
+  if (!action && !statement) return null;
+  const isRisky = /DROP|TRUNCATE|ALTER.*TABLE|EXEC|xp_cmdshell|BULK|OPENROWSET|OPENDATASOURCE/i.test(statement ?? action ?? "");
+  return {
+    timestamp: obj?.event_time ?? obj?.time ? new Date(obj.event_time ?? obj.time) : new Date(),
+    source: "azure-sql",
+    level: isRisky ? "warn" : "info",
+    category: "database",
+    message: `Azure SQL: ${action ?? "query"} db=${dbName ?? "?"} principal=${principal ?? "?"} from=${clientIp ?? "?"}${statement ? " stmt=" + statement.slice(0, 60) + "..." : ""}`,
+    user: principal,
+    sourceIp: clientIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureSQLAuditJson",
+  };
+}
+
+// Azure Kubernetes Service (AKS) audit JSON
+//   { "category": "kube-audit", "properties": { "log": { "kind": "Event", "apiVersion": "audit.k8s.io/v1", "verb": "create", "user": { "username": "..." }, "objectRef": { "resource": "pods", "name": "..." } } } }
+function parseAzureAKSAuditJson(obj: any): NormalizedLog | null {
+  const category = obj?.category ?? obj?.Category;
+  if (!/kube-audit|aks.*audit/i.test(category ?? "")) return null;
+  const log = obj?.properties?.log ?? obj?.log ?? obj;
+  const verb = log?.verb;
+  const username = log?.user?.username ?? log?.impersonatedUser?.username;
+  const resource = log?.objectRef?.resource;
+  const resName = log?.objectRef?.name;
+  const namespace = log?.objectRef?.namespace;
+  const sourceIPs = log?.sourceIPs?.[0];
+  const statusCode = log?.responseStatus?.code;
+  if (!verb || !resource) return null;
+  const isRisky = /exec|privileged|hostpid|hostipc|hostnetwork|runasroot/i.test(resName ?? JSON.stringify(log?.requestObject ?? {}).slice(0, 200));
+  return {
+    timestamp: obj?.time ? new Date(obj.time) : new Date(),
+    source: "azure-aks",
+    level: (statusCode >= 400 || isRisky) ? "warn" : "info",
+    category: "cloud",
+    message: `AKS Audit: ${verb} ${resource}/${resName ?? "?"} ns=${namespace ?? "?"} user=${username ?? "?"} from=${sourceIPs ?? "?"} status=${statusCode ?? "?"}`,
+    user: username,
+    sourceIp: sourceIPs,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureAKSAuditJson",
+  };
+}
+
+// Azure Conditional Access policy evaluation JSON (sign-in with CA detail)
+//   { "properties": { "conditionalAccessPolicies": [{ "id": "...", "displayName": "MFA Required", "enforcedGrantControls": ["mfa"], "result": "success" }], "userPrincipalName": "..." } }
+function parseAzureConditionalAccessJson(obj: any): NormalizedLog | null {
+  const props = obj?.properties ?? obj;
+  const caPolicies = props?.conditionalAccessPolicies ?? obj?.conditionalAccessPolicies;
+  const upn = props?.userPrincipalName ?? obj?.userPrincipalName;
+  if (!Array.isArray(caPolicies) || !upn) return null;
+  const failedPolicies = caPolicies.filter((p: any) => /failure|blocked|notApplied/i.test(p.result ?? ""));
+  const successPolicies = caPolicies.filter((p: any) => /success|applied/i.test(p.result ?? ""));
+  const policyName = failedPolicies[0]?.displayName ?? caPolicies[0]?.displayName;
+  const ipAddr = props?.ipAddress ?? obj?.ipAddress;
+  return {
+    timestamp: obj?.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    source: "azure-conditional-access",
+    level: failedPolicies.length > 0 ? "warn" : "info",
+    category: "authentication",
+    message: `Azure CA: user=${upn} policies=${caPolicies.length} passed=${successPolicies.length} failed=${failedPolicies.length} "${policyName ?? "?"}" from=${ipAddr ?? "?"}`,
+    user: upn,
+    sourceIp: ipAddr,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureConditionalAccessJson",
+  };
+}
+
+// Azure App Service diagnostic JSON (WAF, access, error logs)
+//   { "category": "AppServiceHTTPLogs", "properties": { "CsMethod": "POST", "CsUriStem": "/api/...", "ScStatus": 403, "CIp": "...", "CsUsername": "..." } }
+function parseAzureAppServiceJson(obj: any): NormalizedLog | null {
+  const category = obj?.category ?? obj?.Category;
+  if (!/AppService|app.*service/i.test(category ?? "")) return null;
+  const props = obj?.properties ?? obj;
+  const method = props?.CsMethod ?? props?.httpMethod;
+  const uri = props?.CsUriStem ?? props?.requestUri ?? props?.RequestQuery;
+  const status = props?.ScStatus ?? props?.httpStatus ?? props?.statusCode;
+  const clientIp = props?.CIp ?? props?.clientIp;
+  const user = props?.CsUsername ?? props?.identity;
+  const timeTaken = props?.TimeTaken ?? props?.timeTaken;
+  if (!method && !uri) return null;
+  if (!clientIp && !status) return null;
+  return {
+    timestamp: obj?.time ? new Date(obj.time) : new Date(),
+    source: "azure-app-service",
+    level: (status >= 500) ? "error" : (status >= 400) ? "warn" : "info",
+    category: "web",
+    message: `Azure App Service: ${method ?? "?"} ${uri ?? "?"} status=${status ?? "?"} from=${clientIp ?? "?"}${timeTaken ? " ms=" + timeTaken : ""}`,
+    user: user,
+    sourceIp: clientIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureAppServiceJson",
   };
 }
 
@@ -18805,6 +19084,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 44 JSON parsers — M365, Azure AD PIM, Azure Services, Exchange Online ─────────────
+
+    // Exchange Online Unified Audit JSON — needs Operation + UserId/MailboxOwnerUPN + Exchange workload
+    const exchangeB44 = parseExchangeOnlineJson(obj);
+    if (exchangeB44) return exchangeB44;
+
+    // Microsoft Teams audit JSON — needs Operation + Workload=MicrosoftTeams + UserId
+    const teamsB44 = parseMSTeamsJson(obj);
+    if (teamsB44) return teamsB44;
+
+    // Azure AD PIM JSON — needs category=RoleManagement + role + initiatedBy.user
+    const pimB44 = parseAzureADPIMJson(obj);
+    if (pimB44) return pimB44;
+
+    // Azure AD Identity Protection risk event JSON — needs riskEventType + userPrincipalName
+    const riskB44 = parseAzureADRiskEventJson(obj);
+    if (riskB44) return riskB44;
+
+    // Azure SQL audit JSON — needs category=SQLSecurityAuditEvents + action_name + database_name
+    const azSqlB44 = parseAzureSQLAuditJson(obj);
+    if (azSqlB44) return azSqlB44;
+
+    // Azure AKS audit JSON — needs category=kube-audit + properties.log.verb + objectRef.resource
+    const aksB44 = parseAzureAKSAuditJson(obj);
+    if (aksB44) return aksB44;
+
+    // Azure Conditional Access JSON — needs conditionalAccessPolicies[] + userPrincipalName
+    const caB44 = parseAzureConditionalAccessJson(obj);
+    if (caB44) return caB44;
+
+    // Azure App Service diagnostic JSON — needs category=AppService* + properties.CsMethod/CIp
+    const appSvcB44 = parseAzureAppServiceJson(obj);
+    if (appSvcB44) return appSvcB44;
+
     // ── Batch 43 JSON parsers — Windows Telemetry, Sysmon, PowerShell, Lateral Movement ──────────
 
     // Sysmon JSON — needs EventID in [1-26] + Sysmon channel + Image/TargetImage
@@ -21462,6 +21775,26 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 44 — Microsoft 365, Azure AD PIM, Azure Services, Exchange Online ─────────────
+
+  // 378. Exchange Online transport/mail flow syslog
+  if (/\b(?:exchange.*online|exchange.*transport|ExchangeOnline)\b/i.test(trimmed) && /\b(?:sender|recipient|operation|action)=/i.test(trimmed)) {
+    const parsed = parseExchangeOnlineSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 379. Azure AD PIM syslog
+  if (/\b(?:azure.*pim|pim.*azure|privileged.*identity|AzurePIM)\b/i.test(trimmed) && /\b(?:operation|role|user|requestor)=/i.test(trimmed)) {
+    const parsed = parseAzureADPIMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 380. Microsoft Teams audit syslog
+  if (/\b(?:microsoft.teams|MicrosoftTeams|MSTeams)\b/i.test(trimmed) && /\b(?:operation|team|user|channel)=/i.test(trimmed)) {
+    const parsed = parseMSTeamsSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 43 — Windows Security Telemetry, Sysmon, PowerShell, WMI, Lateral Movement ────────
 
   // 373. Sysmon enhanced event (process, network, registry, WMI, pipe)
@@ -22728,6 +23061,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 44: Microsoft 365, Azure AD PIM, Azure Services, Exchange Online ──────────────────
+  { name: "Exchange Online Transport / Mail Flow (syslog)", format: "Syslog/Text", vendors: "Microsoft Exchange Online transport/mail flow rule syslog", detector: "exchange.*online|ExchangeOnline keyword with sender=|recipient=|operation= fields" },
+  { name: "Azure AD PIM — Privileged Identity Management (syslog)", format: "Syslog/Text", vendors: "Microsoft Azure AD Privileged Identity Management role events", detector: "azure.*pim|AzurePIM keyword with operation=|role=|user=|requestor= fields" },
+  { name: "Microsoft Teams Audit (syslog)", format: "Syslog/Text", vendors: "Microsoft Teams collaboration platform audit events", detector: "MicrosoftTeams|MSTeams keyword with operation=|team=|user=|channel= fields" },
+  { name: "Exchange Online Unified Audit Log (JSON)", format: "JSON", vendors: "Microsoft Exchange Online Office 365 Management API unified audit log", detector: "Operation + UserId/MailboxOwnerUPN + Exchange workload indicator in JSON" },
+  { name: "Microsoft Teams Audit (JSON)", format: "JSON", vendors: "Microsoft Teams Office 365 Unified Audit Log JSON event", detector: "Operation + Workload=MicrosoftTeams + UserId in JSON" },
+  { name: "Azure AD PIM — Privileged Identity Management (JSON)", format: "JSON", vendors: "Azure Active Directory Privileged Identity Management role management event", detector: "category=RoleManagement + role + initiatedBy.user.userPrincipalName in JSON" },
+  { name: "Azure AD Identity Protection Risk Event (JSON)", format: "JSON", vendors: "Azure Active Directory Identity Protection risk detection event", detector: "riskEventType + userPrincipalName + riskLevel/riskState in JSON" },
+  { name: "Azure SQL Database Audit (JSON)", format: "JSON", vendors: "Azure SQL Database / Azure Synapse Analytics audit event", detector: "category=SQLSecurityAuditEvents + action_name + database_name + client_ip in JSON" },
+  { name: "Azure Kubernetes Service (AKS) Audit (JSON)", format: "JSON", vendors: "Azure Kubernetes Service kube-audit diagnostic log", detector: "category=kube-audit + properties.log.verb + objectRef.resource in JSON" },
+  { name: "Azure Conditional Access Evaluation (JSON)", format: "JSON", vendors: "Azure Active Directory Conditional Access policy evaluation in sign-in logs", detector: "conditionalAccessPolicies[] + userPrincipalName in JSON" },
+  { name: "Azure App Service Diagnostic (JSON)", format: "JSON", vendors: "Azure App Service HTTP, access, and WAF diagnostic logs", detector: "category=AppService* + properties.CsMethod/ScStatus/CIp in JSON" },
 
   // ── Batch 43: Windows Security Telemetry, Sysmon, PowerShell, Lateral Movement ────────────
   { name: "Sysmon Enhanced (syslog)", format: "Syslog/Text", vendors: "Microsoft Sysinternals Sysmon (System Monitor) enriched events", detector: "Sysmon keyword with EventID=[1-26] and process/network/registry/WMI fields" },
