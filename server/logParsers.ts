@@ -5379,6 +5379,143 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 57 — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ─────────
+
+// Rapid7 InsightIDR (SIEM/UEBA) syslog
+//   rapid7-insightidr: event_type=Authentication user=alice src_ip=192.168.5.10 hostname=CORP-PC1 asset_id=AS-001 result=Failed rule=Brute_Force
+function parseRapid7InsightIDRSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rapid7[.\-]insightidr|insightidr|rapid7.*idr)\b/i.test(line)) return null;
+  if (!/\b(?:event_type=|asset_id=|rule=|attacker=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const eventType = /event_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const hostname = /hostname=(\S+)/i.exec(line)?.[1] ?? "";
+  const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
+  const rule = /rule=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /fail|deny|block|alert/i.test(result || rule) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "rapid7-insightidr",
+    level: lvl,
+    category: "siem",
+    message: `Rapid7 InsightIDR ${eventType} user=${user} src=${srcIp} host=${hostname} result=${result} rule=${rule}`,
+    sourceIp: srcIp,
+    hostname,
+    user,
+    action: result,
+    rawLine: line,
+    parserUsed: "parseRapid7InsightIDRSyslog",
+  };
+}
+
+// Carbon Black App Control (allowlisting) syslog
+//   cb-appcontrol: event=FileBlocked computer=WS-BOB file="C:\Temp\exploit.exe" rule="Block Unapproved Software" user=bob hash=abc123 policy=LockDown
+function parseCarbonBlackAppControlSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cb[.\-]appcontrol|carbonblack.*app.*control|cb.*bit9)\b/i.test(line)) return null;
+  if (!/\b(?:FileBlocked|FileApproved|rule=|policy=|hash=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
+  const file = /file="([^"]+)"/i.exec(line)?.[1] ?? /file=(\S+)/i.exec(line)?.[1] ?? "";
+  const rule = /rule="([^"]+)"/i.exec(line)?.[1] ?? /rule=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const hash = /hash=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /Blocked|Denied/i.test(event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cb-app-control",
+    level: lvl,
+    category: "endpoint",
+    message: `CB App Control ${event} file="${file}" rule="${rule}" user=${user} computer=${computer} hash=${hash} policy=${policy}`,
+    hostname: computer,
+    user,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseCarbonBlackAppControlSyslog",
+  };
+}
+
+// Ivanti EPMM (Endpoint and Mobile Management, formerly MobileIron) syslog
+//   ivanti-epmm: event=DeviceBlocked device_id=DEV-001 platform=iOS user=carol@corp.com policy=MDM-Baseline reason=JailbreakDetected compliance=false
+function parseIvantiEPMMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ivanti[.\-]epmm|mobileiron|ivanti.*epmm)\b/i.test(line)) return null;
+  if (!/\b(?:device_id=|platform=|compliance=|JailbreakDetected|enrollment)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const deviceId = /device_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const platform = /platform=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const reason = /reason=(\S+)/i.exec(line)?.[1] ?? "";
+  const compliance = /compliance=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /false|block|denied|jailbreak/i.test(compliance + reason) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "ivanti-epmm",
+    level: lvl,
+    category: "endpoint",
+    message: `Ivanti EPMM ${event} device=${deviceId} platform=${platform} user=${user} compliance=${compliance} reason=${reason}`,
+    user,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseIvantiEPMMSyslog",
+  };
+}
+
+// Jamf Pro MDM (Apple device management) syslog
+//   jamf: event=PolicyCompleted computer=MacBook-Alice serial=C02XY1234 policy="Security Baseline" user=alice status=success category=Security
+function parseJamfSyslog(line: string): NormalizedLog | null {
+  if (!/\bjamf\b/i.test(line)) return null;
+  if (!/\b(?:serial=|policy=|mdm.*command|device_enrollment|management_id=|computer=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
+  const serial = /serial=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy="([^"]+)"/i.exec(line)?.[1] ?? /policy=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /fail|error|denied/i.test(status) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "jamf",
+    level: lvl,
+    category: "endpoint",
+    message: `Jamf ${event} computer=${computer} serial=${serial} policy="${policy}" user=${user} status=${status}`,
+    hostname: computer,
+    user,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseJamfSyslog",
+  };
+}
+
+// Absolute Security (Persistence / Device Control) syslog
+//   absolute: event=DeviceFreezeIssued device_id=ABS-001 user=dave@corp.com os=Windows10 freeze_reason=DataBreach location=Unknown status=sent
+function parseAbsoluteSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:absolute[.\-]security|absolute.*dds|computrace)\b/i.test(line)) return null;
+  if (!/\b(?:DeviceFreeze|freeze_reason=|device_id=|computrace|firmware_persistence)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const deviceId = /device_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const reason = /freeze_reason=(\S+)/i.exec(line)?.[1] ?? /reason=(\S+)/i.exec(line)?.[1] ?? "";
+  const location = /location=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /freeze|breach|stolen/i.test(event + reason) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "absolute-security",
+    level: lvl,
+    category: "endpoint",
+    message: `Absolute ${event} device=${deviceId} user=${user} reason=${reason} location=${location} status=${status}`,
+    user,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseAbsoluteSecuritySyslog",
+  };
+}
+
 // ── Batch 56 — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ─────────────────────────
 
 // Tenable.sc (SecurityCenter) on-premises vulnerability management syslog
@@ -10836,6 +10973,139 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 57 JSON parsers — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──
+
+function parseRapid7InsightIDRJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Rapid7 InsightIDR JSON: event_type + asset_id + user.name + source_ip + ingested_at
+  const eventType = obj.event_type ?? obj.eventType ?? obj.type ?? "";
+  const assetId = obj.asset_id ?? obj.assetId ?? "";
+  if (!eventType && !assetId) return null;
+  if (!obj.user && !obj.source_ip && !obj.destination_ip) return null;
+  const user = obj.user?.name ?? obj.user ?? obj.username ?? "";
+  const srcIp = obj.source_ip ?? obj.src_ip ?? obj.sourceIp ?? "";
+  const hostname = obj.hostname ?? obj.host?.hostname ?? "";
+  const result = obj.result ?? obj.outcome ?? "";
+  const rule = obj.rule_name ?? obj.rule ?? obj.alert_name ?? "";
+  const lvl: "error" | "warn" | "info" = /fail|block|alert|deny/i.test(String(result) + String(rule)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.ingested_at ? new Date(obj.ingested_at) : new Date(),
+    source: "rapid7-insightidr",
+    level: lvl,
+    category: "siem",
+    message: `Rapid7 InsightIDR ${eventType} user=${user} src=${srcIp} host=${hostname} result=${result} rule=${rule}`,
+    sourceIp: srcIp,
+    hostname,
+    user: String(user),
+    action: String(result),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseRapid7InsightIDRJson",
+  };
+}
+
+function parseCarbonBlackAppControlJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // CB App Control JSON: event_type + fileName + policyName + computerName + fileState + enforcementLevel
+  const eventType = obj.event_type ?? obj.type ?? obj.eventType ?? "";
+  const fileName = obj.fileName ?? obj.file_name ?? obj.path ?? "";
+  if (!fileName && !eventType) return null;
+  if (!obj.policyName && !obj.policy_name && !obj.computerName && !obj.computer_name) return null;
+  const computer = obj.computerName ?? obj.computer_name ?? obj.hostname ?? "";
+  const policy = obj.policyName ?? obj.policy_name ?? "";
+  const user = obj.userName ?? obj.user_name ?? obj.user ?? "";
+  const hash = obj.md5Hash ?? obj.sha256Hash ?? obj.hash ?? "";
+  const fileState = obj.fileState ?? obj.file_state ?? obj.status ?? "";
+  const lvl: "error" | "warn" | "info" = /block|deny|unapproved/i.test(String(fileState) + String(eventType)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cb-app-control",
+    level: lvl,
+    category: "endpoint",
+    message: `CB App Control ${eventType} file="${fileName}" state=${fileState} policy=${policy} computer=${computer} user=${user} hash=${hash}`,
+    hostname: computer,
+    user,
+    action: String(fileState || eventType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCarbonBlackAppControlJson",
+  };
+}
+
+function parseIvantiEPMMJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Ivanti EPMM JSON: deviceId + platform + userEmailAddress + complianceState + policyViolation
+  const deviceId = obj.deviceId ?? obj.device_id ?? obj.id ?? "";
+  const platform = obj.platform ?? obj.os ?? obj.operatingSystem ?? "";
+  if (!deviceId && !platform) return null;
+  if (!obj.complianceState && !obj.compliance_state && !obj.policyViolation) return null;
+  const user = obj.userEmailAddress ?? obj.user_email ?? obj.username ?? "";
+  const compliance = obj.complianceState ?? obj.compliance_state ?? "";
+  const violation = obj.policyViolation ?? obj.policy_violation ?? obj.reason ?? "";
+  const event = obj.event ?? obj.eventType ?? obj.type ?? "";
+  const lvl: "error" | "warn" | "info" = /non.compliant|false|violation|jailbreak/i.test(String(compliance) + String(violation)) ? "warn" : "info";
+  return {
+    timestamp: obj.lastUpdatedAt ? new Date(obj.lastUpdatedAt) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "ivanti-epmm",
+    level: lvl,
+    category: "endpoint",
+    message: `Ivanti EPMM ${event} device=${deviceId} platform=${platform} user=${user} compliance=${compliance} violation=${violation}`,
+    user,
+    action: String(event),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseIvantiEPMMJson",
+  };
+}
+
+function parseJamfJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Jamf Pro JSON: event_type + udid/serialNumber + computerName + username + policyName
+  const eventType = obj.event_type ?? obj.eventType ?? obj.event ?? "";
+  const serial = obj.serialNumber ?? obj.serial_number ?? obj.udid ?? "";
+  if (!eventType && !serial) return null;
+  if (!obj.computerName && !obj.computer_name && !obj.deviceName && !obj.policyName) return null;
+  const computer = obj.computerName ?? obj.computer_name ?? obj.deviceName ?? "";
+  const user = obj.username ?? obj.user ?? obj.userEmailAddress ?? "";
+  const policy = obj.policyName ?? obj.policy_name ?? "";
+  const status = obj.status ?? obj.result ?? "";
+  const lvl: "error" | "warn" | "info" = /fail|error|denied/i.test(String(status)) ? "warn" : "info";
+  return {
+    timestamp: obj.reportedAt ? new Date(obj.reportedAt) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "jamf",
+    level: lvl,
+    category: "endpoint",
+    message: `Jamf ${eventType} computer=${computer} serial=${serial} policy="${policy}" user=${user} status=${status}`,
+    hostname: computer,
+    user,
+    action: String(eventType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseJamfJson",
+  };
+}
+
+function parseAbsoluteSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Absolute Security JSON: eventType + deviceId + username + freezeType/reason + location
+  const eventType = obj.eventType ?? obj.event_type ?? obj.event ?? "";
+  const deviceId = obj.deviceId ?? obj.device_id ?? obj.id ?? "";
+  if (!eventType && !deviceId) return null;
+  if (!obj.freezeType && !obj.freeze_type && !obj.firmwarePersistence && !obj.location) return null;
+  const user = obj.username ?? obj.user ?? obj.userEmail ?? "";
+  const reason = obj.freezeType ?? obj.freeze_type ?? obj.reason ?? "";
+  const location = obj.location ?? obj.lastKnownLocation ?? "";
+  const status = obj.status ?? obj.state ?? "";
+  const lvl: "error" | "warn" | "info" = /freeze|breach|stolen|lost/i.test(String(eventType) + String(reason)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "absolute-security",
+    level: lvl,
+    category: "endpoint",
+    message: `Absolute ${eventType} device=${deviceId} user=${user} reason=${reason} location=${location} status=${status}`,
+    user,
+    action: String(eventType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAbsoluteSecurityJson",
   };
 }
 
@@ -22062,6 +22332,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 57 JSON parsers — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──
+
+    // Rapid7 InsightIDR — needs event_type + asset_id/source_ip + user
+    const r7IDR = parseRapid7InsightIDRJson(obj);
+    if (r7IDR) return r7IDR;
+
+    // Carbon Black App Control — needs fileName + policyName + computerName + fileState
+    const cbAppCtrl = parseCarbonBlackAppControlJson(obj);
+    if (cbAppCtrl) return cbAppCtrl;
+
+    // Ivanti EPMM (MobileIron) — needs deviceId + platform + complianceState
+    const ivantiEPMM = parseIvantiEPMMJson(obj);
+    if (ivantiEPMM) return ivantiEPMM;
+
+    // Jamf Pro — needs event_type + serialNumber + computerName + policyName
+    const jamfJ = parseJamfJson(obj);
+    if (jamfJ) return jamfJ;
+
+    // Absolute Security — needs eventType + deviceId + freezeType/location
+    const absoluteJ = parseAbsoluteSecurityJson(obj);
+    if (absoluteJ) return absoluteJ;
+
     // ── Batch 56 JSON parsers — Tenable.sc, Qualys VMDR, ESET Endpoint, KnowBe4 ──────────────────
 
     // Tenable.sc — needs scanId/scanName + severity/vulnCount + ipAddress
@@ -25077,6 +25369,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 57 — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──────────
+
+  // 438. Rapid7 InsightIDR SIEM/UEBA
+  if (/\b(?:rapid7[.\-]insightidr|insightidr|rapid7.*idr)\b/i.test(trimmed) && /\b(?:event_type=|asset_id=|rule=|attacker=)\b/i.test(trimmed)) {
+    const parsed = parseRapid7InsightIDRSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 439. Carbon Black App Control (application allowlisting)
+  if (/\b(?:cb[.\-]appcontrol|carbonblack.*app.*control|cb.*bit9)\b/i.test(trimmed) && /\b(?:FileBlocked|FileApproved|rule=|policy=|hash=)\b/i.test(trimmed)) {
+    const parsed = parseCarbonBlackAppControlSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 440. Ivanti EPMM (formerly MobileIron) MDM
+  if (/\b(?:ivanti[.\-]epmm|mobileiron|ivanti.*epmm)\b/i.test(trimmed) && /\b(?:device_id=|platform=|compliance=|JailbreakDetected|enrollment)\b/i.test(trimmed)) {
+    const parsed = parseIvantiEPMMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 441. Jamf Pro Apple MDM
+  if (/\bjamf\b/i.test(trimmed) && /\b(?:serial=|policy=|mdm.*command|device_enrollment|management_id=|computer=)\b/i.test(trimmed)) {
+    const parsed = parseJamfSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 442. Absolute Security device persistence/freeze
+  if (/\b(?:absolute[.\-]security|absolute.*dds|computrace)\b/i.test(trimmed) && /\b(?:DeviceFreeze|freeze_reason=|device_id=|computrace|firmware_persistence)\b/i.test(trimmed)) {
+    const parsed = parseAbsoluteSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 56 — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ──────────────────────────
 
   // 433. Tenable.sc on-premises vulnerability management
@@ -26729,6 +27053,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 57: Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ───────────
+  { name: "Rapid7 InsightIDR (syslog)", format: "Syslog/Text", vendors: "Rapid7 InsightIDR SIEM/UEBA detection syslog", detector: "rapid7-insightidr|insightidr keyword with event_type=|asset_id=|rule= fields" },
+  { name: "Carbon Black App Control (syslog)", format: "Syslog/Text", vendors: "VMware Carbon Black App Control application allowlisting syslog", detector: "cb-appcontrol|cb.*bit9 keyword with FileBlocked|rule=|policy=|hash= fields" },
+  { name: "Ivanti EPMM / MobileIron (syslog)", format: "Syslog/Text", vendors: "Ivanti EPMM (MobileIron) mobile device management syslog", detector: "ivanti-epmm|mobileiron keyword with device_id=|platform=|compliance= fields" },
+  { name: "Jamf Pro (syslog)", format: "Syslog/Text", vendors: "Jamf Pro Apple device MDM policy/event syslog", detector: "jamf keyword with serial=|policy=|management_id=|computer= fields" },
+  { name: "Absolute Security (syslog)", format: "Syslog/Text", vendors: "Absolute Security device persistence and freeze syslog", detector: "absolute-security|computrace keyword with DeviceFreeze|freeze_reason=|firmware_persistence fields" },
+  { name: "Rapid7 InsightIDR (JSON)", format: "JSON", vendors: "Rapid7 InsightIDR alert/investigation JSON webhook", detector: "event_type + asset_id + user.name + source_ip + rule_name in JSON" },
+  { name: "Carbon Black App Control (JSON)", format: "JSON", vendors: "VMware Carbon Black App Control event API JSON", detector: "fileName + policyName + computerName + fileState + enforcementLevel in JSON" },
+  { name: "Ivanti EPMM / MobileIron (JSON)", format: "JSON", vendors: "Ivanti EPMM REST API device compliance event JSON", detector: "deviceId + platform + complianceState + policyViolation in JSON" },
+  { name: "Jamf Pro (JSON)", format: "JSON", vendors: "Jamf Pro webhook/API event JSON", detector: "event_type + serialNumber + computerName + policyName + status in JSON" },
+  { name: "Absolute Security (JSON)", format: "JSON", vendors: "Absolute Security API device event JSON", detector: "eventType + deviceId + freezeType/location + username in JSON" },
 
   // ── Batch 56: Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ──────────────────────────
   { name: "Tenable.sc (syslog)", format: "Syslog/Text", vendors: "Tenable SecurityCenter on-premises vulnerability management syslog", detector: "tenable-sc|securitycenter keyword with scan_id=|scan_name=|vuln_count=|plugin_id= fields" },
