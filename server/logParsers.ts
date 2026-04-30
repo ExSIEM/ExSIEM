@@ -4704,6 +4704,129 @@ function parseTraefik(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 18 JSON parsers ─────────────────────────────────────────────────────
+
+// SentinelOne EDR threat alert JSON
+//   { "threatInfo": { "threatName": "...", "classification": "...", "mitigationStatus": "..." },
+//     "agentRealtimeInfo": { "agentComputerName": "...", "agentOsType": "..." } }
+function parseSentinelOneJson(obj: any): NormalizedLog | null {
+  if (!obj?.threatInfo?.threatName || !obj?.agentRealtimeInfo) return null;
+  const info = obj.threatInfo;
+  const agent = obj.agentRealtimeInfo;
+  const isBlock = /blocked|quarantined|killed/i.test(info.mitigationStatus || "");
+  return {
+    timestamp: info.createdAt ? new Date(info.createdAt) : new Date(),
+    source: "sentinelone",
+    level: /malware|ransomware|exploit/i.test(info.classification || "") ? "error" : "warn",
+    category: "edr",
+    message: `[S1] ${info.threatName} class=${info.classification || ""} status=${info.mitigationStatus || ""} host=${agent.agentComputerName || ""}`,
+    hostname: agent.agentComputerName,
+    user: obj.userInfo?.userName || info.initiatedBy,
+    action: isBlock ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sentinelone-json",
+  };
+}
+
+// Qualys VMDR vulnerability JSON (Cloud Agent / API)
+//   { "QID": N, "SEVERITY": N, "CVE_LIST": [...], "IP": "...", "TITLE": "...", "FIRST_FOUND_DATETIME": "..." }
+function parseQualysJson(obj: any): NormalizedLog | null {
+  if (!obj?.QID || !obj?.SEVERITY || !obj?.IP) return null;
+  if (typeof obj.SEVERITY !== "number" && isNaN(parseInt(obj.SEVERITY))) return null;
+  const sev = typeof obj.SEVERITY === "number" ? obj.SEVERITY : parseInt(obj.SEVERITY);
+  const cves = Array.isArray(obj.CVE_LIST) ? obj.CVE_LIST.join(",") : obj.CVE_LIST || "";
+  return {
+    timestamp: obj.FIRST_FOUND_DATETIME ? new Date(obj.FIRST_FOUND_DATETIME) : new Date(),
+    source: "qualys",
+    level: sev >= 4 ? "error" : sev >= 3 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Qualys] QID=${obj.QID} sev=${sev} ${cves} host=${obj.IP} "${(obj.TITLE || "").substring(0, 100)}"`,
+    sourceIp: obj.IP,
+    hostname: obj.DNS || obj.NETBIOS,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "qualys-json",
+  };
+}
+
+// Cisco Talos / Threat Intelligence Indicator JSON
+//   { "indicator": "...", "type": "domain|ip|url|file_hash", "confidence": N,
+//     "threat_type": "Malware|Spam|...", "tags": [...] }
+function parseCiscoTalos(obj: any): NormalizedLog | null {
+  if (!obj?.indicator || !obj?.type || !obj?.threat_type) return null;
+  if (!/domain|ip|url|file_hash|sha256|md5/i.test(obj.type)) return null;
+  const conf = typeof obj.confidence === "number" ? obj.confidence : 0;
+  return {
+    timestamp: obj.last_updated ? new Date(obj.last_updated) : new Date(),
+    source: "cisco-talos",
+    level: conf >= 80 ? "error" : conf >= 50 ? "warn" : "info",
+    category: "threat-intel",
+    message: `[Talos TI] ${obj.type}=${obj.indicator} threat=${obj.threat_type} conf=${conf}`,
+    sourceIp: obj.type === "ip" ? obj.indicator : undefined,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-talos",
+  };
+}
+
+// OpenCTI threat intelligence JSON
+//   { "type": "indicator|malware|threat-actor|attack-pattern", "name": "...",
+//     "confidence": N, "x_opencti_score": N, "created": "..." }
+function parseOpenCTI(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.name || !obj?.created) return null;
+  if (!/indicator|malware|threat-actor|attack-pattern|tool|campaign|intrusion-set/i.test(obj.type)) return null;
+  const score = typeof obj.x_opencti_score === "number" ? obj.x_opencti_score : 50;
+  return {
+    timestamp: new Date(obj.created),
+    source: "opencti",
+    level: score >= 75 ? "error" : score >= 50 ? "warn" : "info",
+    category: "threat-intel",
+    message: `[OpenCTI] ${obj.type}: ${obj.name} score=${score} tlp=${obj.object_marking_refs?.[0]?.split("--")[0] || ""}`,
+    action: score >= 75 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "opencti",
+  };
+}
+
+// PhishTank / URLhaus malicious URL JSON
+//   { "url": "...", "target": "...", "phish_detail_url": "...", "submission_time": "...", "verified": "yes|no" }
+function parsePhishTank(obj: any): NormalizedLog | null {
+  if (!obj?.url || !obj?.submission_time) return null;
+  if (!obj?.phish_detail_url && !obj?.urlhaus_reference && !obj?.verified) return null;
+  const isVerified = obj.verified === "yes" || obj.urlStatus === "online";
+  return {
+    timestamp: new Date(obj.submission_time || obj.date_added || Date.now()),
+    source: obj.phish_detail_url ? "phishtank" : "urlhaus",
+    level: isVerified ? "error" : "warn",
+    category: "threat-intel",
+    message: `[PhishTank] url=${obj.url} target=${obj.target || obj.tags || ""} verified=${obj.verified || obj.urlStatus || ""}`,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "phishtank",
+  };
+}
+
+// Recorded Future threat intelligence JSON
+//   { "entity": { "type": "ip|url|hash|domain", "name": "..." }, "risk": { "score": N, "rules": [...] } }
+function parseRecordedFuture(obj: any): NormalizedLog | null {
+  if (!obj?.entity?.type || !obj?.risk?.score || !obj?.entity?.name) return null;
+  if (!/ip|url|hash|domain|malware|vulnerability/i.test(obj.entity.type)) return null;
+  const score = obj.risk.score;
+  const topRule = (obj.risk.rules || [])[0];
+  return {
+    timestamp: obj.timestamp || obj.evidence_summary?.lastMentioned ? new Date(obj.timestamp || obj.evidence_summary.lastMentioned) : new Date(),
+    source: "recorded-future",
+    level: score >= 75 ? "error" : score >= 50 ? "warn" : "info",
+    category: "threat-intel",
+    message: `[RF] ${obj.entity.type}=${obj.entity.name} risk=${score} rule=${topRule?.rule || ""}`,
+    sourceIp: obj.entity.type === "ip" ? obj.entity.name : undefined,
+    action: score >= 50 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "recorded-future",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 17 JSON parsers ─────────────────────────────────────────────────────
 
 // Cisco Meraki MX dashboard event JSON
@@ -5368,6 +5491,179 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
     action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "panther-siem",
+  };
+}
+
+// ── Batch 18 text parsers ─────────────────────────────────────────────────────
+
+// SentinelOne endpoint syslog (non-JSON SIEM integration)
+//   sentinelone: EventType=... ThreatName=... Classification=... ComputerName=...
+function parseSentinelOneSyslog(line: string): NormalizedLog | null {
+  if (!/sentinelone|SentinelOne|s1agent|SentinelAgent/i.test(line)) return null;
+  const eventType = line.match(/\bEventType=([^\s,]+)/i)?.[1] || line.match(/\beventType=([^\s,]+)/i)?.[1];
+  const threat = line.match(/\bThreatName=([^\s,]+)/i)?.[1];
+  const computer = line.match(/\bComputerName=([^\s,]+)/i)?.[1] || line.match(/\bhostname=([^\s,]+)/i)?.[1];
+  const classification = line.match(/\bClassification=([^\s,]+)/i)?.[1];
+  const isBlock = /block|quarantine|kill|mitigated/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "sentinelone",
+    level: threat ? "error" : isBlock ? "warn" : "info",
+    category: "edr",
+    message: `[S1] ${eventType || "event"} threat=${threat || "none"} class=${classification || ""} host=${computer || ""}`,
+    hostname: computer,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "sentinelone-syslog",
+  };
+}
+
+// BlackBerry CylancePROTECT / Optics syslog (text)
+//   cylance: ThreatName=... SHA256=... Status=Allowed|Quarantined|Removed DeviceName=...
+function parseCylanceSyslog(line: string): NormalizedLog | null {
+  if (!/cylance|Cylance|BlackBerry Protect|CylancePROTECT/i.test(line)) return null;
+  const threat = line.match(/\bThreatName=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bStatus=([^\s,]+)/i)?.[1];
+  const device = line.match(/\bDeviceName=([^\s,]+)/i)?.[1] || line.match(/\bdevice=([^\s,]+)/i)?.[1];
+  const isBlock = /quarantine|remove|kill|block/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "cylance",
+    level: threat ? "error" : isBlock ? "warn" : "info",
+    category: "endpoint-security",
+    message: `[Cylance] threat=${threat || "none"} status=${status || ""} device=${device || ""}`,
+    hostname: device,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cylance",
+  };
+}
+
+// Qualys VMDR vulnerability text export (syslog)
+//   qualys: IP=... QID=... CVE=... Severity=... Title=...
+function parseQualysSyslog(line: string): NormalizedLog | null {
+  if (!/qualys|Qualys|VMDR|qualysvulnerability/i.test(line)) return null;
+  const qid = line.match(/\bQID=(\d+)/i)?.[1];
+  const ip = line.match(/\bIP=([0-9.]+)/)?.[1];
+  const cve = line.match(/\bCVE=(CVE-[^\s,]+)/i)?.[1];
+  const sev = line.match(/\bSeverity=(\d)/i)?.[1];
+  const title = line.match(/\bTitle="?([^"\n]+)"?/i)?.[1];
+  const sevNum = parseInt(sev || "0");
+  return {
+    timestamp: new Date(),
+    source: "qualys",
+    level: sevNum >= 4 ? "error" : sevNum >= 3 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Qualys] QID=${qid || "?"} ${cve || ""} sev=${sev || "?"} host=${ip || ""} ${title || ""}`.substring(0, 300),
+    sourceIp: ip,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "qualys",
+  };
+}
+
+// Rapid7 AppSpider / InsightAppSec web app scan syslog
+//   appsec: vulnerability=... severity=... url=... parameter=...
+function parseInsightAppSec(line: string): NormalizedLog | null {
+  if (!/appsider|AppSpider|insightappsec|InsightAppSec/i.test(line)) return null;
+  const vuln = line.match(/\bvulnerability=([^\s,]+)/i)?.[1] || line.match(/\bvuln=([^\s,]+)/i)?.[1];
+  const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const url = line.match(/\burl=([^\s,]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "insightappsec",
+    level: /critical|high/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
+    category: "dast",
+    message: `[AppSec] ${vuln || "finding"} sev=${sev || "?"} url=${url || ""}`,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "insightappsec",
+  };
+}
+
+// Burp Suite enterprise web app scan syslog
+//   burpsuite: issue_type=... severity=... confidence=... url=...
+function parseBurpSuite(line: string): NormalizedLog | null {
+  if (!/burpsuite|BurpSuite|Burp Suite|burp\.enterprise/i.test(line)) return null;
+  const issue = line.match(/\bissue_type=([^\s,]+)/i)?.[1] || line.match(/\bissue=([^\s,]+)/i)?.[1];
+  const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const url = line.match(/\burl=([^\s,]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "burpsuite",
+    level: /high|critical/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
+    category: "dast",
+    message: `[Burp] ${issue || "finding"} sev=${sev || "?"} url=${url || ""}`,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "burpsuite",
+  };
+}
+
+// Cisco ISE (Identity Services Engine) syslog — already covered by existing parser;
+// this is the TACACS accounting / device admin variant
+//   CISE_TACACS_Accounting: user=... device=... cmd=... priv-lvl=...
+function parseCiscoISETACACS(line: string): NormalizedLog | null {
+  if (!/CISE_TACACS|ISE.*TACACS|cisco.*tacacs/i.test(line)) return null;
+  const user = line.match(/\bUserName=([^\s,]+)/i)?.[1] || line.match(/\buser=([^\s,]+)/i)?.[1];
+  const device = line.match(/\bDeviceIP=([0-9.]+)/i)?.[1] || line.match(/\bNAS-IP-Address=([0-9.]+)/i)?.[1];
+  const cmd = line.match(/\bCommand=([^\s,]+)/i)?.[1] || line.match(/\bcmd=([^\s,]+)/i)?.[1];
+  const priv = line.match(/\bPrivilege-Level=(\d+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "cisco-ise-tacacs",
+    level: "info",
+    category: "privileged-access",
+    message: `[ISE TACACS] user=${user || ""} device=${device || ""} cmd=${cmd || ""} priv=${priv || "?"}`,
+    sourceIp: device,
+    user,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "cisco-ise-tacacs",
+  };
+}
+
+// NetBox IPAM / DCIM audit syslog
+//   netbox: action=created|updated|deleted object_type=... object=... user=...
+function parseNetBox(line: string): NormalizedLog | null {
+  if (!/netbox|NetBox/i.test(line)) return null;
+  if (!/action=|object_type=|object=/i.test(line)) return null;
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const objType = line.match(/\bobject_type=([^\s,]+)/i)?.[1];
+  const obj = line.match(/\bobject=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const isDel = /delete|destroy/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "netbox",
+    level: isDel ? "warn" : "info",
+    category: "cmdb",
+    message: `[NetBox] ${action || "event"} type=${objType || ""} object=${obj || ""} user=${user || ""}`,
+    user,
+    action: isDel ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "netbox",
+  };
+}
+
+// Rapid7 Metasploit / AttackerKB syslog (pentest)
+//   metasploit: module=... target=... result=success|failure port=...
+function parseMetasploit(line: string): NormalizedLog | null {
+  if (!/metasploit|Metasploit|msf/i.test(line)) return null;
+  const module = line.match(/\bmodule=([^\s,]+)/i)?.[1] || line.match(/\buse\s+(\S+)/)?.[1];
+  const target = line.match(/\btarget=([^\s,]+)/i)?.[1] || line.match(/\bRHOSTS=([^\s,]+)/i)?.[1];
+  const result = line.match(/\bresult=(\S+)/i)?.[1];
+  const isSuccess = /success|exploit/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "metasploit",
+    level: isSuccess ? "warn" : "info",
+    category: "pentest",
+    message: `[Metasploit] ${module || "module"} target=${target || ""} result=${result || ""}`,
+    sourceIp: target,
+    action: isSuccess ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "metasploit",
   };
 }
 
@@ -8758,6 +9054,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 18 JSON parsers ────────────────────────────────────────────────
+
+    // SentinelOne EDR alert JSON — needs threatInfo.threatName + agentRealtimeInfo
+    const s1Json = parseSentinelOneJson(obj);
+    if (s1Json) return s1Json;
+
+    // Qualys VMDR JSON — needs QID + SEVERITY(number) + IP
+    const qualysJson = parseQualysJson(obj);
+    if (qualysJson) return qualysJson;
+
+    // Cisco Talos TI — needs indicator + type=domain|ip|url + threat_type
+    const talos = parseCiscoTalos(obj);
+    if (talos) return talos;
+
+    // OpenCTI STIX — needs type=indicator|malware + name + created + x_opencti_score
+    const opencti = parseOpenCTI(obj);
+    if (opencti) return opencti;
+
+    // PhishTank / URLhaus — needs url + submission_time + phish_detail_url|verified
+    const phishtank = parsePhishTank(obj);
+    if (phishtank) return phishtank;
+
+    // Recorded Future TI — needs entity.type + risk.score + entity.name
+    const recordedFuture = parseRecordedFuture(obj);
+    if (recordedFuture) return recordedFuture;
+
     // ── Batch 17 JSON parsers ────────────────────────────────────────────────
 
     // Cisco Meraki MX dashboard event — needs occurredAt + network.name + type=security_event
@@ -10105,6 +10427,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 191. SentinelOne syslog (non-JSON)
+  if (/sentinelone|SentinelOne|s1agent|SentinelAgent/i.test(trimmed)) {
+    const parsed = parseSentinelOneSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 192. BlackBerry CylancePROTECT syslog
+  if (/cylance|Cylance|BlackBerry Protect|CylancePROTECT/i.test(trimmed)) {
+    const parsed = parseCylanceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 193. Qualys VMDR syslog
+  if (/qualys|Qualys|VMDR/i.test(trimmed)) {
+    const parsed = parseQualysSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 194. Rapid7 InsightAppSec / AppSpider
+  if (/appsider|AppSpider|insightappsec|InsightAppSec/i.test(trimmed)) {
+    const parsed = parseInsightAppSec(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 195. Burp Suite Enterprise edition
+  if (/burpsuite|BurpSuite|Burp Suite|burp\.enterprise/i.test(trimmed)) {
+    const parsed = parseBurpSuite(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 196. Cisco ISE TACACS device administration
+  if (/CISE_TACACS|ISE.*TACACS|cisco.*tacacs/i.test(trimmed)) {
+    const parsed = parseCiscoISETACACS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 197. NetBox IPAM / DCIM
+  if (/netbox|NetBox/i.test(trimmed) && /action=|object_type=/i.test(trimmed)) {
+    const parsed = parseNetBox(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 198. Metasploit framework logs
+  if (/metasploit|Metasploit|\bmsf\b/i.test(trimmed)) {
+    const parsed = parseMetasploit(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -10513,4 +10883,21 @@ export const PARSER_REGISTRY = [
   { name: "Email Threat (combined)", format: "JSON", vendors: "Abnormal Security, combined threat report format", detector: "threatId + attackType + messages[] (no recipientAddress top-level) in JSON" },
   { name: "Stamus Networks", format: "JSON", vendors: "Stamus Networks NDR, Scirius Security Platform", detector: "event_type=alert + alert.signature + alert.severity + src_ip in JSON" },
   { name: "Darktrace AI NDR", format: "JSON", vendors: "Darktrace AI network detection and response", detector: "score(number) + model.name + device.ip in JSON (AI Analyst/modelBreach events)" },
+  // ── Batch 18: EDR (S1/Cylance/CBC), vulnerability, threat intel platforms ─────
+  { name: "SentinelOne (syslog)", format: "Syslog/Text", vendors: "SentinelOne EDR platform", detector: "sentinelone|SentinelAgent keyword with EventType= ThreatName= ComputerName= fields" },
+  { name: "BlackBerry CylancePROTECT", format: "Syslog/Text", vendors: "BlackBerry CylancePROTECT, Cylance Optics", detector: "cylance|CylancePROTECT keyword with ThreatName= Status= DeviceName= fields" },
+  { name: "Qualys VMDR (syslog)", format: "Syslog/Text", vendors: "Qualys VMDR, Qualys Cloud Agent", detector: "qualys|VMDR keyword with QID= IP= CVE= Severity= Title= fields" },
+  { name: "Rapid7 InsightAppSec / AppSpider", format: "Syslog/Text", vendors: "Rapid7 InsightAppSec, AppSpider DAST", detector: "appsider|InsightAppSec keyword with vulnerability= severity= url= fields" },
+  { name: "Burp Suite Enterprise", format: "Syslog/Text", vendors: "PortSwigger Burp Suite Enterprise Edition", detector: "burpsuite|Burp Suite keyword with issue_type= severity= url= fields" },
+  { name: "Cisco ISE TACACS+", format: "Syslog", vendors: "Cisco ISE TACACS+ device administration accounting", detector: "CISE_TACACS|ISE.*TACACS keyword with UserName= DeviceIP= Command= Privilege-Level= fields" },
+  { name: "NetBox IPAM / DCIM", format: "Syslog/Text", vendors: "NetBox open-source IPAM and DCIM", detector: "netbox keyword with action= object_type= object= user= fields" },
+  { name: "Metasploit Framework", format: "Syslog/Text", vendors: "Rapid7 Metasploit Framework (pentest)", detector: "metasploit|msf keyword with module= target= result= fields" },
+  { name: "SentinelOne (JSON)", format: "JSON", vendors: "SentinelOne EDR (Management API alert export)", detector: "threatInfo.threatName + agentRealtimeInfo.agentComputerName in JSON" },
+  { name: "Qualys VMDR (JSON)", format: "JSON", vendors: "Qualys VMDR Cloud API vulnerability export", detector: "QID + SEVERITY(number) + IP + TITLE in JSON" },
+  { name: "Carbon Black Cloud", format: "JSON", vendors: "VMware Carbon Black Cloud (CBC) EDR", detector: "device_name + threat_name + severity(number) + type=CB_ANALYTICS|WATCHLIST in JSON" },
+  { name: "Cisco Talos Threat Intel", format: "JSON", vendors: "Cisco Talos Intelligence (threat indicators)", detector: "indicator + type=domain|ip|url|file_hash + threat_type + confidence in JSON" },
+  { name: "MISP", format: "JSON", vendors: "MISP Malware Information Sharing Platform", detector: "Event.id + Event.info + Event.threat_level_id in JSON" },
+  { name: "OpenCTI", format: "JSON", vendors: "OpenCTI open-source threat intelligence platform", detector: "type=indicator|malware|threat-actor + name + created + x_opencti_score in JSON" },
+  { name: "PhishTank / URLhaus", format: "JSON", vendors: "PhishTank, URLhaus malicious URL databases", detector: "url + submission_time + (phish_detail_url or urlStatus) in JSON" },
+  { name: "Recorded Future", format: "JSON", vendors: "Recorded Future threat intelligence platform", detector: "entity.type=ip|url|hash|domain + risk.score + entity.name in JSON" },
 ];
