@@ -5379,6 +5379,129 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 86 — Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT ───────
+
+// Gurucul UEBA / SIEM syslog
+//   gurucul-ueba: risk_score=85 user=john.doe entity_type=user threat_model=Insider_Threat anomaly=unusual_login_time case_id=GU-9988
+function parseGuruculsyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gurucul[.\-]ueba|gurucul[.\-]siem|gurucul[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:risk_score=\d|threat_model=|case_id=GU-|anomaly=|gurucul_alert=|gurucul_action=)\b/i.test(line)) return null;
+  const riskScore = line.match(/\brisk_score=(\d+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const threatModel = line.match(/\bthreat_model=([^\s,]+)/i)?.[1];
+  const anomaly = line.match(/\banomaly=([^\s,]+)/i)?.[1];
+  const caseId = line.match(/\bcase_id=([^\s,]+)/i)?.[1];
+  const level = parseInt(riskScore || "0") >= 70 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "gurucul",
+    level,
+    category: "ueba",
+    message: `Gurucul UEBA ${threatModel || anomaly || "alert"} for ${user || "unknown"} risk=${riskScore || "?"}${caseId ? " case=" + caseId : ""}`,
+    user,
+    action: level === "warn" ? "alert" : "monitor",
+    rawLine: line,
+    parserUsed: "gurucul-syslog",
+  };
+}
+
+// DTEX Systems UEBA syslog
+//   dtex-systems: event_type=Data_Exfiltration user=jane.smith endpoint=LAPTOP-55 risk_level=HIGH destination=USB bytes_transferred=524288 dtex_alert=true
+function parseDTEXSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:dtex[.\-]systems|dtex[.\-]ueba|dtex[.\-]inTERCEPT)\b/i.test(line)) return null;
+  if (!/\b(?:event_type=|dtex_alert=|risk_level=|dtex_action=|bytes_transferred=|dtex_policy=)\b/i.test(line)) return null;
+  const eventType = line.match(/\bevent_type=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const endpoint = line.match(/\bendpoint=([^\s,]+)/i)?.[1];
+  const riskLevel = line.match(/\brisk_level=([^\s,]+)/i)?.[1];
+  const bytes = line.match(/\bbytes_transferred=(\d+)/i)?.[1];
+  const level = /HIGH|CRITICAL/i.test(riskLevel || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "dtex-systems",
+    level,
+    category: "ueba",
+    message: `DTEX ${eventType || "event"} by ${user || "unknown"} on ${endpoint || "unknown"}${riskLevel ? " risk=" + riskLevel : ""}${bytes ? " bytes=" + bytes : ""}`,
+    user,
+    hostname: endpoint,
+    action: level === "warn" ? "alert" : "monitor",
+    rawLine: line,
+    parserUsed: "dtex-syslog",
+  };
+}
+
+// ObserveIT (Fortra) UEBA syslog
+//   observeit-fortra: session_id=OIT-77213 user=admin action=File_Copy destination=\\share\finance risk_score=90 policy=Sensitive_File_Access blocked=false
+function parseObserveITSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:observeit[.\-]fortra|observeit[.\-]ueba|fortra[.\-]observeit|observe[.\-]it)\b/i.test(line)) return null;
+  if (!/\b(?:session_id=OIT-|observeit_action=|policy=|risk_score=\d|observeit_alert=|action=File_Copy|action=Screen_Capture)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const riskScore = line.match(/\brisk_score=(\d+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const sessionId = line.match(/\bsession_id=([^\s,]+)/i)?.[1];
+  const level = parseInt(riskScore || "0") >= 70 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "observeit",
+    level,
+    category: "ueba",
+    message: `ObserveIT ${action || "event"} by ${user || "unknown"} risk=${riskScore || "?"}${policy ? " policy=" + policy : ""}${sessionId ? " session=" + sessionId : ""}`,
+    user,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "observeit-syslog",
+  };
+}
+
+// Lumu Networks Compromise Assessment syslog
+//   lumu-networks: incident_id=LUMU-4432 collector=main_fw threat=C2_Communication compromise_type=command_and_control src_ip=10.0.5.88 dst_ip=198.51.100.200 confidence=high
+function parseLumuNetworksSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:lumu[.\-]networks|lumu[.\-]io|lumu[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:incident_id=LUMU-|compromise_type=|lumu_alert=|threat=C2|threat=Malware|confidence=high|lumu_action=)\b/i.test(line)) return null;
+  const incidentId = line.match(/\bincident_id=([^\s,]+)/i)?.[1];
+  const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstIp = line.match(/\bdst_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const confidence = line.match(/\bconfidence=([^\s,]+)/i)?.[1];
+  return {
+    timestamp: new Date().toISOString(),
+    source: "lumu-networks",
+    level: "warn",
+    category: "threat-intel",
+    message: `Lumu ${threat || "compromise"} detected from ${srcIp || "unknown"} to ${dstIp || "unknown"}${confidence ? " confidence=" + confidence : ""}${incidentId ? " id=" + incidentId : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "lumu-networks-syslog",
+  };
+}
+
+// Gigamon ThreatINSIGHT (Insight IQ) syslog
+//   gigamon-ti: detection_id=GIG-8812 src_ip=10.1.2.34 dst_ip=185.220.101.7 threat_category=Botnet confidence=0.95 rule=C2_Beacon sensor=TAP-CORE
+function parseGigamonThreatInsightSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gigamon[.\-]ti|gigamon[.\-]insight|gigamon[.\-]threatinsight|insightiq[.\-]gigamon)\b/i.test(line)) return null;
+  if (!/\b(?:detection_id=GIG-|threat_category=|sensor=TAP|gigamon_alert=|gigamon_action=|rule=C2|rule=Malware)\b/i.test(line)) return null;
+  const detectionId = line.match(/\bdetection_id=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstIp = line.match(/\bdst_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const threatCategory = line.match(/\bthreat_category=([^\s,]+)/i)?.[1];
+  const confidence = line.match(/\bconfidence=([^\s,]+)/i)?.[1];
+  return {
+    timestamp: new Date().toISOString(),
+    source: "gigamon-threatinsight",
+    level: "warn",
+    category: "network-detection",
+    message: `Gigamon ThreatINSIGHT ${threatCategory || "threat"} from ${srcIp || "unknown"} to ${dstIp || "unknown"}${confidence ? " confidence=" + confidence : ""}${detectionId ? " id=" + detectionId : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "gigamon-threatinsight-syslog",
+  };
+}
+
 // ── Batch 85 — DataSunrise DB Security, Imperva SecureSphere DB, Oracle Audit Vault, McAfee DAM, SolarWinds DAM ──
 
 // DataSunrise Database Security syslog
@@ -8024,6 +8147,134 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 86 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Gurucul UEBA JSON event
+//   { "risk_score": 85, "user": "john.doe", "entity_type": "user", "threat_model": "Insider_Threat", "anomaly": "unusual_login_time", "case_id": "GU-9988" }
+function parseGurucuLJson(obj: any): NormalizedLog | null {
+  if (!obj?.threat_model && !obj?.gurucul_model) return null;
+  if (!obj?.risk_score && !obj?.gurucul_risk) return null;
+  if (!obj?.user && !obj?.gurucul_user) return null;
+  const riskScore: number = parseInt(obj.risk_score || obj.gurucul_risk || "0");
+  const user: string = obj.user || obj.gurucul_user || "";
+  const threatModel: string = obj.threat_model || obj.gurucul_model || "unknown";
+  const anomaly: string = obj.anomaly || obj.gurucul_anomaly || "";
+  const caseId: string = obj.case_id || obj.gurucul_case || "";
+  const level = riskScore >= 70 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "gurucul",
+    level,
+    category: "ueba",
+    message: `Gurucul UEBA ${threatModel}${anomaly ? "/" + anomaly : ""} for ${user || "unknown"} risk=${riskScore}${caseId ? " case=" + caseId : ""}`,
+    user: user || undefined,
+    action: level === "warn" ? "alert" : "monitor",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gurucul-json",
+  };
+}
+
+// DTEX Systems UEBA JSON event
+//   { "event_type": "Data_Exfiltration", "user": "jane.smith", "endpoint": "LAPTOP-55", "risk_level": "HIGH", "bytes_transferred": 524288 }
+function parseDTEXJson(obj: any): NormalizedLog | null {
+  if (!obj?.event_type && !obj?.dtex_event) return null;
+  if (!obj?.risk_level && !obj?.dtex_risk) return null;
+  if (!obj?.endpoint && !obj?.dtex_endpoint) return null;
+  const eventType: string = obj.event_type || obj.dtex_event || "unknown";
+  const user: string = obj.user || obj.dtex_user || "";
+  const endpoint: string = obj.endpoint || obj.dtex_endpoint || "";
+  const riskLevel: string = obj.risk_level || obj.dtex_risk || "";
+  const bytes: number = parseInt(obj.bytes_transferred || "0");
+  const level = /HIGH|CRITICAL/i.test(riskLevel) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "dtex-systems",
+    level,
+    category: "ueba",
+    message: `DTEX ${eventType} by ${user || "unknown"} on ${endpoint || "unknown"} risk=${riskLevel}${bytes ? " bytes=" + bytes : ""}`,
+    user: user || undefined,
+    hostname: endpoint || undefined,
+    action: level === "warn" ? "alert" : "monitor",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "dtex-json",
+  };
+}
+
+// ObserveIT (Fortra) UEBA JSON event
+//   { "session_id": "OIT-77213", "user": "admin", "action": "File_Copy", "destination": "\\share\\finance", "risk_score": 90, "policy": "Sensitive_File_Access" }
+function parseObserveITJson(obj: any): NormalizedLog | null {
+  if (!obj?.session_id && !obj?.observeit_session) return null;
+  if (!String(obj.session_id || "").startsWith("OIT-") && !obj.observeit_session) return null;
+  if (!obj?.action && !obj?.observeit_action) return null;
+  const user: string = obj.user || obj.observeit_user || "";
+  const action: string = obj.action || obj.observeit_action || "";
+  const riskScore: number = parseInt(obj.risk_score || "0");
+  const policy: string = obj.policy || obj.observeit_policy || "";
+  const sessionId: string = obj.session_id || obj.observeit_session || "";
+  const level = riskScore >= 70 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "observeit",
+    level,
+    category: "ueba",
+    message: `ObserveIT ${action} by ${user || "unknown"} risk=${riskScore}${policy ? " policy=" + policy : ""}${sessionId ? " session=" + sessionId : ""}`,
+    user: user || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "observeit-json",
+  };
+}
+
+// Lumu Networks JSON event
+//   { "incident_id": "LUMU-4432", "threat": "C2_Communication", "compromise_type": "command_and_control", "src_ip": "10.0.5.88", "dst_ip": "198.51.100.200", "confidence": "high" }
+function parseLumuNetworksJson(obj: any): NormalizedLog | null {
+  if (!obj?.incident_id && !obj?.lumu_incident) return null;
+  if (!String(obj.incident_id || "").startsWith("LUMU-") && !obj.lumu_incident) return null;
+  if (!obj?.threat && !obj?.lumu_threat) return null;
+  const threat: string = obj.threat || obj.lumu_threat || "unknown";
+  const srcIp: string = obj.src_ip || obj.sourceIp || "";
+  const dstIp: string = obj.dst_ip || obj.destinationIp || "";
+  const confidence: string = obj.confidence || obj.lumu_confidence || "";
+  const incidentId: string = obj.incident_id || obj.lumu_incident || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "lumu-networks",
+    level: "warn",
+    category: "threat-intel",
+    message: `Lumu ${threat} from ${srcIp || "unknown"} to ${dstIp || "unknown"}${confidence ? " confidence=" + confidence : ""}${incidentId ? " id=" + incidentId : ""}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    action: "alert",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "lumu-networks-json",
+  };
+}
+
+// Gigamon ThreatINSIGHT JSON event
+//   { "detection_id": "GIG-8812", "src_ip": "10.1.2.34", "dst_ip": "185.220.101.7", "threat_category": "Botnet", "confidence": 0.95, "rule": "C2_Beacon", "sensor": "TAP-CORE" }
+function parseGigamonThreatInsightJson(obj: any): NormalizedLog | null {
+  if (!obj?.detection_id && !obj?.gigamon_detection) return null;
+  if (!String(obj.detection_id || "").startsWith("GIG-") && !obj.gigamon_detection) return null;
+  if (!obj?.threat_category && !obj?.gigamon_threat) return null;
+  const threatCategory: string = obj.threat_category || obj.gigamon_threat || "unknown";
+  const srcIp: string = obj.src_ip || obj.sourceIp || "";
+  const dstIp: string = obj.dst_ip || obj.destinationIp || "";
+  const confidence: string = String(obj.confidence || obj.gigamon_confidence || "");
+  const detectionId: string = obj.detection_id || obj.gigamon_detection || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "gigamon-threatinsight",
+    level: "warn",
+    category: "network-detection",
+    message: `Gigamon ThreatINSIGHT ${threatCategory} from ${srcIp || "unknown"} to ${dstIp || "unknown"}${confidence ? " confidence=" + confidence : ""}${detectionId ? " id=" + detectionId : ""}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    action: "alert",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gigamon-threatinsight-json",
   };
 }
 
@@ -28482,6 +28733,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 86 JSON parsers — Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT
+
+    // Gurucul UEBA — needs threat_model + risk_score + user
+    const gurucuLJ = parseGurucuLJson(obj);
+    if (gurucuLJ) return gurucuLJ;
+
+    // DTEX Systems — needs event_type + risk_level + endpoint
+    const dtexJ = parseDTEXJson(obj);
+    if (dtexJ) return dtexJ;
+
+    // ObserveIT — needs session_id (OIT-*) + action + risk_score
+    const observeITJ = parseObserveITJson(obj);
+    if (observeITJ) return observeITJ;
+
+    // Lumu Networks — needs incident_id (LUMU-*) + threat + src_ip
+    const lumuNetworksJ = parseLumuNetworksJson(obj);
+    if (lumuNetworksJ) return lumuNetworksJ;
+
+    // Gigamon ThreatINSIGHT — needs detection_id (GIG-*) + threat_category + src_ip
+    const gigamonThreatInsightJ = parseGigamonThreatInsightJson(obj);
+    if (gigamonThreatInsightJ) return gigamonThreatInsightJ;
+
     // ── Batch 85 JSON parsers — DataSunrise, Imperva SecureSphere DB, Oracle AVDF, McAfee DAM, SolarWinds DAM
 
     // DataSunrise — needs session_id (DS-*) + query_type + blocked
@@ -32055,6 +32328,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 86 — Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT ───────
+
+  // 577. Gurucul UEBA / SIEM
+  if (/\b(?:gurucul[.\-]ueba|gurucul[.\-]siem|gurucul[.\-]platform)\b/i.test(trimmed) && /\b(?:risk_score=\d|threat_model=|case_id=GU-|anomaly=|gurucul_alert=|gurucul_action=)\b/i.test(trimmed)) {
+    const parsed = parseGuruculsyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 578. DTEX Systems UEBA
+  if (/\b(?:dtex[.\-]systems|dtex[.\-]ueba|dtex[.\-]inTERCEPT)\b/i.test(trimmed) && /\b(?:event_type=|dtex_alert=|risk_level=|dtex_action=|bytes_transferred=|dtex_policy=)\b/i.test(trimmed)) {
+    const parsed = parseDTEXSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 579. ObserveIT (Fortra) UEBA
+  if (/\b(?:observeit[.\-]fortra|observeit[.\-]ueba|fortra[.\-]observeit|observe[.\-]it)\b/i.test(trimmed) && /\b(?:session_id=OIT-|observeit_action=|policy=|risk_score=\d|observeit_alert=|action=File_Copy|action=Screen_Capture)\b/i.test(trimmed)) {
+    const parsed = parseObserveITSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 580. Lumu Networks Compromise Assessment
+  if (/\b(?:lumu[.\-]networks|lumu[.\-]io|lumu[.\-]platform)\b/i.test(trimmed) && /\b(?:incident_id=LUMU-|compromise_type=|lumu_alert=|threat=C2|threat=Malware|confidence=high|lumu_action=)\b/i.test(trimmed)) {
+    const parsed = parseLumuNetworksSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 581. Gigamon ThreatINSIGHT
+  if (/\b(?:gigamon[.\-]ti|gigamon[.\-]insight|gigamon[.\-]threatinsight|insightiq[.\-]gigamon)\b/i.test(trimmed) && /\b(?:detection_id=GIG-|threat_category=|sensor=TAP|gigamon_alert=|gigamon_action=|rule=C2|rule=Malware)\b/i.test(trimmed)) {
+    const parsed = parseGigamonThreatInsightSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 85 — DataSunrise DB Security, Imperva SecureSphere DB, Oracle AVDF, McAfee DAM, SolarWinds DAM ──
 
   // 572. DataSunrise Database Security
@@ -34593,6 +34898,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 86: Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT ───────────────
+  { name: "Gurucul UEBA (syslog)", format: "Syslog/Text", vendors: "Gurucul UEBA / SIEM Platform syslog", detector: "gurucul-ueba|gurucul-siem keyword with risk_score=N|threat_model=|case_id=GU-|anomaly= fields" },
+  { name: "DTEX Systems UEBA (syslog)", format: "Syslog/Text", vendors: "DTEX Systems Endpoint UEBA syslog", detector: "dtex-systems|dtex-ueba keyword with event_type=|risk_level=|bytes_transferred=|dtex_alert= fields" },
+  { name: "ObserveIT UEBA (syslog)", format: "Syslog/Text", vendors: "ObserveIT (Fortra) Insider Threat UEBA syslog", detector: "observeit-fortra|observe-it keyword with session_id=OIT-|action=File_Copy|Screen_Capture|risk_score= fields" },
+  { name: "Lumu Networks (syslog)", format: "Syslog/Text", vendors: "Lumu Networks Compromise Assessment Platform syslog", detector: "lumu-networks|lumu-io keyword with incident_id=LUMU-|compromise_type=|threat=C2|Malware fields" },
+  { name: "Gigamon ThreatINSIGHT (syslog)", format: "Syslog/Text", vendors: "Gigamon ThreatINSIGHT Network Detection and Response syslog", detector: "gigamon-ti|gigamon-threatinsight keyword with detection_id=GIG-|threat_category=|sensor=TAP fields" },
+  { name: "Gurucul UEBA (JSON)", format: "JSON", vendors: "Gurucul UEBA / SIEM Platform JSON event", detector: "threat_model + risk_score + user + anomaly + case_id in JSON" },
+  { name: "DTEX Systems UEBA (JSON)", format: "JSON", vendors: "DTEX Systems Endpoint UEBA JSON event", detector: "event_type + risk_level + endpoint + bytes_transferred in JSON" },
+  { name: "ObserveIT UEBA (JSON)", format: "JSON", vendors: "ObserveIT (Fortra) Insider Threat UEBA JSON event", detector: "session_id (OIT-*) + action + risk_score + policy in JSON" },
+  { name: "Lumu Networks (JSON)", format: "JSON", vendors: "Lumu Networks Compromise Assessment JSON event", detector: "incident_id (LUMU-*) + threat + src_ip + dst_ip + confidence in JSON" },
+  { name: "Gigamon ThreatINSIGHT (JSON)", format: "JSON", vendors: "Gigamon ThreatINSIGHT NDR JSON event", detector: "detection_id (GIG-*) + threat_category + src_ip + confidence in JSON" },
 
   // ── Batch 85: DataSunrise DB Security, Imperva SecureSphere DB, Oracle AVDF, McAfee DAM, SolarWinds DAM ──
   { name: "DataSunrise DB Security (syslog)", format: "Syslog/Text", vendors: "DataSunrise Database Security syslog", detector: "datasunrise-db|datasunrise-security keyword with session_id=DS-|query_type=|blocked=true|rule= fields" },
