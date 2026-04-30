@@ -5379,6 +5379,146 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 62 — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ──────────────────────────────
+
+// AWS S3 CloudTrail audit syslog
+//   aws-s3: event=GetObject bucket=finance-data key=reports/q4-2024.xlsx requester=alice@corp.com src_ip=203.0.113.5 status=200 bytes=524288 region=us-east-1
+function parseAWSS3Syslog(line: string): NormalizedLog | null {
+  if (!/\baws[.\-]s3\b/i.test(line)) return null;
+  if (!/\b(?:bucket=|GetObject|PutObject|DeleteObject|ListBucket|key=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const bucket = /bucket=(\S+)/i.exec(line)?.[1] ?? "";
+  const key = /key=(\S+)/i.exec(line)?.[1] ?? "";
+  const requester = /requester=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\d+)/i.exec(line)?.[1] ?? "";
+  const bytes = /bytes=(\d+)/i.exec(line)?.[1] ?? "0";
+  const lvl: "error" | "warn" | "info" = /Delete|403|401/i.test(event + status) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "aws-s3",
+    level: lvl,
+    category: "cloud",
+    message: `AWS S3 ${event} bucket=${bucket} key=${key} requester=${requester} src=${srcIp} status=${status} bytes=${bytes}`,
+    user: requester,
+    sourceIp: srcIp,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseAWSS3Syslog",
+  };
+}
+
+// Azure Blob Storage diagnostic log syslog
+//   azure-blob: operation=GetBlob container=financial-data blob=reports/q4.xlsx ip=10.0.1.5 user=alice@corp.com status=200 bytes=524288 account=storageacct01
+function parseAzureBlobSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]blob|StorageBlobLogs)\b/i.test(line)) return null;
+  if (!/\b(?:container=|blob=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob|account=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const operation = /operation=(\S+)/i.exec(line)?.[1] ?? "";
+  const container = /container=(\S+)/i.exec(line)?.[1] ?? "";
+  const blob = /blob=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\d+)/i.exec(line)?.[1] ?? "";
+  const account = /account=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /Delete|403|401/i.test(operation + status) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "azure-blob",
+    level: lvl,
+    category: "cloud",
+    message: `Azure Blob ${operation} account=${account} container=${container} blob=${blob} user=${user} src=${srcIp} status=${status}`,
+    user,
+    sourceIp: srcIp,
+    action: operation,
+    rawLine: line,
+    parserUsed: "parseAzureBlobSyslog",
+  };
+}
+
+// Databricks audit log syslog
+//   databricks: event=runCreate workspace_id=1234567890 user=data-engineer@corp.com cluster_id=0101-abc123 job_id=JOB-42 notebook_path=/Shared/ETL/pipeline src_ip=10.0.1.5
+function parseDatabricksSyslog(line: string): NormalizedLog | null {
+  if (!/\bdatabricks\b/i.test(line)) return null;
+  if (!/\b(?:workspace_id=|cluster_id=|notebook_path=|runCreate|job_id=|mlflow)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const workspaceId = /workspace_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const clusterId = /cluster_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const notebookPath = /notebook_path=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /delete|fail|denied|admin/i.test(event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "databricks",
+    level: lvl,
+    category: "cloud",
+    message: `Databricks ${event} workspace=${workspaceId} cluster=${clusterId} notebook=${notebookPath} user=${user} src=${srcIp}`,
+    user,
+    sourceIp: srcIp,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseDatabricksSyslog",
+  };
+}
+
+// Snowflake query audit syslog
+//   snowflake: event=QUERY_COMPLETED user=analyst@corp.com database=PROD_DB warehouse=COMPUTE_WH query_type=SELECT rows_produced=150000 execution_ms=4200 query_id=01a2b3c4
+function parseSnowflakeSyslog(line: string): NormalizedLog | null {
+  if (!/\bsnowflake\b/i.test(line)) return null;
+  if (!/\b(?:database=|warehouse=|query_id=|QUERY_COMPLETED|rows_produced=|execution_ms=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const database = /database=(\S+)/i.exec(line)?.[1] ?? "";
+  const warehouse = /warehouse=(\S+)/i.exec(line)?.[1] ?? "";
+  const queryType = /query_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const rows = /rows_produced=(\d+)/i.exec(line)?.[1] ?? "0";
+  const execMs = /execution_ms=(\d+)/i.exec(line)?.[1] ?? "0";
+  const lvl: "error" | "warn" | "info" = /DROP|DELETE|GRANT|COPY/i.test(queryType + event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "snowflake",
+    level: lvl,
+    category: "cloud",
+    message: `Snowflake ${event} db=${database} warehouse=${warehouse} type=${queryType} rows=${rows} ms=${execMs} user=${user}`,
+    user,
+    action: queryType || event,
+    rawLine: line,
+    parserUsed: "parseSnowflakeSyslog",
+  };
+}
+
+// Amazon Redshift audit syslog
+//   redshift: event=Query cluster=prod-cluster database=analytics user=etl-user query_type=COPY rows=1000000 execution_s=45 src_ip=10.0.1.5 table=events
+function parseRedshiftSyslog(line: string): NormalizedLog | null {
+  if (!/\bredshift\b/i.test(line)) return null;
+  if (!/\b(?:cluster=|database=|query_type=|rows=|table=|connection_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const cluster = /cluster=(\S+)/i.exec(line)?.[1] ?? "";
+  const database = /database=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const queryType = /query_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const table = /table=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /DROP|DELETE|GRANT|fail/i.test(queryType + event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "redshift",
+    level: lvl,
+    category: "cloud",
+    message: `Redshift ${event} cluster=${cluster} db=${database} user=${user} type=${queryType} table=${table} src=${srcIp}`,
+    user,
+    sourceIp: srcIp,
+    action: queryType || event,
+    rawLine: line,
+    parserUsed: "parseRedshiftSyslog",
+  };
+}
+
 // ── Batch 61 — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ───────────────────────────────────
 
 // Zendesk support/security audit syslog
@@ -5642,6 +5782,114 @@ function parseZoomJson(obj: any): NormalizedLog | null {
     action: event,
     rawLine: JSON.stringify(obj),
     parserUsed: "parseZoomJson",
+  };
+}
+
+// ── Batch 62 JSON parsers — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ─────────────────
+
+function parseAWSS3Json(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // AWS S3 CloudTrail JSON: eventSource=s3.amazonaws.com + eventName (GetObject/PutObject/DeleteObject)
+  const eventSource = obj.eventSource ?? "";
+  if (eventSource !== "s3.amazonaws.com") return null;
+  const eventName = obj.eventName ?? "";
+  if (!eventName) return null;
+  const bucket = obj.requestParameters?.bucketName ?? obj.bucket ?? "";
+  const key = obj.requestParameters?.key ?? obj.key ?? "";
+  const requester = obj.userIdentity?.arn ?? obj.userIdentity?.principalId ?? "";
+  const srcIp = obj.sourceIPAddress ?? "";
+  const errorCode = obj.errorCode ?? "";
+  const lvl: "error" | "warn" | "info" = /Delete|403|fail/i.test(eventName + errorCode) ? "warn" : "info";
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "aws-s3",
+    level: lvl,
+    category: "cloud",
+    message: `AWS S3 ${eventName} bucket=${bucket} key=${key} requester=${requester} src=${srcIp} error=${errorCode}`,
+    user: requester,
+    sourceIp: srcIp,
+    action: eventName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSS3Json",
+  };
+}
+
+function parseAzureBlobJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Azure Blob Storage diagnostic JSON: category=StorageRead/Write/Delete + operationName + callerIpAddress
+  const category = obj.category ?? "";
+  const operationName = obj.operationName ?? obj.operation_name ?? "";
+  if (!category.startsWith("Storage") && !/^(GetBlob|PutBlob|DeleteBlob|ListBlobs)/i.test(operationName)) return null;
+  if (!operationName) return null;
+  const container = obj.properties?.containerName ?? obj.container ?? "";
+  const blobPath = obj.properties?.objectKey ?? obj.blob ?? "";
+  const user = obj.identity?.claims?.["http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn"] ?? obj.callerObjectId ?? "";
+  const srcIp = obj.callerIpAddress ?? obj.caller_ip ?? "";
+  const status = obj.resultType ?? obj.statusCode ?? "";
+  const lvl: "error" | "warn" | "info" = /Delete|fail|4[0-9]{2}/i.test(operationName + String(status)) ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "azure-blob",
+    level: lvl,
+    category: "cloud",
+    message: `Azure Blob ${operationName} container=${container} blob=${blobPath} user=${user} src=${srcIp} status=${status}`,
+    user,
+    sourceIp: srcIp,
+    action: operationName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureBlobJson",
+  };
+}
+
+function parseDatabricksJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Databricks audit JSON: workspaceId + serviceName + actionName + requestParams.userId
+  const workspaceId = obj.workspaceId ?? obj.workspace_id ?? "";
+  const serviceName = obj.serviceName ?? obj.service_name ?? "";
+  const actionName = obj.actionName ?? obj.action_name ?? obj.event ?? "";
+  if (!workspaceId && !serviceName) return null;
+  if (!actionName && !obj.requestParams) return null;
+  const user = obj.userIdentity?.email ?? obj.requestParams?.userId ?? obj.userId ?? "";
+  const clusterId = obj.requestParams?.clusterId ?? obj.cluster_id ?? "";
+  const srcIp = obj.requestParams?.remoteAddress ?? obj.sourceIPAddress ?? "";
+  const lvl: "error" | "warn" | "info" = /delete|fail|denied|admin/i.test(String(actionName)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "databricks",
+    level: lvl,
+    category: "cloud",
+    message: `Databricks ${serviceName}/${actionName} workspace=${workspaceId} cluster=${clusterId} user=${user} src=${srcIp}`,
+    user,
+    sourceIp: srcIp,
+    action: actionName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDatabricksJson",
+  };
+}
+
+function parseRedshiftJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Redshift audit JSON: clusterIdentifier + database + username + queryType + tableName
+  const clusterId = obj.clusterIdentifier ?? obj.cluster_identifier ?? obj.cluster ?? "";
+  const database = obj.database ?? obj.databaseName ?? "";
+  if (!clusterId && !database) return null;
+  if (!obj.username && !obj.query && !obj.queryType) return null;
+  const user = obj.username ?? obj.user ?? "";
+  const queryType = obj.queryType ?? obj.query_type ?? obj.eventType ?? "";
+  const table = obj.tableName ?? obj.table_name ?? "";
+  const srcIp = obj.remoteHost ?? obj.sourceIPAddress ?? "";
+  const lvl: "error" | "warn" | "info" = /DROP|DELETE|GRANT|fail/i.test(String(queryType)) ? "warn" : "info";
+  return {
+    timestamp: obj.recordTime ? new Date(obj.recordTime) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "redshift",
+    level: lvl,
+    category: "cloud",
+    message: `Redshift ${queryType} cluster=${clusterId} db=${database} user=${user} table=${table} src=${srcIp}`,
+    user,
+    sourceIp: srcIp,
+    action: String(queryType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseRedshiftJson",
   };
 }
 
@@ -23279,6 +23527,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 62 JSON parsers — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ──────────────
+
+    // AWS S3 CloudTrail — needs eventSource=s3.amazonaws.com + eventName (GetObject etc.)
+    const awsS3J = parseAWSS3Json(obj);
+    if (awsS3J) return awsS3J;
+
+    // Azure Blob Storage — needs category=StorageRead/Write/Delete + operationName (GetBlob etc.)
+    const azureBlobJ = parseAzureBlobJson(obj);
+    if (azureBlobJ) return azureBlobJ;
+
+    // Databricks audit — needs workspaceId + serviceName + actionName
+    const databricksJ = parseDatabricksJson(obj);
+    if (databricksJ) return databricksJ;
+
+    // Redshift audit — needs clusterIdentifier + database + username + queryType
+    const redshiftJ = parseRedshiftJson(obj);
+    if (redshiftJ) return redshiftJ;
+
     // ── Batch 61 JSON parsers — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ────────────────────
 
     // Zendesk — needs ticket.id + requester.email + priority + subject
@@ -26392,6 +26658,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 62 — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ──────────────────────────────
+
+  // 460. AWS S3 CloudTrail syslog
+  if (/\baws[.\-]s3\b/i.test(trimmed) && /\b(?:bucket=|GetObject|PutObject|DeleteObject|ListBucket|key=)\b/i.test(trimmed)) {
+    const parsed = parseAWSS3Syslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 461. Azure Blob Storage diagnostic log
+  if (/\b(?:azure[.\-]blob|StorageBlobLogs)\b/i.test(trimmed) && /\b(?:container=|blob=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob|account=)\b/i.test(trimmed)) {
+    const parsed = parseAzureBlobSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 462. Databricks audit log
+  if (/\bdatabricks\b/i.test(trimmed) && /\b(?:workspace_id=|cluster_id=|notebook_path=|runCreate|job_id=|mlflow)\b/i.test(trimmed)) {
+    const parsed = parseDatabricksSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 463. Snowflake query audit
+  if (/\bsnowflake\b/i.test(trimmed) && /\b(?:database=|warehouse=|query_id=|QUERY_COMPLETED|rows_produced=|execution_ms=)\b/i.test(trimmed)) {
+    const parsed = parseSnowflakeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 464. Amazon Redshift audit
+  if (/\bredshift\b/i.test(trimmed) && /\b(?:cluster=|database=|query_type=|rows=|table=|connection_id=)\b/i.test(trimmed)) {
+    const parsed = parseRedshiftSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 61 — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ──────────────────────────────────
 
   // 455. Zendesk support/security audit
@@ -28186,6 +28484,17 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 62: AWS S3, Azure Blob, Databricks, Snowflake, Redshift ───────────────────────────────
+  { name: "AWS S3 (syslog)", format: "Syslog/Text", vendors: "AWS S3 CloudTrail data event syslog", detector: "aws-s3 keyword with bucket=|GetObject|PutObject|DeleteObject|ListBucket fields" },
+  { name: "Azure Blob Storage (syslog)", format: "Syslog/Text", vendors: "Azure Blob Storage diagnostic log syslog", detector: "azure-blob|StorageBlobLogs keyword with container=|blob=|operation=GetBlob fields" },
+  { name: "Databricks (syslog)", format: "Syslog/Text", vendors: "Databricks unified analytics audit log syslog", detector: "databricks keyword with workspace_id=|cluster_id=|notebook_path=|runCreate fields" },
+  { name: "Snowflake (syslog)", format: "Syslog/Text", vendors: "Snowflake cloud data warehouse query audit syslog", detector: "snowflake keyword with database=|warehouse=|query_id=|rows_produced=|execution_ms= fields" },
+  { name: "Amazon Redshift (syslog)", format: "Syslog/Text", vendors: "Amazon Redshift data warehouse audit log syslog", detector: "redshift keyword with cluster=|database=|query_type=|table=|connection_id= fields" },
+  { name: "AWS S3 (JSON)", format: "JSON", vendors: "AWS S3 CloudTrail data event JSON", detector: "eventSource=s3.amazonaws.com + eventName (GetObject/PutObject/DeleteObject) in JSON" },
+  { name: "Azure Blob Storage (JSON)", format: "JSON", vendors: "Azure Blob Storage diagnostic log JSON from Log Analytics", detector: "category=StorageRead/Write/Delete + operationName (GetBlob/PutBlob) in JSON" },
+  { name: "Databricks (JSON)", format: "JSON", vendors: "Databricks audit log REST API JSON", detector: "workspaceId + serviceName + actionName + requestParams.userId in JSON" },
+  { name: "Amazon Redshift (JSON)", format: "JSON", vendors: "Amazon Redshift audit log JSON", detector: "clusterIdentifier + database + username + queryType + tableName in JSON" },
 
   // ── Batch 61: Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ─────────────────────────────────────
   { name: "Zendesk (syslog)", format: "Syslog/Text", vendors: "Zendesk support platform ticket/audit syslog", detector: "zendesk keyword with ticket_id=|TicketCreated|requester=|brand= fields" },
