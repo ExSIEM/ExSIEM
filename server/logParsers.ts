@@ -5379,6 +5379,133 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 74 — Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ────────────────────────
+
+// Red Canary MDR threat detection syslog
+//   red-canary: detection_id=RC-11223 headline=Suspicious_PowerShell_Execution severity=high endpoint=workstation01 user=jdoe
+function parseRedCanarySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:red[.\-]canary|redcanary|rc[.\-]mdr)\b/i.test(line)) return null;
+  if (!/\b(?:detection_id=RC-|headline=|rc_detection=|canary_alert=)\b/i.test(line)) return null;
+  const detId = line.match(/\bdetection_id=(RC-\S+)/i)?.[1];
+  const headline = line.match(/\bheadline=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const endpoint = line.match(/\b(?:endpoint|host|hostname)=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /critical|high/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "red-canary",
+    level: lvl,
+    category: "mdr",
+    message: `[RedCanary] ${headline || "detection"} id=${detId || ""} severity=${severity || ""} host=${endpoint || ""}`,
+    hostname: endpoint,
+    user,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "red-canary-syslog",
+  };
+}
+
+// Expel Managed Security investigation syslog
+//   expel: investigation_id=EXP-33445 type=Incident status=Remediated risk=high org=MyOrg endpoint=dc01.corp.com
+function parseExpelSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:expel[.\-]io|expel[.\-]security|expel[.\-]mdr)\b/i.test(line)) return null;
+  if (!/\b(?:investigation_id=EXP-|expel_alert=|remediation_status=|expel_risk=)\b/i.test(line)) return null;
+  const invId = line.match(/\binvestigation_id=(EXP-\S+)/i)?.[1];
+  const invType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const risk = line.match(/\b(?:risk|expel_risk)=([^\s,]+)/i)?.[1];
+  const endpoint = line.match(/\b(?:endpoint|host)=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(risk || "") ? "error" : /medium/i.test(risk || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "expel",
+    level: lvl,
+    category: "mdr",
+    message: `[Expel] ${invType || "investigation"} id=${invId || ""} status=${status || ""} risk=${risk || ""}`,
+    hostname: endpoint,
+    action: /remediated|resolved/i.test(status || "") ? "allow" : "alert",
+    rawLine: line,
+    parserUsed: "expel-syslog",
+  };
+}
+
+// Deepwatch MDR platform syslog
+//   deepwatch: event_id=DW-55667 threat_name=Ransomware_Precursor severity=critical src_ip=192.168.1.5 asset=server02 tactic=Execution
+function parseDeepwatchSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:deepwatch[.\-]io|deepwatch[.\-]mdr|dw[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:event_id=DW-|dw_threat=|deepwatch_alert=|managed_soc=)\b/i.test(line)) return null;
+  const eventId = line.match(/\bevent_id=(DW-\S+)/i)?.[1];
+  const threat = line.match(/\b(?:threat_name|dw_threat)=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const asset = line.match(/\basset=([^\s,]+)/i)?.[1];
+  const tactic = line.match(/\btactic=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "deepwatch",
+    level: lvl,
+    category: "mdr",
+    message: `[Deepwatch] ${threat || "event"} id=${eventId || ""} severity=${severity || ""} tactic=${tactic || ""} asset=${asset || ""}`,
+    sourceIp: srcIp,
+    hostname: asset,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "deepwatch-syslog",
+  };
+}
+
+// ConnectWise SIEM (Perch Security) syslog
+//   connectwise-siem: alert_id=CW-77889 indicator_type=Malware severity=high src_ip=10.0.0.5 dst_port=4444 signature=Emotet
+function parseConnectWiseSIEMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:connectwise[.\-]siem|perch[.\-]security|cw[.\-]siem|connectwise\.mdr)\b/i.test(line)) return null;
+  if (!/\b(?:alert_id=CW-|cw_alert=|perch_alert=|indicator_type=|signature=)\b/i.test(line)) return null;
+  const alertId = line.match(/\balert_id=(CW-\S+)/i)?.[1];
+  const indType = line.match(/\bindicator_type=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstPort = line.match(/\bdst_port=(\d+)/i)?.[1];
+  const sig = line.match(/\bsignature=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "connectwise-siem",
+    level: lvl,
+    category: "siem",
+    message: `[ConnectWiseSIEM] ${indType || "alert"} id=${alertId || ""} severity=${severity || ""} sig=${sig || ""}`,
+    sourceIp: srcIp,
+    port: dstPort ? parseInt(dstPort) : undefined,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "connectwise-siem-syslog",
+  };
+}
+
+// BlueVoyant Cyber MDR syslog
+//   bluevoyant: incident_id=BV-99001 type=ExternalAttack severity=critical src_ip=1.2.3.4 victim=myorg.com campaign=APT41
+function parseBlueVoyantSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:bluevoyant[.\-]io|blue[.\-]voyant|bv[.\-]mdr)\b/i.test(line)) return null;
+  if (!/\b(?:incident_id=BV-|bv_incident=|cyber_intel=|victim=|campaign=)\b/i.test(line)) return null;
+  const incId = line.match(/\bincident_id=(BV-\S+)/i)?.[1];
+  const incType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const campaign = line.match(/\bcampaign=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "bluevoyant",
+    level: lvl,
+    category: "mdr",
+    message: `[BlueVoyant] ${incType || "incident"} id=${incId || ""} severity=${severity || ""} campaign=${campaign || ""}`,
+    sourceIp: srcIp,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "bluevoyant-syslog",
+  };
+}
+
 // ── Batch 73 — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────
 
 // Stellar Cyber Open XDR platform syslog
@@ -6509,6 +6636,113 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 74 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Red Canary MDR detection JSON
+//   { "id": "RC-11223", "headline": "Suspicious PowerShell Execution", "severity": "high",
+//     "endpoint": { "hostname": "workstation01", "user_name": "jdoe" }, "classification": "Malicious" }
+function parseRedCanaryJson(obj: any): NormalizedLog | null {
+  if (!obj?.id?.toString().startsWith("RC-") && !obj?.rc_detection_id) return null;
+  if (!obj?.headline && !obj?.classification) return null;
+  const lvl: "error" | "warn" | "info" = /critical|high/i.test(obj.severity || "") ? "error" : /medium/i.test(obj.severity || "") ? "warn" : "info";
+  const host = obj.endpoint?.hostname || obj.hostname;
+  const user = obj.endpoint?.user_name || obj.user;
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "red-canary",
+    level: lvl,
+    category: "mdr",
+    message: `[RedCanary] ${obj.headline || "detection"} id=${obj.id || ""} severity=${obj.severity || ""} class=${obj.classification || ""}`,
+    hostname: host,
+    user,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "red-canary-json",
+  };
+}
+
+// Expel Managed Security investigation JSON
+//   { "id": "EXP-33445", "type": "Incident", "status": "Remediated", "risk_level": "HIGH",
+//     "organization": { "name": "MyOrg" }, "lead_description": "Suspicious activity detected" }
+function parseExpelJson(obj: any): NormalizedLog | null {
+  if (!obj?.id?.toString().startsWith("EXP-") && !obj?.expel_investigation_id) return null;
+  if (!obj?.status && !obj?.risk_level) return null;
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(obj.risk_level || "") ? "error" : /medium/i.test(obj.risk_level || "") ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "expel",
+    level: lvl,
+    category: "mdr",
+    message: `[Expel] ${obj.type || "investigation"} id=${obj.id || ""} status=${obj.status || ""} risk=${obj.risk_level || ""}`,
+    hostname: obj.assets?.[0]?.hostname || obj.hostname,
+    action: /remediated|resolved/i.test(obj.status || "") ? "allow" : "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "expel-json",
+  };
+}
+
+// Deepwatch MDR event JSON
+//   { "event_id": "DW-55667", "threat_name": "Ransomware_Precursor", "severity": "critical",
+//     "src_ip": "192.168.1.5", "asset": "server02", "tactic": "Execution", "technique": "T1059" }
+function parseDeepwatchJson(obj: any): NormalizedLog | null {
+  if (!obj?.event_id?.toString().startsWith("DW-") && !obj?.dw_threat) return null;
+  if (!obj?.severity && !obj?.threat_name) return null;
+  const lvl: "error" | "warn" | "info" = /critical/i.test(obj.severity || "") ? "error" : /high/i.test(obj.severity || "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "deepwatch",
+    level: lvl,
+    category: "mdr",
+    message: `[Deepwatch] ${obj.threat_name || "event"} id=${obj.event_id || ""} severity=${obj.severity || ""} tactic=${obj.tactic || ""}`,
+    sourceIp: obj.src_ip,
+    hostname: obj.asset || obj.hostname,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "deepwatch-json",
+  };
+}
+
+// ConnectWise SIEM (Perch Security) alert JSON
+//   { "id": "CW-77889", "indicator_type": "Malware", "severity": "high",
+//     "src_ip": "10.0.0.5", "dst_port": 4444, "signature": "Emotet", "community_id": "1:abc123" }
+function parseConnectWiseSIEMJson(obj: any): NormalizedLog | null {
+  if (!obj?.id?.toString().startsWith("CW-") && !obj?.perch_alert_id) return null;
+  if (!obj?.indicator_type && !obj?.signature) return null;
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(obj.severity || "") ? "error" : /medium/i.test(obj.severity || "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "connectwise-siem",
+    level: lvl,
+    category: "siem",
+    message: `[ConnectWiseSIEM] ${obj.indicator_type || "alert"} id=${obj.id || ""} sig=${obj.signature || ""} severity=${obj.severity || ""}`,
+    sourceIp: obj.src_ip,
+    port: typeof obj.dst_port === "number" ? obj.dst_port : parseInt(obj.dst_port || "0") || undefined,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "connectwise-siem-json",
+  };
+}
+
+// BlueVoyant Cyber MDR incident JSON
+//   { "incident_id": "BV-99001", "type": "ExternalAttack", "severity": "critical",
+//     "src_ip": "1.2.3.4", "victim": "myorg.com", "campaign": "APT41", "confidence": "high" }
+function parseBlueVoyantJson(obj: any): NormalizedLog | null {
+  if (!obj?.incident_id?.toString().startsWith("BV-") && !obj?.bv_incident_id) return null;
+  if (!obj?.severity && !obj?.type) return null;
+  const lvl: "error" | "warn" | "info" = /critical/i.test(obj.severity || "") ? "error" : /high/i.test(obj.severity || "") ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "bluevoyant",
+    level: lvl,
+    category: "mdr",
+    message: `[BlueVoyant] ${obj.type || "incident"} id=${obj.incident_id || ""} severity=${obj.severity || ""} campaign=${obj.campaign || ""}`,
+    sourceIp: obj.src_ip,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "bluevoyant-json",
   };
 }
 
@@ -25586,6 +25820,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 74 JSON parsers — Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ──────────
+
+    // Red Canary MDR — needs id (RC-*) + headline + severity + endpoint object
+    const redCanaryJ = parseRedCanaryJson(obj);
+    if (redCanaryJ) return redCanaryJ;
+
+    // Expel Managed Security — needs id (EXP-*) + status + risk_level
+    const expelJ = parseExpelJson(obj);
+    if (expelJ) return expelJ;
+
+    // Deepwatch MDR — needs event_id (DW-*) + threat_name + severity + tactic
+    const deepwatchJ = parseDeepwatchJson(obj);
+    if (deepwatchJ) return deepwatchJ;
+
+    // ConnectWise SIEM (Perch) — needs id (CW-*) + indicator_type + severity + signature
+    const cwSiemJ = parseConnectWiseSIEMJson(obj);
+    if (cwSiemJ) return cwSiemJ;
+
+    // BlueVoyant Cyber MDR — needs incident_id (BV-*) + type + severity + campaign
+    const blueVoyantJ = parseBlueVoyantJson(obj);
+    if (blueVoyantJ) return blueVoyantJ;
+
     // ── Batch 73 JSON parsers — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf
 
     // Stellar Cyber Open XDR — needs alert_id (SC-*) + xdr_kill_chain + score + tactic
@@ -28895,6 +29151,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 74 — Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ────────────────────────
+
+  // 517. Red Canary MDR detection
+  if (/\b(?:red[.\-]canary|redcanary|rc[.\-]mdr)\b/i.test(trimmed) && /\b(?:detection_id=RC-|headline=|rc_detection=|canary_alert=)\b/i.test(trimmed)) {
+    const parsed = parseRedCanarySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 518. Expel Managed Security investigation
+  if (/\b(?:expel[.\-]io|expel[.\-]security|expel[.\-]mdr)\b/i.test(trimmed) && /\b(?:investigation_id=EXP-|expel_alert=|remediation_status=|expel_risk=)\b/i.test(trimmed)) {
+    const parsed = parseExpelSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 519. Deepwatch MDR event
+  if (/\b(?:deepwatch[.\-]io|deepwatch[.\-]mdr|dw[.\-]platform)\b/i.test(trimmed) && /\b(?:event_id=DW-|dw_threat=|deepwatch_alert=|managed_soc=)\b/i.test(trimmed)) {
+    const parsed = parseDeepwatchSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 520. ConnectWise SIEM (Perch Security) alert
+  if (/\b(?:connectwise[.\-]siem|perch[.\-]security|cw[.\-]siem|connectwise\.mdr)\b/i.test(trimmed) && /\b(?:alert_id=CW-|cw_alert=|perch_alert=|indicator_type=|signature=)\b/i.test(trimmed)) {
+    const parsed = parseConnectWiseSIEMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 521. BlueVoyant Cyber MDR incident
+  if (/\b(?:bluevoyant[.\-]io|blue[.\-]voyant|bv[.\-]mdr)\b/i.test(trimmed) && /\b(?:incident_id=BV-|bv_incident=|cyber_intel=|victim=|campaign=)\b/i.test(trimmed)) {
+    const parsed = parseBlueVoyantSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 73 — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────
 
   // 512. Stellar Cyber Open XDR alert
@@ -31049,6 +31337,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 74: Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ──────────────────────────
+  { name: "Red Canary MDR (syslog)", format: "Syslog/Text", vendors: "Red Canary managed detection & response syslog", detector: "red-canary|redcanary keyword with detection_id=RC-|headline=|rc_detection=|canary_alert= fields" },
+  { name: "Expel Managed Security (syslog)", format: "Syslog/Text", vendors: "Expel managed security operations investigation syslog", detector: "expel-io|expel-mdr keyword with investigation_id=EXP-|expel_alert=|remediation_status=|expel_risk= fields" },
+  { name: "Deepwatch MDR (syslog)", format: "Syslog/Text", vendors: "Deepwatch managed detection & response event syslog", detector: "deepwatch-mdr keyword with event_id=DW-|dw_threat=|deepwatch_alert=|managed_soc= fields" },
+  { name: "ConnectWise SIEM (syslog)", format: "Syslog/Text", vendors: "ConnectWise SIEM (Perch Security) alert syslog", detector: "connectwise-siem|perch-security keyword with alert_id=CW-|indicator_type=|perch_alert=|signature= fields" },
+  { name: "BlueVoyant Cyber MDR (syslog)", format: "Syslog/Text", vendors: "BlueVoyant cyber MDR incident syslog", detector: "bluevoyant-io|blue-voyant keyword with incident_id=BV-|bv_incident=|cyber_intel=|campaign= fields" },
+  { name: "Red Canary MDR (JSON)", format: "JSON", vendors: "Red Canary MDR detection JSON (API event)", detector: "id (RC-*) + headline + severity + endpoint.hostname in JSON" },
+  { name: "Expel Managed Security (JSON)", format: "JSON", vendors: "Expel managed security investigation JSON (API)", detector: "id (EXP-*) + type + status + risk_level in JSON" },
+  { name: "Deepwatch MDR (JSON)", format: "JSON", vendors: "Deepwatch MDR threat event JSON", detector: "event_id (DW-*) + threat_name + severity + tactic in JSON" },
+  { name: "ConnectWise SIEM (JSON)", format: "JSON", vendors: "ConnectWise SIEM (Perch Security) alert JSON", detector: "id (CW-*) + indicator_type + severity + signature in JSON" },
+  { name: "BlueVoyant Cyber MDR (JSON)", format: "JSON", vendors: "BlueVoyant cyber MDR incident JSON", detector: "incident_id (BV-*) + type + severity + campaign in JSON" },
 
   // ── Batch 73: Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────────
   { name: "Stellar Cyber Open XDR (syslog)", format: "Syslog/Text", vendors: "Stellar Cyber Open XDR platform alert syslog", detector: "stellar-cyber|stellar-xdr keyword with alert_id=SC-|xdr_kill_chain=|stage=|tactic= fields" },
