@@ -5053,6 +5053,195 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 25 text parsers ─────────────────────────────────────────────────────
+
+// GCP Cloud Armor WAF syslog (httpRequest + securityPolicy in Cloud Logging text export)
+//   GCP Cloud Armor: securityPolicy=... outcomeReason=DENY|ALLOW adaptiveProtection=...
+function parseGCPCloudArmor(line: string): NormalizedLog | null {
+  if (!/cloud.*armor|CloudArmor|securityPolicy.*DENY|securityPolicy.*ALLOW/i.test(line)) return null;
+  if (!/securityPolicy=|outcomeReason=|previewAction=|enforcedEdgeSecurityPolicy/i.test(line)) return null;
+  const policy = line.match(/\bsecurityPolicy[=:\s]+([^\s,;]+)/i)?.[1];
+  const reason = line.match(/\boutcomeReason[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bcallerIp[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bsrcIp[=:\s]+([\d.]+)/i)?.[1];
+  const isDeny = /DENY|block/i.test(reason || line);
+  return {
+    timestamp: new Date(),
+    source: "gcp-cloud-armor",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[GCP Cloud Armor] policy=${policy || ""} reason=${reason || ""} src=${srcIp || ""}`,
+    sourceIp: srcIp,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "gcp-cloud-armor",
+  };
+}
+
+// GCP Cloud Load Balancer access log (text export)
+//   GCP LB: statusCode=200 method=GET url=... latency=... remoteIp=... userAgent=...
+function parseGCPLoadBalancer(line: string): NormalizedLog | null {
+  if (!/gcp.*loadbalanc|gcp.*lb|cloud.*load.*balanc|httpRequest.*statusCode|forwarding.*rule/i.test(line)) return null;
+  if (!/statusCode=|remoteIp=|method=|urlPath=|latency=/i.test(line)) return null;
+  const status = line.match(/\bstatusCode[=:\s]+(\d+)/i)?.[1];
+  const method = line.match(/\bmethod[=:\s]+([A-Z]+)/i)?.[1];
+  const srcIp = line.match(/\bremoteIp[=:\s]+([\d.]+)/i)?.[1];
+  const url = line.match(/\burlPath[=:\s]+([^\s,;]+)/i)?.[1];
+  const statusNum = parseInt(status || "0");
+  const isError = statusNum >= 400;
+  return {
+    timestamp: new Date(),
+    source: "gcp-load-balancer",
+    level: statusNum >= 500 ? "error" : isError ? "warn" : "info",
+    category: "network",
+    message: `[GCP LB] ${method || ""} ${url || ""} status=${status || ""} src=${srcIp || ""}`,
+    sourceIp: srcIp,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "gcp-load-balancer",
+  };
+}
+
+// MongoDB audit log syslog (mongod audit log text format)
+//   mongod: atype=authenticate result=0 param={"user":"...","db":"admin","mechanism":"SCRAM-SHA-256"}
+function parseMongoDBSyslog(line: string): NormalizedLog | null {
+  if (!/mongod|MongoDB|mongos/i.test(line)) return null;
+  if (!/atype=|"atype":|authenticate|createCollection|dropDatabase|find|update|delete.*"db":/i.test(line)) return null;
+  const atype = line.match(/\batype[=:\s]+"?([^"\s,;]+)"?/i)?.[1];
+  const user = line.match(/"user"[:\s]+"([^"]+)"/i)?.[1];
+  const db = line.match(/"db"[:\s]+"([^"]+)"/i)?.[1];
+  const result = line.match(/\bresult[=:\s]+(\d+)/i)?.[1];
+  const isFailure = result !== "0" && result !== undefined;
+  return {
+    timestamp: new Date(),
+    source: "mongodb",
+    level: isFailure ? "warn" : "info",
+    category: "database",
+    message: `[MongoDB] atype=${atype || ""} user=${user || ""} db=${db || ""} result=${result || "0"}`,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "mongodb-syslog",
+  };
+}
+
+// MySQL Enterprise Audit syslog (mysql-audit.log text format)
+//   mysql: [Audit] user@host querytext="..." status=0|1 timestamp=...
+//   mysqld: 2024-01-01T12:00:00Z ... [Note] [MY-011292] [Server] ... Execution of event ...
+function parseMySQLAudit(line: string): NormalizedLog | null {
+  if (!/mysql|MySQL/i.test(line)) return null;
+  if (!/\[Audit\]|\[Note\]|\[Warning\]|\[Error\]|audit_log|querytext=|CONNECT|QUERY|TABLE|FAILED CONNECTION/i.test(line)) return null;
+  const user = line.match(/user[=@:\s]+([^\s@\[\],;]+)/i)?.[1];
+  const host = line.match(/@([^\s\[\],;]+)/)?.[1];
+  const query = line.match(/querytext="([^"]{0,200})"/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+(\d+)/i)?.[1];
+  const isFailure = /\[Error\]|\[Warning\]|FAILED|status=1/i.test(line) || (status && status !== "0");
+  return {
+    timestamp: new Date(),
+    source: "mysql",
+    level: /\[Error\]|FAILED/i.test(line) ? "error" : isFailure ? "warn" : "info",
+    category: "database",
+    message: `[MySQL Audit] user=${user || ""}@${host || ""} ${query ? 'query="' + query + '"' : line.substring(0, 200)}`,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "mysql-audit",
+  };
+}
+
+// PostgreSQL audit log syslog (pgAudit extension / postgresql.log)
+//   2024-01-01 12:00:00 UTC [1234] user@db LOG: AUDIT: SESSION,1,1,DDL,CREATE TABLE,...
+//   postgres: user db host statement: SELECT ...
+function parsePostgreSQLAudit(line: string): NormalizedLog | null {
+  if (!/postgres|PostgreSQL|psql/i.test(line) && !/AUDIT:\s+(SESSION|OBJECT|STATEMENT|RELATION)/i.test(line)) return null;
+  if (!/AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(line)) return null;
+  const auditM = line.match(/AUDIT:\s+(\w+),\d+,\d+,(\w+),([^,]+)/i);
+  const user = line.match(/\buser[=:\s]+([^\s@,;]+)/i)?.[1] || line.match(/session_user\s*=\s*([^\s,;]+)/i)?.[1];
+  const db = line.match(/\bdatabase[=:\s]+([^\s,;]+)/i)?.[1];
+  const stmt = line.match(/STATEMENT:\s+(.{0,200})/i)?.[1];
+  const isError = /FATAL|ERROR|FAILED|authentication failed/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "postgresql",
+    level: isError ? "error" : /WARNING/i.test(line) ? "warn" : "info",
+    category: "database",
+    message: `[PostgreSQL] ${auditM ? `audit=${auditM[1]} type=${auditM[2]} object=${auditM[3]}` : stmt || line.substring(0, 200)} user=${user || ""}`,
+    user,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "postgresql-audit",
+  };
+}
+
+// MSSQL Server Extended Events / Audit syslog (from Windows Event Log or XEL text export)
+//   sqlserver: event_name=sql_statement_completed|login|logout statement=... username=... result=...
+function parseMSSQLExtEvents(line: string): NormalizedLog | null {
+  if (!/sqlserver|mssql|SQLServer|SQL Server/i.test(line)) return null;
+  if (!/event_name=|sql_statement_|audit_login|audit_logout|login_failed|object_permission/i.test(line)) return null;
+  const eventName = line.match(/\bevent_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\busername[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bserver_principal_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const stmt = line.match(/\bstatement[=:\s]+"?([^",;]{0,200})"?/i)?.[1];
+  const result = line.match(/\bresult[=:\s]+(\w+)/i)?.[1];
+  const srcIp = line.match(/\bclient_app_name[=:\s]+([^\s,;]+)/i)?.[1];
+  const isFailure = /fail|denied|error/i.test(result || line);
+  return {
+    timestamp: new Date(),
+    source: "mssql",
+    level: isFailure ? "warn" : "info",
+    category: "database",
+    message: `[MSSQL] event=${eventName || ""} user=${user || ""} ${stmt ? 'stmt="' + stmt + '"' : ""} result=${result || ""}`,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "mssql-extended-events",
+  };
+}
+
+// Grafana Loki structured log (LogQL push / query result text line)
+//   {job="nginx", instance="server1"} 2024-01-01T12:00:00Z level=error msg="..."
+function parseGrafanaLoki(line: string): NormalizedLog | null {
+  if (!/\{[^}]*job="[^"]*"[^}]*\}|\{[^}]*service_name="[^"]*"[^}]*\}/i.test(line)) return null;
+  const labelsM = line.match(/^\{([^}]+)\}/);
+  if (!labelsM) return null;
+  const labels: Record<string, string> = {};
+  labelsM[1].replace(/(\w+)="([^"]*)"/g, (_, k, v) => { labels[k] = v; return ""; });
+  const message = line.replace(/^\{[^}]+\}\s+\S+\s*/, "").substring(0, 400);
+  const level = labels.level || labels.severity || (message.match(/\blevel[=:\s]+(\w+)/i)?.[1] || "info");
+  const isError = /error|critical/i.test(level);
+  return {
+    timestamp: new Date(),
+    source: "loki",
+    level: isError ? "error" : /warn/i.test(level) ? "warn" : "info",
+    category: "application",
+    message: `[Loki] job=${labels.job || labels.service_name || ""} instance=${labels.instance || ""} ${message}`,
+    hostname: labels.instance,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "grafana-loki",
+  };
+}
+
+// OpenTelemetry trace span syslog (OTLP text export / collector log)
+//   otelcol: traceId=... spanId=... parentSpanId=... name=... status=OK|ERROR duration=...
+function parseOpenTelemetry(line: string): NormalizedLog | null {
+  if (!/opentelemetry|otelcol|otlp|OTLP|otel\./i.test(line)) return null;
+  if (!/traceId=|spanId=|trace_id|span_id|service\.name/i.test(line)) return null;
+  const traceId = line.match(/\btraceId[=:\s]+([a-f0-9]{32})/i)?.[1] || line.match(/\btrace_id[=:\s]+([a-f0-9]{32})/i)?.[1];
+  const spanName = line.match(/\bname[=:\s]+"?([^"\s,;]+)"?/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+(\w+)/i)?.[1];
+  const service = line.match(/\bservice\.name[=:\s]+"?([^"\s,;]+)"?/i)?.[1];
+  const isError = /ERROR|UNSET/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "opentelemetry",
+    level: isError ? "error" : "info",
+    category: "application",
+    message: `[OpenTelemetry] service=${service || ""} span=${spanName || ""} traceId=${traceId || ""} status=${status || ""}`,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "opentelemetry",
+  };
+}
+
 // ── Batch 24 text parsers ─────────────────────────────────────────────────────
 
 // Kaspersky Security Center (KSC) / Kaspersky Endpoint Security syslog
@@ -5880,6 +6069,198 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 25 JSON parsers ─────────────────────────────────────────────────────
+
+// GCP Cloud Armor security policy violation JSON (Cloud Logging LogEntry)
+//   { "jsonPayload": { "securityPolicy": "...", "outcomeReason": "DENY|ALLOW",
+//     "responseCodeDetails": "BLOCKED_BY_SECURITY_POLICY" },
+//     "httpRequest": { "remoteIp": "...", "requestUrl": "..." } }
+function parseGCPCloudArmorJson(obj: any): NormalizedLog | null {
+  if (!obj?.jsonPayload?.securityPolicy) return null;
+  if (!obj?.jsonPayload?.outcomeReason && !obj?.jsonPayload?.responseCodeDetails) return null;
+  const jp = obj.jsonPayload;
+  const http = obj.httpRequest || {};
+  const isDeny = /DENY|BLOCK/i.test(jp.outcomeReason || jp.responseCodeDetails || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : obj.receiveTimestamp ? new Date(obj.receiveTimestamp) : new Date(),
+    source: "gcp-cloud-armor",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[GCP Cloud Armor] policy=${jp.securityPolicy} reason=${jp.outcomeReason || ""} src=${http.remoteIp || ""} url="${http.requestUrl || ""}"`,
+    sourceIp: http.remoteIp,
+    action: isDeny ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "gcp-cloud-armor-json",
+  };
+}
+
+// MongoDB Atlas audit event JSON (Atlas Activity Feed / Audit Log)
+//   { "atype": "authenticate|createCollection|find", "ts": { "$date": "..." },
+//     "param": { "user": "...", "db": "...", "mechanism": "..." }, "result": 0 }
+function parseMongoDBAtlasJson(obj: any): NormalizedLog | null {
+  if (!obj?.atype || !obj?.param) return null;
+  if (!obj?.ts?.$date && !obj?.ts && !obj?.timestamp) return null;
+  if (!obj?.param?.db && !obj?.param?.user) return null;
+  const isFailure = obj.result !== 0 && obj.result !== undefined;
+  const ts = obj.ts?.$date || obj.ts || obj.timestamp;
+  return {
+    timestamp: ts ? new Date(ts) : new Date(),
+    source: "mongodb",
+    level: isFailure ? "warn" : "info",
+    category: "database",
+    message: `[MongoDB Atlas] atype=${obj.atype} user=${obj.param?.user || ""} db=${obj.param?.db || ""} result=${obj.result || 0}`,
+    user: obj.param?.user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "mongodb-atlas-json",
+  };
+}
+
+// MySQL Enterprise Audit JSON (audit_log_format=JSON)
+//   { "timestamp": "...", "id": N, "class": "connection|query|table_access",
+//     "event": "connect|disconnect|read|write|drop", "account": { "user": "...", "host": "..." },
+//     "login": { "user": "...", "os": "...", "ip": "...", "proxy": "..." } }
+function parseMySQLAuditJson(obj: any): NormalizedLog | null {
+  if (!obj?.class || !obj?.event) return null;
+  if (!/connection|query|table_access|general/i.test(obj.class)) return null;
+  if (!obj?.account?.user && !obj?.login?.user) return null;
+  const user = obj.account?.user || obj.login?.user || "";
+  const host = obj.account?.host || obj.login?.ip || "";
+  const status = obj.connection?.status || obj.general?.status;
+  const isFailure = status && status !== 0;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "mysql",
+    level: isFailure ? "warn" : "info",
+    category: "database",
+    message: `[MySQL Audit] class=${obj.class} event=${obj.event} user=${user}@${host} status=${status || 0}`,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "mysql-audit-json",
+  };
+}
+
+// PostgreSQL pgAudit JSON (pgaudit extension structured output)
+//   { "type": "SESSION|OBJECT|RELATION", "subtype": "CONNECT|SELECT|INSERT|UPDATE",
+//     "object_type": "TABLE|INDEX|...", "object_name": "...",
+//     "statement": "...", "role": "..." }
+function parsePostgreSQLAuditJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.subtype) return null;
+  if (!/SESSION|OBJECT|RELATION|STATEMENT/i.test(obj.type)) return null;
+  if (!obj?.role && !obj?.statement && !obj?.session_line_num) return null;
+  const isError = /error|fail|denied/i.test(obj.subtype || obj.error_message || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "postgresql",
+    level: isError ? "warn" : "info",
+    category: "database",
+    message: `[pgAudit] type=${obj.type} subtype=${obj.subtype} role=${obj.role || ""} object="${obj.object_name || ""}" stmt="${(obj.statement || "").substring(0, 100)}"`,
+    user: obj.role,
+    action: isError ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "postgresql-audit-json",
+  };
+}
+
+// GCP Cloud Run request log JSON (Cloud Logging LogEntry from Cloud Run service)
+//   { "resource": { "type": "cloud_run_revision", "labels": { "service_name": "...", "project_id": "..." } },
+//     "httpRequest": { "status": 200, "remoteIp": "...", "requestMethod": "GET", "requestUrl": "..." } }
+function parseGCPCloudRun(obj: any): NormalizedLog | null {
+  if (!obj?.resource?.type || obj.resource.type !== "cloud_run_revision") return null;
+  if (!obj?.httpRequest?.status && !obj?.jsonPayload) return null;
+  const service = obj.resource?.labels?.service_name || "";
+  const project = obj.resource?.labels?.project_id || "";
+  const http = obj.httpRequest || {};
+  const status = Number(http.status || 0);
+  const isError = status >= 400;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-cloud-run",
+    level: status >= 500 ? "error" : isError ? "warn" : "info",
+    category: "application",
+    message: `[GCP Cloud Run] service=${service} ${http.requestMethod || ""} ${http.requestUrl || ""} status=${status} src=${http.remoteIp || ""}`,
+    sourceIp: http.remoteIp,
+    action: isError ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "gcp-cloud-run",
+  };
+}
+
+// MSSQL Extended Events / Audit JSON (XEL/XESession export)
+//   { "name": "sql_statement_completed|login_failed|...", "timestamp": "...",
+//     "server_principal_name": "...", "client_hostname": "...",
+//     "statement": "...", "result": 0 }
+function parseMSSQLExtEventsJson(obj: any): NormalizedLog | null {
+  if (!obj?.name || !obj?.timestamp) return null;
+  if (!/sql_statement|login_failed|audit_login|object_permission|database_permission|schema_object/i.test(obj.name)) return null;
+  if (!obj?.server_principal_name && !obj?.session_server_principal_name) return null;
+  const user = obj.server_principal_name || obj.session_server_principal_name || "";
+  const isFailure = /login_failed|permission_denied|error/i.test(obj.name) || (obj.result !== 0 && obj.result !== undefined);
+  return {
+    timestamp: new Date(obj.timestamp),
+    source: "mssql",
+    level: isFailure ? "warn" : "info",
+    category: "database",
+    message: `[MSSQL] event=${obj.name} user=${user} host=${obj.client_hostname || ""} stmt="${(obj.statement || "").substring(0, 100)}"`,
+    user,
+    hostname: obj.client_hostname,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "mssql-extended-events-json",
+  };
+}
+
+// Grafana Loki push API JSON (batch of streams)
+//   { "streams": [{ "stream": { "job": "nginx", "level": "error" },
+//     "values": [["1704067200000000000", "error message here"]] }] }
+function parseGrafanaLokiJson(obj: any): NormalizedLog | null {
+  if (!obj?.streams || !Array.isArray(obj.streams) || obj.streams.length === 0) return null;
+  if (!obj.streams[0]?.stream || !obj.streams[0]?.values) return null;
+  const stream = obj.streams[0].stream;
+  const values = obj.streams[0].values;
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const logLine = values[0][1] || "";
+  const level = stream.level || stream.severity || (logLine.match(/\blevel[=:\s]+(\w+)/i)?.[1] || "info");
+  const isError = /error|critical/i.test(level);
+  return {
+    timestamp: values[0][0] ? new Date(Number(BigInt(values[0][0]) / 1000000n)) : new Date(),
+    source: "loki",
+    level: isError ? "error" : /warn/i.test(level) ? "warn" : "info",
+    category: "application",
+    message: `[Loki] job=${stream.job || stream.service_name || ""} level=${level} ${logLine.substring(0, 300)}`,
+    hostname: stream.instance || stream.host,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "grafana-loki-json",
+  };
+}
+
+// OpenTelemetry span/trace JSON (OTLP JSON format)
+//   { "resourceSpans": [{ "resource": { "attributes": [{"key":"service.name","value":{"stringValue":"..."}}] },
+//     "scopeSpans": [{ "spans": [{"traceId":"...","spanId":"...","name":"...","status":{"code":2},"endTimeUnixNano":"..."}] }] }] }
+function parseOpenTelemetryJson(obj: any): NormalizedLog | null {
+  if (!obj?.resourceSpans || !Array.isArray(obj.resourceSpans)) return null;
+  const rs = obj.resourceSpans[0];
+  if (!rs?.scopeSpans?.[0]?.spans?.[0]) return null;
+  const span = rs.scopeSpans[0].spans[0];
+  const attrs = rs.resource?.attributes || [];
+  const serviceName = attrs.find((a: any) => a.key === "service.name")?.value?.stringValue || "";
+  const statusCode = span.status?.code;
+  const isError = statusCode === 2 || statusCode === "STATUS_CODE_ERROR";
+  return {
+    timestamp: span.endTimeUnixNano ? new Date(Number(BigInt(span.endTimeUnixNano) / 1000000n)) : new Date(),
+    source: "opentelemetry",
+    level: isError ? "error" : "info",
+    category: "application",
+    message: `[OpenTelemetry] service=${serviceName} span="${span.name}" traceId=${span.traceId || ""} status=${statusCode || "OK"}`,
+    action: isError ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "opentelemetry-json",
   };
 }
 
@@ -11279,6 +11660,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 25 JSON parsers ────────────────────────────────────────────────
+
+    // GCP Cloud Armor JSON — needs jsonPayload.securityPolicy + outcomeReason
+    const gcpCloudArmorJson = parseGCPCloudArmorJson(obj);
+    if (gcpCloudArmorJson) return gcpCloudArmorJson;
+
+    // MongoDB Atlas audit JSON — needs atype + param.user + param.db + ts.$date
+    const mongoAtlasJson = parseMongoDBAtlasJson(obj);
+    if (mongoAtlasJson) return mongoAtlasJson;
+
+    // MySQL Enterprise Audit JSON — needs class=connection|query + event + account.user
+    const mysqlAuditJson = parseMySQLAuditJson(obj);
+    if (mysqlAuditJson) return mysqlAuditJson;
+
+    // PostgreSQL pgAudit JSON — needs type=SESSION|OBJECT + subtype + role
+    const pgAuditJson = parsePostgreSQLAuditJson(obj);
+    if (pgAuditJson) return pgAuditJson;
+
+    // GCP Cloud Run request JSON — needs resource.type=cloud_run_revision + httpRequest.status
+    const gcpCloudRunJson = parseGCPCloudRun(obj);
+    if (gcpCloudRunJson) return gcpCloudRunJson;
+
+    // MSSQL Extended Events JSON — needs name=sql_statement|login_failed + server_principal_name
+    const mssqlExtEventsJson = parseMSSQLExtEventsJson(obj);
+    if (mssqlExtEventsJson) return mssqlExtEventsJson;
+
+    // Grafana Loki push batch JSON — needs streams[].stream.job + streams[].values[]
+    const lokiJson = parseGrafanaLokiJson(obj);
+    if (lokiJson) return lokiJson;
+
+    // OpenTelemetry span JSON (OTLP) — needs resourceSpans[].scopeSpans[].spans[]
+    const otelJson = parseOpenTelemetryJson(obj);
+    if (otelJson) return otelJson;
+
     // ── Batch 24 JSON parsers ────────────────────────────────────────────────
 
     // Kaspersky KSC/KES event JSON — needs computer + event + detectionResult
@@ -13220,6 +13635,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 25 text parsers ────────────────────────────────────────────────
+
+  // 254. GCP Cloud Armor WAF syslog
+  if (/cloud.*armor|CloudArmor|securityPolicy.*DENY|securityPolicy.*ALLOW/i.test(trimmed) && /securityPolicy=|outcomeReason=|enforcedEdgeSecurityPolicy/i.test(trimmed)) {
+    const parsed = parseGCPCloudArmor(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 255. GCP Cloud Load Balancer access syslog
+  if (/gcp.*loadbalanc|gcp.*lb|cloud.*load.*balanc|httpRequest.*statusCode/i.test(trimmed) && /statusCode=|remoteIp=|method=/i.test(trimmed)) {
+    const parsed = parseGCPLoadBalancer(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 256. MongoDB mongod audit syslog
+  if (/mongod|MongoDB|mongos/i.test(trimmed) && /atype=|authenticate|createCollection|"db":/i.test(trimmed)) {
+    const parsed = parseMongoDBSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 257. MySQL Enterprise Audit syslog
+  if (/mysql|MySQL/i.test(trimmed) && /\[Audit\]|\[Note\]|audit_log|querytext=|CONNECT|QUERY|FAILED CONNECTION/i.test(trimmed)) {
+    const parsed = parseMySQLAudit(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 258. PostgreSQL pgAudit / postgresql.log
+  if (/postgres|PostgreSQL|psql/i.test(trimmed) && /AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(trimmed)) {
+    const parsed = parsePostgreSQLAudit(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 259. MSSQL Server Extended Events syslog
+  if (/sqlserver|mssql|SQLServer|SQL Server/i.test(trimmed) && /event_name=|sql_statement_|audit_login|login_failed/i.test(trimmed)) {
+    const parsed = parseMSSQLExtEvents(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 260. Grafana Loki structured log line
+  if (/^\{[^}]*job="/.test(trimmed) || /^\{[^}]*service_name="/.test(trimmed)) {
+    const parsed = parseGrafanaLoki(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 261. OpenTelemetry trace syslog
+  if (/opentelemetry|otelcol|otlp|OTLP/i.test(trimmed) && /traceId=|trace_id|service\.name/i.test(trimmed)) {
+    const parsed = parseOpenTelemetry(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -13754,4 +14219,22 @@ export const PARSER_REGISTRY = [
   { name: "Azure Front Door WAF (JSON)", format: "JSON", vendors: "Azure Front Door WAF diagnostic log JSON", detector: "properties.clientIp + properties.action=Block|Log + properties.ruleName in JSON" },
   { name: "Cisco FMC Event (JSON)", format: "JSON", vendors: "Cisco Firepower Management Center REST API / eStreamer event", detector: "eventType=Intrusion|Connection|Malware + srcIp + blocked(bool) + ruleId in JSON" },
   { name: "Amazon CloudFront (JSON)", format: "JSON", vendors: "Amazon CloudFront real-time log delivery (Kinesis) JSON", detector: "c-ip + cs-method + cs-host + sc-status + x-edge-result-type in JSON" },
+
+  // ── Batch 25: GCP services, databases (Mongo/MySQL/PG/MSSQL), observability ──
+  { name: "GCP Cloud Armor (syslog)", format: "Syslog/Text", vendors: "Google Cloud Armor WAF security policy", detector: "cloud-armor|CloudArmor keyword with securityPolicy=|outcomeReason=DENY|ALLOW fields" },
+  { name: "GCP Cloud Load Balancer (syslog)", format: "Syslog/Text", vendors: "Google Cloud Load Balancing HTTP(S) access log", detector: "gcp-lb|cloudloadbalancing keyword with statusCode=|remoteIp=|method=|urlPath= fields" },
+  { name: "MongoDB (syslog)", format: "Syslog/Text", vendors: "MongoDB Community / Enterprise / Atlas mongod audit log", detector: "mongod|MongoDB keyword with atype=|authenticate|createCollection + \"db\": fields" },
+  { name: "MySQL Enterprise Audit (syslog)", format: "Syslog/Text", vendors: "MySQL Enterprise Audit plugin (text format)", detector: "mysql keyword with [Audit]|audit_log|querytext=|CONNECT|FAILED CONNECTION fields" },
+  { name: "PostgreSQL pgAudit (syslog)", format: "Syslog/Text", vendors: "PostgreSQL pgAudit extension / postgresql.log", detector: "postgres keyword with AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR: fields" },
+  { name: "MSSQL Extended Events (syslog)", format: "Syslog/Text", vendors: "Microsoft SQL Server Extended Events / Audit (text export)", detector: "mssql|sqlserver keyword with event_name=sql_statement_|audit_login|login_failed fields" },
+  { name: "Grafana Loki (text)", format: "LogQL/Text", vendors: "Grafana Loki log aggregation system", detector: "{job=\"name\"} labels block at start of line (LogQL structured format)" },
+  { name: "OpenTelemetry (syslog)", format: "Syslog/Text", vendors: "OpenTelemetry Collector trace/span syslog output", detector: "otelcol|opentelemetry keyword with traceId=|trace_id|service.name fields" },
+  { name: "GCP Cloud Armor (JSON)", format: "JSON", vendors: "Google Cloud Armor WAF (Cloud Logging LogEntry)", detector: "jsonPayload.securityPolicy + jsonPayload.outcomeReason + httpRequest.remoteIp in JSON" },
+  { name: "MongoDB Atlas Audit (JSON)", format: "JSON", vendors: "MongoDB Atlas audit log / Activity Feed", detector: "atype + param.user + param.db + ts.$date in JSON" },
+  { name: "MySQL Enterprise Audit (JSON)", format: "JSON", vendors: "MySQL Enterprise Audit plugin (JSON format, audit_log_format=JSON)", detector: "class=connection|query + event + account.user + account.host in JSON" },
+  { name: "PostgreSQL pgAudit (JSON)", format: "JSON", vendors: "PostgreSQL pgAudit extension JSON output", detector: "type=SESSION|OBJECT + subtype + role + statement in JSON" },
+  { name: "GCP Cloud Run (JSON)", format: "JSON", vendors: "Google Cloud Run service request log (Cloud Logging)", detector: "resource.type=cloud_run_revision + httpRequest.status + resource.labels.service_name in JSON" },
+  { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
+  { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
+  { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
 ];
