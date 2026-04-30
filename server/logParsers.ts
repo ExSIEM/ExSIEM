@@ -5379,6 +5379,128 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 88 — Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ──────────────
+
+// Cymulate Breach and Attack Simulation syslog
+//   cymulate-bas: assessment_id=CYM-5521 vector=Email simulation_type=APT campaign=Ransomware_Campaign outcome=BLOCKED mitigation_gap=false score=95
+function parseCymulateSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cymulate[.\-]bas|cymulate[.\-]platform|cymulate[.\-]io)\b/i.test(line)) return null;
+  if (!/\b(?:assessment_id=CYM-|simulation_type=|cymulate_action=|mitigation_gap=|vector=Email|vector=Web|vector=Lateral)\b/i.test(line)) return null;
+  const assessmentId = line.match(/\bassessment_id=([^\s,]+)/i)?.[1];
+  const vector = line.match(/\bvector=([^\s,]+)/i)?.[1];
+  const outcome = line.match(/\boutcome=([^\s,]+)/i)?.[1];
+  const mitigationGap = /mitigation_gap=true/i.test(line);
+  const campaign = line.match(/\bcampaign=([^\s,]+)/i)?.[1];
+  const score = line.match(/\bscore=(\d+)/i)?.[1];
+  const level = mitigationGap ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "cymulate",
+    level,
+    category: "breach-simulation",
+    message: `Cymulate BAS ${vector || "simulation"} ${outcome || "result"}${mitigationGap ? " MITIGATION_GAP" : ""}${campaign ? " campaign=" + campaign : ""}${score ? " score=" + score : ""}${assessmentId ? " id=" + assessmentId : ""}`,
+    action: outcome?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "cymulate-syslog",
+  };
+}
+
+// Pentera Automated Penetration Testing syslog
+//   pentera-bas: operation_id=PNT-8834 technique=T1566.001 tactic=Initial_Access target=mail_gateway result=BYPASSED severity=High pentera_policy=Red_Team
+function parsePenteraSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:pentera[.\-]bas|pentera[.\-]platform|pcysys[.\-]pentera)\b/i.test(line)) return null;
+  if (!/\b(?:operation_id=PNT-|technique=T\d|result=BYPASSED|result=BLOCKED|pentera_policy=|pentera_action=|tactic=)\b/i.test(line)) return null;
+  const operationId = line.match(/\boperation_id=([^\s,]+)/i)?.[1];
+  const technique = line.match(/\btechnique=([^\s,]+)/i)?.[1];
+  const tactic = line.match(/\btactic=([^\s,]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const target = line.match(/\btarget=([^\s,]+)/i)?.[1];
+  const level = /BYPASSED|High|Critical/i.test(result || severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "pentera",
+    level,
+    category: "breach-simulation",
+    message: `Pentera ${tactic || "attack"} ${technique || "?"} on ${target || "unknown"}: ${result || "?"}${severity ? " sev=" + severity : ""}${operationId ? " id=" + operationId : ""}`,
+    action: result?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "pentera-syslog",
+  };
+}
+
+// XM Cyber Attack Path Management syslog
+//   xm-cyber: scenario_id=XMC-2291 entity=DC01 attack_path_length=4 technique=T1078 risk=Critical choke_point=true remediation=Patch_KB5012345
+function parseXMCyberSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:xm[.\-]cyber|xmcyber[.\-]platform|xm[.\-]cyber[.\-]io)\b/i.test(line)) return null;
+  if (!/\b(?:scenario_id=XMC-|choke_point=|attack_path_length=|xmcyber_action=|technique=T\d|xm_cyber_risk=)\b/i.test(line)) return null;
+  const scenarioId = line.match(/\bscenario_id=([^\s,]+)/i)?.[1];
+  const entity = line.match(/\bentity=([^\s,]+)/i)?.[1];
+  const technique = line.match(/\btechnique=([^\s,]+)/i)?.[1];
+  const risk = line.match(/\brisk=([^\s,]+)/i)?.[1];
+  const chokePoint = /choke_point=true/i.test(line);
+  const pathLength = line.match(/\battack_path_length=(\d+)/i)?.[1];
+  const level = /Critical|High/i.test(risk || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "xm-cyber",
+    level,
+    category: "attack-path",
+    message: `XM Cyber ${risk || "?"} risk on ${entity || "unknown"} ${technique ? "via " + technique : ""}${chokePoint ? " CHOKE_POINT" : ""}${pathLength ? " path_len=" + pathLength : ""}${scenarioId ? " id=" + scenarioId : ""}`,
+    hostname: entity,
+    action: chokePoint ? "alert" : "monitor",
+    rawLine: line,
+    parserUsed: "xm-cyber-syslog",
+  };
+}
+
+// SecurityScorecard risk assessment syslog
+//   securityscorecard: company=AcmeCorp domain=acmecorp.com score=62 grade=C issue_type=Exposed_Credentials factor=Network_Security score_change=-8 securityscorecard_alert=true
+function parseSecurityScorecardSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:securityscorecard[.\-]io|securityscorecard[.\-]platform|ssc[.\-]report)\b/i.test(line)) return null;
+  if (!/\b(?:score=\d|grade=[ABCDF]|issue_type=|securityscorecard_alert=|ssc_factor=|score_change=)\b/i.test(line)) return null;
+  const company = line.match(/\bcompany=([^\s,]+)/i)?.[1];
+  const domain = line.match(/\bdomain=([^\s,]+)/i)?.[1];
+  const score = line.match(/\bscore=(\d+)/i)?.[1];
+  const grade = line.match(/\bgrade=([A-F])/i)?.[1];
+  const issueType = line.match(/\bissue_type=([^\s,]+)/i)?.[1];
+  const scoreChange = line.match(/\bscore_change=(-?\d+)/i)?.[1];
+  const level = parseInt(score || "100") < 70 || /C|D|F/.test(grade || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "securityscorecard",
+    level,
+    category: "risk-assessment",
+    message: `SecurityScorecard ${company || domain || "?"} score=${score || "?"} grade=${grade || "?"}${issueType ? " issue=" + issueType : ""}${scoreChange ? " change=" + scoreChange : ""}`,
+    action: "monitor",
+    rawLine: line,
+    parserUsed: "securityscorecard-syslog",
+  };
+}
+
+// Instana APM security/anomaly syslog
+//   instana-apm: service=payment-api call_type=HTTP error_rate=12.5 latency_p99=4500 anomaly=true issue=Slow_Downstream_Dependency instana_alert=true
+function parseInstanaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:instana[.\-]apm|instana[.\-]observability|ibm[.\-]instana)\b/i.test(line)) return null;
+  if (!/\b(?:error_rate=|latency_p99=|anomaly=true|instana_alert=|instana_issue=|call_type=)\b/i.test(line)) return null;
+  const service = line.match(/\bservice=([^\s,]+)/i)?.[1];
+  const errorRate = line.match(/\berror_rate=([^\s,]+)/i)?.[1];
+  const latency = line.match(/\blatency_p99=(\d+)/i)?.[1];
+  const issue = line.match(/\bissue=([^\s,]+)/i)?.[1];
+  const anomaly = /anomaly=true/i.test(line);
+  const level = anomaly || parseFloat(errorRate || "0") > 5 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "instana",
+    level,
+    category: "apm",
+    message: `Instana APM ${service || "service"} ${issue || "anomaly"}${errorRate ? " error_rate=" + errorRate + "%" : ""}${latency ? " p99=" + latency + "ms" : ""}`,
+    action: anomaly ? "alert" : "monitor",
+    rawLine: line,
+    parserUsed: "instana-syslog",
+  };
+}
+
 // ── Batch 87 — Cisco Secure Email, Broadcom Email Security, Vade Secure, Avanan, Tessian ──────────
 
 // Cisco Secure Email (formerly IronPort) syslog
@@ -8274,6 +8396,127 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 88 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Cymulate BAS JSON event
+//   { "assessment_id": "CYM-5521", "vector": "Email", "simulation_type": "APT", "outcome": "BLOCKED", "mitigation_gap": false, "score": 95 }
+function parseCymulateJson(obj: any): NormalizedLog | null {
+  if (!obj?.assessment_id && !obj?.cymulate_id) return null;
+  if (!String(obj.assessment_id || "").startsWith("CYM-") && !obj.cymulate_id) return null;
+  if (!obj?.simulation_type && !obj?.cymulate_type) return null;
+  const vector: string = obj.vector || obj.cymulate_vector || "unknown";
+  const outcome: string = obj.outcome || obj.cymulate_outcome || "";
+  const mitigationGap: boolean = obj.mitigation_gap === true || obj.mitigation_gap === "true";
+  const score: number = parseInt(obj.score || "0");
+  const campaign: string = obj.campaign || obj.cymulate_campaign || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "cymulate",
+    level: mitigationGap ? "warn" : "info",
+    category: "breach-simulation",
+    message: `Cymulate BAS ${vector} ${outcome}${mitigationGap ? " MITIGATION_GAP" : ""}${campaign ? " campaign=" + campaign : ""}${score ? " score=" + score : ""}`,
+    action: outcome.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cymulate-json",
+  };
+}
+
+// Pentera BAS JSON event
+//   { "operation_id": "PNT-8834", "technique": "T1566.001", "tactic": "Initial_Access", "target": "mail_gateway", "result": "BYPASSED", "severity": "High" }
+function parsePenteraJson(obj: any): NormalizedLog | null {
+  if (!obj?.operation_id && !obj?.pentera_op) return null;
+  if (!String(obj.operation_id || "").startsWith("PNT-") && !obj.pentera_op) return null;
+  if (!obj?.result && !obj?.pentera_result) return null;
+  const technique: string = obj.technique || obj.pentera_technique || "";
+  const tactic: string = obj.tactic || obj.pentera_tactic || "";
+  const result: string = obj.result || obj.pentera_result || "";
+  const severity: string = obj.severity || obj.pentera_severity || "";
+  const target: string = obj.target || obj.pentera_target || "";
+  const level = /BYPASSED|High|Critical/i.test(result + severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "pentera",
+    level,
+    category: "breach-simulation",
+    message: `Pentera ${tactic} ${technique} on ${target || "unknown"}: ${result}${severity ? " sev=" + severity : ""}`,
+    action: result.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "pentera-json",
+  };
+}
+
+// XM Cyber Attack Path JSON event
+//   { "scenario_id": "XMC-2291", "entity": "DC01", "attack_path_length": 4, "technique": "T1078", "risk": "Critical", "choke_point": true }
+function parseXMCyberJson(obj: any): NormalizedLog | null {
+  if (!obj?.scenario_id && !obj?.xmcyber_scenario) return null;
+  if (!String(obj.scenario_id || "").startsWith("XMC-") && !obj.xmcyber_scenario) return null;
+  if (!obj?.risk && !obj?.xmcyber_risk) return null;
+  const entity: string = obj.entity || obj.xmcyber_entity || "";
+  const technique: string = obj.technique || obj.xmcyber_technique || "";
+  const risk: string = obj.risk || obj.xmcyber_risk || "";
+  const chokePoint: boolean = obj.choke_point === true || obj.choke_point === "true";
+  const pathLength: number = parseInt(obj.attack_path_length || "0");
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "xm-cyber",
+    level: /Critical|High/i.test(risk) ? "warn" : "info",
+    category: "attack-path",
+    message: `XM Cyber ${risk} risk on ${entity || "unknown"} ${technique ? "via " + technique : ""}${chokePoint ? " CHOKE_POINT" : ""}${pathLength ? " path_len=" + pathLength : ""}`,
+    hostname: entity || undefined,
+    action: chokePoint ? "alert" : "monitor",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "xm-cyber-json",
+  };
+}
+
+// SecurityScorecard JSON event
+//   { "company": "AcmeCorp", "domain": "acmecorp.com", "score": 62, "grade": "C", "issue_type": "Exposed_Credentials", "score_change": -8 }
+function parseSecurityScorecardJson(obj: any): NormalizedLog | null {
+  if (!obj?.score && !obj?.ssc_score) return null;
+  if (!obj?.grade && !obj?.ssc_grade) return null;
+  if (!obj?.domain && !obj?.company) return null;
+  const company: string = obj.company || obj.domain || "";
+  const score: number = parseInt(obj.score || obj.ssc_score || "0");
+  const grade: string = obj.grade || obj.ssc_grade || "";
+  const issueType: string = obj.issue_type || obj.ssc_issue || "";
+  const scoreChange: number = parseInt(obj.score_change || "0");
+  const level = score < 70 || /C|D|F/.test(grade) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "securityscorecard",
+    level,
+    category: "risk-assessment",
+    message: `SecurityScorecard ${company} score=${score} grade=${grade}${issueType ? " issue=" + issueType : ""}${scoreChange ? " change=" + scoreChange : ""}`,
+    action: "monitor",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "securityscorecard-json",
+  };
+}
+
+// Instana APM JSON event
+//   { "service": "payment-api", "call_type": "HTTP", "error_rate": 12.5, "latency_p99": 4500, "anomaly": true, "issue": "Slow_Downstream_Dependency" }
+function parseInstanaJson(obj: any): NormalizedLog | null {
+  if (!obj?.service && !obj?.instana_service) return null;
+  if (!obj?.error_rate && !obj?.latency_p99 && !obj?.instana_alert) return null;
+  if (!obj?.anomaly && !obj?.instana_alert) return null;
+  const service: string = obj.service || obj.instana_service || "";
+  const errorRate: number = parseFloat(obj.error_rate || "0");
+  const latency: number = parseInt(obj.latency_p99 || "0");
+  const issue: string = obj.issue || obj.instana_issue || "";
+  const anomaly: boolean = obj.anomaly === true || obj.anomaly === "true" || !!obj.instana_alert;
+  const level = anomaly || errorRate > 5 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "instana",
+    level,
+    category: "apm",
+    message: `Instana APM ${service} ${issue || "anomaly"}${errorRate ? " error_rate=" + errorRate + "%" : ""}${latency ? " p99=" + latency + "ms" : ""}`,
+    action: anomaly ? "alert" : "monitor",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "instana-json",
   };
 }
 
@@ -28987,6 +29230,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 88 JSON parsers — Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ─────
+
+    // Cymulate BAS — needs assessment_id (CYM-*) + simulation_type + outcome
+    const cymulateJ = parseCymulateJson(obj);
+    if (cymulateJ) return cymulateJ;
+
+    // Pentera BAS — needs operation_id (PNT-*) + result (BYPASSED|BLOCKED) + technique
+    const penteraJ = parsePenteraJson(obj);
+    if (penteraJ) return penteraJ;
+
+    // XM Cyber — needs scenario_id (XMC-*) + risk + entity
+    const xmCyberJ = parseXMCyberJson(obj);
+    if (xmCyberJ) return xmCyberJ;
+
+    // SecurityScorecard — needs score + grade + domain
+    const securityScorecardJ = parseSecurityScorecardJson(obj);
+    if (securityScorecardJ) return securityScorecardJ;
+
+    // Instana APM — needs service + error_rate|latency_p99 + anomaly
+    const instanaJ = parseInstanaJson(obj);
+    if (instanaJ) return instanaJ;
+
     // ── Batch 87 JSON parsers — Cisco Secure Email, Broadcom Email, Vade Secure, Avanan, Tessian ─────────
 
     // Cisco Secure Email — needs mid + verdict (MALICIOUS|SPAM) + action (DROP|QUARANTINE)
@@ -32604,6 +32869,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 88 — Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ──────────────
+
+  // 587. Cymulate Breach and Attack Simulation
+  if (/\b(?:cymulate[.\-]bas|cymulate[.\-]platform|cymulate[.\-]io)\b/i.test(trimmed) && /\b(?:assessment_id=CYM-|simulation_type=|cymulate_action=|mitigation_gap=|vector=Email|vector=Web|vector=Lateral)\b/i.test(trimmed)) {
+    const parsed = parseCymulateSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 588. Pentera Automated Penetration Testing
+  if (/\b(?:pentera[.\-]bas|pentera[.\-]platform|pcysys[.\-]pentera)\b/i.test(trimmed) && /\b(?:operation_id=PNT-|technique=T\d|result=BYPASSED|result=BLOCKED|pentera_policy=|pentera_action=|tactic=)\b/i.test(trimmed)) {
+    const parsed = parsePenteraSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 589. XM Cyber Attack Path Management
+  if (/\b(?:xm[.\-]cyber|xmcyber[.\-]platform|xm[.\-]cyber[.\-]io)\b/i.test(trimmed) && /\b(?:scenario_id=XMC-|choke_point=|attack_path_length=|xmcyber_action=|technique=T\d|xm_cyber_risk=)\b/i.test(trimmed)) {
+    const parsed = parseXMCyberSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 590. SecurityScorecard Risk Assessment
+  if (/\b(?:securityscorecard[.\-]io|securityscorecard[.\-]platform|ssc[.\-]report)\b/i.test(trimmed) && /\b(?:score=\d|grade=[ABCDF]|issue_type=|securityscorecard_alert=|ssc_factor=|score_change=)\b/i.test(trimmed)) {
+    const parsed = parseSecurityScorecardSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 591. Instana APM
+  if (/\b(?:instana[.\-]apm|instana[.\-]observability|ibm[.\-]instana)\b/i.test(trimmed) && /\b(?:error_rate=|latency_p99=|anomaly=true|instana_alert=|instana_issue=|call_type=)\b/i.test(trimmed)) {
+    const parsed = parseInstanaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 87 — Cisco Secure Email, Broadcom Email Security, Vade Secure, Avanan, Tessian ──────────
 
   // 582. Cisco Secure Email (IronPort ESA)
@@ -35206,6 +35503,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 88: Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ────────────────────────
+  { name: "Cymulate BAS (syslog)", format: "Syslog/Text", vendors: "Cymulate Breach and Attack Simulation syslog", detector: "cymulate-bas|cymulate-io keyword with assessment_id=CYM-|simulation_type=|mitigation_gap=|vector= fields" },
+  { name: "Pentera BAS (syslog)", format: "Syslog/Text", vendors: "Pentera Automated Penetration Testing syslog", detector: "pentera-bas|pentera-platform keyword with operation_id=PNT-|technique=TN|result=BYPASSED|BLOCKED|tactic= fields" },
+  { name: "XM Cyber Attack Path (syslog)", format: "Syslog/Text", vendors: "XM Cyber Attack Path Management syslog", detector: "xm-cyber|xmcyber-platform keyword with scenario_id=XMC-|choke_point=|attack_path_length=|risk= fields" },
+  { name: "SecurityScorecard (syslog)", format: "Syslog/Text", vendors: "SecurityScorecard Risk Assessment syslog", detector: "securityscorecard-io|ssc-report keyword with score=N|grade=A-F|issue_type=|score_change= fields" },
+  { name: "Instana APM (syslog)", format: "Syslog/Text", vendors: "IBM Instana Application Performance Monitoring syslog", detector: "instana-apm|ibm-instana keyword with error_rate=|latency_p99=|anomaly=true|instana_alert= fields" },
+  { name: "Cymulate BAS (JSON)", format: "JSON", vendors: "Cymulate Breach and Attack Simulation JSON event", detector: "assessment_id (CYM-*) + simulation_type + outcome + mitigation_gap in JSON" },
+  { name: "Pentera BAS (JSON)", format: "JSON", vendors: "Pentera Automated Penetration Testing JSON event", detector: "operation_id (PNT-*) + result (BYPASSED|BLOCKED) + technique + tactic in JSON" },
+  { name: "XM Cyber Attack Path (JSON)", format: "JSON", vendors: "XM Cyber Attack Path Management JSON event", detector: "scenario_id (XMC-*) + risk + entity + choke_point in JSON" },
+  { name: "SecurityScorecard (JSON)", format: "JSON", vendors: "SecurityScorecard Risk Assessment JSON event", detector: "score + grade + domain + issue_type + score_change in JSON" },
+  { name: "Instana APM (JSON)", format: "JSON", vendors: "IBM Instana APM JSON event", detector: "service + error_rate|latency_p99 + anomaly + issue in JSON" },
 
   // ── Batch 87: Cisco Secure Email, Broadcom Email Security, Vade Secure, Avanan, Tessian ─────────────────
   { name: "Cisco Secure Email (syslog)", format: "Syslog/Text", vendors: "Cisco Secure Email Gateway (IronPort ESA) syslog", detector: "cisco-secure-email|cisco-esa|cisco-ironport keyword with mid=N|verdict=MALICIOUS|SPAM|action=DROP|QUARANTINE fields" },
