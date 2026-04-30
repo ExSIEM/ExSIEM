@@ -5257,6 +5257,191 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 32 — SOAR Platforms, Threat Intelligence, Dark Web Monitoring ──────
+
+// Siemplify / Chronicle SOAR case creation syslog
+//   siemplify: case_id=... severity=... rule_name=... environment=... analyst=...
+function parseSiemplifySyslog(line: string): NormalizedLog | null {
+  if (!/siemplify|Siemplify|chronicle.*soar|Chronicle.*SOAR/i.test(line)) return null;
+  if (!/case_id=|rule_name=|siemplify_id=|alert_identifier=/i.test(line)) return null;
+  const caseId = line.match(/\b(?:case_id|siemplify_id)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const ruleName = line.match(/\brule_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const analyst = line.match(/\b(?:analyst|assigned_user)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const environment = line.match(/\benvironment[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "siemplify",
+    level,
+    category: "security",
+    message: `Siemplify SOAR: case=${caseId ?? "?"} rule=${ruleName ?? "?"} [${severity ?? "?"}] status=${status ?? "?"}${analyst ? ` analyst=${analyst}` : ""}`,
+    user: analyst,
+    action: status,
+    rawLine: line,
+    parserUsed: "siemplify",
+  };
+}
+
+// Torq security automation workflow syslog
+//   torq: workflow=... trigger=... status=... action_taken=... entity=...
+function parseTorqSyslog(line: string): NormalizedLog | null {
+  if (!/torq|Torq/i.test(line)) return null;
+  if (!/workflow=|trigger=|torq_id=|workflow_name=/i.test(line)) return null;
+  const workflow = line.match(/\b(?:workflow|workflow_name)[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const trigger = line.match(/\btrigger[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const actionTaken = line.match(/\baction_taken[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const entity = line.match(/\bentity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "torq",
+    level: /failed|error/i.test(status ?? "") ? "warn" : "info",
+    category: "security",
+    message: `Torq: ${workflow ?? "workflow"} trigger=${trigger ?? "?"} status=${status ?? "?"}${actionTaken ? ` action=${actionTaken}` : ""}${entity ? ` entity=${entity}` : ""}`,
+    action: status,
+    rawLine: line,
+    parserUsed: "torq",
+  };
+}
+
+// IBM Resilient (IBM Security QRadar SOAR) incident syslog
+//   resilient: incident_id=... severity=... type=... status=... owner=... summary=...
+function parseIBMResilientSyslog(line: string): NormalizedLog | null {
+  if (!/resilient|Resilient|ibm.*soar|IBM.*SOAR|qradar.*soar/i.test(line)) return null;
+  if (!/incident_id=|resilient_id=|incident.*type=|incident.*status=/i.test(line)) return null;
+  const incidentId = line.match(/\b(?:incident_id|resilient_id)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const incidentType = line.match(/\b(?:incident_type|type)[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const owner = line.match(/\bowner[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "ibm-resilient",
+    level,
+    category: "security",
+    message: `IBM Resilient SOAR: incident=${incidentId ?? "?"} type=${incidentType ?? "?"} [${severity ?? "?"}] status=${status ?? "?"}${owner ? ` owner=${owner}` : ""}`,
+    user: owner,
+    action: status,
+    rawLine: line,
+    parserUsed: "ibm-resilient",
+  };
+}
+
+// RSA Archer GRC platform syslog
+//   archer: record_id=... application=... field_name=... value=... modified_by=...
+function parseArcherRSA(line: string): NormalizedLog | null {
+  if (!/archer|Archer|RSA.*Archer/i.test(line)) return null;
+  if (!/record_id=|application=|archer_id=|tracking_id=/i.test(line)) return null;
+  const recordId = line.match(/\b(?:record_id|archer_id|tracking_id)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const application = line.match(/\b(?:application|app)[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const fieldName = line.match(/\bfield_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const modifiedBy = line.match(/\b(?:modified_by|owner|user)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "rsa-archer",
+    level: "info",
+    category: "audit",
+    message: `RSA Archer GRC: ${application ?? "?"} record=${recordId ?? "?"}${fieldName ? ` field=${fieldName}` : ""}${modifiedBy ? ` by=${modifiedBy}` : ""}`,
+    user: modifiedBy,
+    rawLine: line,
+    parserUsed: "rsa-archer",
+  };
+}
+
+// Flashpoint threat intelligence syslog alert
+//   flashpoint: alert_type=... community=... keyword=... source=... severity=...
+function parseFlashpoint(line: string): NormalizedLog | null {
+  if (!/flashpoint|Flashpoint/i.test(line)) return null;
+  if (!/alert_type=|community=|flashpoint_id=|source_site=/i.test(line)) return null;
+  const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>+"]+)/i)?.[1];
+  const community = line.match(/\bcommunity[=:\s]+([^\s,;<>+"]+)/i)?.[1];
+  const keyword = line.match(/\bkeyword[=:\s]+([^\s,;<>+"]+)/i)?.[1];
+  const sourceSite = line.match(/\bsource_site[=:\s]+([^\s,;<>+"]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "flashpoint",
+    level,
+    category: "threat_intel",
+    message: `Flashpoint: ${alertType ?? "alert"} [${severity ?? "?"}] community=${community ?? "?"} keyword=${keyword ?? "?"} source=${sourceSite ?? "?"}`,
+    action: alertType,
+    rawLine: line,
+    parserUsed: "flashpoint",
+  };
+}
+
+// Cybersixgill dark web intelligence syslog alert
+//   cybersixgill: alert_name=... actor=... site=... keyword=... severity=... type=...
+function parseCybersixgill(line: string): NormalizedLog | null {
+  if (!/cybersixgill|Cybersixgill|sixgill/i.test(line)) return null;
+  if (!/alert_name=|actor=|sixgill_id=|site_type=/i.test(line)) return null;
+  const alertName = line.match(/\balert_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const actor = line.match(/\bactor[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const site = line.match(/\b(?:site|site_type)[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const keyword = line.match(/\bkeyword[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "cybersixgill",
+    level,
+    category: "threat_intel",
+    message: `Cybersixgill: ${alertName ?? "alert"} [${severity ?? "?"}] actor=${actor ?? "?"} site=${site ?? "?"} keyword=${keyword ?? "?"}`,
+    rawLine: line,
+    parserUsed: "cybersixgill",
+  };
+}
+
+// Anomali ThreatStream intelligence platform syslog
+//   anomali: intelligence_type=... indicator=... confidence=... severity=... tags=...
+function parseAnomaili(line: string): NormalizedLog | null {
+  if (!/anomali|Anomali|threatstream|ThreatStream/i.test(line)) return null;
+  if (!/intelligence_type=|indicator=|anomali_id=|tlp=|confidence=/i.test(line)) return null;
+  const intelType = line.match(/\bintelligence_type[=:\s]+([^\s,;<>+"]+)/i)?.[1];
+  const indicator = line.match(/\bindicator[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const confidence = line.match(/\bconfidence[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const tlp = line.match(/\btlp[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "anomali",
+    level,
+    category: "threat_intel",
+    message: `Anomali ThreatStream: ${intelType ?? "intel"} indicator=${indicator ?? "?"} confidence=${confidence ?? "?"} [${severity ?? "?"}]${tlp ? ` TLP=${tlp}` : ""}`,
+    rawLine: line,
+    parserUsed: "anomali",
+  };
+}
+
+// ThreatQ threat intelligence platform syslog
+//   threatq: event_type=... indicator=... score=... status=... source=...
+function parseThreatQ(line: string): NormalizedLog | null {
+  if (!/threatq|ThreatQ|threat.*quotient/i.test(line)) return null;
+  if (!/event_type=|indicator=|threatq_id=|indicator_type=/i.test(line)) return null;
+  const eventType = line.match(/\bevent_type[=:\s]+([^\s,;<>+"]+)/i)?.[1];
+  const indicator = line.match(/\bindicator[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const score = line.match(/\bscore[=:\s]+([\d.]+)/i)?.[1];
+  const indicatorType = line.match(/\bindicator_type[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+([^\s,;<>+]+)/i)?.[1];
+  const scoreNum = score ? Number(score) : 0;
+  const level: "error" | "warn" | "info" = scoreNum >= 8 ? "error" : scoreNum >= 5 ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "threatq",
+    level,
+    category: "threat_intel",
+    message: `ThreatQ: ${eventType ?? "event"} indicator=${indicator ?? "?"} type=${indicatorType ?? "?"} score=${score ?? "?"} status=${status ?? "?"}`,
+    rawLine: line,
+    parserUsed: "threatq",
+  };
+}
+
 // ── Batch 31 — IoT/OT Security, NAC, Trellix NX/ETP, Breach Simulation, Mandiant ──
 
 // Armis Asset Intelligence & Security Platform syslog
@@ -7575,6 +7760,214 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 32 JSON parsers — SOAR, Threat Intelligence, Dark Web Monitoring ───
+
+// Siemplify / Chronicle SOAR case/alert JSON
+//   { "caseId": 12345, "severity": "Critical", "ruleName": "...", "environment": "...",
+//     "status": "InProgress", "assignedUser": "...", "alerts": [...] }
+function parseSiemplifyJson(obj: any): NormalizedLog | null {
+  if (!obj?.caseId && !obj?.case_id && !obj?.alertId) return null;
+  if (!obj?.severity || !obj?.status) return null;
+  if (!obj?.ruleName && !obj?.rule_name && !obj?.title && !obj?.displayId) return null;
+  const caseId = obj.caseId ?? obj.case_id ?? obj.alertId;
+  const severity = obj.severity;
+  const ruleName = obj.ruleName ?? obj.rule_name ?? obj.title;
+  const status = obj.status;
+  const analyst = obj.assignedUser ?? obj.assigned_user ?? obj.analyst;
+  const environment = obj.environment;
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.creationTime ? new Date(obj.creationTime) : new Date(),
+    source: "siemplify",
+    level,
+    category: "security",
+    message: `Siemplify SOAR: case=${caseId} rule="${ruleName}" [${severity}] status=${status}${analyst ? ` analyst=${analyst}` : ""}${environment ? ` env=${environment}` : ""}`,
+    user: analyst,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "siemplify-json",
+  };
+}
+
+// Torq security automation workflow execution JSON
+//   { "workflow_id": "...", "workflow_name": "Block IP", "trigger": "alert", "status": "success",
+//     "actions_taken": ["...", "..."], "entity": "...", "run_time_ms": 120 }
+function parseTorqJson(obj: any): NormalizedLog | null {
+  if (!obj?.workflow_id && !obj?.workflow_name) return null;
+  if (!obj?.trigger && !obj?.status) return null;
+  if (!obj?.actions_taken && !obj?.entity && !obj?.steps) return null;
+  const workflowName = obj.workflow_name;
+  const trigger = obj.trigger;
+  const status = obj.status;
+  const actions = Array.isArray(obj.actions_taken) ? obj.actions_taken.slice(0, 3).join(", ") : "";
+  const entity = obj.entity;
+  const isFailed = /failed|error/i.test(status ?? "");
+  return {
+    timestamp: obj.started_at ? new Date(obj.started_at) : new Date(),
+    source: "torq",
+    level: isFailed ? "warn" : "info",
+    category: "security",
+    message: `Torq: ${workflowName ?? "workflow"} trigger=${trigger ?? "?"} status=${status ?? "?"}${actions ? ` actions=${actions}` : ""}${entity ? ` entity=${entity}` : ""}`,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "torq-json",
+  };
+}
+
+// IBM Resilient (IBM Security QRadar SOAR) incident JSON
+//   { "id": 1234, "name": "...", "severity_code": { "name": "High" }, "status": { "name": "Active" },
+//     "incident_type_ids": [22], "owner_id": "...", "description": "..." }
+function parseIBMResilientJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.id !== "number" || !obj?.name) return null;
+  if (!obj?.severity_code && !obj?.severity) return null;
+  if (!obj?.status && !obj?.phase_id) return null;
+  const incidentId = obj.id;
+  const name = obj.name;
+  const severity = obj.severity_code?.name ?? obj.severity ?? "Medium";
+  const status = obj.status?.name ?? obj.status ?? "Active";
+  const owner = obj.owner_id ?? obj.owner?.name;
+  const plan_status = obj.plan_status ?? obj.phase_id;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.create_date ? new Date(obj.create_date) : new Date(),
+    source: "ibm-resilient",
+    level,
+    category: "security",
+    message: `IBM Resilient SOAR: incident #${incidentId} "${name}" [${severity}] status=${status}${owner ? ` owner=${owner}` : ""}`,
+    user: owner,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ibm-resilient-json",
+  };
+}
+
+// Flashpoint threat intelligence API alert JSON
+//   { "id": "...", "alert_type": "search_alert", "sources": [{ "site_title": "...", "category": "Forums" }],
+//     "highlight_text": "...", "severity": "high", "created_at": "..." }
+function parseFlashpointJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type && !obj?.indicator_type) return null;
+  if (!obj?.sources && !obj?.community && !obj?.site) return null;
+  if (!obj?.severity && !obj?.confidence && !obj?.created_at) return null;
+  const alertType = obj.alert_type ?? obj.type;
+  const severity = obj.severity ?? obj.criticality ?? "medium";
+  const sources = Array.isArray(obj.sources) ? obj.sources[0]?.site_title ?? obj.sources[0]?.name : obj.community ?? obj.site;
+  const highlight = obj.highlight_text ?? obj.value ?? obj.indicator ?? "";
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "flashpoint",
+    level,
+    category: "threat_intel",
+    message: `Flashpoint: ${alertType ?? "alert"} [${severity}] source="${sources ?? "?"}" text="${highlight.substring(0, 80)}"`,
+    action: alertType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "flashpoint-json",
+  };
+}
+
+// Cybersixgill dark web intelligence API alert JSON
+//   { "id": "...", "alert_name": "...", "actor": "...", "site": "...", "severity": "HIGH",
+//     "threat_type": "...", "keyword": "...", "created_at": "..." }
+function parseCybersixgillJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_name || !obj?.threat_type) return null;
+  if (!obj?.site && !obj?.community_name) return null;
+  if (!obj?.severity && !obj?.confidence) return null;
+  const alertName = obj.alert_name;
+  const threatType = obj.threat_type;
+  const actor = obj.actor ?? obj.actor_handle;
+  const site = obj.site ?? obj.community_name;
+  const severity = obj.severity ?? "MEDIUM";
+  const keyword = obj.keyword ?? obj.matched_term;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "cybersixgill",
+    level,
+    category: "threat_intel",
+    message: `Cybersixgill: ${alertName} [${severity}] type=${threatType} site=${site}${actor ? ` actor=${actor}` : ""}${keyword ? ` keyword=${keyword}` : ""}`,
+    action: threatType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cybersixgill-json",
+  };
+}
+
+// Anomali ThreatStream observable/intelligence JSON
+//   { "itype": "mal_ip", "value": "1.2.3.4", "confidence": 75, "severity": "high",
+//     "tlp": "red", "source": "...", "status": "active", "modified_ts": "..." }
+function parseAnomaliJson(obj: any): NormalizedLog | null {
+  if (!obj?.itype && !obj?.indicator_type) return null;
+  if (!obj?.value && !obj?.indicator) return null;
+  if (typeof obj?.confidence !== "number" && !obj?.severity) return null;
+  const itype = obj.itype ?? obj.indicator_type;
+  const value = obj.value ?? obj.indicator;
+  const confidence = obj.confidence ?? 50;
+  const severity = obj.severity ?? (confidence >= 75 ? "high" : confidence >= 50 ? "medium" : "low");
+  const tlp = obj.tlp ?? obj.classification;
+  const source = obj.source ?? obj.feed_name;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.modified_ts ? new Date(obj.modified_ts) : new Date(),
+    source: "anomali",
+    level,
+    category: "threat_intel",
+    message: `Anomali ThreatStream: ${itype} ${value} confidence=${confidence} [${severity}]${tlp ? ` TLP=${tlp}` : ""}${source ? ` src=${source}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "anomali-json",
+  };
+}
+
+// ThreatQ intelligence platform indicator/event JSON
+//   { "type": "IP Address", "value": "1.2.3.4", "score": 8.5, "status": "Active",
+//     "sources": [{ "name": "..." }], "attributes": [...], "related_incidents": [...] }
+function parseThreatQJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.value) return null;
+  if (typeof obj?.score !== "number" && !obj?.status) return null;
+  if (!obj?.sources && !obj?.attributes && !obj?.related_incidents) return null;
+  const indicatorType = obj.type;
+  const value = obj.value;
+  const score = obj.score ?? 0;
+  const status = obj.status ?? "Active";
+  const sources = Array.isArray(obj.sources) ? obj.sources.map((s: any) => s.name).join(",") : "";
+  const level: "error" | "warn" | "info" = score >= 8 ? "error" : score >= 5 ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "threatq",
+    level,
+    category: "threat_intel",
+    message: `ThreatQ: ${indicatorType} ${value} score=${score} status=${status}${sources ? ` sources=${sources}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "threatq-json",
+  };
+}
+
+// ZeroFox social media threat detection JSON
+//   { "alert_id": 12345, "entity_name": "...", "entity_term": "...", "severity": 5,
+//     "network": "twitter", "status": "alert_sent", "alert_type": "...", "offending_content_url": "..." }
+function parseZeroFoxJson(obj: any): NormalizedLog | null {
+  if (typeof obj?.alert_id !== "number") return null;
+  if (!obj?.entity_name && !obj?.entity_term) return null;
+  if (!obj?.network && !obj?.alert_type) return null;
+  const alertId = obj.alert_id;
+  const entityName = obj.entity_name ?? obj.entity_term;
+  const alertType = obj.alert_type ?? obj.type;
+  const severity = obj.severity ?? 3;
+  const network = obj.network ?? obj.platform;
+  const status = obj.status ?? obj.assignee_status;
+  const url = obj.offending_content_url ?? obj.url;
+  const level: "error" | "warn" | "info" = severity >= 7 ? "error" : severity >= 4 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "zerofox",
+    level,
+    category: "threat_intel",
+    message: `ZeroFox: ${alertType ?? "alert"} [#${alertId}] entity="${entityName}" network=${network ?? "?"} severity=${severity} status=${status ?? "?"}`,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "zerofox-json",
   };
 }
 
@@ -14486,6 +14879,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 32 JSON parsers — SOAR, Threat Intelligence, Dark Web ────────
+
+    // Siemplify / Chronicle SOAR JSON — needs caseId + severity + status + ruleName
+    const siemplifyJson = parseSiemplifyJson(obj);
+    if (siemplifyJson) return siemplifyJson;
+
+    // Torq workflow JSON — needs workflow_id/workflow_name + trigger + status
+    const torqJson = parseTorqJson(obj);
+    if (torqJson) return torqJson;
+
+    // IBM Resilient SOAR JSON — needs id(number) + name + severity_code/severity + status
+    const ibmResilientJson = parseIBMResilientJson(obj);
+    if (ibmResilientJson) return ibmResilientJson;
+
+    // Flashpoint threat intel JSON — needs alert_type + sources + severity + created_at
+    const flashpointJson = parseFlashpointJson(obj);
+    if (flashpointJson) return flashpointJson;
+
+    // Cybersixgill dark web JSON — needs alert_name + threat_type + site + severity
+    const cybersixgillJson = parseCybersixgillJson(obj);
+    if (cybersixgillJson) return cybersixgillJson;
+
+    // Anomali ThreatStream JSON — needs itype + value + confidence(number)
+    const anomaliJson = parseAnomaliJson(obj);
+    if (anomaliJson) return anomaliJson;
+
+    // ThreatQ JSON — needs type + value + score(number) + sources/attributes
+    const threatQJson = parseThreatQJson(obj);
+    if (threatQJson) return threatQJson;
+
+    // ZeroFox social media threat JSON — needs alert_id(number) + entity_name + network
+    const zeroFoxJson = parseZeroFoxJson(obj);
+    if (zeroFoxJson) return zeroFoxJson;
+
     // ── Batch 31 JSON parsers — IoT/OT Security, NAC, Breach Simulation ────
 
     // Armis API alert JSON — needs title + severity + device.name/ipAddress + category
@@ -16715,6 +17142,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 32 — SOAR Platforms, Threat Intelligence, Dark Web Monitoring ────
+
+  // 310. Siemplify / Chronicle SOAR syslog
+  if (/siemplify|Siemplify|chronicle.*soar|Chronicle.*SOAR/i.test(trimmed) && /case_id=|rule_name=|siemplify_id=|alert_identifier=/i.test(trimmed)) {
+    const parsed = parseSiemplifySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 311. Torq security automation syslog
+  if (/torq|Torq/i.test(trimmed) && /workflow=|trigger=|torq_id=|workflow_name=/i.test(trimmed)) {
+    const parsed = parseTorqSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 312. IBM Resilient SOAR syslog
+  if (/resilient|Resilient|ibm.*soar|qradar.*soar/i.test(trimmed) && /incident_id=|resilient_id=|incident.*type=|incident.*status=/i.test(trimmed)) {
+    const parsed = parseIBMResilientSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 313. RSA Archer GRC syslog
+  if (/archer|Archer|RSA.*Archer/i.test(trimmed) && /record_id=|application=|archer_id=|tracking_id=/i.test(trimmed)) {
+    const parsed = parseArcherRSA(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 314. Flashpoint threat intelligence syslog
+  if (/flashpoint|Flashpoint/i.test(trimmed) && /alert_type=|community=|flashpoint_id=|source_site=/i.test(trimmed)) {
+    const parsed = parseFlashpoint(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 315. Cybersixgill dark web intelligence syslog
+  if (/cybersixgill|Cybersixgill|sixgill/i.test(trimmed) && /alert_name=|actor=|sixgill_id=|site_type=/i.test(trimmed)) {
+    const parsed = parseCybersixgill(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 316. Anomali ThreatStream intelligence syslog
+  if (/anomali|Anomali|threatstream|ThreatStream/i.test(trimmed) && /intelligence_type=|indicator=|anomali_id=|tlp=|confidence=/i.test(trimmed)) {
+    const parsed = parseAnomaili(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 317. ThreatQ threat intelligence syslog
+  if (/threatq|ThreatQ|threat.*quotient/i.test(trimmed) && /event_type=|indicator=|threatq_id=|indicator_type=/i.test(trimmed)) {
+    const parsed = parseThreatQ(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 31 — IoT/OT Security, NAC, Trellix NX/ETP, Breach Simulation ────
 
   // 302. Armis Asset Intelligence syslog
@@ -17567,6 +18044,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 32: SOAR Platforms, Threat Intelligence, Dark Web Monitoring ──
+  { name: "Siemplify / Chronicle SOAR (syslog)", format: "Syslog/Text", vendors: "Siemplify SOAR / Google Chronicle SOAR", detector: "siemplify|Chronicle SOAR keyword with case_id=|rule_name=|siemplify_id= fields" },
+  { name: "Torq Security Automation (syslog)", format: "Syslog/Text", vendors: "Torq no-code security automation platform", detector: "torq keyword with workflow=|trigger=|torq_id=|workflow_name= fields" },
+  { name: "IBM Resilient SOAR (syslog)", format: "Syslog/Text", vendors: "IBM Security QRadar SOAR (formerly Resilient)", detector: "resilient|ibm.*soar keyword with incident_id=|resilient_id= fields" },
+  { name: "RSA Archer GRC (syslog)", format: "Syslog/Text", vendors: "RSA Archer Governance, Risk & Compliance platform", detector: "archer|RSA.*Archer keyword with record_id=|application=|archer_id= fields" },
+  { name: "Flashpoint Threat Intel (syslog)", format: "Syslog/Text", vendors: "Flashpoint dark web and threat intelligence platform", detector: "flashpoint keyword with alert_type=|community=|flashpoint_id=|source_site= fields" },
+  { name: "Cybersixgill Dark Web Intelligence (syslog)", format: "Syslog/Text", vendors: "Cybersixgill dark web cyber threat intelligence", detector: "cybersixgill|sixgill keyword with alert_name=|actor=|sixgill_id=|site_type= fields" },
+  { name: "Anomali ThreatStream (syslog)", format: "Syslog/Text", vendors: "Anomali ThreatStream threat intelligence platform", detector: "anomali|threatstream keyword with intelligence_type=|indicator=|tlp=|confidence= fields" },
+  { name: "ThreatQ Intelligence Platform (syslog)", format: "Syslog/Text", vendors: "ThreatQ (ThreatQuotient) threat intelligence platform", detector: "threatq|ThreatQ keyword with event_type=|indicator=|threatq_id=|indicator_type= fields" },
+  { name: "Siemplify / Chronicle SOAR (JSON)", format: "JSON", vendors: "Siemplify SOAR / Google Chronicle SOAR API case", detector: "caseId + severity + status + ruleName/title in JSON" },
+  { name: "Torq Security Automation (JSON)", format: "JSON", vendors: "Torq no-code security automation workflow execution", detector: "workflow_id/workflow_name + trigger + status + actions_taken in JSON" },
+  { name: "IBM Resilient SOAR (JSON)", format: "JSON", vendors: "IBM Security QRadar SOAR incident API", detector: "id(number) + name + severity_code/severity + status in JSON" },
+  { name: "Flashpoint Threat Intel (JSON)", format: "JSON", vendors: "Flashpoint threat intelligence API alert", detector: "alert_type + sources + severity + created_at in JSON" },
+  { name: "Cybersixgill Dark Web Intelligence (JSON)", format: "JSON", vendors: "Cybersixgill dark web intelligence API alert", detector: "alert_name + threat_type + site + severity in JSON" },
+  { name: "Anomali ThreatStream (JSON)", format: "JSON", vendors: "Anomali ThreatStream observable API", detector: "itype + value + confidence(number) in JSON" },
+  { name: "ThreatQ Intelligence Platform (JSON)", format: "JSON", vendors: "ThreatQ threat intelligence platform indicator API", detector: "type + value + score(number) + sources/attributes in JSON" },
+  { name: "ZeroFox Social Media Threat (JSON)", format: "JSON", vendors: "ZeroFox digital risk and social media threat detection", detector: "alert_id(number) + entity_name/entity_term + network in JSON" },
 
   // ── Batch 31: IoT/OT Security, NAC, Trellix NX/ETP, Breach Simulation, Mandiant ──
   { name: "Armis Asset Intelligence (syslog)", format: "Syslog/Text", vendors: "Armis asset intelligence and IoT/OT security platform", detector: "armis keyword with alert_title=|device_name=|armis_id= fields" },
