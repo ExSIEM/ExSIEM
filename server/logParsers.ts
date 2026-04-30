@@ -279,62 +279,266 @@ function parseAuditd(line: string): NormalizedLog | null {
 // 7. Windows Event Log (text + XML export with EventID mapping)
 // ══════════════════════════════════════════════════════════════════════════════
 
-const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category: string }> = {
-  "1102": { level: "error", category: "defense_evasion" },
-  "4624": { level: "info", category: "authentication" },
-  "4625": { level: "warn", category: "authentication" },
-  "4634": { level: "info", category: "authentication" },
-  "4648": { level: "warn", category: "credential_access" },
-  "4672": { level: "info", category: "privilege" },
-  "4688": { level: "info", category: "process" },
-  "4689": { level: "info", category: "process" },
-  "4697": { level: "warn", category: "persistence" },
-  "4698": { level: "warn", category: "persistence" },
-  "4720": { level: "warn", category: "account_management" },
-  "4722": { level: "info", category: "account_management" },
-  "4724": { level: "warn", category: "account_management" },
-  "4725": { level: "warn", category: "account_management" },
-  "4726": { level: "warn", category: "account_management" },
-  "4728": { level: "warn", category: "account_management" },
-  "4732": { level: "warn", category: "account_management" },
-  "4733": { level: "warn", category: "account_management" },
-  "4738": { level: "info", category: "account_management" },
-  "4740": { level: "warn", category: "authentication" },
-  "4756": { level: "warn", category: "account_management" },
-  "4768": { level: "info", category: "authentication" },
-  "4769": { level: "info", category: "authentication" },
-  "4771": { level: "warn", category: "authentication" },
-  "4776": { level: "info", category: "authentication" },
-  "5140": { level: "info", category: "file_access" },
-  "5145": { level: "info", category: "file_access" },
-  "7045": { level: "warn", category: "persistence" },
+const WIN_EVENT_MAP: Record<string, { level: "error" | "warn" | "info"; category: string; desc: string }> = {
+  // ── Non-Audit / Event Log ────────────────────────────────────────────────
+  "1100": { level: "warn",  category: "system",            desc: "Event logging service shut down" },
+  "1102": { level: "error", category: "defense_evasion",   desc: "Audit log was cleared" },
+  // ── System / Security State ──────────────────────────────────────────────
+  "4608": { level: "info",  category: "system",            desc: "Windows is starting up" },
+  "4609": { level: "info",  category: "system",            desc: "Windows is shutting down" },
+  "4610": { level: "info",  category: "system",            desc: "Authentication package loaded by LSA" },
+  "4611": { level: "info",  category: "system",            desc: "Trusted logon process registered with LSA" },
+  "4612": { level: "warn",  category: "system",            desc: "Audit message queue exhausted — audits lost" },
+  "4614": { level: "info",  category: "system",            desc: "Notification package loaded by SAM" },
+  "4615": { level: "warn",  category: "system",            desc: "Invalid use of LPC port" },
+  "4616": { level: "warn",  category: "system",            desc: "System time was changed" },
+  "4618": { level: "warn",  category: "system",            desc: "Monitored security event pattern occurred" },
+  "4621": { level: "warn",  category: "system",            desc: "Admin recovered system from CrashOnAuditFail" },
+  "4622": { level: "info",  category: "system",            desc: "Security package loaded by LSA" },
+  // ── Logon / Logoff ───────────────────────────────────────────────────────
+  "4624": { level: "info",  category: "authentication",    desc: "Account successfully logged on" },
+  "4625": { level: "warn",  category: "authentication",    desc: "Account failed to log on" },
+  "4626": { level: "info",  category: "authentication",    desc: "User/Device claims information" },
+  "4627": { level: "info",  category: "authentication",    desc: "Group membership information" },
+  "4634": { level: "info",  category: "authentication",    desc: "Account was logged off" },
+  "4647": { level: "info",  category: "authentication",    desc: "User initiated logoff" },
+  "4648": { level: "warn",  category: "credential_access", desc: "Logon attempted using explicit credentials" },
+  "4649": { level: "error", category: "authentication",    desc: "Replay attack was detected" },
+  "4675": { level: "info",  category: "authentication",    desc: "SIDs were filtered" },
+  "4778": { level: "info",  category: "authentication",    desc: "Session reconnected to Window Station" },
+  "4779": { level: "info",  category: "authentication",    desc: "Session disconnected from Window Station" },
+  "4800": { level: "info",  category: "authentication",    desc: "Workstation was locked" },
+  "4801": { level: "info",  category: "authentication",    desc: "Workstation was unlocked" },
+  "4802": { level: "info",  category: "authentication",    desc: "Screen saver invoked" },
+  "4803": { level: "info",  category: "authentication",    desc: "Screen saver dismissed" },
+  "4964": { level: "warn",  category: "authentication",    desc: "Special groups assigned to new logon" },
+  "5632": { level: "info",  category: "authentication",    desc: "Authentication to wireless network requested" },
+  "5633": { level: "info",  category: "authentication",    desc: "Authentication to wired network requested" },
+  "5378": { level: "warn",  category: "authentication",    desc: "Credentials delegation disallowed by policy" },
+  // ── Object Access ────────────────────────────────────────────────────────
+  "4656": { level: "info",  category: "object_access",     desc: "Handle to object requested" },
+  "4657": { level: "warn",  category: "object_access",     desc: "Registry value modified" },
+  "4658": { level: "info",  category: "object_access",     desc: "Handle to object closed" },
+  "4659": { level: "warn",  category: "object_access",     desc: "Handle requested with intent to delete" },
+  "4660": { level: "warn",  category: "object_access",     desc: "Object was deleted" },
+  "4663": { level: "info",  category: "object_access",     desc: "Attempt to access an object" },
+  "4671": { level: "warn",  category: "object_access",     desc: "Application accessed blocked ordinal via TBS" },
+  "4691": { level: "info",  category: "object_access",     desc: "Indirect access to object requested" },
+  "5140": { level: "info",  category: "file_access",       desc: "Network share object accessed" },
+  "5142": { level: "warn",  category: "file_access",       desc: "Network share object added" },
+  "5143": { level: "warn",  category: "file_access",       desc: "Network share object modified" },
+  "5144": { level: "warn",  category: "file_access",       desc: "Network share object deleted" },
+  "5145": { level: "info",  category: "file_access",       desc: "Network share access check" },
+  "5146": { level: "warn",  category: "firewall",          desc: "WFP blocked a packet" },
+  "5147": { level: "warn",  category: "firewall",          desc: "Restrictive WFP filter blocked a packet" },
+  "5148": { level: "error", category: "firewall",          desc: "WFP detected DoS attack — defensive mode" },
+  "5149": { level: "info",  category: "firewall",          desc: "DoS attack subsided — normal processing resumed" },
+  "5168": { level: "warn",  category: "file_access",       desc: "SPN check for SMB/SMB2 failed" },
+  "5888": { level: "info",  category: "system",            desc: "COM+ Catalog object modified" },
+  "5889": { level: "warn",  category: "system",            desc: "COM+ Catalog object deleted" },
+  "5890": { level: "info",  category: "system",            desc: "COM+ Catalog object added" },
+  // ── Privilege Use ────────────────────────────────────────────────────────
+  "4670": { level: "warn",  category: "policy_change",     desc: "Permissions on object changed" },
+  "4672": { level: "warn",  category: "privilege",         desc: "Special privileges assigned to new logon" },
+  "4673": { level: "warn",  category: "privilege",         desc: "Privileged service was called" },
+  "4674": { level: "warn",  category: "privilege",         desc: "Operation on privileged object" },
+  // ── Process Tracking ─────────────────────────────────────────────────────
+  "4688": { level: "info",  category: "process",           desc: "New process created" },
+  "4689": { level: "info",  category: "process",           desc: "Process exited" },
+  "4696": { level: "info",  category: "process",           desc: "Primary token assigned to process" },
+  // ── Policy Change ────────────────────────────────────────────────────────
+  "4703": { level: "info",  category: "policy_change",     desc: "Token right adjusted" },
+  "4704": { level: "warn",  category: "policy_change",     desc: "User right assigned" },
+  "4705": { level: "warn",  category: "policy_change",     desc: "User right removed" },
+  "4706": { level: "warn",  category: "policy_change",     desc: "New domain trust created" },
+  "4707": { level: "warn",  category: "policy_change",     desc: "Domain trust removed" },
+  "4713": { level: "warn",  category: "policy_change",     desc: "Kerberos policy changed" },
+  "4714": { level: "warn",  category: "policy_change",     desc: "Encrypted data recovery policy changed" },
+  "4715": { level: "info",  category: "policy_change",     desc: "Audit policy (SACL) on object changed" },
+  "4716": { level: "warn",  category: "policy_change",     desc: "Trusted domain information modified" },
+  "4717": { level: "warn",  category: "policy_change",     desc: "System security access granted" },
+  "4718": { level: "warn",  category: "policy_change",     desc: "System security access removed" },
+  "4719": { level: "warn",  category: "defense_evasion",   desc: "System audit policy changed" },
+  "4817": { level: "info",  category: "policy_change",     desc: "Auditing settings on object changed" },
+  "4819": { level: "warn",  category: "policy_change",     desc: "Central Access Policies changed" },
+  "4826": { level: "info",  category: "system",            desc: "Boot Configuration Data loaded" },
+  "4865": { level: "warn",  category: "policy_change",     desc: "Trusted forest information entry added" },
+  "4866": { level: "warn",  category: "policy_change",     desc: "Trusted forest information entry removed" },
+  "4867": { level: "warn",  category: "policy_change",     desc: "Trusted forest information entry modified" },
+  "4902": { level: "info",  category: "policy_change",     desc: "Per-user audit policy table created" },
+  "4904": { level: "info",  category: "policy_change",     desc: "Attempt to register security event source" },
+  "4905": { level: "info",  category: "policy_change",     desc: "Attempt to unregister security event source" },
+  "4906": { level: "warn",  category: "policy_change",     desc: "CrashOnAuditFail value changed" },
+  "4907": { level: "info",  category: "policy_change",     desc: "Auditing settings on object changed" },
+  "4908": { level: "warn",  category: "policy_change",     desc: "Special Groups Logon table modified" },
+  "4911": { level: "info",  category: "policy_change",     desc: "Resource attributes of object changed" },
+  "4912": { level: "warn",  category: "policy_change",     desc: "Per User Audit Policy changed" },
+  "4913": { level: "warn",  category: "policy_change",     desc: "Central Access Policy on object changed" },
+  "6144": { level: "info",  category: "policy_change",     desc: "Security policy in GPO applied successfully" },
+  "6145": { level: "warn",  category: "policy_change",     desc: "Errors processing security policy in GPO" },
+  // ── Windows Firewall ─────────────────────────────────────────────────────
+  "4944": { level: "info",  category: "firewall",          desc: "Policy active when Windows Firewall started" },
+  "4945": { level: "info",  category: "firewall",          desc: "Rule listed when Windows Firewall started" },
+  "4946": { level: "warn",  category: "firewall",          desc: "Windows Firewall exception rule added" },
+  "4947": { level: "warn",  category: "firewall",          desc: "Windows Firewall exception rule modified" },
+  "4948": { level: "warn",  category: "firewall",          desc: "Windows Firewall exception rule deleted" },
+  "4949": { level: "info",  category: "firewall",          desc: "Windows Firewall settings restored to default" },
+  "4950": { level: "info",  category: "firewall",          desc: "Windows Firewall setting changed" },
+  "4951": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule ignored (major version)" },
+  "4952": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule partially ignored (minor version)" },
+  "4954": { level: "warn",  category: "firewall",          desc: "Windows Firewall Group Policy settings changed" },
+  "4956": { level: "info",  category: "firewall",          desc: "Windows Firewall active profile changed" },
+  "4957": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule not applied" },
+  "4958": { level: "warn",  category: "firewall",          desc: "Windows Firewall rule not applied (missing config)" },
+  "5024": { level: "info",  category: "firewall",          desc: "Windows Firewall Service started" },
+  "5025": { level: "warn",  category: "firewall",          desc: "Windows Firewall Service stopped" },
+  "5027": { level: "warn",  category: "firewall",          desc: "Windows Firewall Service cannot retrieve security policy" },
+  "5028": { level: "warn",  category: "firewall",          desc: "Windows Firewall Service cannot parse security policy" },
+  "5029": { level: "error", category: "firewall",          desc: "Windows Firewall Service failed to initialize driver" },
+  "5030": { level: "error", category: "firewall",          desc: "Windows Firewall Service failed to start" },
+  "5032": { level: "warn",  category: "firewall",          desc: "Windows Firewall unable to notify user" },
+  "5033": { level: "info",  category: "firewall",          desc: "Windows Firewall Driver started" },
+  "5034": { level: "warn",  category: "firewall",          desc: "Windows Firewall Driver stopped" },
+  "5035": { level: "error", category: "firewall",          desc: "Windows Firewall Driver failed to start" },
+  "5037": { level: "error", category: "firewall",          desc: "Windows Firewall Driver critical runtime error" },
+  "5447": { level: "warn",  category: "firewall",          desc: "Windows Filtering Platform filter changed" },
+  // ── Account Management ───────────────────────────────────────────────────
+  "4697": { level: "warn",  category: "persistence",       desc: "Service installed in the system" },
+  "4698": { level: "warn",  category: "persistence",       desc: "Scheduled task created" },
+  "4699": { level: "warn",  category: "persistence",       desc: "Scheduled task deleted" },
+  "4700": { level: "warn",  category: "persistence",       desc: "Scheduled task enabled" },
+  "4701": { level: "warn",  category: "persistence",       desc: "Scheduled task disabled" },
+  "4702": { level: "warn",  category: "persistence",       desc: "Scheduled task updated" },
+  "4720": { level: "warn",  category: "account_management", desc: "User account created" },
+  "4722": { level: "info",  category: "account_management", desc: "User account enabled" },
+  "4723": { level: "warn",  category: "account_management", desc: "Attempt to change account password" },
+  "4724": { level: "warn",  category: "account_management", desc: "Attempt to reset account password" },
+  "4725": { level: "warn",  category: "account_management", desc: "User account disabled" },
+  "4726": { level: "warn",  category: "account_management", desc: "User account deleted" },
+  "4727": { level: "warn",  category: "account_management", desc: "Security-enabled global group created" },
+  "4728": { level: "warn",  category: "account_management", desc: "Member added to security-enabled global group" },
+  "4729": { level: "warn",  category: "account_management", desc: "Member removed from security-enabled global group" },
+  "4730": { level: "warn",  category: "account_management", desc: "Security-enabled global group deleted" },
+  "4731": { level: "warn",  category: "account_management", desc: "Security-enabled local group created" },
+  "4732": { level: "warn",  category: "account_management", desc: "Member added to security-enabled local group" },
+  "4733": { level: "warn",  category: "account_management", desc: "Member removed from security-enabled local group" },
+  "4734": { level: "warn",  category: "account_management", desc: "Security-enabled local group deleted" },
+  "4735": { level: "warn",  category: "account_management", desc: "Security-enabled local group changed" },
+  "4737": { level: "warn",  category: "account_management", desc: "Security-enabled global group changed" },
+  "4738": { level: "info",  category: "account_management", desc: "User account changed" },
+  "4740": { level: "error", category: "account_management", desc: "User account locked out" },
+  "4754": { level: "warn",  category: "account_management", desc: "Security-enabled universal group created" },
+  "4755": { level: "warn",  category: "account_management", desc: "Security-enabled universal group changed" },
+  "4756": { level: "warn",  category: "account_management", desc: "Member added to security-enabled universal group" },
+  "4757": { level: "warn",  category: "account_management", desc: "Member removed from security-enabled universal group" },
+  "4758": { level: "warn",  category: "account_management", desc: "Security-enabled universal group deleted" },
+  "4764": { level: "warn",  category: "account_management", desc: "Group type changed" },
+  "4765": { level: "warn",  category: "account_management", desc: "SID History added to account" },
+  "4766": { level: "warn",  category: "account_management", desc: "Attempt to add SID History to account failed" },
+  "4767": { level: "info",  category: "account_management", desc: "User account unlocked" },
+  "4780": { level: "warn",  category: "account_management", desc: "ACL set on administrators group members" },
+  "4781": { level: "warn",  category: "account_management", desc: "Account name changed" },
+  "4783": { level: "info",  category: "account_management", desc: "Basic application group created" },
+  "4784": { level: "info",  category: "account_management", desc: "Basic application group changed" },
+  "4785": { level: "info",  category: "account_management", desc: "Member added to basic application group" },
+  "4786": { level: "info",  category: "account_management", desc: "Member removed from basic application group" },
+  "4787": { level: "info",  category: "account_management", desc: "Non-member added to basic application group" },
+  "4788": { level: "info",  category: "account_management", desc: "Non-member removed from basic application group" },
+  "4789": { level: "info",  category: "account_management", desc: "Basic application group deleted" },
+  "4790": { level: "info",  category: "account_management", desc: "LDAP query group created" },
+  "4791": { level: "info",  category: "account_management", desc: "Basic application group changed" },
+  "4792": { level: "info",  category: "account_management", desc: "LDAP query group deleted" },
+  "4794": { level: "error", category: "account_management", desc: "Attempt to set DSRM administrator password" },
+  "4797": { level: "warn",  category: "account_management", desc: "Attempt to query blank password" },
+  "4798": { level: "warn",  category: "account_management", desc: "User's local group membership enumerated" },
+  "4799": { level: "warn",  category: "account_management", desc: "Security-enabled local group membership enumerated" },
+  "4830": { level: "warn",  category: "account_management", desc: "SID History removed from account" },
+  "5376": { level: "info",  category: "credential_access", desc: "Credential Manager credentials backed up" },
+  "5377": { level: "warn",  category: "credential_access", desc: "Credential Manager credentials restored from backup" },
+  "5379": { level: "warn",  category: "credential_access", desc: "Credential Manager credentials read" },
+  "5380": { level: "info",  category: "credential_access", desc: "Vault Find Credential" },
+  "5381": { level: "warn",  category: "credential_access", desc: "Vault credentials read" },
+  "5382": { level: "warn",  category: "credential_access", desc: "Vault credentials read" },
+  // ── Account Logon / Kerberos / NTLM ──────────────────────────────────────
+  "4768": { level: "info",  category: "authentication",    desc: "Kerberos TGT was requested" },
+  "4769": { level: "info",  category: "authentication",    desc: "Kerberos service ticket was requested" },
+  "4770": { level: "info",  category: "authentication",    desc: "Kerberos service ticket was renewed" },
+  "4771": { level: "error", category: "authentication",    desc: "Kerberos pre-authentication failed" },
+  "4774": { level: "info",  category: "authentication",    desc: "Account mapped for logon" },
+  "4775": { level: "warn",  category: "authentication",    desc: "Account could not be mapped for logon" },
+  "4776": { level: "info",  category: "authentication",    desc: "DC validated credentials (NTLM)" },
+  "4777": { level: "warn",  category: "authentication",    desc: "DC failed to validate credentials (NTLM)" },
+  "4821": { level: "warn",  category: "authentication",    desc: "Kerberos service ticket denied (access control)" },
+  "4822": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — Protected User group" },
+  "4823": { level: "warn",  category: "authentication",    desc: "NTLM authentication failed — access control restrictions" },
+  "4824": { level: "warn",  category: "authentication",    desc: "Kerberos pre-auth failed — DES/RC4 with Protected User" },
+  "4825": { level: "warn",  category: "authentication",    desc: "User denied Remote Desktop access" },
+  // ── System Integrity / Code Integrity ────────────────────────────────────
+  "5038": { level: "error", category: "system",            desc: "Code integrity: file image hash not valid" },
+  "5056": { level: "info",  category: "system",            desc: "Cryptographic self test performed" },
+  "5058": { level: "info",  category: "system",            desc: "Key file operation" },
+  "5059": { level: "info",  category: "system",            desc: "Key migration operation" },
+  "5061": { level: "info",  category: "system",            desc: "Cryptographic operation" },
+  "5063": { level: "warn",  category: "system",            desc: "Cryptographic provider operation attempted" },
+  "5064": { level: "warn",  category: "system",            desc: "Cryptographic context operation attempted" },
+  "5065": { level: "warn",  category: "system",            desc: "Cryptographic context modification attempted" },
+  "5066": { level: "warn",  category: "system",            desc: "Cryptographic function operation attempted" },
+  "5067": { level: "warn",  category: "system",            desc: "Cryptographic function modification attempted" },
+  "5068": { level: "warn",  category: "system",            desc: "Cryptographic function provider operation attempted" },
+  "5069": { level: "warn",  category: "system",            desc: "Cryptographic function property operation attempted" },
+  "5070": { level: "warn",  category: "system",            desc: "Cryptographic function property operation attempted" },
+  "5071": { level: "warn",  category: "system",            desc: "Key access denied by Microsoft key distribution service" },
+  "5478": { level: "info",  category: "system",            desc: "IPsec Services started" },
+  "5479": { level: "info",  category: "system",            desc: "IPsec Services shut down" },
+  "5480": { level: "warn",  category: "system",            desc: "IPsec Services failed to get network interfaces" },
+  "5483": { level: "error", category: "system",            desc: "IPsec Services failed to initialize RPC server" },
+  "5484": { level: "error", category: "system",            desc: "IPsec Services critical failure" },
+  "5485": { level: "warn",  category: "system",            desc: "IPsec Services failed to process IPsec filters" },
+  "6281": { level: "error", category: "system",            desc: "Code integrity: page hashes of image file not valid" },
+  "6410": { level: "error", category: "system",            desc: "Code integrity: file does not meet security requirements" },
+  "6416": { level: "info",  category: "system",            desc: "New external device recognized by system" },
+  "6418": { level: "error", category: "system",            desc: "FIPS mode crypto selftests failed" },
+  "6419": { level: "info",  category: "system",            desc: "Request to disable device" },
+  "6420": { level: "info",  category: "system",            desc: "Device disabled" },
+  "6421": { level: "info",  category: "system",            desc: "Request to enable device" },
+  "6422": { level: "info",  category: "system",            desc: "Device enabled" },
+  "6423": { level: "warn",  category: "system",            desc: "Device installation forbidden by system policy" },
+  "6424": { level: "info",  category: "system",            desc: "Device installation allowed after prior policy block" },
+  // ── Service Control Manager (System log) ─────────────────────────────────
+  "7045": { level: "warn",  category: "persistence",       desc: "New service installed" },
+  "7040": { level: "warn",  category: "system",            desc: "Service start type changed" },
 };
 
 function parseWindowsEventLog(line: string): NormalizedLog | null {
-  // Text format: EventID:4625 TimeCreated:... Computer:... Message:...
-  const eventId = line.match(/EventID[:\s]*(\d+)/i)?.[1];
-  const time = line.match(/TimeCreated[:\s]*(\S+)/i)?.[1];
-  const computer = line.match(/Computer[:\s]*(\S+)/i)?.[1];
-  const message = line.match(/Message[:\s]*(.*)/i)?.[1];
-
+  // KV format: EventID=4625 or EventID:4625 or EventID 4625
+  const eventId = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
   // XML format: <EventID>4625</EventID>
   const xmlEventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
-  const xmlTime = line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1];
-  const xmlComputer = line.match(/<Computer>([^<]+)<\/Computer>/)?.[1];
-
   const eid = eventId || xmlEventId;
-  if (!eid && !message) return null;
+  if (!eid) return null;
 
-  const evt = WIN_EVENT_MAP[eid || ""] || { level: "info" as const, category: "windows" };
+  const time = line.match(/TimeCreated[=:\s]+(\S+)/i)?.[1]
+    ?? line.match(/<TimeCreated SystemTime=['"]([^'"]+)['"]/)?.[1];
+  const computer = line.match(/\bComputer[=:\s]+(\S+)/i)?.[1]
+    ?? line.match(/<Computer>([^<]+)<\/Computer>/)?.[1];
+  const user = line.match(/\b(?:TargetUserName|SubjectUserName|Account Name)[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
+    ?? extractIPs(line)[0];
+  const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
+
+  const evt = WIN_EVENT_MAP[eid] ?? { level: "info" as const, category: "windows", desc: "" };
+  const description = evt.desc || msgField || `Windows Event ${eid}`;
+  const subject = user ? `${description} — user=${user}` : description;
 
   return {
-    timestamp: (time || xmlTime) ? new Date(time || xmlTime || "") : new Date(),
-    source: computer || xmlComputer || "windows",
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer || "windows",
     level: evt.level,
     category: evt.category,
-    message: message || line,
-    sourceIp: extractIPs(line)[0],
-    hostname: computer || xmlComputer,
+    message: `[EventID ${eid}] ${subject}`,
+    sourceIp: srcIp,
+    user,
+    hostname: computer,
     rawLine: line,
     parserUsed: "windows",
   };
@@ -5053,6 +5257,252 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 28 — Windows Security Event Log specialized parsers ────────────────
+
+// Windows Logon / Logoff security event (4624/4625/4648/4740 etc.) KV / XML text
+//   Format: EventID=4625 TargetUserName=john TargetDomainName=CORP IpAddress=1.2.3.4 LogonType=3
+function parseWinSecurityLogon(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const LOGON_EIDS = new Set([4624, 4625, 4626, 4627, 4634, 4647, 4648, 4649, 4675,
+    4778, 4779, 4800, 4801, 4802, 4803, 4964, 5378, 5632, 5633]);
+  if (!LOGON_EIDS.has(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const targetUser = line.match(/\bTargetUserName[=:\s]+([^\s,;<>]+)/i)?.[1]
+    ?? line.match(/\bAccount Name[:\s]+([^\s,;<>]+)/i)?.[1];
+  const subjectUser = line.match(/\bSubjectUserName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const domain = line.match(/\bTargetDomainName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const logonType = line.match(/\bLogonType[=:\s]+(\d+)/i)?.[1];
+  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|WorkstationName)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const status = line.match(/\bStatus[=:\s]+(0x[0-9a-fA-F]+|\w+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: "" };
+  const userStr = targetUser ?? subjectUser;
+  const fullUser = domain && userStr ? `${domain}\\${userStr}` : userStr;
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${userStr ? ` — user=${fullUser}` : ""}${logonType ? ` logonType=${logonType}` : ""}${status ? ` status=${status}` : ""}`,
+    sourceIp: srcIp,
+    user: fullUser,
+    hostname: computer,
+    action: eid === 4625 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "win-security-logon",
+  };
+}
+
+// Windows Account Management security events (4720-4799 range) KV / XML text
+function parseWinAccountManagement(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const ACCT_EIDS = new Set([4720,4722,4723,4724,4725,4726,4727,4728,4729,4730,4731,4732,4733,4734,
+    4735,4737,4738,4740,4754,4755,4756,4757,4758,4764,4765,4766,4767,4780,4781,4783,4784,4785,4786,
+    4787,4788,4789,4790,4791,4792,4794,4797,4798,4799,4830]);
+  if (!ACCT_EIDS.has(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const targetUser = line.match(/\bTargetUserName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const subjectUser = line.match(/\bSubjectUserName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const targetDomain = line.match(/\bTargetDomainName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const groupName = line.match(/\b(?:TargetUserName|GroupName|MemberName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "account_management", desc: "" };
+  const actorUser = subjectUser ?? "unknown";
+  const targetDisplay = targetDomain ? `${targetDomain}\\${targetUser ?? "?"}` : (targetUser ?? groupName ?? "?");
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc} — target=${targetDisplay} by=${actorUser}`,
+    user: targetUser ?? subjectUser,
+    hostname: computer,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "win-account-mgmt",
+  };
+}
+
+// Windows Kerberos / NTLM authentication events (4768-4777, 4821-4825) KV / XML text
+function parseWinKerberosNTLM(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const KERB_EIDS = new Set([4768,4769,4770,4771,4774,4775,4776,4777,4821,4822,4823,4824,4825]);
+  if (!KERB_EIDS.has(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const clientName = line.match(/\b(?:TargetUserName|ClientName|AccountName|Account Name)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const clientAddr = line.match(/\b(?:IpAddress|ClientAddress|SourceAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const serviceName = line.match(/\b(?:ServiceName|TargetServerName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const failureCode = line.match(/\b(?:Status|FailureCode|TicketEncryptionType)[=:\s]+(0x[0-9a-fA-F]+|\w+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: "" };
+  const isFail = [4771,4775,4777,4821,4822,4823,4824,4825].includes(eid);
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${clientName ? ` — account=${clientName}` : ""}${serviceName ? ` service=${serviceName}` : ""}${failureCode ? ` code=${failureCode}` : ""}`,
+    sourceIp: clientAddr,
+    user: clientName,
+    hostname: computer,
+    action: isFail ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "win-kerberos-ntlm",
+  };
+}
+
+// Windows Object Access events (4656-4663, 5140-5145, 5146-5149) KV / XML text
+function parseWinObjectAccess(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const OBJ_EIDS = new Set([4656,4657,4658,4659,4660,4663,4671,4691,
+    5140,5142,5143,5144,5145,5146,5147,5148,5149,5168]);
+  if (!OBJ_EIDS.has(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const objectName = line.match(/\b(?:ObjectName|ShareName|ObjectPath)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const objectType = line.match(/\bObjectType[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const subjectUser = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const ipAddr = line.match(/\b(?:IpAddress|SourceAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const accesses = line.match(/\bAccessMask[=:\s]+(0x[0-9a-fA-F]+|\w+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "object_access", desc: "" };
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${objectName ? ` — object=${objectName}` : ""}${objectType ? ` type=${objectType}` : ""}${subjectUser ? ` user=${subjectUser}` : ""}${accesses ? ` access=${accesses}` : ""}`,
+    sourceIp: ipAddr,
+    user: subjectUser,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-object-access",
+  };
+}
+
+// Windows Policy Change events (4700-4719, 4865-4912, 4944-4958, 6144-6145) KV / XML text
+function parseWinPolicyChange(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const POL_EIDS = new Set([4670,4703,4704,4705,4706,4707,4713,4714,4715,4716,4717,4718,4719,
+    4817,4819,4826,4865,4866,4867,4902,4904,4905,4906,4907,4908,4911,4912,4913,
+    4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
+    5447,6144,6145]);
+  if (!POL_EIDS.has(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const subjectUser = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const ruleName = line.match(/\b(?:RuleName|TaskName|PolicyName|ObjectName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "policy_change", desc: "" };
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${ruleName ? ` — item=${ruleName}` : ""}${subjectUser ? ` by=${subjectUser}` : ""}`,
+    user: subjectUser,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-policy-change",
+  };
+}
+
+// Windows Privilege Use events (4672-4674) KV / XML text
+function parseWinPrivilegeUse(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  if (![4672, 4673, 4674].includes(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const subjectUser = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const privileges = line.match(/\bPrivilegeList[=:\s]+([^\r\n;]+)/i)?.[1]?.trim();
+  const serviceName = line.match(/\bObjectName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "privilege", desc: "" };
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${subjectUser ? ` — user=${subjectUser}` : ""}${privileges ? ` privileges=${privileges}` : ""}${serviceName ? ` service=${serviceName}` : ""}`,
+    user: subjectUser,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-privilege-use",
+  };
+}
+
+// Windows Firewall audit events (4944-4958, 5024-5037, 5146-5149, 5447) KV / XML text
+function parseWinFirewallAudit(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const FW_EIDS = new Set([4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
+    5024,5025,5027,5028,5029,5030,5032,5033,5034,5035,5037,5146,5147,5148,5149,5447]);
+  if (!FW_EIDS.has(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const ruleName = line.match(/\b(?:RuleName|RuleId|FilterName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const profile = line.match(/\b(?:ProfileChanged|ActiveProfile|Profile)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:SourceAddress|SrcAddress|IpAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "firewall", desc: "" };
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${ruleName ? ` — rule=${ruleName}` : ""}${profile ? ` profile=${profile}` : ""}`,
+    sourceIp: srcIp,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-firewall-audit",
+  };
+}
+
+// Windows Process Tracking events (4688, 4689, 4696) — rich command-line extraction
+function parseWinProcessEvent(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  if (![4688, 4689, 4696].includes(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const cmdLine = line.match(/\bCommandLine[=:\s]+(.+?)(?:\s+SubjectUserName=|$)/i)?.[1]?.trim();
+  const subjectUser = line.match(/\b(?:SubjectUserName|CreatorUserName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const parentProcess = line.match(/\b(?:ParentProcessName|ParentProcessId)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const pid = line.match(/\bNewProcessId[=:\s]+(0x[0-9a-fA-F]+|\d+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "process", desc: "" };
+  const isSuspicious = cmdLine && /powershell.*-enc|-encodedcommand|cmd.*\/c.*\/c|wscript|cscript|mshta|regsvr32|rundll32|certutil.*-decode|bitsadmin/i.test(cmdLine);
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: isSuspicious ? "warn" : evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${newProcess ? ` — process=${newProcess}` : ""}${subjectUser ? ` user=${subjectUser}` : ""}${cmdLine ? ` cmd=${cmdLine.substring(0, 120)}` : ""}`,
+    user: subjectUser,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-process-event",
+  };
+}
+
 // ── Batch 26 — Endpoint Security (CrowdStrike, Palo Cortex XDR, McAfee/Trellix, etc.) ──
 
 // CrowdStrike Falcon Streaming API / Falcon Data Replicator syslog event
@@ -6491,6 +6941,240 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 28 JSON parsers — Windows Security Event formats ───────────────────
+
+// NXLog JSON Windows Event (NXLog Community/Enterprise EventLog collector)
+//   { "EventID": 4625, "Channel": "Security", "SourceName": "Microsoft-Windows-Security-Auditing",
+//     "EventData": { "TargetUserName": "john", "IpAddress": "1.2.3.4", "LogonType": "3" } }
+function parseNXLogWindowsEvent(obj: any): NormalizedLog | null {
+  if (typeof obj?.EventID !== "number" && typeof obj?.EventID !== "string") return null;
+  if (!obj?.Channel && !obj?.SourceName) return null;
+  if (!obj?.EventData && !obj?.Message) return null;
+  const eidStr = String(obj.EventID);
+  const eid = Number(eidStr);
+  if (isNaN(eid) || eid < 1000) return null;
+  const ed = obj.EventData ?? {};
+  const computer = obj.Hostname ?? obj.Computer ?? obj.hostname;
+  const user = ed.TargetUserName ?? ed.SubjectUserName ?? ed.AccountName ?? ed.UserName;
+  const srcIp = ed.IpAddress ?? ed.SourceAddress ?? ed.WorkstationName;
+  const domain = ed.TargetDomainName ?? ed.SubjectDomainName;
+  const fullUser = domain && user ? `${domain}\\${user}` : user;
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "windows", desc: `Windows Event ${eidStr}` };
+  return {
+    timestamp: obj.EventTime ? new Date(obj.EventTime) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp,
+    user: fullUser,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "nxlog-windows-event",
+  };
+}
+
+// Elastic Agent / Winlogbeat ECS Windows event (v8 format)
+//   { "event": { "code": "4625", "action": "logon-failed" }, "winlog": { "channel": "Security",
+//     "event_data": { "TargetUserName": "...", "IpAddress": "..." } }, "host": { "name": "..." } }
+function parseElasticAgentWindowsEvent(obj: any): NormalizedLog | null {
+  if (!obj?.event?.code || !obj?.winlog?.channel) return null;
+  if (!obj?.winlog?.event_data && !obj?.winlog?.provider_name) return null;
+  const eidStr = String(obj.event.code);
+  const eid = Number(eidStr);
+  if (isNaN(eid)) return null;
+  const ed = obj.winlog.event_data ?? {};
+  const computer = obj.host?.name ?? obj.winlog?.computer_name;
+  const user = ed.TargetUserName ?? ed.SubjectUserName ?? ed.AccountName
+    ?? obj.user?.name ?? obj.winlog?.user?.name;
+  const srcIp = ed.IpAddress ?? ed.SourceAddress ?? obj.source?.ip;
+  const domain = ed.TargetDomainName ?? ed.SubjectDomainName ?? obj.user?.domain;
+  const fullUser = domain && user ? `${domain}\\${user}` : user;
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "windows", desc: `Windows Event ${eidStr}` };
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${fullUser ? ` — user=${fullUser}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp,
+    user: fullUser,
+    hostname: computer,
+    action: obj.event?.action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "elastic-agent-windows-event",
+  };
+}
+
+// Microsoft Sentinel SecurityEvent table JSON (Log Analytics workspace export)
+//   { "EventID": 4625, "Account": "DOMAIN\\user", "Computer": "DC01",
+//     "IpAddress": "...", "LogonType": 3, "Activity": "4625 - An account failed..." }
+function parseMicrosoftSentinelSecurityEvent(obj: any): NormalizedLog | null {
+  if (typeof obj?.EventID !== "number") return null;
+  if (!obj?.Computer || !obj?.Activity) return null;
+  if (!obj?.Account && !obj?.TargetAccount && !obj?.SubjectAccount) return null;
+  const eidStr = String(obj.EventID);
+  const computer = obj.Computer;
+  const account = obj.Account ?? obj.TargetAccount ?? obj.SubjectAccount;
+  const ipAddr = obj.IpAddress ?? obj.WorkstationName;
+  const logonType = obj.LogonType;
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "windows", desc: "" };
+  const desc = evt.desc || obj.Activity?.replace(/^\d+ - /, "") || `Windows Event ${eidStr}`;
+  return {
+    timestamp: obj.TimeGenerated ? new Date(obj.TimeGenerated) : new Date(),
+    source: computer,
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${obj.EventID}] ${desc}${account ? ` — account=${account}` : ""}${logonType ? ` logonType=${logonType}` : ""}`,
+    sourceIp: ipAddr,
+    user: account,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "sentinel-security-event",
+  };
+}
+
+// Windows Defender / Microsoft Defender Antivirus event JSON
+//   { "EventID": 1116, "ThreatName": "Ransom:Win32/...", "SeverityName": "Severe",
+//     "ActionName": "Quarantine", "ComputerName": "HOST01", "Path": "C:\\..." }
+function parseWindowsDefenderJson(obj: any): NormalizedLog | null {
+  if (!obj?.ThreatName && !obj?.ThreatID) return null;
+  if (!obj?.ComputerName && !obj?.Computer) return null;
+  if (!obj?.SeverityName && !obj?.ActionName && !obj?.DetectionSource) return null;
+  const eidStr = String(obj.EventID ?? "");
+  const computer = obj.ComputerName ?? obj.Computer;
+  const threatName = obj.ThreatName ?? obj.ThreatID;
+  const severity = obj.SeverityName ?? obj.Severity ?? "Unknown";
+  const action = obj.ActionName ?? obj.Action ?? "Detected";
+  const path = obj.Path ?? obj.FilePath ?? obj.ResourcePath;
+  const user = obj.UserName ?? obj.DetectionUser ?? obj.User;
+  const srcIp = obj.ProcessIP ?? obj.SourceIP;
+  const level: "error" | "warn" | "info" = /severe|high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.DetectionTime ? new Date(obj.DetectionTime) : new Date(),
+    source: computer ?? "windows-defender",
+    level,
+    category: "endpoint",
+    message: `Windows Defender: ${threatName} [${severity}] → ${action}${path ? ` path=${path}` : ""}`,
+    user,
+    hostname: computer,
+    sourceIp: srcIp,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "windows-defender-json",
+  };
+}
+
+// Windows Remote Desktop (RDP) session event JSON
+//   { "EventID": 4825, "TargetUserName": "...", "IpAddress": "...", "Computer": "..." }
+//   or Elastic ECS: { "event": { "code": "4625" }, "source": { "ip": "..." }, "destination": { "ip": "..." } }
+function parseWindowsRDPEvent(obj: any): NormalizedLog | null {
+  if (typeof obj?.EventID !== "number" && typeof obj?.EventID !== "string") return null;
+  const eid = Number(obj.EventID);
+  const RDP_EIDS = new Set([4778, 4779, 4800, 4801, 4825, 1148, 1149, 1158, 4624, 4625]);
+  if (!RDP_EIDS.has(eid)) return null;
+  if (!obj?.IpAddress && !obj?.ClientAddress && !obj?.SessionID) return null;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const user = obj.TargetUserName ?? obj.UserName ?? obj.AccountName;
+  const srcIp = obj.IpAddress ?? obj.ClientAddress ?? obj.SourceAddress;
+  const sessionId = obj.SessionID ?? obj.TargetSessionId;
+  const eidStr = String(eid);
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: `RDP Event ${eidStr}` };
+  return {
+    timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
+    source: computer ?? "windows-rdp",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${user ? ` — user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
+    sourceIp: srcIp,
+    user,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "windows-rdp-event",
+  };
+}
+
+// Windows Service installation / modification event JSON (4697, 7045)
+//   { "EventID": 4697, "ServiceName": "evilsvc", "ServiceFileName": "C:\\...", "Computer": "..." }
+function parseWindowsServiceEvent(obj: any): NormalizedLog | null {
+  if (typeof obj?.EventID !== "number" && typeof obj?.EventID !== "string") return null;
+  const eid = Number(obj.EventID);
+  if (![4697, 7045, 7040].includes(eid)) return null;
+  if (!obj?.ServiceName && !obj?.param1) return null;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const serviceName = obj.ServiceName ?? obj.param1;
+  const serviceFile = obj.ServiceFileName ?? obj.ServiceType ?? obj.param2;
+  const serviceType = obj.ServiceType ?? obj.ServiceStartType;
+  const user = obj.SubjectUserName ?? obj.AccountName;
+  const eidStr = String(eid);
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "persistence", desc: `Windows Service Event ${eidStr}` };
+  return {
+    timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc} — service=${serviceName}${serviceFile ? ` file=${serviceFile}` : ""}${serviceType ? ` type=${serviceType}` : ""}${user ? ` by=${user}` : ""}`,
+    user,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "windows-service-event",
+  };
+}
+
+// Windows Scheduled Task event JSON (4698-4702)
+//   { "EventID": 4698, "TaskName": "\\Microsoft\\...\\EvilTask", "Computer": "...", "SubjectUserName": "..." }
+function parseWindowsScheduledTaskEvent(obj: any): NormalizedLog | null {
+  if (typeof obj?.EventID !== "number" && typeof obj?.EventID !== "string") return null;
+  const eid = Number(obj.EventID);
+  if (![4698, 4699, 4700, 4701, 4702].includes(eid)) return null;
+  if (!obj?.TaskName) return null;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const taskName = obj.TaskName;
+  const user = obj.SubjectUserName ?? obj.AccountName;
+  const taskContent = obj.TaskContent ?? obj.TaskDescription;
+  const eidStr = String(eid);
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "warn" as const, category: "persistence", desc: `Scheduled Task Event ${eidStr}` };
+  const isSuspicious = /\\AppData|Temp\\|\\Public\\|PowerShell|cmd\.exe|wscript|cscript|mshta/i.test(taskName + (taskContent ?? ""));
+  return {
+    timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
+    source: computer ?? "windows",
+    level: isSuspicious ? "error" : evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc} — task=${taskName}${user ? ` by=${user}` : ""}`,
+    user,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "windows-scheduled-task",
+  };
+}
+
+// Windows Group Policy processing event JSON (4819, 6144, 6145)
+//   { "EventID": 6145, "Computer": "...", "GPOList": "Default Domain Policy", "ErrorCode": "..." }
+function parseWindowsGPOEvent(obj: any): NormalizedLog | null {
+  if (typeof obj?.EventID !== "number" && typeof obj?.EventID !== "string") return null;
+  const eid = Number(obj.EventID);
+  if (![4819, 6144, 6145].includes(eid)) return null;
+  if (!obj?.Computer && !obj?.ComputerName && !obj?.hostname) return null;
+  const computer = obj.Computer ?? obj.ComputerName ?? obj.hostname;
+  const gpoList = obj.GPOList ?? obj.PolicyName ?? obj.GPOName;
+  const errorCode = obj.ErrorCode ?? obj.Error;
+  const user = obj.SubjectUserName ?? obj.PrincipalSamName;
+  const eidStr = String(eid);
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "policy_change", desc: `GPO Event ${eidStr}` };
+  return {
+    timestamp: obj.TimeGenerated ?? obj.TimeCreated ? new Date(obj.TimeGenerated ?? obj.TimeCreated) : new Date(),
+    source: computer ?? "windows",
+    level: evt.level,
+    category: evt.category,
+    message: `[EventID ${eid}] ${evt.desc}${gpoList ? ` — gpo=${gpoList}` : ""}${errorCode ? ` error=${errorCode}` : ""}${user ? ` user=${user}` : ""}`,
+    user,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "windows-gpo-event",
   };
 }
 
@@ -12493,6 +13177,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 28 JSON parsers — Windows Security Event formats ──────────────
+
+    // NXLog Windows Event JSON — needs EventID(number) + Channel/SourceName + EventData
+    const nxlogWinEvent = parseNXLogWindowsEvent(obj);
+    if (nxlogWinEvent) return nxlogWinEvent;
+
+    // Elastic Agent / Winlogbeat ECS Windows event — needs event.code + winlog.channel + winlog.event_data
+    const elasticAgentWin = parseElasticAgentWindowsEvent(obj);
+    if (elasticAgentWin) return elasticAgentWin;
+
+    // Microsoft Sentinel SecurityEvent — needs EventID(number) + Computer + Activity + Account
+    const sentinelSecEvent = parseMicrosoftSentinelSecurityEvent(obj);
+    if (sentinelSecEvent) return sentinelSecEvent;
+
+    // Windows Defender JSON — needs ThreatName/ThreatID + ComputerName + SeverityName/ActionName
+    const winDefenderJson = parseWindowsDefenderJson(obj);
+    if (winDefenderJson) return winDefenderJson;
+
+    // Windows RDP event JSON — needs EventID in RDP set + IpAddress/ClientAddress/SessionID
+    const winRDPEvent = parseWindowsRDPEvent(obj);
+    if (winRDPEvent) return winRDPEvent;
+
+    // Windows Service event JSON — needs EventID in {4697,7045,7040} + ServiceName
+    const winServiceEvent = parseWindowsServiceEvent(obj);
+    if (winServiceEvent) return winServiceEvent;
+
+    // Windows Scheduled Task event JSON — needs EventID in {4698-4702} + TaskName
+    const winSchedTaskEvent = parseWindowsScheduledTaskEvent(obj);
+    if (winSchedTaskEvent) return winSchedTaskEvent;
+
+    // Windows GPO event JSON — needs EventID in {4819,6144,6145} + Computer
+    const winGPOEvent = parseWindowsGPOEvent(obj);
+    if (winGPOEvent) return winGPOEvent;
+
     // ── Batch 27 JSON parsers — More Endpoint & Email Security ──────────────
 
     // Harfanglab EDR JSON — needs agent_id + rule.name + rule.score/process.name
@@ -14586,6 +15304,57 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 28 — Windows Security Event Log specialized text parsers ──────────
+
+  // 278. Windows Logon/Logoff security events (4624/4625/4648/4740 etc.)
+  if (/\bEventID[=:\s]+\d+/i.test(trimmed) || /<EventID>\d+<\/EventID>/.test(trimmed)) {
+    const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<EventID>(\d+)<\/EventID>/))?.[1]);
+    if ([4624,4625,4626,4627,4634,4647,4648,4649,4675,4778,4779,4800,4801,4802,4803,4964,5378,5632,5633].includes(eid)) {
+      const parsed = parseWinSecurityLogon(trimmed);
+      if (parsed) return parsed;
+    }
+    // 279. Windows Account Management events (4720-4799)
+    if ([4720,4722,4723,4724,4725,4726,4727,4728,4729,4730,4731,4732,4733,4734,
+         4735,4737,4738,4740,4754,4755,4756,4757,4758,4764,4765,4766,4767,4780,
+         4781,4783,4784,4785,4786,4787,4788,4789,4790,4791,4792,4794,4797,4798,4799,4830].includes(eid)) {
+      const parsed = parseWinAccountManagement(trimmed);
+      if (parsed) return parsed;
+    }
+    // 280. Windows Kerberos / NTLM events (4768-4777, 4821-4825)
+    if ([4768,4769,4770,4771,4774,4775,4776,4777,4821,4822,4823,4824,4825].includes(eid)) {
+      const parsed = parseWinKerberosNTLM(trimmed);
+      if (parsed) return parsed;
+    }
+    // 281. Windows Object Access events (4656-4663, 5140-5149)
+    if ([4656,4657,4658,4659,4660,4663,4671,4691,5140,5142,5143,5144,5145,5146,5147,5148,5149,5168].includes(eid)) {
+      const parsed = parseWinObjectAccess(trimmed);
+      if (parsed) return parsed;
+    }
+    // 282. Windows Policy Change events
+    if ([4670,4703,4704,4705,4706,4707,4713,4714,4715,4716,4717,4718,4719,
+         4817,4819,4826,4865,4866,4867,4902,4904,4905,4906,4907,4908,4911,4912,4913,
+         4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,5447,6144,6145].includes(eid)) {
+      const parsed = parseWinPolicyChange(trimmed);
+      if (parsed) return parsed;
+    }
+    // 283. Windows Privilege Use events (4672-4674)
+    if ([4672, 4673, 4674].includes(eid)) {
+      const parsed = parseWinPrivilegeUse(trimmed);
+      if (parsed) return parsed;
+    }
+    // 284. Windows Firewall Audit events
+    if ([4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
+         5024,5025,5027,5028,5029,5030,5032,5033,5034,5035,5037,5146,5147,5148,5149,5447].includes(eid)) {
+      const parsed = parseWinFirewallAudit(trimmed);
+      if (parsed) return parsed;
+    }
+    // 285. Windows Process Tracking events (4688, 4689, 4696)
+    if ([4688, 4689, 4696].includes(eid)) {
+      const parsed = parseWinProcessEvent(trimmed);
+      if (parsed) return parsed;
+    }
+  }
+
   // ── Batch 27 — More Endpoint & Email Security syslog parsers ────────────────
 
   // 270. Harfanglab EDR syslog
@@ -15238,6 +16007,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 28: Windows Security Event Log — comprehensive Windows event coverage ──
+  { name: "Windows Logon/Logoff Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log (EventIDs 4624/4625/4648/4740 etc.)", detector: "EventID= or <EventID> matching logon/logoff event set with TargetUserName/IpAddress fields" },
+  { name: "Windows Account Management Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log (EventIDs 4720-4799 account management)", detector: "EventID= matching account creation/deletion/group membership change events" },
+  { name: "Windows Kerberos/NTLM Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log Kerberos/NTLM (EventIDs 4768-4777, 4821-4825)", detector: "EventID= matching Kerberos TGT/service ticket and NTLM validation events" },
+  { name: "Windows Object Access Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log object access (EventIDs 4656-4663, 5140-5149)", detector: "EventID= matching file/registry/network share object access events" },
+  { name: "Windows Policy Change Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log policy change (EventIDs 4700-4719, 4944-4958)", detector: "EventID= matching audit policy, firewall rule, trust, and GPO change events" },
+  { name: "Windows Privilege Use Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log privilege use (EventIDs 4672-4674)", detector: "EventID= matching 4672/4673/4674 privilege assignment and use events" },
+  { name: "Windows Firewall Audit Events (text)", format: "Syslog/KV/XML", vendors: "Windows Filtering Platform / Windows Firewall audit (EventIDs 4944-4958, 5024-5037)", detector: "EventID= matching Windows Firewall service start/stop/rule change events" },
+  { name: "Windows Process Tracking Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log process tracking (EventIDs 4688/4689/4696)", detector: "EventID= matching 4688/4689/4696 process creation/exit events with CommandLine" },
+  { name: "NXLog Windows Event (JSON)", format: "JSON", vendors: "NXLog Community/Enterprise Windows Event Log collector", detector: "EventID(number) + Channel/SourceName + EventData object in JSON" },
+  { name: "Elastic Agent Windows Event (JSON)", format: "JSON", vendors: "Elastic Agent / Winlogbeat ECS Windows event format", detector: "event.code + winlog.channel + winlog.event_data in JSON (ECS format)" },
+  { name: "Microsoft Sentinel SecurityEvent (JSON)", format: "JSON", vendors: "Microsoft Sentinel SecurityEvent table (Log Analytics workspace)", detector: "EventID(number) + Computer + Activity + Account fields in JSON" },
+  { name: "Windows Defender (JSON)", format: "JSON", vendors: "Microsoft Defender Antivirus / Windows Defender", detector: "ThreatName/ThreatID + ComputerName + SeverityName/ActionName in JSON" },
+  { name: "Windows RDP Event (JSON)", format: "JSON", vendors: "Windows Remote Desktop Services session audit", detector: "EventID in RDP set + IpAddress/ClientAddress/SessionID in JSON" },
+  { name: "Windows Service Event (JSON)", format: "JSON", vendors: "Windows Service Control Manager events (EventID 4697/7045/7040)", detector: "EventID in {4697,7045,7040} + ServiceName in JSON" },
+  { name: "Windows Scheduled Task Event (JSON)", format: "JSON", vendors: "Windows Task Scheduler security events (EventID 4698-4702)", detector: "EventID in {4698-4702} + TaskName in JSON" },
+  { name: "Windows GPO Event (JSON)", format: "JSON", vendors: "Windows Group Policy Object processing events (EventID 4819/6144/6145)", detector: "EventID in {4819,6144,6145} + Computer + GPOList/PolicyName in JSON" },
 
   // ── Batch 27: More Endpoint & Email Security — Harfanglab, Cynet, Blackpoint, CP Harmony, Sublime, Cofense, Ironscales, Sekoia ──
   { name: "Harfanglab EDR (syslog)", format: "Syslog/Text", vendors: "Harfanglab ANSSI-certified endpoint detection & response", detector: "harfanglab|HarfangLab keyword with agent_id=|rule_name=|threat_score=|process_name= fields" },
