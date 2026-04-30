@@ -3527,6 +3527,179 @@ function parseSamba(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto Cortex XSOAR (Security Orchestration / SOAR)
+//   Text syslog: XSOAR: incident/playbook/task events
+// ══════════════════════════════════════════════════════════════════════════════
+function parseXSOAR(line: string): NormalizedLog | null {
+  if (!/xsoar|XSOAR|demisto|Demisto|cortex.soar/i.test(line)) return null;
+  const incident = line.match(/incident[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const playbook = line.match(/playbook[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const status = line.match(/status[=:\s]+"?(\S+)"?/i)?.[1];
+  const isError = /error|failed|FAILED|exception/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "xsoar",
+    level: isError ? "error" : "info",
+    category: "soar",
+    message: `${status || "event"} incident=${incident || ""} playbook=${playbook || ""}: ${line.substring(0, 200)}`,
+    rawLine: line,
+    parserUsed: "xsoar",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LogRhythm SIEM (syslog from LogRhythm Data Processors)
+//   Syslog: <PRI>date time hostname LR-Process: message_class|priority|... msg
+// ══════════════════════════════════════════════════════════════════════════════
+function parseLogRhythm(line: string): NormalizedLog | null {
+  if (!/logrhythm|LogRhythm|LR-|LRPM|LrAIE/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const src = line.match(/(?:src|saddr)[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const isAlert = /alarm|alert|ALARM|ALERT|threat/i.test(line);
+  return {
+    timestamp: m ? new Date(m[1]) : new Date(),
+    source: "logrhythm",
+    level: isAlert ? "warn" : "info",
+    category: "threat_detection",
+    message: line.replace(/^[<\d>]*/, "").trim().substring(0, 300),
+    sourceIp: src,
+    user: user,
+    rawLine: line,
+    parserUsed: "logrhythm",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco FireSIGHT / Firepower Management Center (FMC)
+//   Syslog: FMC exports eStreamer events with AC_BLOCKED_BY|AC_ALLOW etc.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseFMC(line: string): NormalizedLog | null {
+  if (!/FireSIGHT|FMC|NGFW|AC_BLOCKED\b|AC_ALLOW\b|firepower\s*management/i.test(line)) return null;
+  const src = line.match(/SRC[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const dst = line.match(/DST[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const policy = line.match(/(?:policy|rule)[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const action = line.match(/\b(AC_BLOCKED_BY|AC_ALLOW|BLOCKED|ALLOW|DENY)\b/i)?.[1];
+  const isBlocked = /block|BLOCK|deny|DENY/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "fmc",
+    level: isBlocked ? "warn" : "info",
+    category: "firewall",
+    message: `${action || "event"} ${src || ""} -> ${dst || ""} policy=${policy || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "fmc",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Ivanti Neurons EPM / Ivanti Endpoint Manager (formerly LANDesk)
+//   Syslog: Ivanti/LANDesk/HEAT with device= user= patch= action= events
+// ══════════════════════════════════════════════════════════════════════════════
+function parseIvanti(line: string): NormalizedLog | null {
+  if (!/ivanti|Ivanti|landesk|LANDesk|heat\s*itsm/i.test(line)) return null;
+  if (/pulse|connect\s*secure/i.test(line)) return null; // handled by parsePulseSecure
+  const device = line.match(/device[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const patch = line.match(/patch[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+"?(\S+)"?/i)?.[1];
+  const isFailure = /fail|failed|error/i.test(action || line);
+  return {
+    timestamp: new Date(),
+    source: "ivanti-epm",
+    level: isFailure ? "warn" : "info",
+    category: "endpoint",
+    message: `${action || "event"} device=${device || ""} user=${user || ""} ${patch ? `patch=${patch}` : ""}`,
+    user: user,
+    hostname: device,
+    rawLine: line,
+    parserUsed: "ivanti-epm",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Ping One / Ping Identity Cloud
+//   Text: pingone/PingOne with eventType= actor.userId= client.userAgent=
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePingOne(line: string): NormalizedLog | null {
+  if (!/pingone|PingOne|ping.identity|ping\s*one/i.test(line)) return null;
+  const evType = line.match(/eventType[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const user = line.match(/(?:actor\.)?userId[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/(?:ipAddress|ip)[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const isFailure = /fail|error|denied|rejected/i.test(evType || line);
+  return {
+    timestamp: new Date(),
+    source: "pingone",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${evType || "event"} user=${user || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "pingone",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Barracuda WAF (Web Application Firewall — not NG Firewall, not email)
+//   Syslog KV: log_type=WF|AT|SG|AC srcIP=... dstPort=... action=LOG|DENY|ALLOW...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBarracudaWAF(line: string): NormalizedLog | null {
+  if (!/barracuda|Barracuda/i.test(line)) return null;
+  if (!/log_type=(?:WF|AT|SG|AC)\b/i.test(line)) return null;
+  const srcIp = line.match(/srcIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const dstPort = line.match(/dstPort[=:\s]+(\d+)/i)?.[1];
+  const action = line.match(/action[=:\s]+(\S+)/i)?.[1];
+  const url = line.match(/url[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const logType = line.match(/log_type[=:\s]+(\S+)/i)?.[1];
+  const isBlocked = /DENY|BLOCK/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "barracuda-waf",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[${logType || "WAF"}] ${action || "access"} ${srcIp || ""} -> ${url || ""} port=${dstPort || ""}`,
+    sourceIp: srcIp,
+    port: dstPort ? parseInt(dstPort) : undefined,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "barracuda-waf",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Catalyst (IOS-based switches) — separate detection from generic Cisco IOS
+//   Syslog: %SW_MATM|%SPANNING_TREE|%PORT_SECURITY|%MAC_MOVE prefix
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoCatalyst(line: string): NormalizedLog | null {
+  if (!/%(SW_MATM|SPANNING_TREE|PORT_SECURITY|LINEPROTO|STORM_CONTROL|AUTHMGR|DOT1X|MAB|VLAN)/i.test(line)) return null;
+  if (!/%(CISCO|catalyst|SW_MATM)/i.test(line) && !/%(SW_MATM|PORT_SECURITY)/i.test(line)) {
+    if (!/\b(Gi|Fa|Te|Hu|Et)\d+\/\d+/i.test(line)) return null;
+  }
+  const m = line.match(/%([A-Z0-9_]+)-([A-Z0-9_]+)-([A-Z0-9_]+):/);
+  const mod = m?.[1];
+  const severity = m?.[2];
+  const msgId = m?.[3];
+  const ip = line.match(/([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})/)?.[1];
+  const mac = line.match(/([0-9a-fA-F]{4}\.[0-9a-fA-F]{4}\.[0-9a-fA-F]{4}|[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2})/)?.[1];
+  const sevNum = parseInt(severity || "6");
+  return {
+    timestamp: new Date(),
+    source: "cisco-catalyst",
+    level: sevNum <= 2 ? "error" : sevNum <= 4 ? "warn" : "info",
+    category: "network",
+    message: `${mod || "CISCO"}-${severity}-${msgId}: ${line.substring(line.indexOf(": ") + 2, 300)}`,
+    sourceIp: ip,
+    rawLine: line,
+    parserUsed: "cisco-catalyst",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -5007,6 +5180,176 @@ function parseZscalerZPA(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Cortex XSOAR / Demisto (SOAR platform audit log — JSON)
+//    { "Type": "playbook|task|incident", "ID": "...", "Status": "...", "Labels": [...] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseXSOARJson(obj: any): NormalizedLog | null {
+  if (!obj?.Type || !obj?.Status) return null;
+  if (!["playbook", "task", "incident", "task_result"].includes((obj.Type || "").toLowerCase())) return null;
+  if (!obj?.Labels && !obj?.ID) return null;
+  const isError = /error|failed|FAILED/i.test(obj.Status);
+  return {
+    timestamp: obj.Created ? new Date(obj.Created) : new Date(),
+    source: "xsoar",
+    level: isError ? "error" : "info",
+    category: "soar",
+    message: `[${obj.Type}] ${obj.Name || obj.ID || ""} status=${obj.Status}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "xsoar",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PingOne (Ping Identity cloud) — JSON format
+//    { "id": "...", "type": "SIGN_ON_COMPLETE|...", "actors": { "client": {...} } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePingOneJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.actors) return null;
+  if (!obj?.id || !obj?.createdAt) return null;
+  if (!obj?.actors?.user && !obj?.actors?.client) return null;
+  const user = obj.actors?.user?.name || obj.actors?.user?.id;
+  const ip = obj.client?.ipAddress || obj.context?.remoteIp;
+  const isFailure = /fail|error|denied/i.test(obj.result?.status || obj.type);
+  return {
+    timestamp: new Date(obj.createdAt),
+    source: "pingone",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${obj.type}: ${obj.result?.description || ""} user=${user || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "pingone",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Rubrik Backup / CDM (Cloud Data Management)
+//    { "eventId": "...", "objectType": "VirtualMachine|...", "status": "Success|Failure", "eventType": "Backup|..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRubrik(obj: any): NormalizedLog | null {
+  if (!obj?.objectType || !obj?.eventType || !obj?.status) return null;
+  if (!obj?.eventId && !obj?.jobId && !obj?.objectName) return null;
+  const isFailure = /failure|failed|error/i.test(obj.status);
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "rubrik",
+    level: isFailure ? "error" : "info",
+    category: "backup",
+    message: `${obj.eventType} ${obj.objectType}=${obj.objectName || ""} status=${obj.status}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "rubrik",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Netflow v9 / IPFIX enriched JSON (from collectors like Elastiflow, Akvorado)
+//    { "type": "flow", "src_addr": "...", "dst_addr": "...", "proto": N, "bytes": N }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNetflowJson(obj: any): NormalizedLog | null {
+  if (!obj?.src_addr || !obj?.dst_addr || !obj?.proto) return null;
+  if (!obj?.bytes && !obj?.in_bytes && !obj?.packets) return null;
+  if (!obj?.src_port && !obj?.dst_port && !obj?.direction) return null;
+  const protoNum = parseInt(obj.proto) || 0;
+  const protoName = protoNum === 6 ? "TCP" : protoNum === 17 ? "UDP" : protoNum === 1 ? "ICMP" : String(protoNum);
+  const bytes = parseInt(obj.bytes || obj.in_bytes || 0);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "netflow",
+    level: "info",
+    category: "network",
+    message: `FLOW ${obj.src_addr}:${obj.src_port || ""} -> ${obj.dst_addr}:${obj.dst_port || ""} proto=${protoName} bytes=${bytes}`,
+    sourceIp: obj.src_addr,
+    destinationIp: obj.dst_addr,
+    port: parseInt(obj.dst_port || 0),
+    protocol: protoName,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "netflow-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco ThousandEyes (network monitoring / synthetic testing)
+//    { "type": "alert", "alertName": "...", "severity": "CRITICAL|WARN|...", "permalink": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseThousandEyes(obj: any): NormalizedLog | null {
+  if (!obj?.alertName || !obj?.severity || !obj?.type) return null;
+  if (!obj?.permalink && !obj?.agents && !obj?.testId) return null;
+  const sev = String(obj.severity).toLowerCase();
+  return {
+    timestamp: obj.dateStart ? new Date(obj.dateStart) : new Date(),
+    source: "thousandeyes",
+    level: /critical/.test(sev) ? "error" : /warn|major/i.test(sev) ? "warn" : "info",
+    category: "monitoring",
+    message: `[${sev}] ${obj.alertName} test=${obj.testName || obj.testId || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "thousandeyes",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AppDynamics (APM / application performance monitoring)
+//    { "eventType": "ERROR|POLICY_VIOLATION|...", "application": "...", "tier": "...", "severity": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAppDynamics(obj: any): NormalizedLog | null {
+  if (!obj?.eventType || !obj?.application || !obj?.severity) return null;
+  if (!obj?.tier && !obj?.node && !obj?.accountName) return null;
+  const sev = String(obj.severity).toLowerCase();
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "appdynamics",
+    level: /critical|high/.test(sev) ? "error" : /warn|medium/i.test(sev) ? "warn" : "info",
+    category: "application",
+    message: `[${sev}] ${obj.eventType}: ${obj.summary || ""} app=${obj.application} tier=${obj.tier || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "appdynamics",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// New Relic (APM / observability)
+//    { "eventType": "ApmApplicationExit|...", "appName": "...", "severity": "...", "message": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNewRelic(obj: any): NormalizedLog | null {
+  if (!obj?.appName || !obj?.eventType) return null;
+  if (!obj?.accountId && !obj?.appId) return null;
+  if (!/NewRelic|Apm|Synthetics|Infrastructure|Alert|Violation/i.test(obj.eventType)) return null;
+  const sev = String(obj.severity || obj.priority || "info").toLowerCase();
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "newrelic",
+    level: /critical/.test(sev) ? "error" : /warn|high/i.test(sev) ? "warn" : "info",
+    category: "monitoring",
+    message: `[${obj.eventType}] ${obj.message || obj.conditionName || ""} app=${obj.appName}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "newrelic",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Datadog (security signals / log management)
+//    { "type": "signal", "attributes": { "title": "...", "severity": "...", "rule": {...} } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDatadog(obj: any): NormalizedLog | null {
+  const attrs = obj?.attributes;
+  if (!attrs?.title || !attrs?.severity || !attrs?.rule) return null;
+  if (!obj?.type || !["signal", "finding", "incident"].includes(obj.type)) return null;
+  const sev = String(attrs.severity).toLowerCase();
+  const srcIp = (attrs.tags || []).find((t: string) => t.startsWith("network.client.ip:"))?.split(":")[1];
+  return {
+    timestamp: attrs.timestamp ? new Date(attrs.timestamp) : new Date(),
+    source: "datadog",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "security",
+    message: `[${sev}] ${attrs.title}: ${(attrs.message || "").substring(0, 200)}`,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "datadog",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -5371,6 +5714,38 @@ function parseJSON(line: string): NormalizedLog | null {
     // Zscaler Private Access (ZPA) — needs SessionStatus + User + AppName + ClientPublicIp
     const zpa = parseZscalerZPA(obj);
     if (zpa) return zpa;
+
+    // Cortex XSOAR / Demisto JSON — needs Type=playbook|task|incident + Status
+    const xsoarJson = parseXSOARJson(obj);
+    if (xsoarJson) return xsoarJson;
+
+    // PingOne JSON — needs type + actors + id + createdAt
+    const pingOneJson = parsePingOneJson(obj);
+    if (pingOneJson) return pingOneJson;
+
+    // Rubrik CDM — needs objectType + eventType + status + (eventId or objectName)
+    const rubrik = parseRubrik(obj);
+    if (rubrik) return rubrik;
+
+    // Netflow enriched JSON — needs src_addr + dst_addr + proto + (bytes or packets)
+    const netflowJson = parseNetflowJson(obj);
+    if (netflowJson) return netflowJson;
+
+    // Cisco ThousandEyes — needs alertName + severity + type + (permalink or testId)
+    const thousandEyes = parseThousandEyes(obj);
+    if (thousandEyes) return thousandEyes;
+
+    // AppDynamics APM — needs eventType + application + severity + (tier or node)
+    const appDynamics = parseAppDynamics(obj);
+    if (appDynamics) return appDynamics;
+
+    // New Relic APM/observability — needs appName + eventType + accountId
+    const newRelic = parseNewRelic(obj);
+    if (newRelic) return newRelic;
+
+    // Datadog security signals — needs attributes.title + attributes.severity + attributes.rule
+    const datadog = parseDatadog(obj);
+    if (datadog) return datadog;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -6101,6 +6476,48 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 111. Cortex XSOAR / Demisto (text format)
+  if (/xsoar|XSOAR|demisto|Demisto|cortex.soar/i.test(trimmed)) {
+    const parsed = parseXSOAR(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 112. LogRhythm SIEM
+  if (/logrhythm|LogRhythm|LR-|LRPM|LrAIE/i.test(trimmed)) {
+    const parsed = parseLogRhythm(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 113. Cisco FMC / FireSIGHT
+  if (/FireSIGHT|FMC|AC_BLOCKED|firepower\s*management/i.test(trimmed)) {
+    const parsed = parseFMC(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 114. Ivanti Neurons EPM (not Pulse/VPN)
+  if (/ivanti|landesk|LANDesk/i.test(trimmed) && !/pulse|connect\s*secure/i.test(trimmed)) {
+    const parsed = parseIvanti(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 115. PingOne (text format)
+  if (/pingone|PingOne|ping\s*one/i.test(trimmed)) {
+    const parsed = parsePingOne(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 116. Barracuda WAF (distinct from NG Firewall and email)
+  if (/barracuda|Barracuda/i.test(trimmed) && /log_type=(?:WF|AT|SG|AC)/i.test(trimmed)) {
+    const parsed = parseBarracudaWAF(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 117. Cisco Catalyst switches (L2/L3 events — separate from generic IOS/ASA)
+  if (/%(SW_MATM|PORT_SECURITY|DOT1X|AUTHMGR|MAB|STORM_CONTROL)/i.test(trimmed)) {
+    const parsed = parseCiscoCatalyst(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -6343,4 +6760,20 @@ export const PARSER_REGISTRY = [
   { name: "Microsoft Defender for Identity", format: "JSON", vendors: "Microsoft Defender for Identity (MDI), Azure ATP", detector: "Category + ExternalId + Severity + Entities[] in JSON" },
   { name: "Azure Sentinel / Microsoft Sentinel", format: "JSON", vendors: "Microsoft Sentinel (Azure Sentinel) SIEM", detector: "properties.severity + properties.title + properties.incidentNumber in JSON incident" },
   { name: "Zscaler Private Access (ZPA)", format: "JSON", vendors: "Zscaler Private Access (zero trust network access)", detector: "SessionStatus + User + AppName + ClientPublicIp in JSON (distinct from Zscaler Internet Access)" },
+  // ── Batch 8: SOAR, APM, observability, additional network/endpoint ──────────
+  { name: "Cortex XSOAR / Demisto (text)", format: "Syslog/Text", vendors: "Palo Alto Cortex XSOAR, Demisto SOAR platform", detector: "xsoar/XSOAR/demisto/Demisto keyword with incident= playbook= status= fields" },
+  { name: "Cortex XSOAR / Demisto (JSON)", format: "JSON", vendors: "Palo Alto Cortex XSOAR, Demisto SOAR platform", detector: "Type=playbook|task|incident + Status + Labels in JSON" },
+  { name: "LogRhythm SIEM", format: "Syslog/Text", vendors: "LogRhythm SIEM, LogRhythm NextGen SIEM Platform", detector: "logrhythm/LR-/LRPM/LrAIE keyword with alarm/alert/threat events" },
+  { name: "Cisco FMC / FireSIGHT", format: "Syslog/Text", vendors: "Cisco Firepower Management Center, FireSIGHT System", detector: "FireSIGHT/FMC/AC_BLOCKED|AC_ALLOW keywords (eStreamer syslog export)" },
+  { name: "Ivanti Neurons EPM", format: "Syslog/Text", vendors: "Ivanti Neurons EPM (formerly LANDesk/LANDESK)", detector: "ivanti/landesk keyword with device= user= patch= action= fields (not Pulse VPN)" },
+  { name: "PingOne (text)", format: "Syslog/Text", vendors: "Ping Identity PingOne cloud (text logs)", detector: "pingone/PingOne keyword with eventType= userId= ipAddress= fields" },
+  { name: "PingOne (JSON)", format: "JSON", vendors: "Ping Identity PingOne cloud (JSON audit API)", detector: "type + actors.user.email + id + createdAt in JSON" },
+  { name: "Barracuda WAF", format: "Syslog/Text", vendors: "Barracuda Web Application Firewall (not NG Firewall or Email)", detector: "barracuda keyword + log_type=WF|AT|SG|AC with srcIP= dstPort= action= fields" },
+  { name: "Cisco Catalyst (L2/L3)", format: "Syslog", vendors: "Cisco Catalyst switches (IOS-based L2/L3)", detector: "%SW_MATM|PORT_SECURITY|DOT1X|AUTHMGR|MAB|STORM_CONTROL syslog codes with port interface IDs" },
+  { name: "Rubrik CDM", format: "JSON", vendors: "Rubrik Cloud Data Management (backup/recovery)", detector: "objectType + eventType + status + (eventId or objectName) in JSON" },
+  { name: "Netflow JSON", format: "JSON", vendors: "Netflow v9/IPFIX enriched JSON (Elastiflow, Akvorado, etc.)", detector: "src_addr + dst_addr + proto + (bytes or packets) + (src_port or dst_port) in JSON" },
+  { name: "Cisco ThousandEyes", format: "JSON", vendors: "Cisco ThousandEyes (network monitoring / synthetic testing)", detector: "alertName + severity + type + (permalink or testId) in JSON" },
+  { name: "AppDynamics APM", format: "JSON", vendors: "Cisco AppDynamics application performance monitoring", detector: "eventType + application + severity + (tier or node) in JSON" },
+  { name: "New Relic", format: "JSON", vendors: "New Relic observability platform", detector: "appName + eventType + accountId in JSON; eventType matches Apm/Synthetics/Infrastructure patterns" },
+  { name: "Datadog Security", format: "JSON", vendors: "Datadog security signals / SIEM", detector: "type=signal|finding + attributes.title + attributes.severity + attributes.rule in JSON" },
 ];
