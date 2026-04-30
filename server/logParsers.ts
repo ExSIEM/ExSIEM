@@ -5379,6 +5379,135 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 73 — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────
+
+// Stellar Cyber Open XDR platform syslog
+//   stellar-xdr: alert_id=SC-12345 stage=Lateral_Movement score=92 src_ip=10.1.1.5 dst_ip=10.2.2.6 tactic=Discovery
+function parseStellarCyberSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:stellar[.\-]cyber|stellar[.\-]xdr|starlight\.stellar)\b/i.test(line)) return null;
+  if (!/\b(?:alert_id=SC-|xdr_kill_chain=|stage=|tactic=|interflow=)\b/i.test(line)) return null;
+  const alertId = line.match(/\balert_id=(SC-\S+)/i)?.[1];
+  const stage = line.match(/\b(?:stage|xdr_kill_chain)=([^\s,]+)/i)?.[1];
+  const score = line.match(/\bscore=(\d+)/i)?.[1];
+  const tactic = line.match(/\btactic=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:src_ip|srcip)=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstIp = line.match(/\b(?:dst_ip|dstip)=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const sev = parseInt(score || "0");
+  return {
+    timestamp: new Date(),
+    source: "stellar-cyber",
+    level: sev >= 90 ? "error" : sev >= 70 ? "warn" : "info",
+    category: "xdr",
+    message: `[StellarCyber] ${stage || "alert"} alert=${alertId || ""} tactic=${tactic || ""} score=${score || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "stellar-cyber-syslog",
+  };
+}
+
+// Hunters.ai SOC Platform syslog
+//   hunters: lead_id=HNT-56789 rule=Lateral_Movement_via_SMB severity=critical src=10.1.1.5 entity=jdoe@corp.com
+function parseHuntersSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:hunters[.\-]ai|hunters\.soc|hnt[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:lead_id=HNT-|hunter_rule=|entity_type=|soc_lead=)\b/i.test(line)) return null;
+  const leadId = line.match(/\blead_id=(HNT-\S+)/i)?.[1];
+  const rule = line.match(/\b(?:rule|hunter_rule)=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const src = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const entity = line.match(/\bentity=([^\s,]+)/i)?.[1];
+  const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "hunters-ai",
+    level: lvl,
+    category: "siem",
+    message: `[Hunters] ${rule || "lead"} lead=${leadId || ""} severity=${severity || ""} entity=${entity || ""}`,
+    sourceIp: src,
+    user: entity,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "hunters-ai-syslog",
+  };
+}
+
+// Code42 Incydr insider threat syslog
+//   code42: event_id=C42-78901 type=FILE_EXFILTRATION risk_score=85 user=jdoe@corp.com file_name=Q4_strategy.xlsx dest=Dropbox
+function parseCode42IncydrSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:code42|incydr|c42[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:event_id=C42-|type=FILE_EXFILTRATION|risk_score=\d|dest_category=|file_name=)\b/i.test(line)) return null;
+  const eventId = line.match(/\bevent_id=(C42-\S+)/i)?.[1];
+  const evType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const score = line.match(/\brisk_score=(\d+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const file = line.match(/\bfile_name=([^\s,]+)/i)?.[1];
+  const dest = line.match(/\b(?:dest|dest_category)=([^\s,]+)/i)?.[1];
+  const sev = parseInt(score || "0");
+  return {
+    timestamp: new Date(),
+    source: "code42-incydr",
+    level: sev >= 80 ? "error" : sev >= 50 ? "warn" : "info",
+    category: "dlp",
+    message: `[Code42] ${evType || "event"} id=${eventId || ""} user=${user || ""} file=${file || ""} dest=${dest || ""}`,
+    user,
+    action: /exfiltration|upload|sync/i.test(evType || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "code42-incydr-syslog",
+  };
+}
+
+// ThreatConnect threat intelligence platform syslog
+//   threatconnect: indicator_id=TC-11223 type=Address value=192.168.1.1 rating=5 confidence=75 owner=MyOrg threat=APT28
+function parseThreatConnectSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:threatconnect|threat[.\-]connect|tc[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:indicator_id=TC-|tc_indicator=|rating=\d|confidence=\d|owner=)\b/i.test(line)) return null;
+  const indicatorId = line.match(/\bindicator_id=(TC-\S+)/i)?.[1];
+  const indType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const value = line.match(/\bvalue=([^\s,]+)/i)?.[1];
+  const rating = line.match(/\brating=(\d+)/i)?.[1];
+  const confidence = line.match(/\bconfidence=(\d+)/i)?.[1];
+  const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
+  const r = parseInt(rating || "0");
+  return {
+    timestamp: new Date(),
+    source: "threatconnect",
+    level: r >= 4 ? "error" : r >= 2 ? "warn" : "info",
+    category: "threat-intel",
+    message: `[ThreatConnect] ${indType || "indicator"} id=${indicatorId || ""} value=${value || ""} rating=${rating || ""} threat=${threat || ""}`,
+    sourceIp: /address|ip/i.test(indType || "") ? value : undefined,
+    action: r >= 3 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "threatconnect-syslog",
+  };
+}
+
+// Arctic Wolf Networks MDR syslog
+//   arctic-wolf: observation_id=AW-44556 type=Escalation severity=critical tactic=Persistence src_ip=10.5.5.5 user=admin
+function parseArcticWolfSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:arctic[.\-]wolf|arcticwolf|aw[.\-]mdr)\b/i.test(line)) return null;
+  if (!/\b(?:observation_id=AW-|aw_observation=|managed_detection=|triage_state=|mdr_alert=)\b/i.test(line)) return null;
+  const obsId = line.match(/\bobservation_id=(AW-\S+)/i)?.[1];
+  const type = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const tactic = line.match(/\btactic=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const lvl = /critical/i.test(severity || "") ? "error" : /high/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "arctic-wolf",
+    level: lvl,
+    category: "mdr",
+    message: `[ArcticWolf] ${type || "observation"} id=${obsId || ""} severity=${severity || ""} tactic=${tactic || ""} user=${user || ""}`,
+    sourceIp: srcIp,
+    user,
+    action: "alert",
+    rawLine: line,
+    parserUsed: "arctic-wolf-syslog",
+  };
+}
+
 // ── Batch 72 — Splunk ES, Microsoft Defender XDR, SentinelOne, Trellix, Tanium ──────────────────
 
 // Splunk Enterprise Security (ES) notable event syslog
@@ -6380,6 +6509,119 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 73 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Stellar Cyber Open XDR alert JSON
+//   { "alert_id": "SC-12345", "xdr_kill_chain": "Lateral Movement", "score": 92, "tactic": "Discovery",
+//     "src_ip": "10.1.1.5", "dst_ip": "10.2.2.6", "asset": "server01" }
+function parseStellarCyberJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_id?.toString().startsWith("SC-") && !obj?.xdr_kill_chain) return null;
+  if (!obj?.score && !obj?.tactic) return null;
+  const score = typeof obj.score === "number" ? obj.score : parseInt(obj.score || "0");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "stellar-cyber",
+    level: score >= 90 ? "error" : score >= 70 ? "warn" : "info",
+    category: "xdr",
+    message: `[StellarCyber] ${obj.xdr_kill_chain || "alert"} id=${obj.alert_id || ""} tactic=${obj.tactic || ""} score=${obj.score || ""}`,
+    sourceIp: obj.src_ip,
+    destinationIp: obj.dst_ip,
+    hostname: obj.asset || obj.hostname,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "stellar-cyber-json",
+  };
+}
+
+// Hunters.ai SOC Platform lead JSON
+//   { "lead_id": "HNT-56789", "rule": "Lateral_Movement_via_SMB", "severity": "critical",
+//     "entity": { "type": "user", "email": "jdoe@corp.com" }, "src_ip": "10.1.1.5" }
+function parseHuntersJson(obj: any): NormalizedLog | null {
+  if (!obj?.lead_id?.toString().startsWith("HNT-") && !obj?.hunter_rule) return null;
+  if (!obj?.severity && !obj?.rule) return null;
+  const lvl: "error" | "warn" | "info" = /critical/i.test(obj.severity || "") ? "error" : /high/i.test(obj.severity || "") ? "warn" : "info";
+  const entity = obj.entity?.email || obj.entity?.name || obj.entity;
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "hunters-ai",
+    level: lvl,
+    category: "siem",
+    message: `[Hunters] ${obj.rule || obj.hunter_rule || "lead"} id=${obj.lead_id || ""} severity=${obj.severity || ""} entity=${entity || ""}`,
+    sourceIp: obj.src_ip,
+    user: typeof entity === "string" ? entity : undefined,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "hunters-ai-json",
+  };
+}
+
+// Code42 Incydr insider threat JSON
+//   { "eventId": "C42-78901", "type": "FILE_EXFILTRATION", "riskScore": 85,
+//     "user": { "userUid": "u123", "email": "jdoe@corp.com" }, "file": { "fileName": "Q4_strategy.xlsx" },
+//     "destination": { "category": "Cloud Storage", "name": "Dropbox" } }
+function parseCode42IncydrJson(obj: any): NormalizedLog | null {
+  if (!obj?.eventId?.toString().startsWith("C42-") && !obj?.riskScore) return null;
+  if (!obj?.type && !obj?.file?.fileName) return null;
+  const score = typeof obj.riskScore === "number" ? obj.riskScore : parseInt(obj.riskScore || "0");
+  const userEmail = obj.user?.email || obj.userEmail;
+  const fileName = obj.file?.fileName || obj.fileName;
+  const dest = obj.destination?.name || obj.destination?.category || obj.dest;
+  return {
+    timestamp: obj.eventTimestamp ? new Date(obj.eventTimestamp) : new Date(),
+    source: "code42-incydr",
+    level: score >= 80 ? "error" : score >= 50 ? "warn" : "info",
+    category: "dlp",
+    message: `[Code42] ${obj.type || "event"} id=${obj.eventId || ""} user=${userEmail || ""} file=${fileName || ""} dest=${dest || ""}`,
+    user: userEmail,
+    action: /exfiltration|upload|sync/i.test(obj.type || "") ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "code42-incydr-json",
+  };
+}
+
+// ThreatConnect threat intelligence JSON
+//   { "id": "TC-11223", "type": "Address", "summary": "192.168.1.1", "rating": 5,
+//     "confidence": 75, "owner": { "name": "MyOrg" }, "threatAssessRating": 4.5 }
+function parseThreatConnectJson(obj: any): NormalizedLog | null {
+  if (!obj?.id?.toString().startsWith("TC-") && !obj?.threatAssessRating) return null;
+  if (!obj?.summary && !obj?.type) return null;
+  const rating = typeof obj.rating === "number" ? obj.rating : parseFloat(obj.rating || "0");
+  const confidence = typeof obj.confidence === "number" ? obj.confidence : parseInt(obj.confidence || "0");
+  return {
+    timestamp: obj.dateAdded ? new Date(obj.dateAdded) : new Date(),
+    source: "threatconnect",
+    level: rating >= 4 ? "error" : rating >= 2 ? "warn" : "info",
+    category: "threat-intel",
+    message: `[ThreatConnect] ${obj.type || "indicator"} id=${obj.id || ""} value=${obj.summary || ""} rating=${obj.rating || ""} confidence=${confidence}`,
+    sourceIp: /address|ip/i.test(obj.type || "") ? obj.summary : undefined,
+    action: rating >= 3 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "threatconnect-json",
+  };
+}
+
+// Arctic Wolf Networks MDR observation JSON
+//   { "observation_id": "AW-44556", "type": "Escalation", "severity": "critical",
+//     "tactic": "Persistence", "src_ip": "10.5.5.5", "user": "admin", "asset": "dc01.corp.com" }
+function parseArcticWolfJson(obj: any): NormalizedLog | null {
+  if (!obj?.observation_id?.toString().startsWith("AW-") && !obj?.mdr_alert) return null;
+  if (!obj?.severity && !obj?.tactic) return null;
+  const lvl: "error" | "warn" | "info" = /critical/i.test(obj.severity || "") ? "error" : /high/i.test(obj.severity || "") ? "warn" : "info";
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "arctic-wolf",
+    level: lvl,
+    category: "mdr",
+    message: `[ArcticWolf] ${obj.type || "observation"} id=${obj.observation_id || ""} severity=${obj.severity || ""} tactic=${obj.tactic || ""}`,
+    sourceIp: obj.src_ip,
+    hostname: obj.asset || obj.hostname,
+    user: obj.user,
+    action: "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "arctic-wolf-json",
   };
 }
 
@@ -25344,6 +25586,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 73 JSON parsers — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf
+
+    // Stellar Cyber Open XDR — needs alert_id (SC-*) + xdr_kill_chain + score + tactic
+    const stellarCyberJ = parseStellarCyberJson(obj);
+    if (stellarCyberJ) return stellarCyberJ;
+
+    // Hunters.ai SOC Platform — needs lead_id (HNT-*) + rule + severity + entity
+    const huntersJ = parseHuntersJson(obj);
+    if (huntersJ) return huntersJ;
+
+    // Code42 Incydr — needs eventId (C42-*) + type + riskScore + file.fileName
+    const code42J = parseCode42IncydrJson(obj);
+    if (code42J) return code42J;
+
+    // ThreatConnect — needs id (TC-*) + summary + rating + confidence
+    const threatConnectJ = parseThreatConnectJson(obj);
+    if (threatConnectJ) return threatConnectJ;
+
+    // Arctic Wolf Networks MDR — needs observation_id (AW-*) + severity + tactic
+    const arcticWolfJ = parseArcticWolfJson(obj);
+    if (arcticWolfJ) return arcticWolfJ;
+
     // ── Batch 72 JSON parsers — Splunk ES, Defender XDR, SentinelOne, Trellix ─────────────────────
 
     // Splunk ES notable event — needs notable_id (SA-ThreatIntel-*) + search_name + risk_score
@@ -28631,6 +28895,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 73 — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────
+
+  // 512. Stellar Cyber Open XDR alert
+  if (/\b(?:stellar[.\-]cyber|stellar[.\-]xdr|starlight\.stellar)\b/i.test(trimmed) && /\b(?:alert_id=SC-|xdr_kill_chain=|stage=|tactic=|interflow=)\b/i.test(trimmed)) {
+    const parsed = parseStellarCyberSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 513. Hunters.ai SOC lead
+  if (/\b(?:hunters[.\-]ai|hunters\.soc|hnt[.\-]platform)\b/i.test(trimmed) && /\b(?:lead_id=HNT-|hunter_rule=|entity_type=|soc_lead=)\b/i.test(trimmed)) {
+    const parsed = parseHuntersSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 514. Code42 Incydr insider threat
+  if (/\b(?:code42|incydr|c42[.\-]agent)\b/i.test(trimmed) && /\b(?:event_id=C42-|type=FILE_EXFILTRATION|risk_score=\d|dest_category=|file_name=)\b/i.test(trimmed)) {
+    const parsed = parseCode42IncydrSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 515. ThreatConnect TI platform
+  if (/\b(?:threatconnect|threat[.\-]connect|tc[.\-]platform)\b/i.test(trimmed) && /\b(?:indicator_id=TC-|tc_indicator=|rating=\d|confidence=\d|owner=)\b/i.test(trimmed)) {
+    const parsed = parseThreatConnectSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 516. Arctic Wolf Networks MDR
+  if (/\b(?:arctic[.\-]wolf|arcticwolf|aw[.\-]mdr)\b/i.test(trimmed) && /\b(?:observation_id=AW-|aw_observation=|managed_detection=|triage_state=|mdr_alert=)\b/i.test(trimmed)) {
+    const parsed = parseArcticWolfSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 72 — Splunk ES, Microsoft Defender XDR, SentinelOne, Trellix, Tanium ─────────────────
 
   // 507. Splunk Enterprise Security notable event
@@ -30753,6 +31049,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 73: Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────────
+  { name: "Stellar Cyber Open XDR (syslog)", format: "Syslog/Text", vendors: "Stellar Cyber Open XDR platform alert syslog", detector: "stellar-cyber|stellar-xdr keyword with alert_id=SC-|xdr_kill_chain=|stage=|tactic= fields" },
+  { name: "Hunters.ai SOC Platform (syslog)", format: "Syslog/Text", vendors: "Hunters.ai AI-driven SOC platform lead syslog", detector: "hunters-ai|hunters.soc keyword with lead_id=HNT-|hunter_rule=|entity_type=|soc_lead= fields" },
+  { name: "Code42 Incydr (syslog)", format: "Syslog/Text", vendors: "Code42 Incydr insider threat detection syslog", detector: "code42|incydr keyword with event_id=C42-|type=FILE_EXFILTRATION|risk_score=|dest_category= fields" },
+  { name: "ThreatConnect TI Platform (syslog)", format: "Syslog/Text", vendors: "ThreatConnect threat intelligence platform indicator syslog", detector: "threatconnect keyword with indicator_id=TC-|rating=N|confidence=N|owner= fields" },
+  { name: "Arctic Wolf Networks MDR (syslog)", format: "Syslog/Text", vendors: "Arctic Wolf Networks MDR observation syslog", detector: "arctic-wolf|arcticwolf keyword with observation_id=AW-|managed_detection=|triage_state=|mdr_alert= fields" },
+  { name: "Stellar Cyber Open XDR (JSON)", format: "JSON", vendors: "Stellar Cyber Open XDR alert JSON", detector: "alert_id (SC-*) + xdr_kill_chain + score + tactic in JSON" },
+  { name: "Hunters.ai SOC Platform (JSON)", format: "JSON", vendors: "Hunters.ai AI-driven SOC Platform lead JSON", detector: "lead_id (HNT-*) + rule + severity + entity object in JSON" },
+  { name: "Code42 Incydr (JSON)", format: "JSON", vendors: "Code42 Incydr insider threat detection JSON", detector: "eventId (C42-*) + type + riskScore + file.fileName + destination in JSON" },
+  { name: "ThreatConnect TI Platform (JSON)", format: "JSON", vendors: "ThreatConnect threat intelligence indicator JSON (API)", detector: "id (TC-*) + type + summary + rating + confidence in JSON" },
+  { name: "Arctic Wolf Networks MDR (JSON)", format: "JSON", vendors: "Arctic Wolf Networks MDR observation JSON", detector: "observation_id (AW-*) + type + severity + tactic + src_ip in JSON" },
 
   // ── Batch 72: Splunk ES, Microsoft Defender XDR, SentinelOne, Trellix, Tanium ─────────────────────
   { name: "Splunk Enterprise Security (syslog)", format: "Syslog/Text", vendors: "Splunk Enterprise Security (ES) notable event syslog", detector: "splunk-es keyword with notable_id=SA-ThreatIntel|search_name=|risk_score=|status=New fields" },
