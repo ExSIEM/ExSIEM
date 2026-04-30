@@ -5379,6 +5379,110 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 67 — VMware vSphere, Nutanix, HPE Aruba, Juniper Mist, Extreme Networks ──────────────
+
+// VMware vSphere / vCenter syslog
+//   vpxd: task=vim.VirtualMachine.powerOff user=VSPHERE.LOCAL\admin vm=WebServer-01 dc=Datacenter1 host=esx-01.corp
+function parseVMwarevSphereSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vpxd|vcenter|vsphere|vmware)\b/i.test(line)) return null;
+  if (!/\b(?:task=vim\.|vm=|host=esx|LoginFailure|vim\.event\.|UserLoggedIn|UserLoggedOut)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const task = /\btask=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const vm = /\bvm=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const dc = /\bdc=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const host = /\bhost=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const event = /\b(UserLoggedIn|UserLoggedOut|LoginFailure|PowerOff|PowerOn|Snapshot|VmReconfigured|DvsPortLeave)\b/i.exec(line)?.[1] ?? task.split(".").pop() ?? "vSphereEvent";
+  const isFailure = /\b(LoginFailure|Error|Failed)\b/i.test(line);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "vsphere",
+    level: isFailure ? "error" : "info",
+    category: "virtualization",
+    message: `vSphere: ${event}${vm ? ` vm=${vm}` : ""}${host ? ` host=${host}` : ""}${dc ? ` dc=${dc}` : ""}${user ? ` user=${user}` : ""}`,
+    user: user || undefined,
+    hostname: host || undefined,
+    rawLine: line,
+    parserUsed: "parseVMwarevSphereSyslog",
+  };
+}
+
+// Nutanix AHV/AOS cluster syslog
+//   nutanix: cluster=CX-PROD-01 vm=AppServer-3 event=LiveMigration source_host=node-01 target_host=node-02 reason=HostMaintenance
+function parseNutanixSyslog(line: string): NormalizedLog | null {
+  if (!/\bnutanix\b/i.test(line)) return null;
+  if (!/\b(?:cluster=|LiveMigration|snapshot=|source_host=|AHV|CVM|NCC|prism)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\b(LiveMigration|SnapshotCreate|VmClone|NodeDown|DiskFailure|AlertTriggered|StorageAlert)\b/i.exec(line)?.[1] ?? "NutanixEvent";
+  const cluster = /\bcluster=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const vm = /\bvm=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const sourceHost = /\bsource_host=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const targetHost = /\btarget_host=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const reason = /\breason=([\w]+)/i.exec(line)?.[1] ?? "";
+  const isAlert = /\b(NodeDown|DiskFailure|AlertTriggered|StorageAlert)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "nutanix",
+    level: isAlert ? "warn" : "info",
+    category: "virtualization",
+    message: `Nutanix: ${event}${cluster ? ` cluster=${cluster}` : ""}${vm ? ` vm=${vm}` : ""}${sourceHost ? ` src=${sourceHost}` : ""}${targetHost ? ` dst=${targetHost}` : ""}${reason ? ` reason=${reason}` : ""}`,
+    rawLine: line,
+    parserUsed: "parseNutanixSyslog",
+  };
+}
+
+// HPE Aruba networking (ClearPass / ArubaOS-CX) syslog
+//   aruba: event=RadiusAuthSuccess user=jdoe@corp.com mac=AA:BB:CC:DD:EE:FF nas_ip=10.1.1.1 vlan=100 role=employee ssid=CORP-WIFI
+function parseHPEArubaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aruba|clearpass|arubaos)\b/i.test(line)) return null;
+  if (!/\b(?:RadiusAuth|nas_ip=|ssid=|role=employee|vlan=\d|ClearPass)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\b(RadiusAuthSuccess|RadiusAuthFailure|MacAuthSuccess|MacAuthFailure|RolesChanged|DisconnectRequest)\b/i.exec(line)?.[1] ?? "ArubaEvent";
+  const user = /\buser=([\w@.\-]+)/i.exec(line)?.[1] ?? "";
+  const mac = /\bmac=([\w:.\-]+)/i.exec(line)?.[1] ?? "";
+  const nasIp = /\bnas_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const vlan = /\bvlan=(\d+)/i.exec(line)?.[1] ?? "";
+  const role = /\brole=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const ssid = /\bssid=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const isFailure = /\b(Failure|Failed|Reject)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "aruba",
+    level: isFailure ? "warn" : "info",
+    category: "network_access_control",
+    message: `Aruba: ${event}${user ? ` user=${user}` : ""}${ssid ? ` ssid=${ssid}` : ""}${role ? ` role=${role}` : ""}${vlan ? ` vlan=${vlan}` : ""}${mac ? ` mac=${mac}` : ""}`,
+    sourceIp: nasIp || undefined,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseHPEArubaSyslog",
+  };
+}
+
+// Extreme Networks ExtremeCloud IQ / EXOS syslog
+//   extreme: ap_serial=17301234567 event=ClientAssociation client_mac=AA:BB:CC:DD:EE:FF ssid=GUEST_WIFI channel=6 snr=28 vlan=200
+function parseExtremeNetworksSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:extreme[.\-]networks|extremecloud|extremexos|EXOS)\b/i.test(line)) return null;
+  if (!/\b(?:ap_serial=|ClientAssociation|snr=\d|ExtremeXOS|slot=\d+)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\b(ClientAssociation|ClientDeauth|APReboot|LinkUp|LinkDown|AuthFailure)\b/i.exec(line)?.[1] ?? "ExtremeEvent";
+  const apSerial = /\bap_serial=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const clientMac = /\bclient_mac=([\w:.\-]+)/i.exec(line)?.[1] ?? "";
+  const ssid = /\bssid=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const channel = /\bchannel=(\d+)/i.exec(line)?.[1] ?? "";
+  const vlan = /\bvlan=(\d+)/i.exec(line)?.[1] ?? "";
+  const snr = /\bsnr=(\d+)/i.exec(line)?.[1] ?? "";
+  const isFailure = /\b(Deauth|Reboot|Down|Failure)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "extreme-networks",
+    level: isFailure ? "warn" : "info",
+    category: "wireless",
+    message: `Extreme: ${event}${apSerial ? ` ap=${apSerial}` : ""}${ssid ? ` ssid=${ssid}` : ""}${channel ? ` ch=${channel}` : ""}${vlan ? ` vlan=${vlan}` : ""}${snr ? ` snr=${snr}` : ""}`,
+    rawLine: line,
+    parserUsed: "parseExtremeNetworksSyslog",
+  };
+}
+
 // ── Batch 66 — Claroty, Dragos, Armis, Veritas NetBackup, Commvault ──────────────────────────────
 
 // Claroty ICS/OT security syslog
@@ -5702,6 +5806,60 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 67 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// VMware vSphere / vCenter JSON
+//   { "event": "UserLoggedIn", "user": "VSPHERE.LOCAL\\admin", "vm": "WebServer-01", "host": "esx-01.corp", "dc": "Datacenter1" }
+function parseVMwarevSphereJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const event = obj.event ?? obj.eventType ?? obj.type ?? "";
+  const user = obj.user ?? obj.userName ?? "";
+  const vm = obj.vm ?? obj.vmName ?? "";
+  const host = obj.host ?? obj.hostname ?? obj.hostName ?? "";
+  const dc = obj.dc ?? obj.datacenter ?? "";
+  if (!event || (!vm && !host)) return null;
+  if (!/\b(?:vim\.|Vsphere|vCenter|vpxd|UserLogged|LoginFail|VmReconfigured|DvsPort|Snapshot)\b/i.test(String(event) + String(obj.source ?? "") + String(obj.product ?? ""))) return null;
+  const isFailure = /\b(LoginFail|Error|Failed|Fault)\b/i.test(event);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "vsphere",
+    level: isFailure ? "error" : "info",
+    category: "virtualization",
+    message: `vSphere: ${event}${vm ? ` vm=${vm}` : ""}${host ? ` host=${host}` : ""}${dc ? ` dc=${dc}` : ""}${user ? ` user=${user}` : ""}`,
+    user: user || undefined,
+    hostname: host || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseVMwarevSphereJson",
+  };
+}
+
+// HPE Aruba / ClearPass JSON
+//   { "event": "RadiusAuthSuccess", "user": "jdoe@corp.com", "mac": "AA:BB:CC:DD:EE:FF", "nas_ip": "10.1.1.1", "ssid": "CORP-WIFI", "role": "employee" }
+function parseHPEArubaJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const event = obj.event ?? obj.type ?? "";
+  const user = obj.user ?? obj.username ?? "";
+  const mac = obj.mac ?? obj.client_mac ?? "";
+  const nasIp = obj.nas_ip ?? obj.nasIp ?? "";
+  const ssid = obj.ssid ?? "";
+  const role = obj.role ?? "";
+  const vlan = obj.vlan ?? "";
+  if (!event || !mac) return null;
+  if (!/\b(?:Radius|Aruba|ClearPass|NAC|Mac.*Auth|Auth.*Success|Auth.*Failure)\b/i.test(String(event) + String(obj.source ?? ""))) return null;
+  const isFailure = /\b(Failure|Failed|Reject)\b/i.test(event);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "aruba",
+    level: isFailure ? "warn" : "info",
+    category: "network_access_control",
+    message: `Aruba: ${event}${user ? ` user=${user}` : ""}${ssid ? ` ssid=${ssid}` : ""}${role ? ` role=${role}` : ""}${vlan ? ` vlan=${vlan}` : ""}`,
+    sourceIp: nasIp || undefined,
+    user: user || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseHPEArubaJson",
   };
 }
 
@@ -24309,6 +24467,16 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 67 JSON parsers — VMware vSphere, HPE Aruba ────────────────────────────────────────
+
+    // VMware vSphere/vCenter — needs event (vim.*|UserLogged*|LoginFail*) + vm/host
+    const vSphereJ = parseVMwarevSphereJson(obj);
+    if (vSphereJ) return vSphereJ;
+
+    // HPE Aruba / ClearPass — needs event (RadiusAuth*) + mac + nas_ip/ssid
+    const arubaJ = parseHPEArubaJson(obj);
+    if (arubaJ) return arubaJ;
+
     // ── Batch 66 JSON parsers — Claroty, Dragos, Armis, NetBackup, Commvault ─────────────────────
 
     // Claroty ICS/OT — needs asset + zone + AlertType + protocol (OT context)
@@ -27500,6 +27668,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 67 — VMware vSphere, Nutanix, HPE Aruba, Juniper Mist, Extreme Networks ─────────────
+
+  // 482. VMware vSphere / vCenter
+  if (/\b(?:vpxd|vcenter|vsphere|vmware)\b/i.test(trimmed) && /\b(?:task=vim\.|vm=|host=esx|LoginFailure|vim\.event\.|UserLoggedIn|UserLoggedOut)\b/i.test(trimmed)) {
+    const parsed = parseVMwarevSphereSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 483. Nutanix AHV/AOS cluster
+  if (/\bnutanix\b/i.test(trimmed) && /\b(?:cluster=|LiveMigration|snapshot=|source_host=|AHV|CVM|NCC|prism)\b/i.test(trimmed)) {
+    const parsed = parseNutanixSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 484. HPE Aruba / ClearPass NAC
+  if (/\b(?:aruba|clearpass|arubaos)\b/i.test(trimmed) && /\b(?:RadiusAuth|nas_ip=|ssid=|role=employee|vlan=\d|ClearPass)\b/i.test(trimmed)) {
+    const parsed = parseHPEArubaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 485. Juniper Mist wireless
+  if (/\b(?:juniper[.\-]mist|mist[.\-]ai|mist\.juniper)\b/i.test(trimmed) && /\b(?:site_id=|ap=AP-|AssociationFailed|client_mac=|ssid=|WxlanEvent)\b/i.test(trimmed)) {
+    const parsed = parseJuniperMistSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 486. Extreme Networks ExtremeCloud IQ / EXOS
+  if (/\b(?:extreme[.\-]networks|extremecloud|extremexos|EXOS)\b/i.test(trimmed) && /\b(?:ap_serial=|ClientAssociation|snr=\d|ExtremeXOS|slot=\d+)\b/i.test(trimmed)) {
+    const parsed = parseExtremeNetworksSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 66 — Claroty, Dragos, Armis, Veritas NetBackup, Commvault ──────────────────────────────
 
   // 477. Claroty ICS/OT security
@@ -29430,6 +29630,17 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 67: VMware vSphere, Nutanix, HPE Aruba, Juniper Mist, Extreme Networks ─────────────────
+  { name: "VMware vSphere/vCenter (syslog)", format: "Syslog/Text", vendors: "VMware vSphere / vCenter Server syslog (vpxd events)", detector: "vpxd|vcenter|vsphere keyword with task=vim.*|vm=|host=esx|UserLoggedIn fields" },
+  { name: "Nutanix (syslog)", format: "Syslog/Text", vendors: "Nutanix AHV/AOS cluster syslog", detector: "nutanix keyword with cluster=|LiveMigration|source_host=|AHV|CVM|prism fields" },
+  { name: "HPE Aruba/ClearPass (syslog)", format: "Syslog/Text", vendors: "HPE Aruba wireless / ClearPass NAC syslog", detector: "aruba|clearpass keyword with RadiusAuth|nas_ip=|ssid=|role=employee|vlan fields" },
+  { name: "Juniper Mist (syslog)", format: "Syslog/Text", vendors: "Juniper Mist cloud-managed wireless syslog", detector: "juniper-mist|mist.ai keyword with site_id=|ap=AP-|AssociationFailed|client_mac= fields" },
+  { name: "Extreme Networks (syslog)", format: "Syslog/Text", vendors: "Extreme Networks ExtremeCloud IQ / EXOS syslog", detector: "extreme-networks|extremecloud|EXOS keyword with ap_serial=|ClientAssociation|snr= fields" },
+  { name: "VMware vSphere/vCenter (JSON)", format: "JSON", vendors: "VMware vSphere/vCenter event JSON", detector: "event (vim.*|UserLogged*|LoginFail*) + vm/host in JSON" },
+  { name: "Nutanix (JSON)", format: "JSON", vendors: "Nutanix AHV/AOS cluster event JSON", detector: "cluster + event (LiveMigration/SnapshotCreate/NodeDown etc.) in JSON" },
+  { name: "HPE Aruba/ClearPass (JSON)", format: "JSON", vendors: "HPE Aruba / ClearPass NAC JSON event", detector: "event (RadiusAuth*) + mac + nas_ip/ssid in JSON" },
+  { name: "Juniper Mist (JSON)", format: "JSON", vendors: "Juniper Mist wireless platform JSON event", detector: "site_id + event + ap (AP-*) + client_mac in JSON" },
 
   // ── Batch 66: Claroty, Dragos, Armis, Veritas NetBackup, Commvault ───────────────────────────────
   { name: "Claroty (syslog)", format: "Syslog/Text", vendors: "Claroty ICS/OT security platform syslog", detector: "claroty keyword with AlertType=|zone=OT|protocol=EtherNet|CriticalProtocol fields" },
