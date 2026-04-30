@@ -5379,6 +5379,77 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 46 — Google Workspace Audit, GCP Services, Additional Endpoint Parsers ──────────────
+
+// Google Workspace Admin Audit syslog
+//   google-workspace-admin: actor=admin@corp.com event_type=CREATE_USER target_user=new@corp.com domain=corp.com
+function parseGoogleWorkspaceAdminSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:google.workspace.*admin|gsuite.*admin|workspace.*admin.*audit)\b/i.test(line)) return null;
+  const actor = line.match(/\bactor=([^\s,;]+)/i)?.[1];
+  const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
+  const targetUser = line.match(/\btarget(?:_user)?=([^\s,;]+)/i)?.[1];
+  const domain = line.match(/\bdomain=([^\s,;]+)/i)?.[1];
+  if (!actor && !evtType) return null;
+  const isRisky = /delete|suspend|revoke|admin.*grant|privilege|external/i.test(evtType ?? "");
+  return {
+    timestamp: new Date(),
+    source: "google-workspace-admin",
+    level: isRisky ? "warn" : "info",
+    category: "account_management",
+    message: `GW Admin: ${evtType ?? "event"} actor=${actor ?? "?"} target=${targetUser ?? "?"} domain=${domain ?? "?"}`,
+    user: actor,
+    rawLine: line,
+    parserUsed: "parseGoogleWorkspaceAdminSyslog",
+  };
+}
+
+// Google Workspace Login Audit syslog
+//   google-workspace-login: event_type=login_success|login_failure user=alice@corp.com ip=1.2.3.4 country=US
+function parseGoogleWorkspaceLoginSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:google.workspace.*login|gsuite.*login|workspace.*login.*audit)\b/i.test(line)) return null;
+  const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const ip = line.match(/\bip=([^\s,;]+)/i)?.[1];
+  const country = line.match(/\bcountry=([^\s,;]+)/i)?.[1];
+  const isSuspicious = line.match(/\bis_suspicious=([^\s,;]+)/i)?.[1];
+  if (!evtType && !user) return null;
+  const isFail = /fail|blocked|suspicious/i.test(evtType ?? isSuspicious ?? "");
+  return {
+    timestamp: new Date(),
+    source: "google-workspace-login",
+    level: isFail ? "warn" : "info",
+    category: "authentication",
+    message: `GW Login: ${evtType ?? "login"} user=${user ?? "?"} from=${ip ?? "?"} country=${country ?? "?"}${isSuspicious === "true" ? " [SUSPICIOUS]" : ""}`,
+    user: user,
+    sourceIp: ip,
+    rawLine: line,
+    parserUsed: "parseGoogleWorkspaceLoginSyslog",
+  };
+}
+
+// Google Workspace Token / OAuth Audit syslog
+//   google-workspace-token: event_type=authorize|revoke client_id=... scope=... actor=... app_name=...
+function parseGoogleWorkspaceTokenSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:google.workspace.*token|gsuite.*oauth|workspace.*token.*audit)\b/i.test(line)) return null;
+  const evtType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
+  const clientId = line.match(/\bclient(?:_id)?=([^\s,;]+)/i)?.[1];
+  const scope = line.match(/\bscope=([^\s,;]+)/i)?.[1];
+  const actor = line.match(/\bactor=([^\s,;]+)/i)?.[1];
+  const appName = line.match(/\bapp(?:_name)?=([^\s,;]+)/i)?.[1];
+  if (!evtType && !clientId) return null;
+  const isRisky = /authorize|grant/i.test(evtType ?? "");
+  return {
+    timestamp: new Date(),
+    source: "google-workspace-token",
+    level: isRisky ? "warn" : "info",
+    category: "authentication",
+    message: `GW Token: ${evtType ?? "event"} app=${appName ?? clientId ?? "?"} actor=${actor ?? "?"} scope=${scope ?? "?"}`,
+    user: actor,
+    rawLine: line,
+    parserUsed: "parseGoogleWorkspaceTokenSyslog",
+  };
+}
+
 // ── Batch 45 — AWS Security Services: Detective, Shield, SSM, Route53, Organizations ─────────
 
 // AWS Detective finding syslog
@@ -9566,6 +9637,224 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 46 JSON parsers — Google Workspace Audit, GCP Services, Endpoint ──────────────────
+
+// Google Workspace Admin Audit JSON (Reports API)
+//   { "kind": "admin#reports#activity", "actor": { "email": "admin@corp.com" }, "events": [{ "type": "USER_ACCOUNTS", "name": "CREATE_USER", "parameters": [{ "name": "USER_EMAIL", "value": "..." }] }] }
+function parseGoogleWorkspaceAdminJson(obj: any): NormalizedLog | null {
+  const kind = obj?.kind;
+  if (!kind?.includes("admin#reports") && !kind?.includes("admin#audit")) return null;
+  const actor = obj?.actor?.email ?? obj?.actor?.profileId;
+  const events = obj?.events;
+  if (!Array.isArray(events) || events.length === 0) return null;
+  const evt = events[0];
+  const evtName = evt?.name;
+  const evtType = evt?.type;
+  const params = evt?.parameters ?? [];
+  const targetUser = params.find((p: any) => p.name === "USER_EMAIL")?.value ?? params.find((p: any) => /user|target/i.test(p.name))?.value;
+  const ipAddr = obj?.ipAddress;
+  if (!evtName && !evtType) return null;
+  const isRisky = /DELETE|SUSPEND|REVOKE|GRANT_ADMIN|ADD_PRIVILEGE|EXTERNAL/i.test(evtName ?? "");
+  return {
+    timestamp: obj?.id?.time ? new Date(obj.id.time) : new Date(),
+    source: "google-workspace-admin",
+    level: isRisky ? "warn" : "info",
+    category: "account_management",
+    message: `GW Admin: ${evtName ?? evtType ?? "event"} actor=${actor ?? "?"} target=${targetUser ?? "?"}`,
+    user: actor,
+    sourceIp: ipAddr,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGoogleWorkspaceAdminJson",
+  };
+}
+
+// Google Workspace Login Audit JSON
+//   { "kind": "admin#reports#activity", "actor": { "email": "..." }, "events": [{ "type": "login", "name": "login_success", "parameters": [{ "name": "is_suspicious", "boolValue": false }] }] }
+function parseGoogleWorkspaceLoginJson(obj: any): NormalizedLog | null {
+  const kind = obj?.kind;
+  const events = obj?.events;
+  if (!Array.isArray(events)) return null;
+  const evt = events[0];
+  if (evt?.type !== "login" && !kind?.includes("login")) return null;
+  const actor = obj?.actor?.email;
+  const evtName = evt?.name;
+  const params = evt?.parameters ?? [];
+  const isSuspicious = params.find((p: any) => p.name === "is_suspicious")?.boolValue;
+  const loginType = params.find((p: any) => p.name === "login_type")?.value;
+  const ipAddr = obj?.ipAddress;
+  if (!actor || !evtName) return null;
+  const isFail = /fail|blocked/i.test(evtName);
+  return {
+    timestamp: obj?.id?.time ? new Date(obj.id.time) : new Date(),
+    source: "google-workspace-login",
+    level: (isFail || isSuspicious) ? "warn" : "info",
+    category: "authentication",
+    message: `GW Login: ${evtName} user=${actor}${loginType ? " type=" + loginType : ""}${isSuspicious ? " [SUSPICIOUS]" : ""} from=${ipAddr ?? "?"}`,
+    user: actor,
+    sourceIp: ipAddr,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGoogleWorkspaceLoginJson",
+  };
+}
+
+// Google Workspace Token / OAuth Audit JSON
+//   { "kind": "admin#reports#activity", "events": [{ "type": "token", "name": "authorize", "parameters": [{ "name": "client_id", "value": "..." }, { "name": "scope", "value": "..." }] }] }
+function parseGoogleWorkspaceTokenJson(obj: any): NormalizedLog | null {
+  const kind = obj?.kind;
+  const events = obj?.events;
+  if (!Array.isArray(events)) return null;
+  const evt = events[0];
+  if (evt?.type !== "token" && !/token|oauth/i.test(kind ?? "")) return null;
+  const actor = obj?.actor?.email;
+  const evtName = evt?.name;
+  const params = evt?.parameters ?? [];
+  const clientId = params.find((p: any) => p.name === "client_id")?.value;
+  const scope = params.find((p: any) => p.name === "scope")?.value;
+  const appName = params.find((p: any) => p.name === "app_name")?.value;
+  if (!actor || !evtName) return null;
+  return {
+    timestamp: obj?.id?.time ? new Date(obj.id.time) : new Date(),
+    source: "google-workspace-token",
+    level: /authorize|grant/i.test(evtName) ? "warn" : "info",
+    category: "authentication",
+    message: `GW Token: ${evtName} user=${actor} app=${appName ?? clientId ?? "?"} scope=${scope ?? "?"}`,
+    user: actor,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGoogleWorkspaceTokenJson",
+  };
+}
+
+// Google Cloud Run audit JSON (Cloud Audit Logs)
+//   { "protoPayload": { "methodName": "google.cloud.run.v1.Services.CreateService", "authenticationInfo": { "principalEmail": "..." }, "resourceName": "..." } }
+function parseGCPCloudRunJson(obj: any): NormalizedLog | null {
+  const proto = obj?.protoPayload;
+  if (!proto) return null;
+  const methodName = proto?.methodName;
+  if (!/cloud\.run|cloudrun/i.test(methodName ?? "")) return null;
+  const principal = proto?.authenticationInfo?.principalEmail;
+  const resource = proto?.resourceName;
+  const serviceData = proto?.serviceData ?? {};
+  const status = proto?.status;
+  const srcIp = proto?.requestMetadata?.callerIp;
+  if (!methodName || !principal) return null;
+  const isRisky = /Delete|Update|SetIamPolicy/i.test(methodName);
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-cloud-run",
+    level: isRisky ? "warn" : "info",
+    category: "cloud",
+    message: `GCP Cloud Run: ${methodName.split(".").pop() ?? methodName} resource=${resource ?? "?"} by=${principal} from=${srcIp ?? "?"}${status?.code ? " code=" + status.code : ""}`,
+    user: principal,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGCPCloudRunJson",
+  };
+}
+
+// GCP BigQuery audit JSON (data access + admin activity)
+//   { "protoPayload": { "methodName": "google.cloud.bigquery.v2.TableDataService.insertAll", "authenticationInfo": { "principalEmail": "..." }, "resourceName": "projects/.../tables/..." } }
+function parseGCPBigQueryJson(obj: any): NormalizedLog | null {
+  const proto = obj?.protoPayload;
+  if (!proto) return null;
+  const methodName = proto?.methodName;
+  if (!/bigquery/i.test(methodName ?? "")) return null;
+  const principal = proto?.authenticationInfo?.principalEmail;
+  const resource = proto?.resourceName;
+  const jobConfig = proto?.serviceData?.jobCompletedEvent?.job?.jobConfiguration;
+  const query = jobConfig?.query?.query;
+  const bytesProcessed = jobConfig?.query?.totalBytesProcessed;
+  const srcIp = proto?.requestMetadata?.callerIp;
+  if (!methodName || !principal) return null;
+  const isRisky = /SetIamPolicy|Delete|TruncateTable/i.test(methodName);
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-bigquery",
+    level: isRisky ? "warn" : "info",
+    category: "database",
+    message: `GCP BigQuery: ${methodName.split(".").pop() ?? methodName} resource=${resource ?? "?"} by=${principal}${bytesProcessed ? " bytes=" + bytesProcessed : ""}${query ? " query=" + query.slice(0, 60) + "..." : ""}`,
+    user: principal,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGCPBigQueryJson",
+  };
+}
+
+// GCP Cloud Build audit JSON (CI/CD pipeline)
+//   { "protoPayload": { "methodName": "google.devtools.cloudbuild.v1.CloudBuild.CreateBuild", "authenticationInfo": { "principalEmail": "..." } }, "resource": { "labels": { "build_id": "..." } } }
+function parseGCPCloudBuildJson(obj: any): NormalizedLog | null {
+  const proto = obj?.protoPayload;
+  if (!proto) return null;
+  const methodName = proto?.methodName;
+  if (!/cloudbuild|cloud\.build/i.test(methodName ?? "")) return null;
+  const principal = proto?.authenticationInfo?.principalEmail;
+  const buildId = obj?.resource?.labels?.build_id ?? proto?.resourceName?.split("/").pop();
+  const status = obj?.textPayload?.match(/status=(\w+)/)?.[1] ?? proto?.response?.status;
+  const srcIp = proto?.requestMetadata?.callerIp;
+  if (!methodName || !principal) return null;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-cloud-build",
+    level: /fail|error/i.test(status ?? "") ? "warn" : "info",
+    category: "system",
+    message: `GCP Cloud Build: ${methodName.split(".").pop() ?? methodName} build=${buildId ?? "?"} by=${principal} status=${status ?? "?"}`,
+    user: principal,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGCPCloudBuildJson",
+  };
+}
+
+// GCP Artifact Registry audit JSON (container image push/pull)
+//   { "protoPayload": { "methodName": "google.devtools.artifactregistry.v1.ArtifactRegistry.CreateRepository", "authenticationInfo": { "principalEmail": "..." }, "resourceName": "..." } }
+function parseGCPArtifactRegistryJson(obj: any): NormalizedLog | null {
+  const proto = obj?.protoPayload;
+  if (!proto) return null;
+  const methodName = proto?.methodName;
+  if (!/artifactregistry/i.test(methodName ?? "")) return null;
+  const principal = proto?.authenticationInfo?.principalEmail;
+  const resource = proto?.resourceName;
+  const srcIp = proto?.requestMetadata?.callerIp;
+  if (!methodName || !principal) return null;
+  const isRisky = /Delete|SetIamPolicy|TagVersion/i.test(methodName);
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-artifact-registry",
+    level: isRisky ? "warn" : "info",
+    category: "system",
+    message: `GCP Artifact Registry: ${methodName.split(".").pop() ?? methodName} resource=${resource ?? "?"} by=${principal} from=${srcIp ?? "?"}`,
+    user: principal,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGCPArtifactRegistryJson",
+  };
+}
+
+// Google BeyondCorp / Context-Aware Access JSON
+//   { "protoPayload": { "methodName": "google.cloud.beyondcorp.appconnections.v1.AppConnectionsService.CreateAppConnection", "authenticationInfo": { "principalEmail": "..." } } }
+function parseGCPBeyondCorpJson(obj: any): NormalizedLog | null {
+  const proto = obj?.protoPayload;
+  if (!proto) return null;
+  const methodName = proto?.methodName;
+  if (!/beyondcorp|context.*aware.*access|access.*policy/i.test(methodName ?? obj?.resource?.type ?? "")) return null;
+  const principal = proto?.authenticationInfo?.principalEmail;
+  const resource = proto?.resourceName;
+  const srcIp = proto?.requestMetadata?.callerIp;
+  if (!methodName) return null;
+  const isAccess = /List|Get|Check/i.test(methodName);
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-beyondcorp",
+    level: isAccess ? "info" : "warn",
+    category: "network",
+    message: `GCP BeyondCorp: ${methodName.split(".").pop() ?? methodName} resource=${resource ?? "?"} by=${principal ?? "?"} from=${srcIp ?? "?"}`,
+    user: principal,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGCPBeyondCorpJson",
   };
 }
 
@@ -19365,6 +19654,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 46 JSON parsers — Google Workspace Audit, GCP Services ────────────────────────────
+
+    // Google Workspace Admin Audit — needs kind includes "admin#reports" + events[].type
+    const gwAdminB46 = parseGoogleWorkspaceAdminJson(obj);
+    if (gwAdminB46) return gwAdminB46;
+
+    // Google Workspace Login Audit — needs kind + events[0].type === "login"
+    const gwLoginB46 = parseGoogleWorkspaceLoginJson(obj);
+    if (gwLoginB46) return gwLoginB46;
+
+    // Google Workspace Token/OAuth Audit — needs events[0].type === "token"
+    const gwTokenB46 = parseGoogleWorkspaceTokenJson(obj);
+    if (gwTokenB46) return gwTokenB46;
+
+    // GCP Cloud Run — needs protoPayload.methodName includes "cloud.run" + principalEmail
+    const gcpRunB46 = parseGCPCloudRunJson(obj);
+    if (gcpRunB46) return gcpRunB46;
+
+    // GCP BigQuery — needs protoPayload.methodName includes "bigquery" + principalEmail
+    const gcpBqB46 = parseGCPBigQueryJson(obj);
+    if (gcpBqB46) return gcpBqB46;
+
+    // GCP Cloud Build — needs protoPayload.methodName includes "cloudbuild" + buildId
+    const gcpBuildB46 = parseGCPCloudBuildJson(obj);
+    if (gcpBuildB46) return gcpBuildB46;
+
+    // GCP Artifact Registry — needs protoPayload.methodName includes "artifactregistry"
+    const gcpArB46 = parseGCPArtifactRegistryJson(obj);
+    if (gcpArB46) return gcpArB46;
+
+    // GCP BeyondCorp Enterprise — needs protoPayload.methodName includes "beyondcorp"
+    const gcpBcB46 = parseGCPBeyondCorpJson(obj);
+    if (gcpBcB46) return gcpBcB46;
+
     // ── Batch 45 JSON parsers — AWS Detective, Shield, SSM, Route53, Organizations ────────────────
 
     // AWS Detective JSON — needs findingType + entityArn + accountId + service/severity
@@ -22090,6 +22413,26 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 46 — Google Workspace Audit, GCP Services ──────────────────────────────────────────
+
+  // 385. Google Workspace Admin Audit syslog
+  if (/\b(?:google\.workspace.*admin|gsuite.*admin)\b/i.test(trimmed) && /\b(?:actor=|event_type=|target_user=)\b/i.test(trimmed)) {
+    const parsed = parseGoogleWorkspaceAdminSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 386. Google Workspace Login Audit syslog
+  if (/\b(?:google\.workspace.*login|gsuite.*login)\b/i.test(trimmed) && /\b(?:event_type=|user=|ip=|country=)\b/i.test(trimmed)) {
+    const parsed = parseGoogleWorkspaceLoginSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 387. Google Workspace Token/OAuth syslog
+  if (/\b(?:google\.workspace.*token|gsuite.*oauth)\b/i.test(trimmed) && /\b(?:client_id=|scope=|actor=)\b/i.test(trimmed)) {
+    const parsed = parseGoogleWorkspaceTokenSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 45 — AWS Security Services: Detective, Shield, SSM, Route53, Organizations ─────────
 
   // 381. AWS Detective syslog
@@ -23402,6 +23745,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 46: Google Workspace Audit, GCP Services ──────────────────────────────────────────
+  { name: "Google Workspace Admin Audit (syslog)", format: "Syslog/Text", vendors: "Google Workspace / G Suite Admin console audit syslog", detector: "google.workspace.*admin|gsuite.*admin keyword with actor=|event_type=|target_user= fields" },
+  { name: "Google Workspace Login Audit (syslog)", format: "Syslog/Text", vendors: "Google Workspace login/sign-in audit syslog", detector: "google.workspace.*login|gsuite.*login keyword with event_type=|user=|ip= fields" },
+  { name: "Google Workspace Token/OAuth Audit (syslog)", format: "Syslog/Text", vendors: "Google Workspace OAuth token grant/revoke audit syslog", detector: "google.workspace.*token|gsuite.*oauth keyword with client_id=|scope=|actor= fields" },
+  { name: "Google Workspace Admin Audit (JSON)", format: "JSON", vendors: "Google Workspace Reports API admin audit activity (kind=admin#reports#activity)", detector: "kind includes admin#reports + actor.email + events[].name + events[].parameters in JSON" },
+  { name: "Google Workspace Login Audit (JSON)", format: "JSON", vendors: "Google Workspace Reports API login audit (events[0].type=login)", detector: "kind + events[0].type=login + actor.email + is_suspicious parameter in JSON" },
+  { name: "Google Workspace Token/OAuth Audit (JSON)", format: "JSON", vendors: "Google Workspace Reports API token audit (events[0].type=token)", detector: "events[0].type=token + actor.email + client_id + scope parameters in JSON" },
+  { name: "GCP Cloud Run (JSON)", format: "JSON", vendors: "Google Cloud Run service invocation (Cloud Logging protoPayload)", detector: "protoPayload.methodName includes cloud.run + principalEmail in JSON" },
+  { name: "GCP BigQuery Audit (JSON)", format: "JSON", vendors: "Google BigQuery Data Access / Admin Activity audit log", detector: "protoPayload.methodName includes bigquery + principalEmail + callerIp in JSON" },
+  { name: "GCP Cloud Build (JSON)", format: "JSON", vendors: "Google Cloud Build CI/CD pipeline audit log", detector: "protoPayload.methodName includes cloudbuild + principalEmail + buildId in JSON" },
+  { name: "GCP Artifact Registry (JSON)", format: "JSON", vendors: "Google Cloud Artifact Registry container/package audit log", detector: "protoPayload.methodName includes artifactregistry + principalEmail in JSON" },
+  { name: "GCP BeyondCorp Enterprise (JSON)", format: "JSON", vendors: "Google BeyondCorp Enterprise zero-trust access audit log", detector: "protoPayload.methodName includes beyondcorp + principalEmail + resource.type in JSON" },
 
   // ── Batch 45: AWS Security Services — Detective, Shield, SSM, Route53, Organizations ────────
   { name: "AWS Detective (syslog)", format: "Syslog/Text", vendors: "AWS Detective security graph analysis finding", detector: "aws.detective keyword with finding_type=|severity=|entity_arn= fields" },
