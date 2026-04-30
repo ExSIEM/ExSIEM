@@ -5373,6 +5373,99 @@ function parseChefInSpec(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 36 — Container Security, K8s, IaC Scanning, VPN, Scanner Outputs ────
+
+// NeuVector container runtime security syslog
+//   neuvector: category=... threat=... from=... to=... action=... severity=...
+function parseNeuVector(line: string): NormalizedLog | null {
+  if (!/\bneuvector\b/i.test(line)) return null;
+  const category = line.match(/\bcategory=([^\s,;]+)/i)?.[1];
+  const threat = line.match(/\bthreat=([^\s,;]+)/i)?.[1];
+  const fromPod = line.match(/\bfrom=([^\s,;]+)/i)?.[1];
+  const toPod = line.match(/\bto=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info",
+  };
+  const isBlock = /deny|block|quarantine/i.test(action ?? "");
+  return {
+    timestamp: new Date(),
+    source: "neuvector",
+    level: isBlock ? (sevMap[(severity ?? "").toLowerCase()] ?? "warn") : "info",
+    category: "container_security",
+    message: `NeuVector: ${category ?? "alert"} ${threat ?? ""}${fromPod ? ` from ${fromPod}` : ""}${toPod ? ` to ${toPod}` : ""}${action ? ` — ${action}` : ""}`,
+    rawLine: line,
+    parserUsed: "neuvector-syslog",
+  };
+}
+
+// Nmap port scan result (grepable or text summary line)
+//   Nmap scan report for host / open|filtered|closed port
+function parseNmapText(line: string): NormalizedLog | null {
+  if (!/\bnmap\b/i.test(line) && !/Nmap scan report/i.test(line)) return null;
+  const host = line.match(/Nmap scan report for (.+)/i)?.[1]?.trim();
+  const openPorts = line.match(/(\d+) open port/i)?.[1];
+  const port = line.match(/^(\d+)\/(tcp|udp)\s+(open|filtered|closed)/i)?.[1];
+  const portState = line.match(/^(\d+)\/(tcp|udp)\s+(open|filtered|closed)/i)?.[3];
+  const service = line.match(/^(\d+)\/(tcp|udp)\s+\w+\s+(\S+)/i)?.[3];
+  const ip = extractIPs(line)[0];
+  if (!host && !port && !ip) return null;
+  return {
+    timestamp: new Date(),
+    source: "nmap",
+    level: "info",
+    category: "network_discovery",
+    message: host
+      ? `Nmap: scan report for ${host}${openPorts ? ` — ${openPorts} open ports` : ""}`
+      : `Nmap: port ${port}/${portState}${service ? ` (${service})` : ""} on ${ip ?? "host"}`,
+    sourceIp: ip,
+    rawLine: line,
+    parserUsed: "nmap-text",
+  };
+}
+
+// StrongSwan / charon IKEv2 IPsec syslog
+//   charon: IKE_SA... established / failed / deleting
+function parseStrongSwan(line: string): NormalizedLog | null {
+  if (!/\b(?:strongswan|charon|IKE_SA|CHILD_SA|ike-sa|charon-systemd)\b/i.test(line)) return null;
+  const event = line.match(/\b(established|failed|deleting|rekeying|retransmit|timeout)\b/i)?.[1];
+  const remoteIp = line.match(/(\d+\.\d+\.\d+\.\d+)\[%any\]|(\d+\.\d+\.\d+\.\d+)\]/)?.[1];
+  const localIp = extractIPs(line)[0];
+  const identity = line.match(/\[([^\]]+)\]\.\.\./)?.[1];
+  const isFail = /fail|timeout|retransmit|deleting/i.test(event ?? "");
+  return {
+    timestamp: new Date(),
+    source: "strongswan",
+    level: isFail ? "warn" : "info",
+    category: "vpn",
+    message: `StrongSwan IPsec: IKE_SA ${event ?? "event"}${identity ? ` with ${identity}` : ""}${remoteIp ?? localIp ? ` [${remoteIp ?? localIp}]` : ""}`,
+    sourceIp: remoteIp ?? localIp,
+    rawLine: line,
+    parserUsed: "strongswan",
+  };
+}
+
+// Masscan fast port scanner text output
+//   Discovered open port 443/tcp on 1.2.3.4
+function parseMasscan(line: string): NormalizedLog | null {
+  if (!/\bDiscovered open port\b/i.test(line) && !/\bmasscan\b/i.test(line)) return null;
+  const port = line.match(/\bDiscovered open port (\d+)\/(tcp|udp)/i)?.[1];
+  const proto = line.match(/\bDiscovered open port \d+\/(tcp|udp)/i)?.[1];
+  const ip = extractIPs(line)[0];
+  return {
+    timestamp: new Date(),
+    source: "masscan",
+    level: "info",
+    category: "network_discovery",
+    message: `Masscan: open port ${port ?? "?"}/${proto ?? "tcp"} on ${ip ?? "host"}`,
+    sourceIp: ip,
+    port: port ? Number(port) : undefined,
+    rawLine: line,
+    parserUsed: "masscan",
+  };
+}
+
 // ── Batch 34 — Application Security, DevSecOps, SAST/DAST, Observability ──────
 
 // Checkmarx SAST syslog
@@ -8117,6 +8210,221 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 36 JSON parsers — Container Security, K8s, IaC, VPN, Scanners ────────
+
+// Grype container vulnerability scanner JSON
+//   { "source": { "target": { "userInput": "image:tag" } }, "matches": [{ "vulnerability": { "id": "CVE-...", "severity": "Critical" }, "artifact": { "name": "..." } }] }
+function parseGrype(obj: any): NormalizedLog | null {
+  if (!obj?.matches || !Array.isArray(obj.matches)) return null;
+  if (!obj?.source?.target?.userInput && !obj?.source?.type) return null;
+  const image = String(obj.source?.target?.userInput ?? obj.source?.target ?? "");
+  const matches = obj.matches;
+  const critCount = matches.filter((m: any) => /critical/i.test(m.vulnerability?.severity ?? "")).length;
+  const highCount = matches.filter((m: any) => /high/i.test(m.vulnerability?.severity ?? "")).length;
+  const topMatch = matches.find((m: any) => /critical/i.test(m.vulnerability?.severity ?? "")) ?? matches[0];
+  const level: "error" | "warn" | "info" = critCount > 0 ? "error" : highCount > 0 ? "warn" : "info";
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.descriptor?.timestamp ?? Date.now()),
+    source: "grype",
+    level,
+    category: "vulnerability_management",
+    message: `Grype: ${image} — ${critCount} critical, ${highCount} high (${matches.length} total)${topMatch?.vulnerability?.id ? `; top: ${topMatch.vulnerability.id} in ${topMatch.artifact?.name ?? "?"}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "grype-json",
+  };
+}
+
+// NeuVector container security JSON alert
+//   { "category": "incident|threat|violation", "name": "...", "severity": "critical", "action": "deny",
+//     "workload_name": "...", "remote_workload_name": "...", "cluster_name": "..." }
+function parseNeuVectorJson(obj: any): NormalizedLog | null {
+  if (!obj?.category && !obj?.name) return null;
+  if (!obj?.severity && !obj?.action) return null;
+  if (!obj?.workload_name && !obj?.cluster_name) return null;
+  const category = String(obj.category ?? "");
+  const name = String(obj.name ?? "");
+  const severity = String(obj.severity ?? "").toUpperCase();
+  const action = String(obj.action ?? "");
+  const workload = String(obj.workload_name ?? "");
+  const cluster = String(obj.cluster_name ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(obj.reported_at ?? obj.created_at ?? Date.now()),
+    source: "neuvector",
+    level: sevMap[severity] ?? "warn",
+    category: "container_security",
+    message: `NeuVector: [${severity}] ${category} — "${name}"${workload ? ` on ${workload}` : ""}${cluster ? ` in ${cluster}` : ""}${action ? ` [${action}]` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "neuvector-json",
+  };
+}
+
+// Red Hat Advanced Cluster Security (ACS) / StackRox JSON alert
+//   { "alert": { "policy": { "name": "...", "severity": "HIGH_SEVERITY" }, "deployment": { "name": "...", "namespace": "..." },
+//     "state": "ACTIVE" } }
+function parseStackRoxACS(obj: any): NormalizedLog | null {
+  const alert = obj?.alert ?? obj;
+  if (!alert?.policy?.name && !alert?.policyName) return null;
+  if (!alert?.deployment && !alert?.namespace) return null;
+  const policyName = String(alert.policy?.name ?? alert.policyName ?? "");
+  const severity = String(alert.policy?.severity ?? alert.severity ?? "").replace(/_SEVERITY$/i, "").toUpperCase();
+  const deployName = String(alert.deployment?.name ?? "");
+  const namespace = String(alert.deployment?.namespace ?? alert.namespace ?? "");
+  const state = String(alert.state ?? alert.lifecycleStage ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(alert.time ?? alert.firstOccurred ?? obj.timestamp ?? Date.now()),
+    source: "stackrox-acs",
+    level: sevMap[severity] ?? "warn",
+    category: "container_security",
+    message: `ACS/StackRox: [${severity}] "${policyName}"${deployName ? ` on deployment ${deployName}` : ""}${namespace ? ` in ${namespace}` : ""}${state ? ` [${state}]` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "stackrox-acs-json",
+  };
+}
+
+// Harbor container registry JSON webhook
+//   { "type": "PUSH_ARTIFACT|SCANNING_COMPLETED|POLICY_VIOLATION", "operator": "...",
+//     "event_data": { "resources": [{ "tag": "...", "scan_overview": { "severity": "critical" } }], "repository": { "name": "..." } } }
+function parseHarborRegistry(obj: any): NormalizedLog | null {
+  if (!obj?.type && !obj?.event_type) return null;
+  if (!obj?.event_data?.repository && !obj?.event_data?.resources) return null;
+  const eventType = String(obj.type ?? obj.event_type ?? "");
+  const repo = String(obj.event_data?.repository?.name ?? "");
+  const operator = String(obj.operator ?? "");
+  const resources = obj.event_data?.resources ?? [];
+  const firstResource = Array.isArray(resources) ? resources[0] : null;
+  const tag = String(firstResource?.tag ?? "");
+  const scanSeverity = String(firstResource?.scan_overview?.["application/vnd.scanner.adapter.vuln.report.harbor+json; version=1.0"]?.severity
+    ?? firstResource?.scan_overview?.severity ?? "").toUpperCase();
+  const isPolicyViolation = /POLICY_VIOLATION/i.test(eventType);
+  return {
+    timestamp: new Date(obj.occur_at ? obj.occur_at * 1000 : Date.now()),
+    source: "harbor-registry",
+    level: isPolicyViolation ? "warn" : scanSeverity === "CRITICAL" || scanSeverity === "HIGH" ? "error" : "info",
+    category: "container_security",
+    message: `Harbor: ${eventType}${repo ? ` on ${repo}` : ""}${tag ? `:${tag}` : ""}${scanSeverity ? ` [scan: ${scanSeverity}]` : ""}${operator ? ` by ${operator}` : ""}`,
+    user: operator || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "harbor-registry-json",
+  };
+}
+
+// kube-bench CIS Kubernetes benchmark JSON
+//   { "Tests": [{ "section": "1", "desc": "Control Plane", "results": [{ "test_number": "1.1.1", "status": "FAIL", "scored": true }] }] }
+function parseKubeBench(obj: any): NormalizedLog | null {
+  if (!obj?.Tests || !Array.isArray(obj.Tests)) return null;
+  if (!obj?.Totals && !obj?.totals) return null;
+  const totals = obj.Totals ?? obj.totals ?? {};
+  const failCount = Number(totals.total_fail ?? 0);
+  const passCount = Number(totals.total_pass ?? 0);
+  const warnCount = Number(totals.total_warn ?? 0);
+  const section = obj.Tests?.[0]?.desc ?? "";
+  return {
+    timestamp: new Date(obj.timestamp ?? Date.now()),
+    source: "kube-bench",
+    level: failCount > 0 ? "warn" : "info",
+    category: "compliance",
+    message: `kube-bench CIS: ${failCount} FAIL, ${warnCount} WARN, ${passCount} PASS${section ? ` — first section: ${section}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "kube-bench-json",
+  };
+}
+
+// Terrascan IaC security scanner JSON
+//   { "runs": [{ "results": [{ "ruleId": "...", "severity": "HIGH", "message": { "text": "..." }, "locations": [{ "logicalLocations": [...] }] }] }] }
+//   or: { "results": { "violations": [{ "rule_id": "...", "severity": "high", "description": "...", "resource_name": "..." }] } }
+function parseTerrascan(obj: any): NormalizedLog | null {
+  const violations = obj?.results?.violations ?? obj?.runs?.[0]?.results;
+  if (!Array.isArray(violations) || violations.length === 0) return null;
+  if (!obj?.results && !obj?.runs) return null;
+  const highCount = violations.filter((v: any) => /high|critical/i.test(v.severity ?? v.level ?? "")).length;
+  const topViolation = violations.find((v: any) => /high|critical/i.test(v.severity ?? "")) ?? violations[0];
+  const ruleId = String(topViolation?.rule_id ?? topViolation?.ruleId ?? "");
+  const description = String(topViolation?.description ?? topViolation?.message?.text ?? "");
+  const resource = String(topViolation?.resource_name ?? topViolation?.resource ?? "");
+  return {
+    timestamp: new Date(obj.timestamp ?? Date.now()),
+    source: "terrascan",
+    level: highCount > 0 ? "error" : "warn",
+    category: "cloud_security",
+    message: `Terrascan: ${violations.length} violations (${highCount} high/critical)${ruleId ? ` — top: ${ruleId}` : ""}${description ? `: ${description.slice(0, 80)}` : ""}${resource ? ` in ${resource}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "terrascan-json",
+  };
+}
+
+// Kubescape k8s security framework JSON
+//   { "summaryDetails": { "frameworks": [{ "name": "NSA", "complianceScore": 72.5 }], "controlsSummary": { "passed": 50, "failed": 10 } } }
+//   or per-control: { "controlID": "C-0001", "severity": { "severity": "High" }, "status": "failed", "name": "..." }
+function parseKubescape(obj: any): NormalizedLog | null {
+  if (obj?.summaryDetails) {
+    const summary = obj.summaryDetails;
+    const controls = summary.controlsSummary ?? {};
+    const failed = Number(controls.failed ?? controls.failedResources ?? 0);
+    const passed = Number(controls.passed ?? controls.passedResources ?? 0);
+    const frameworks = Array.isArray(summary.frameworks) ? summary.frameworks : [];
+    const fw = frameworks[0];
+    return {
+      timestamp: new Date(obj.generationTime ?? Date.now()),
+      source: "kubescape",
+      level: failed > 0 ? "warn" : "info",
+      category: "compliance",
+      message: `Kubescape: ${failed} failed, ${passed} passed${fw ? ` [${fw.name} score: ${fw.complianceScore?.toFixed(1)}%]` : ""}`,
+      rawLine: JSON.stringify(obj),
+      parserUsed: "kubescape-json",
+    };
+  }
+  if (!obj?.controlID && !obj?.name) return null;
+  if (!obj?.severity && !obj?.status) return null;
+  const controlId = String(obj.controlID ?? "");
+  const name = String(obj.name ?? "");
+  const severity = String(obj.severity?.severity ?? obj.severity ?? "").toUpperCase();
+  const status = String(obj.status ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ?? Date.now()),
+    source: "kubescape",
+    level: sevMap[severity] ?? "info",
+    category: "compliance",
+    message: `Kubescape: [${severity}] ${controlId} — ${name} [${status}]`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "kubescape-json",
+  };
+}
+
+// Nmap JSON output (nmap -oJ)
+//   { "nmaprun": { "host": [{ "address": [{ "@addr": "...", "@addrtype": "ipv4" }], "ports": { "port": [...] } }] } }
+function parseNmapJson(obj: any): NormalizedLog | null {
+  const nmapRun = obj?.nmaprun ?? obj;
+  if (!nmapRun?.host) return null;
+  const hosts = Array.isArray(nmapRun.host) ? nmapRun.host : [nmapRun.host];
+  const host = hosts[0];
+  if (!host) return null;
+  const addrs = Array.isArray(host.address) ? host.address : [host.address];
+  const ip = String(addrs.find((a: any) => a?.["@addrtype"] === "ipv4")?.["@addr"] ?? addrs[0]?.["@addr"] ?? "");
+  const ports = host.ports?.port;
+  const portList = Array.isArray(ports) ? ports : ports ? [ports] : [];
+  const openPorts = portList.filter((p: any) => p.state?.["@state"] === "open").length;
+  return {
+    timestamp: new Date(Number(nmapRun?.["@start"] ?? 0) * 1000 || Date.now()),
+    source: "nmap",
+    level: "info",
+    category: "network_discovery",
+    message: `Nmap: ${ip || "host"} — ${openPorts} open port(s) of ${portList.length} scanned${hosts.length > 1 ? ` (${hosts.length} hosts total)` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "nmap-json",
   };
 }
 
@@ -15865,6 +16173,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 36 JSON parsers — Container Security, K8s, IaC, VPN, Scanners ────────
+
+    // Grype container vulnerability scanner JSON — needs matches[] + source.target
+    const grype = parseGrype(obj);
+    if (grype) return grype;
+
+    // NeuVector container security JSON — needs category + name + severity + workload_name
+    const neuVector = parseNeuVectorJson(obj);
+    if (neuVector) return neuVector;
+
+    // StackRox / ACS JSON — needs alert.policy.name + alert.deployment
+    const stackRox = parseStackRoxACS(obj);
+    if (stackRox) return stackRox;
+
+    // Harbor registry JSON webhook — needs type + event_data.repository
+    const harbor = parseHarborRegistry(obj);
+    if (harbor) return harbor;
+
+    // kube-bench CIS benchmark JSON — needs Tests[] + Totals
+    const kubeBench = parseKubeBench(obj);
+    if (kubeBench) return kubeBench;
+
+    // Terrascan IaC scanner JSON — needs results.violations[] or runs[].results[]
+    const terrascan = parseTerrascan(obj);
+    if (terrascan) return terrascan;
+
+    // Kubescape k8s security JSON — needs summaryDetails or controlID + severity
+    const kubescape = parseKubescape(obj);
+    if (kubescape) return kubescape;
+
+    // Nmap JSON output — needs nmaprun.host[].address + ports
+    const nmap = parseNmapJson(obj);
+    if (nmap) return nmap;
+
     // ── Batch 35 JSON parsers — CSPM/IaC, MDM, AV, Secrets Mgmt, Vuln Mgmt ───────
 
     // Prowler JSON — needs CheckID + Status + Severity
@@ -18230,6 +18572,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 36 — Container Security, K8s, IaC Scanning, VPN, Scanner Outputs ────
+
+  // 336. NeuVector container runtime security syslog
+  if (/\bneuvector\b/i.test(trimmed) && /\b(?:category|threat|from|to|action|severity)=/i.test(trimmed)) {
+    const parsed = parseNeuVector(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 337. Nmap port scanner text output
+  if (/\bNmap scan report\b/i.test(trimmed) || (/\bnmap\b/i.test(trimmed) && /\b(?:open|filtered|closed)\b/.test(trimmed))) {
+    const parsed = parseNmapText(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 338. StrongSwan / charon IPsec syslog
+  if (/\b(?:charon|strongswan|IKE_SA|CHILD_SA)\b/i.test(trimmed) && /\b(?:established|failed|deleting|rekeying)\b/i.test(trimmed)) {
+    const parsed = parseStrongSwan(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 339. Masscan port scanner text output
+  if (/\bDiscovered open port\b/i.test(trimmed) || /\bmasscan\b/i.test(trimmed)) {
+    const parsed = parseMasscan(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 35 — CSPM/IaC, MDM, AV, Secrets Management, Vulnerability Mgmt ──────
 
   // 331. Prowler CSPM syslog
@@ -19228,6 +19596,20 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 36: Container Security, K8s, IaC Scanning, VPN, Scanner Outputs ────
+  { name: "NeuVector Container Security (syslog)", format: "Syslog/Text", vendors: "NeuVector / SUSE NeuVector container runtime security", detector: "neuvector keyword with category=|threat=|from=|to=|action=|severity= fields" },
+  { name: "Nmap Port Scanner (text)", format: "Syslog/Text", vendors: "Nmap Network Mapper grepable/text output", detector: "Nmap scan report keyword or port/tcp open|filtered|closed format" },
+  { name: "StrongSwan / charon IPsec (syslog)", format: "Syslog/Text", vendors: "StrongSwan IKEv2/IPsec VPN daemon (charon)", detector: "charon|strongswan|IKE_SA keyword with established|failed|deleting|rekeying event" },
+  { name: "Masscan Port Scanner (text)", format: "Syslog/Text", vendors: "Masscan high-speed Internet port scanner output", detector: "Discovered open port keyword or masscan keyword" },
+  { name: "Grype Container Vulnerability Scanner (JSON)", format: "JSON", vendors: "Anchore Grype container vulnerability scanner", detector: "matches[].vulnerability.id + source.target.userInput in JSON" },
+  { name: "NeuVector Container Security (JSON)", format: "JSON", vendors: "NeuVector / SUSE NeuVector container runtime security", detector: "category + name + severity + workload_name + cluster_name in JSON" },
+  { name: "Red Hat ACS / StackRox (JSON)", format: "JSON", vendors: "Red Hat Advanced Cluster Security for Kubernetes / StackRox", detector: "alert.policy.name + alert.policy.severity + alert.deployment in JSON" },
+  { name: "Harbor Container Registry (JSON webhook)", format: "JSON", vendors: "Harbor CNCF container registry webhook events", detector: "type (PUSH_ARTIFACT|SCANNING_COMPLETED) + event_data.repository in JSON" },
+  { name: "kube-bench CIS Benchmark (JSON)", format: "JSON", vendors: "kube-bench CIS Kubernetes benchmark runner", detector: "Tests[].results[].status + Totals.total_fail in JSON" },
+  { name: "Terrascan IaC Security Scanner (JSON)", format: "JSON", vendors: "Tenable Terrascan Infrastructure-as-Code security scanner", detector: "results.violations[].rule_id + severity or runs[].results[] in JSON" },
+  { name: "Kubescape K8s Security (JSON)", format: "JSON", vendors: "ARMO Kubescape Kubernetes security framework", detector: "summaryDetails.controlsSummary or controlID + severity + status in JSON" },
+  { name: "Nmap Port Scanner (JSON)", format: "JSON", vendors: "Nmap Network Mapper JSON output (-oJ)", detector: "nmaprun.host[].address[@addr] + ports.port[] in JSON" },
 
   // ── Batch 35: CSPM/IaC, MDM, AV, Secrets Management, Vulnerability Mgmt ────
   { name: "Prowler CSPM (syslog)", format: "Syslog/Text", vendors: "Prowler AWS/GCP/Azure cloud security assessment tool", detector: "prowler keyword with check_id=|severity=|status=|service= fields" },
