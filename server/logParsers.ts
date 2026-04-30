@@ -5379,6 +5379,138 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 47 — Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
+
+// Microsoft Intune — device compliance & MDM enrollment syslog
+//   intune: device_id=DEV123 user=alice@corp.com compliance=NonCompliant policy=RequireBitLocker action=block
+function parseMSIntuneSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:intune|mdm.*microsoft|microsoft.*mdm)\b/i.test(line)) return null;
+  if (!/\b(?:device_id=|compliance=|enrollment=|policy=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const deviceId = /device_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const compliance = /compliance=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
+  const hostname = /hostname=(\S+)/i.exec(line)?.[1] ?? deviceId;
+  const isNonCompliant = /NonCompliant|Blocked|Failed|Unenrolled/i.test(compliance + action);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "microsoft-intune",
+    level: isNonCompliant ? "warn" : "info",
+    category: "endpoint",
+    message: `Intune device ${deviceId} compliance=${compliance} policy=${policy} action=${action}`,
+    user,
+    hostname,
+    action: action || compliance,
+    rawLine: line,
+    parserUsed: "parseMSIntuneSyslog",
+  };
+}
+
+// Microsoft Defender for Cloud (MDFC) syslog
+//   defender-for-cloud: alert_id=ALT123 severity=High threat=BruteForce resource=/subscriptions/... recommendation=EnableMFA
+function parseMSDefenderForCloudSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:defender.*cloud|azure.*defender|ASC\b|MDFC)\b/i.test(line)) return null;
+  if (!/\b(?:alert_id=|recommendation=|threat=|resource=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alertId = /alert_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const threat = /threat=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const resource = /resource=(\S+)/i.exec(line)?.[1] ?? "";
+  const recommendation = /recommendation=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /Critical|High/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "microsoft-defender-cloud",
+    level: lvl,
+    category: "threat",
+    message: `MDFC alert ${alertId} severity=${severity} threat=${threat} resource=${resource} recommendation=${recommendation}`,
+    action: threat || alertId,
+    rawLine: line,
+    parserUsed: "parseMSDefenderForCloudSyslog",
+  };
+}
+
+// SentinelOne Ranger IoT Discovery syslog
+//   sentinelone-ranger: device_ip=10.1.2.3 mac=aa:bb:cc device_type=Printer risk=high open_ports=80,443 os=EmbeddedLinux
+function parseSentinelOneRangerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sentinelone.*ranger|ranger.*sentinelone|s1.*ranger)\b/i.test(line)) return null;
+  if (!/\b(?:device_ip=|mac=|device_type=|risk=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const ip = /device_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const mac = /mac=([\da-f:]+)/i.exec(line)?.[1] ?? "";
+  const deviceType = /device_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const risk = /risk=(\w+)/i.exec(line)?.[1] ?? "unknown";
+  const ports = /open_ports=([\d,]+)/i.exec(line)?.[1] ?? "";
+  const os = /os=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /high|critical/i.test(risk) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "sentinelone-ranger",
+    level: lvl,
+    category: "network",
+    message: `Ranger IoT discovery ${deviceType} mac=${mac} risk=${risk} ports=${ports} os=${os}`,
+    sourceIp: ip,
+    action: `risk=${risk}`,
+    rawLine: line,
+    parserUsed: "parseSentinelOneRangerSyslog",
+  };
+}
+
+// Tanium Threat Response syslog
+//   tanium: computer=WORKSTATION01 threat_name=Mimikatz severity=critical process=lsass.exe action=killed intel_id=TAN-42
+function parseTaniumThreatSyslog(line: string): NormalizedLog | null {
+  if (!/\btanium\b/i.test(line)) return null;
+  if (!/\b(?:threat_name=|intel_id=|computer=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
+  const threat = /threat_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "medium";
+  const process = /process=(\S+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
+  const intelId = /intel_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /critical|high/i.test(severity) ? "error" : "warn";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "tanium-threat-response",
+    level: lvl,
+    category: "threat",
+    message: `Tanium threat ${threat} on ${computer} severity=${severity} process=${process} action=${action} intel=${intelId}`,
+    hostname: computer,
+    action,
+    rawLine: line,
+    parserUsed: "parseTaniumThreatSyslog",
+  };
+}
+
+// Sophos Intercept X syslog
+//   sophos: device=LAPTOP01 user=bob type=ransomware file=C:\Users\bob\doc.docx action=blocked sha256=abc123
+function parseSophosInterceptXSyslog(line: string): NormalizedLog | null {
+  if (!/\bsophos\b/i.test(line)) return null;
+  if (!/\b(?:type=ransomware|type=malware|type=exploit|type=pua|type=web)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const device = /device=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const threatType = /type=(\S+)/i.exec(line)?.[1] ?? "";
+  const file = /file=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
+  const sha256 = /sha256=([0-9a-f]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /ransomware|exploit/i.test(threatType) ? "error" : "warn";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "sophos-intercept-x",
+    level: lvl,
+    category: "threat",
+    message: `Sophos ${threatType} detected on ${device} file=${file} action=${action} sha256=${sha256.slice(0, 12)}`,
+    user,
+    hostname: device,
+    action,
+    rawLine: line,
+    parserUsed: "parseSophosInterceptXSyslog",
+  };
+}
+
 // ── Batch 46 — Google Workspace Audit, GCP Services, Additional Endpoint Parsers ──────────────
 
 // Google Workspace Admin Audit syslog
@@ -9641,6 +9773,209 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 47 JSON parsers — Intune, Defender for Cloud, SentinelOne Ranger, Tanium, Sophos ────
+
+function parseMSIntuneJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Intune audit events: operationType + targetResources + actor.userPrincipalName
+  const opType = obj.operationType ?? obj.activityType ?? obj.operationName ?? "";
+  if (!opType) return null;
+  const target = Array.isArray(obj.targetResources) ? obj.targetResources[0] : null;
+  if (!target && !obj.deviceName && !obj.deviceId) return null;
+  const deviceId = obj.deviceId ?? target?.id ?? "";
+  const deviceName = obj.deviceName ?? target?.displayName ?? "";
+  const user = obj.actor?.userPrincipalName ?? obj.userPrincipalName ?? obj.userId ?? "";
+  const compliance = obj.complianceState ?? obj.managedDeviceComplianceState ?? "";
+  const action = opType || (obj.action ?? "");
+  const isNonCompliant = /NonCompliant|Blocked|Failed|Retired|Wiped/i.test(compliance + action);
+  return {
+    timestamp: obj.activityDateTime ? new Date(obj.activityDateTime) : new Date(),
+    source: "microsoft-intune",
+    level: isNonCompliant ? "warn" : "info",
+    category: "endpoint",
+    message: `Intune ${action} device=${deviceName} compliance=${compliance}`,
+    user,
+    hostname: deviceName || deviceId,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMSIntuneJson",
+  };
+}
+
+function parseMSDefenderForCloudJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // MDFC alerts: alertType + compromisedEntity + severity + productName
+  const alertType = obj.alertType ?? obj.name ?? obj.properties?.alertType ?? "";
+  const prodName = obj.productName ?? obj.properties?.productName ?? "";
+  if (!/Defender.*Cloud|Security.*Center|ASC|MDFC|Azure.*Defender/i.test(prodName + alertType)) return null;
+  if (!alertType) return null;
+  const severity = obj.severity ?? obj.properties?.severity ?? obj.properties?.compromisedEntity ?? "Medium";
+  const resource = obj.compromisedEntity ?? obj.properties?.compromisedEntity ?? obj.resourceId ?? "";
+  const desc = obj.description ?? obj.properties?.description ?? alertType;
+  const lvl = /High|Critical/i.test(severity) ? "error" : /Medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timeGeneratedUtc ? new Date(obj.timeGeneratedUtc) : obj.properties?.timeGeneratedUtc ? new Date(obj.properties.timeGeneratedUtc) : new Date(),
+    source: "microsoft-defender-cloud",
+    level: lvl,
+    category: "threat",
+    message: `MDFC ${alertType} severity=${severity} resource=${resource}: ${String(desc).slice(0, 120)}`,
+    action: alertType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseMSDefenderForCloudJson",
+  };
+}
+
+function parseSentinelOneRangerJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // SentinelOne Ranger IoT: deviceType + networkStatus + riskLevel
+  const deviceType = obj.deviceType ?? obj.device?.type ?? "";
+  const riskLevel = obj.riskLevel ?? obj.device?.riskLevel ?? "";
+  if (!deviceType && !riskLevel) return null;
+  if (!/printer|camera|router|switch|iot|network|scanner|embedded/i.test(deviceType) && !riskLevel) return null;
+  const ip = obj.externalIp ?? obj.ip ?? obj.device?.ip ?? "";
+  const mac = obj.macAddress ?? obj.device?.macAddress ?? "";
+  const os = obj.osType ?? obj.device?.osType ?? "";
+  const ports = Array.isArray(obj.openPorts) ? obj.openPorts.join(",") : (obj.openPorts ?? "");
+  const lvl = /high|critical/i.test(riskLevel) ? "warn" : "info";
+  return {
+    timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
+    source: "sentinelone-ranger",
+    level: lvl,
+    category: "network",
+    message: `Ranger IoT ${deviceType} mac=${mac} riskLevel=${riskLevel} ports=${ports} os=${os}`,
+    sourceIp: ip,
+    action: `risk=${riskLevel}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSentinelOneRangerJson",
+  };
+}
+
+function parseTaniumThreatJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Tanium Threat Response: intelId/intelType + computerName + severity
+  const intelId = obj.intelId ?? obj.intel?.id ?? obj.intel_id ?? "";
+  const threatName = obj.threatName ?? obj.intel?.name ?? obj.name ?? "";
+  if (!intelId && !threatName) return null;
+  const computer = obj.computerName ?? obj.hostname ?? "";
+  if (!computer && !intelId) return null;
+  const severity = obj.severity ?? obj.threat?.severity ?? "medium";
+  const process = obj.processName ?? obj.threat?.processName ?? "";
+  const action = obj.action ?? obj.resolution ?? "detected";
+  const lvl = /critical|high/i.test(severity) ? "error" : "warn";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "tanium-threat-response",
+    level: lvl,
+    category: "threat",
+    message: `Tanium threat ${threatName} on ${computer} severity=${severity} process=${process}`,
+    hostname: computer,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTaniumThreatJson",
+  };
+}
+
+function parseSophosInterceptXJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Sophos Central / Intercept X: type=Event_Info/Event_Warn/etc. + name + location
+  const type = obj.type ?? "";
+  const name = obj.name ?? obj.threat ?? obj.alert?.name ?? "";
+  if (!/ransomware|malware|exploit|pua|web.*threat|sophos|interception/i.test(type + name + (obj.source ?? ""))) return null;
+  if (!name && !type) return null;
+  const device = obj.location ?? obj.endpoint_id ?? obj.deviceId ?? "";
+  const user = obj.username ?? obj.user?.name ?? "";
+  const action = obj.action ?? obj.resolution ?? "detected";
+  const sha256 = obj.sha256 ?? obj.details?.filePath ?? "";
+  const severity = obj.severity ?? "medium";
+  const lvl = /ransomware|exploit/i.test(name + type) ? "error" : "warn";
+  return {
+    timestamp: obj.when ? new Date(obj.when) : obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "sophos-intercept-x",
+    level: lvl,
+    category: "threat",
+    message: `Sophos ${name || type} device=${device} action=${action} sha256=${String(sha256).slice(0, 12)}`,
+    user,
+    hostname: device,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSophosInterceptXJson",
+  };
+}
+
+function parseQualysCSAMJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Qualys CSAM / Cloud Agent: qid + severity + hostName + detection
+  const qid = obj.QID ?? obj.qid ?? "";
+  const hostName = obj.HostName ?? obj.hostName ?? obj.dnsName ?? "";
+  if (!qid || !hostName) return null;
+  const severity = obj.Severity ?? obj.severity ?? 3;
+  const title = obj.Title ?? obj.title ?? obj.vulnTitle ?? "";
+  const cvss = obj.cvss ?? obj.CVSS ?? obj.cvssBase ?? "";
+  const cve = obj.CVEId ?? obj.cveId ?? "";
+  const status = obj.Status ?? obj.status ?? "";
+  const lvl = Number(severity) >= 4 ? "error" : Number(severity) >= 3 ? "warn" : "info";
+  return {
+    timestamp: obj.LastFound ? new Date(obj.LastFound) : obj.firstFound ? new Date(obj.firstFound) : new Date(),
+    source: "qualys-csam",
+    level: lvl,
+    category: "vulnerability",
+    message: `Qualys QID=${qid} host=${hostName} severity=${severity} cvss=${cvss} cve=${cve} title=${String(title).slice(0, 80)}`,
+    hostname: hostName,
+    action: status || "detected",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseQualysCSAMJson",
+  };
+}
+
+function parseTenableIOJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Tenable.io / Tenable.sc: plugin_id + asset.hostname + severity
+  const pluginId = obj.plugin_id ?? obj.plugin?.id ?? "";
+  const assetHost = obj.asset?.hostname ?? obj.asset?.fqdn ?? obj.asset?.ipv4 ?? "";
+  if (!pluginId || !assetHost) return null;
+  const severity = obj.severity?.name ?? obj.severity ?? "";
+  const cve = Array.isArray(obj.plugin?.cve) ? obj.plugin.cve.join(",") : (obj.plugin?.cve ?? "");
+  const pluginName = obj.plugin?.name ?? obj.name ?? "";
+  const cvss3 = obj.plugin?.cvss3_base_score ?? obj.plugin?.cvss_base_score ?? "";
+  const state = obj.state ?? obj.status ?? "OPEN";
+  const lvl = /Critical/i.test(severity) ? "error" : /High/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.last_found ? new Date(obj.last_found) : new Date(),
+    source: "tenable-io",
+    level: lvl,
+    category: "vulnerability",
+    message: `Tenable plugin=${pluginId} host=${assetHost} severity=${severity} cvss3=${cvss3} cve=${String(cve).slice(0, 40)} state=${state} name=${String(pluginName).slice(0, 60)}`,
+    hostname: assetHost,
+    action: state,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTenableIOJson",
+  };
+}
+
+function parseRapid7InsightVMJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Rapid7 InsightVM / Nexpose: vulnerabilities[] + assets[].hostName or asset.hostName
+  const vulnId = obj.vulnerability_id ?? obj.id ?? obj.vulnerabilityId ?? "";
+  const assetHost = obj.asset?.host_name ?? obj.asset?.ip ?? obj.assets?.[0]?.host_name ?? "";
+  if (!vulnId || !assetHost) return null;
+  const severity = obj.severity ?? obj.cvss_v3?.base_score ?? obj.cvssScore ?? "";
+  const title = obj.title ?? obj.vulnerability?.title ?? "";
+  const cves = Array.isArray(obj.cves) ? obj.cves.join(",") : (obj.cves ?? "");
+  const status = obj.status ?? obj.solution?.status ?? "unfixed";
+  const lvl = Number(severity) >= 9 ? "error" : Number(severity) >= 7 ? "warn" : "info";
+  return {
+    timestamp: obj.last_found ? new Date(obj.last_found) : new Date(),
+    source: "rapid7-insightvm",
+    level: lvl,
+    category: "vulnerability",
+    message: `InsightVM vuln=${vulnId} host=${assetHost} severity=${severity} cves=${String(cves).slice(0, 40)} title=${String(title).slice(0, 60)}`,
+    hostname: assetHost,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseRapid7InsightVMJson",
+  };
+}
+
 // ── Batch 46 JSON parsers — Google Workspace Audit, GCP Services, Endpoint ──────────────────
 
 // Google Workspace Admin Audit JSON (Reports API)
@@ -19654,6 +19989,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 47 JSON parsers — Intune, Defender for Cloud, SentinelOne Ranger, Tanium, Sophos ──
+
+    // Microsoft Intune device compliance — needs operationType + targetResources + actor.userPrincipalName
+    const intuneB47 = parseMSIntuneJson(obj);
+    if (intuneB47) return intuneB47;
+
+    // Microsoft Defender for Cloud alert — needs alertType + productName includes Defender/ASC
+    const mdfcB47 = parseMSDefenderForCloudJson(obj);
+    if (mdfcB47) return mdfcB47;
+
+    // SentinelOne Ranger IoT — needs deviceType + riskLevel + macAddress
+    const rangerB47 = parseSentinelOneRangerJson(obj);
+    if (rangerB47) return rangerB47;
+
+    // Tanium Threat Response — needs intelId/threatName + computerName + severity
+    const taniumB47 = parseTaniumThreatJson(obj);
+    if (taniumB47) return taniumB47;
+
+    // Sophos Intercept X — needs name/type includes ransomware|malware + location
+    const sophosB47 = parseSophosInterceptXJson(obj);
+    if (sophosB47) return sophosB47;
+
+    // Qualys CSAM / Cloud Agent — needs QID + HostName + Severity
+    const qualysB47 = parseQualysCSAMJson(obj);
+    if (qualysB47) return qualysB47;
+
+    // Tenable.io vulnerability finding — needs plugin_id + asset.hostname + severity.name
+    const tenableB47 = parseTenableIOJson(obj);
+    if (tenableB47) return tenableB47;
+
+    // Rapid7 InsightVM vulnerability — needs vulnerability_id + asset.host_name + severity
+    const rapid7B47 = parseRapid7InsightVMJson(obj);
+    if (rapid7B47) return rapid7B47;
+
     // ── Batch 46 JSON parsers — Google Workspace Audit, GCP Services ────────────────────────────
 
     // Google Workspace Admin Audit — needs kind includes "admin#reports" + events[].type
@@ -22413,6 +22782,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 47 — Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
+
+  // 388. Microsoft Intune device compliance syslog
+  if (/\b(?:intune|mdm.*microsoft|microsoft.*mdm)\b/i.test(trimmed) && /\b(?:device_id=|compliance=|enrollment=|policy=)\b/i.test(trimmed)) {
+    const parsed = parseMSIntuneSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 389. Microsoft Defender for Cloud alert syslog
+  if (/\b(?:defender.*cloud|azure.*defender|ASC\b|MDFC)\b/i.test(trimmed) && /\b(?:alert_id=|recommendation=|threat=|resource=)\b/i.test(trimmed)) {
+    const parsed = parseMSDefenderForCloudSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 390. SentinelOne Ranger IoT discovery syslog
+  if (/\b(?:sentinelone.*ranger|ranger.*sentinelone|s1.*ranger)\b/i.test(trimmed) && /\b(?:device_ip=|mac=|device_type=|risk=)\b/i.test(trimmed)) {
+    const parsed = parseSentinelOneRangerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 391. Tanium Threat Response syslog
+  if (/\btanium\b/i.test(trimmed) && /\b(?:threat_name=|intel_id=|computer=)\b/i.test(trimmed)) {
+    const parsed = parseTaniumThreatSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 392. Sophos Intercept X syslog
+  if (/\bsophos\b/i.test(trimmed) && /\b(?:type=ransomware|type=malware|type=exploit|type=pua|type=web)\b/i.test(trimmed)) {
+    const parsed = parseSophosInterceptXSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 46 — Google Workspace Audit, GCP Services ──────────────────────────────────────────
 
   // 385. Google Workspace Admin Audit syslog
@@ -23745,6 +24146,21 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 47: Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
+  { name: "Microsoft Intune Device Compliance (syslog)", format: "Syslog/Text", vendors: "Microsoft Intune / MDM device compliance and enrollment syslog", detector: "intune|microsoft.*mdm keyword with device_id=|compliance=|enrollment=|policy= fields" },
+  { name: "Microsoft Defender for Cloud Alert (syslog)", format: "Syslog/Text", vendors: "Microsoft Defender for Cloud (Azure Security Center) threat alert syslog", detector: "defender.*cloud|azure.*defender|ASC|MDFC keyword with alert_id=|threat=|resource= fields" },
+  { name: "SentinelOne Ranger IoT Discovery (syslog)", format: "Syslog/Text", vendors: "SentinelOne Ranger IoT network discovery syslog", detector: "sentinelone.*ranger keyword with device_ip=|mac=|device_type=|risk= fields" },
+  { name: "Tanium Threat Response (syslog)", format: "Syslog/Text", vendors: "Tanium Threat Response intel-based detection syslog", detector: "tanium keyword with threat_name=|intel_id=|computer= fields" },
+  { name: "Sophos Intercept X (syslog)", format: "Syslog/Text", vendors: "Sophos Intercept X endpoint protection syslog", detector: "sophos keyword with type=ransomware|malware|exploit|pua|web fields" },
+  { name: "Microsoft Intune Device Compliance (JSON)", format: "JSON", vendors: "Microsoft Intune audit/compliance JSON (Graph API / Log Analytics)", detector: "operationType + targetResources + actor.userPrincipalName + complianceState in JSON" },
+  { name: "Microsoft Defender for Cloud Alert (JSON)", format: "JSON", vendors: "Microsoft Defender for Cloud security alert JSON (alertType + productName)", detector: "alertType + productName includes Defender/ASC + severity + compromisedEntity in JSON" },
+  { name: "SentinelOne Ranger IoT Discovery (JSON)", format: "JSON", vendors: "SentinelOne Ranger IoT device discovery JSON", detector: "deviceType + riskLevel + macAddress + externalIp + openPorts[] in JSON" },
+  { name: "Tanium Threat Response (JSON)", format: "JSON", vendors: "Tanium Threat Response intel-based detection JSON", detector: "intelId/threatName + computerName + severity + processName in JSON" },
+  { name: "Sophos Intercept X (JSON)", format: "JSON", vendors: "Sophos Central / Intercept X endpoint threat JSON", detector: "type/name includes ransomware|malware|exploit + location + action in JSON" },
+  { name: "Qualys CSAM / Cloud Agent (JSON)", format: "JSON", vendors: "Qualys Cloud Platform CSAM vulnerability detection JSON", detector: "QID + HostName + Severity + CVEId + Title in JSON" },
+  { name: "Tenable.io Vulnerability Finding (JSON)", format: "JSON", vendors: "Tenable.io / Tenable.sc vulnerability finding JSON", detector: "plugin_id + asset.hostname + severity.name + plugin.cve[] in JSON" },
+  { name: "Rapid7 InsightVM Vulnerability (JSON)", format: "JSON", vendors: "Rapid7 InsightVM / Nexpose vulnerability finding JSON", detector: "vulnerability_id + asset.host_name + severity + cves[] + title in JSON" },
 
   // ── Batch 46: Google Workspace Audit, GCP Services ──────────────────────────────────────────
   { name: "Google Workspace Admin Audit (syslog)", format: "Syslog/Text", vendors: "Google Workspace / G Suite Admin console audit syslog", detector: "google.workspace.*admin|gsuite.*admin keyword with actor=|event_type=|target_user= fields" },
