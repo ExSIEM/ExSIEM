@@ -5379,6 +5379,133 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 87 — Cisco Secure Email, Broadcom Email Security, Vade Secure, Avanan, Tessian ──────────
+
+// Cisco Secure Email (formerly IronPort) syslog
+//   cisco-secure-email: mid=12345 icid=9876 to=<user@corp.com> from=<attacker@evil.com> verdict=MALICIOUS threat=Phishing action=DROP policy=InboundAV
+function parseCiscoSecureEmailSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cisco[.\-]secure[.\-]email|cisco[.\-]esa|cisco[.\-]ironport|ironport[.\-]esa)\b/i.test(line)) return null;
+  if (!/\b(?:mid=\d|icid=\d|verdict=MALICIOUS|verdict=SPAM|action=DROP|action=QUARANTINE|esa_policy=|cisco_esa=)\b/i.test(line)) return null;
+  const mid = line.match(/\bmid=(\d+)/i)?.[1];
+  const toAddr = line.match(/\bto=<([^>]+)>/i)?.[1];
+  const fromAddr = line.match(/\bfrom=<([^>]+)>/i)?.[1];
+  const verdict = line.match(/\bverdict=([^\s,]+)/i)?.[1];
+  const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const level = /MALICIOUS|Phishing|SPAM|DROP|QUARANTINE/i.test(verdict || action || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "cisco-secure-email",
+    level,
+    category: "email-security",
+    message: `Cisco ESA ${action || "event"}: ${verdict || "unknown"} ${threat ? "(" + threat + ")" : ""} from ${fromAddr || "unknown"} to ${toAddr || "unknown"}${mid ? " mid=" + mid : ""}`,
+    user: toAddr,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "cisco-secure-email-syslog",
+  };
+}
+
+// Broadcom (Symantec) Email Security syslog
+//   broadcom-email: msg_id=SYM-99821 sender=phish@evil.net recipient=cfo@corp.com verdict=MALWARE threat=Emotet action=DELETE policy=Inbound_Security
+function parseBroadcomEmailSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:broadcom[.\-]email|symantec[.\-]email|symantec[.\-]messaging)\b/i.test(line)) return null;
+  if (!/\b(?:msg_id=SYM-|verdict=MALWARE|verdict=SPAM|action=DELETE|action=QUARANTINE|broadcom_email=|symantec_email=)\b/i.test(line)) return null;
+  const msgId = line.match(/\bmsg_id=([^\s,]+)/i)?.[1];
+  const sender = line.match(/\bsender=([^\s,]+)/i)?.[1];
+  const recipient = line.match(/\brecipient=([^\s,]+)/i)?.[1];
+  const verdict = line.match(/\bverdict=([^\s,]+)/i)?.[1];
+  const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const level = /MALWARE|MALICIOUS|DELETE|QUARANTINE/i.test(verdict || action || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "broadcom-email",
+    level,
+    category: "email-security",
+    message: `Broadcom Email ${action || "event"}: ${verdict || "unknown"} ${threat ? "(" + threat + ")" : ""} from ${sender || "unknown"} to ${recipient || "unknown"}${msgId ? " id=" + msgId : ""}`,
+    user: recipient,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "broadcom-email-syslog",
+  };
+}
+
+// Vade Secure (Hornetsecurity) email security syslog
+//   vade-secure: message_id=VS-55432 from=spam@example.com to=user@company.com category=Phishing confidence=99 action=QUARANTINED vade_policy=Phish_Block
+function parseVadeSecureSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vade[.\-]secure|vade[.\-]cloud|vade[.\-]retro|hornetsecurity[.\-]vade)\b/i.test(line)) return null;
+  if (!/\b(?:message_id=VS-|category=Phishing|category=Malware|action=QUARANTINED|vade_policy=|vade_action=|confidence=\d)\b/i.test(line)) return null;
+  const msgId = line.match(/\bmessage_id=([^\s,]+)/i)?.[1];
+  const from = line.match(/\bfrom=([^\s,]+)/i)?.[1];
+  const to = line.match(/\bto=([^\s,]+)/i)?.[1];
+  const category = line.match(/\bcategory=([^\s,]+)/i)?.[1];
+  const confidence = line.match(/\bconfidence=(\d+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const level = /Phishing|Malware|QUARANTINED|BLOCKED/i.test(category || action || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "vade-secure",
+    level,
+    category: "email-security",
+    message: `Vade ${action || "event"}: ${category || "unknown"} from ${from || "unknown"} to ${to || "unknown"}${confidence ? " conf=" + confidence + "%" : ""}${msgId ? " id=" + msgId : ""}`,
+    user: to,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "vade-secure-syslog",
+  };
+}
+
+// Avanan (Check Point Cloud Email Security) syslog
+//   avanan-email: event_id=AV-78812 from=ceo@spoof.biz to=finance@corp.com verdict=malicious type=BEC confidence_score=0.97 action=quarantine avanan_policy=BEC_Protection
+function parseAvananSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:avanan[.\-]email|avanan[.\-]cloud|checkpoint[.\-]avanan)\b/i.test(line)) return null;
+  if (!/\b(?:event_id=AV-|verdict=malicious|type=BEC|type=Phishing|avanan_policy=|avanan_action=|confidence_score=)\b/i.test(line)) return null;
+  const eventId = line.match(/\bevent_id=([^\s,]+)/i)?.[1];
+  const from = line.match(/\bfrom=([^\s,]+)/i)?.[1];
+  const to = line.match(/\bto=([^\s,]+)/i)?.[1];
+  const verdict = line.match(/\bverdict=([^\s,]+)/i)?.[1];
+  const type = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const level = /malicious|BEC|quarantine|block/i.test(verdict || action || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "avanan",
+    level,
+    category: "email-security",
+    message: `Avanan ${action || "event"}: ${verdict || type || "unknown"} from ${from || "unknown"} to ${to || "unknown"}${eventId ? " id=" + eventId : ""}`,
+    user: to,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "avanan-syslog",
+  };
+}
+
+// Tessian Human Layer Security (email DLP/phishing) syslog
+//   tessian-hls: event_id=TSS-34219 from=attacker@domain.com to=cfo@corp.com threat_type=Spear_Phishing risk_score=92 action=block tessian_policy=Executive_Protection
+function parseTessianSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tessian[.\-]hls|tessian[.\-]email|tessian[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:event_id=TSS-|threat_type=|risk_score=\d|tessian_policy=|tessian_action=|tessian_alert=)\b/i.test(line)) return null;
+  const eventId = line.match(/\bevent_id=([^\s,]+)/i)?.[1];
+  const from = line.match(/\bfrom=([^\s,]+)/i)?.[1];
+  const to = line.match(/\bto=([^\s,]+)/i)?.[1];
+  const threatType = line.match(/\bthreat_type=([^\s,]+)/i)?.[1];
+  const riskScore = line.match(/\brisk_score=(\d+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const level = parseInt(riskScore || "0") >= 70 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "tessian",
+    level,
+    category: "email-security",
+    message: `Tessian ${action || "event"}: ${threatType || "threat"} from ${from || "unknown"} to ${to || "unknown"} risk=${riskScore || "?"}${eventId ? " id=" + eventId : ""}`,
+    user: to,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "tessian-syslog",
+  };
+}
+
 // ── Batch 86 — Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT ───────
 
 // Gurucul UEBA / SIEM syslog
@@ -8147,6 +8274,133 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 87 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Cisco Secure Email JSON event
+//   { "mid": 12345, "to": "user@corp.com", "from": "attacker@evil.com", "verdict": "MALICIOUS", "threat": "Phishing", "action": "DROP" }
+function parseCiscoSecureEmailJson(obj: any): NormalizedLog | null {
+  if (!obj?.mid && !obj?.cisco_esa_mid) return null;
+  if (!obj?.verdict && !obj?.cisco_esa_verdict) return null;
+  if (!/MALICIOUS|SPAM|PHISHING|MALWARE|DROP|QUARANTINE/i.test(obj.verdict || obj.cisco_esa_verdict || "")) return null;
+  const mid: string = String(obj.mid || obj.cisco_esa_mid || "");
+  const toAddr: string = obj.to || obj.recipient || obj.cisco_esa_to || "";
+  const fromAddr: string = obj.from || obj.sender || obj.cisco_esa_from || "";
+  const verdict: string = obj.verdict || obj.cisco_esa_verdict || "";
+  const threat: string = obj.threat || obj.cisco_esa_threat || "";
+  const action: string = obj.action || obj.cisco_esa_action || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "cisco-secure-email",
+    level: "warn",
+    category: "email-security",
+    message: `Cisco ESA ${action}: ${verdict} ${threat ? "(" + threat + ")" : ""} from ${fromAddr || "unknown"} to ${toAddr || "unknown"}${mid ? " mid=" + mid : ""}`,
+    user: toAddr || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cisco-secure-email-json",
+  };
+}
+
+// Broadcom (Symantec) Email Security JSON event
+//   { "msg_id": "SYM-99821", "sender": "phish@evil.net", "recipient": "cfo@corp.com", "verdict": "MALWARE", "threat": "Emotet", "action": "DELETE" }
+function parseBroadcomEmailJson(obj: any): NormalizedLog | null {
+  if (!obj?.msg_id && !obj?.broadcom_email_id) return null;
+  if (!String(obj.msg_id || "").startsWith("SYM-") && !obj.broadcom_email_id) return null;
+  if (!obj?.verdict && !obj?.broadcom_verdict) return null;
+  const sender: string = obj.sender || obj.from || "";
+  const recipient: string = obj.recipient || obj.to || "";
+  const verdict: string = obj.verdict || obj.broadcom_verdict || "";
+  const threat: string = obj.threat || obj.broadcom_threat || "";
+  const action: string = obj.action || obj.broadcom_action || "";
+  const level = /MALWARE|MALICIOUS|DELETE|QUARANTINE/i.test(verdict + action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "broadcom-email",
+    level,
+    category: "email-security",
+    message: `Broadcom Email ${action}: ${verdict} ${threat ? "(" + threat + ")" : ""} from ${sender || "unknown"} to ${recipient || "unknown"}`,
+    user: recipient || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "broadcom-email-json",
+  };
+}
+
+// Vade Secure JSON event
+//   { "message_id": "VS-55432", "from": "spam@example.com", "to": "user@company.com", "category": "Phishing", "confidence": 99, "action": "QUARANTINED" }
+function parseVadeSecureJson(obj: any): NormalizedLog | null {
+  if (!obj?.message_id && !obj?.vade_id) return null;
+  if (!String(obj.message_id || "").startsWith("VS-") && !obj.vade_id) return null;
+  if (!obj?.category && !obj?.vade_category) return null;
+  const from: string = obj.from || obj.sender || "";
+  const to: string = obj.to || obj.recipient || "";
+  const category: string = obj.category || obj.vade_category || "";
+  const confidence: number = parseInt(obj.confidence || "0");
+  const action: string = obj.action || obj.vade_action || "";
+  const level = /Phishing|Malware|QUARANTINED|BLOCKED/i.test(category + action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "vade-secure",
+    level,
+    category: "email-security",
+    message: `Vade ${action}: ${category} from ${from || "unknown"} to ${to || "unknown"}${confidence ? " conf=" + confidence + "%" : ""}`,
+    user: to || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "vade-secure-json",
+  };
+}
+
+// Avanan JSON event
+//   { "event_id": "AV-78812", "from": "ceo@spoof.biz", "to": "finance@corp.com", "verdict": "malicious", "type": "BEC", "confidence_score": 0.97, "action": "quarantine" }
+function parseAvananJson(obj: any): NormalizedLog | null {
+  if (!obj?.event_id && !obj?.avanan_event) return null;
+  if (!String(obj.event_id || "").startsWith("AV-") && !obj.avanan_event) return null;
+  if (!obj?.verdict && !obj?.avanan_verdict) return null;
+  const from: string = obj.from || obj.sender || "";
+  const to: string = obj.to || obj.recipient || "";
+  const verdict: string = obj.verdict || obj.avanan_verdict || "";
+  const type: string = obj.type || obj.avanan_type || "";
+  const action: string = obj.action || obj.avanan_action || "";
+  const level = /malicious|BEC|quarantine|block/i.test(verdict + action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "avanan",
+    level,
+    category: "email-security",
+    message: `Avanan ${action}: ${verdict || type} from ${from || "unknown"} to ${to || "unknown"}`,
+    user: to || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "avanan-json",
+  };
+}
+
+// Tessian JSON event
+//   { "event_id": "TSS-34219", "from": "attacker@domain.com", "to": "cfo@corp.com", "threat_type": "Spear_Phishing", "risk_score": 92, "action": "block" }
+function parseTessianJson(obj: any): NormalizedLog | null {
+  if (!obj?.event_id && !obj?.tessian_event) return null;
+  if (!String(obj.event_id || "").startsWith("TSS-") && !obj.tessian_event) return null;
+  if (!obj?.threat_type && !obj?.tessian_threat) return null;
+  const from: string = obj.from || obj.sender || "";
+  const to: string = obj.to || obj.recipient || "";
+  const threatType: string = obj.threat_type || obj.tessian_threat || "";
+  const riskScore: number = parseInt(obj.risk_score || "0");
+  const action: string = obj.action || obj.tessian_action || "";
+  const level = riskScore >= 70 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "tessian",
+    level,
+    category: "email-security",
+    message: `Tessian ${action}: ${threatType} from ${from || "unknown"} to ${to || "unknown"} risk=${riskScore}`,
+    user: to || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "tessian-json",
   };
 }
 
@@ -28733,6 +28987,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 87 JSON parsers — Cisco Secure Email, Broadcom Email, Vade Secure, Avanan, Tessian ─────────
+
+    // Cisco Secure Email — needs mid + verdict (MALICIOUS|SPAM) + action (DROP|QUARANTINE)
+    const ciscoSecureEmailJ = parseCiscoSecureEmailJson(obj);
+    if (ciscoSecureEmailJ) return ciscoSecureEmailJ;
+
+    // Broadcom Email — needs msg_id (SYM-*) + verdict (MALWARE|SPAM) + action
+    const broadcomEmailJ = parseBroadcomEmailJson(obj);
+    if (broadcomEmailJ) return broadcomEmailJ;
+
+    // Vade Secure — needs message_id (VS-*) + category (Phishing|Malware) + action
+    const vadeSecureJ = parseVadeSecureJson(obj);
+    if (vadeSecureJ) return vadeSecureJ;
+
+    // Avanan — needs event_id (AV-*) + verdict (malicious) + type (BEC|Phishing)
+    const avananJ = parseAvananJson(obj);
+    if (avananJ) return avananJ;
+
+    // Tessian — needs event_id (TSS-*) + threat_type + risk_score
+    const tessianJ = parseTessianJson(obj);
+    if (tessianJ) return tessianJ;
+
     // ── Batch 86 JSON parsers — Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT
 
     // Gurucul UEBA — needs threat_model + risk_score + user
@@ -32328,6 +32604,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 87 — Cisco Secure Email, Broadcom Email Security, Vade Secure, Avanan, Tessian ──────────
+
+  // 582. Cisco Secure Email (IronPort ESA)
+  if (/\b(?:cisco[.\-]secure[.\-]email|cisco[.\-]esa|cisco[.\-]ironport|ironport[.\-]esa)\b/i.test(trimmed) && /\b(?:mid=\d|icid=\d|verdict=MALICIOUS|verdict=SPAM|action=DROP|action=QUARANTINE|esa_policy=|cisco_esa=)\b/i.test(trimmed)) {
+    const parsed = parseCiscoSecureEmailSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 583. Broadcom (Symantec) Email Security
+  if (/\b(?:broadcom[.\-]email|symantec[.\-]email|symantec[.\-]messaging)\b/i.test(trimmed) && /\b(?:msg_id=SYM-|verdict=MALWARE|verdict=SPAM|action=DELETE|action=QUARANTINE|broadcom_email=|symantec_email=)\b/i.test(trimmed)) {
+    const parsed = parseBroadcomEmailSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 584. Vade Secure (Hornetsecurity) Email Security
+  if (/\b(?:vade[.\-]secure|vade[.\-]cloud|vade[.\-]retro|hornetsecurity[.\-]vade)\b/i.test(trimmed) && /\b(?:message_id=VS-|category=Phishing|category=Malware|action=QUARANTINED|vade_policy=|vade_action=)\b/i.test(trimmed)) {
+    const parsed = parseVadeSecureSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 585. Avanan (Check Point Cloud Email Security)
+  if (/\b(?:avanan[.\-]email|avanan[.\-]cloud|checkpoint[.\-]avanan)\b/i.test(trimmed) && /\b(?:event_id=AV-|verdict=malicious|type=BEC|type=Phishing|avanan_policy=|avanan_action=|confidence_score=)\b/i.test(trimmed)) {
+    const parsed = parseAvananSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 586. Tessian Human Layer Security
+  if (/\b(?:tessian[.\-]hls|tessian[.\-]email|tessian[.\-]platform)\b/i.test(trimmed) && /\b(?:event_id=TSS-|threat_type=|risk_score=\d|tessian_policy=|tessian_action=|tessian_alert=)\b/i.test(trimmed)) {
+    const parsed = parseTessianSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 86 — Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT ───────
 
   // 577. Gurucul UEBA / SIEM
@@ -34898,6 +35206,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 87: Cisco Secure Email, Broadcom Email Security, Vade Secure, Avanan, Tessian ─────────────────
+  { name: "Cisco Secure Email (syslog)", format: "Syslog/Text", vendors: "Cisco Secure Email Gateway (IronPort ESA) syslog", detector: "cisco-secure-email|cisco-esa|cisco-ironport keyword with mid=N|verdict=MALICIOUS|SPAM|action=DROP|QUARANTINE fields" },
+  { name: "Broadcom Email Security (syslog)", format: "Syslog/Text", vendors: "Broadcom (Symantec) Email Security syslog", detector: "broadcom-email|symantec-email keyword with msg_id=SYM-|verdict=MALWARE|SPAM|action=DELETE|QUARANTINE fields" },
+  { name: "Vade Secure (syslog)", format: "Syslog/Text", vendors: "Vade Secure (Hornetsecurity) Email Security syslog", detector: "vade-secure|vade-cloud keyword with message_id=VS-|category=Phishing|Malware|action=QUARANTINED fields" },
+  { name: "Avanan Email Security (syslog)", format: "Syslog/Text", vendors: "Avanan (Check Point Cloud Email Security) syslog", detector: "avanan-email|avanan-cloud keyword with event_id=AV-|verdict=malicious|type=BEC|Phishing fields" },
+  { name: "Tessian Email Security (syslog)", format: "Syslog/Text", vendors: "Tessian Human Layer Security email platform syslog", detector: "tessian-hls|tessian-email keyword with event_id=TSS-|threat_type=|risk_score=N|tessian_policy= fields" },
+  { name: "Cisco Secure Email (JSON)", format: "JSON", vendors: "Cisco Secure Email Gateway JSON event", detector: "mid + verdict (MALICIOUS|SPAM|PHISHING) + action (DROP|QUARANTINE) + from + to in JSON" },
+  { name: "Broadcom Email Security (JSON)", format: "JSON", vendors: "Broadcom (Symantec) Email Security JSON event", detector: "msg_id (SYM-*) + verdict (MALWARE|SPAM) + action (DELETE|QUARANTINE) in JSON" },
+  { name: "Vade Secure (JSON)", format: "JSON", vendors: "Vade Secure Email Security JSON event", detector: "message_id (VS-*) + category (Phishing|Malware) + confidence + action in JSON" },
+  { name: "Avanan Email Security (JSON)", format: "JSON", vendors: "Avanan (Check Point Cloud Email) JSON event", detector: "event_id (AV-*) + verdict (malicious) + type (BEC|Phishing) + action in JSON" },
+  { name: "Tessian Email Security (JSON)", format: "JSON", vendors: "Tessian Human Layer Security JSON event", detector: "event_id (TSS-*) + threat_type + risk_score + action in JSON" },
 
   // ── Batch 86: Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT ───────────────
   { name: "Gurucul UEBA (syslog)", format: "Syslog/Text", vendors: "Gurucul UEBA / SIEM Platform syslog", detector: "gurucul-ueba|gurucul-siem keyword with risk_score=N|threat_model=|case_id=GU-|anomaly= fields" },
