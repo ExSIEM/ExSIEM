@@ -5379,6 +5379,143 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 82 — Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze WAF ──────────────────
+
+// Fastly Next-Gen WAF syslog
+//   fastly-ngwaf: host=myapp.com client_ip=203.0.113.5 rule_id=996 type=sqli request_id=abc123 response=406 anomaly_score=40
+function parseFastlyNGWAFSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fastly[.\-]ngwaf|fastly[.\-]waf|signal[.\-]sciences)\b/i.test(line)) return null;
+  if (!/\b(?:rule_id=\d|anomaly_score=|type=sqli|type=xss|type=rce|fastly_waf=|response=406)\b/i.test(line)) return null;
+  const ruleId = line.match(/\brule_id=(\d+)/i)?.[1];
+  const attackType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
+  const response = line.match(/\bresponse=(\d+)/i)?.[1];
+  const score = line.match(/\banomaly_score=(\d+)/i)?.[1];
+  const isBlocked = /406|403/.test(response || "");
+  return {
+    timestamp: new Date(),
+    source: "fastly-ngwaf",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[FastlyWAF] rule=${ruleId || ""} type=${attackType || ""} src=${clientIp || ""} host=${host || ""} score=${score || ""} resp=${response || ""}`,
+    sourceIp: clientIp,
+    hostname: host,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "fastly-ngwaf-syslog",
+  };
+}
+
+// Akamai Kona Site Defender syslog
+//   akamai-kona: clientIp=203.0.113.5 host=myapp.com ruleId=950001 ruleGroup=SQL_Injection action=deny alert=true geo=CN
+function parseAkamaiKonaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:akamai[.\-]kona|akamai[.\-]waf|kona[.\-]site[.\-]defender)\b/i.test(line)) return null;
+  if (!/\b(?:ruleId=\d|ruleGroup=|action=deny|kona_rule=|akamai_waf=|alert=true)\b/i.test(line)) return null;
+  const ruleId = line.match(/\bruleId=(\d+)/i)?.[1];
+  const ruleGroup = line.match(/\bruleGroup=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclientIp=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const geo = line.match(/\bgeo=([A-Z]{2})/i)?.[1];
+  const isBlocked = /deny|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "akamai-kona",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[AkamaiKona] rule=${ruleId || ""} group=${ruleGroup || ""} src=${clientIp || ""} geo=${geo || ""} host=${host || ""} action=${action || ""}`,
+    sourceIp: clientIp,
+    hostname: host,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "akamai-kona-syslog",
+  };
+}
+
+// F5 Silverline WAF syslog
+//   f5-silverline: src_ip=203.0.113.5 dst_host=myapp.com violation=SQL_injection severity=high policy=AppProtect action=blocked sig_id=200001
+function parseF5SilverlineSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:f5[.\-]silverline|silverline[.\-]waf|f5[.\-]distributed[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:violation=|sig_id=\d|silverline_waf=|f5_policy=|action=blocked|action=mitigated)\b/i.test(line)) return null;
+  const violation = line.match(/\bviolation=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dstHost = line.match(/\bdst_host=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const sigId = line.match(/\bsig_id=(\d+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "f5-silverline",
+    level: lvl,
+    category: "waf",
+    message: `[F5Silverline] violation=${violation || ""} sig=${sigId || ""} src=${srcIp || ""} dst=${dstHost || ""} action=${action || ""}`,
+    sourceIp: srcIp,
+    hostname: dstHost,
+    protocol: "https",
+    action: /blocked|mitigated/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "f5-silverline-syslog",
+  };
+}
+
+// Sucuri WAF/CDN syslog
+//   sucuri-waf: clientIP=203.0.113.5 domain=myapp.com attack=SQLI block=true rule=1010 country=CN ua=curl/7.64
+function parseSucuriWAFSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sucuri[.\-]waf|sucuri[.\-]cdn|sucuri[.\-]cloudproxy)\b/i.test(line)) return null;
+  if (!/\b(?:attack=|block=true|sucuri_block=|rule=\d|sucuri_alert=)\b/i.test(line)) return null;
+  const clientIp = line.match(/\bclientIP=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const domain = line.match(/\bdomain=([^\s,]+)/i)?.[1];
+  const attack = line.match(/\battack=([^\s,]+)/i)?.[1];
+  const block = line.match(/\bblock=(true|false)/i)?.[1];
+  const rule = line.match(/\brule=(\d+)/i)?.[1];
+  const country = line.match(/\bcountry=([A-Z]{2})/i)?.[1];
+  const isBlocked = /true/i.test(block || "");
+  return {
+    timestamp: new Date(),
+    source: "sucuri-waf",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[SucuriWAF] attack=${attack || ""} rule=${rule || ""} src=${clientIp || ""} domain=${domain || ""} country=${country || ""} blocked=${block || ""}`,
+    sourceIp: clientIp,
+    hostname: domain,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "sucuri-waf-syslog",
+  };
+}
+
+// Reblaze WAF syslog
+//   reblaze: ip=203.0.113.5 site=myapp.com reason=SQLi action=block status=403 request_id=xyz789 tags=bot,sqli
+function parseReblazeSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:reblaze[.\-]io|reblaze[.\-]waf|reblaze[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:reason=|action=block|reblaze_action=|tags=bot|tags=sqli|status=403|reblaze_alert=)\b/i.test(line)) return null;
+  const srcIp = line.match(/\bip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const site = line.match(/\bsite=([^\s,]+)/i)?.[1];
+  const reason = line.match(/\breason=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=(\d+)/i)?.[1];
+  const tags = line.match(/\btags=([^\s,]+)/i)?.[1];
+  const isBlocked = /block|403/.test(action || status || "");
+  return {
+    timestamp: new Date(),
+    source: "reblaze",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[Reblaze] reason=${reason || ""} src=${srcIp || ""} site=${site || ""} action=${action || ""} tags=${tags || ""}`,
+    sourceIp: srcIp,
+    hostname: site,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "reblaze-syslog",
+  };
+}
+
 // ── Batch 81 — Symantec DLP, Digital Guardian, Nightfall AI, QNAP NAS, Synology NAS ─────────────
 
 // Symantec DLP (Broadcom) policy violation syslog
@@ -7511,6 +7648,123 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 82 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Fastly Next-Gen WAF JSON event
+//   { "host": "myapp.com", "client_ip": "203.0.113.5", "rule_id": 996,
+//     "type": "sqli", "anomaly_score": 40, "response_code": 406, "request_id": "abc123" }
+function parseFastlyNGWAFJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule_id && !obj?.fastly_waf_rule) return null;
+  if (!obj?.type && !obj?.anomaly_score) return null;
+  if (!/sqli|xss|rce|lfi|rfi|cmdinjection|scanner|bot/i.test(obj.type || "")) return null;
+  const isBlocked = obj.response_code === 406 || obj.response_code === 403;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "fastly-ngwaf",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[FastlyWAF] rule=${obj.rule_id || ""} type=${obj.type || ""} src=${obj.client_ip || ""} host=${obj.host || ""} score=${obj.anomaly_score || ""} resp=${obj.response_code || ""}`,
+    sourceIp: obj.client_ip,
+    hostname: obj.host,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "fastly-ngwaf-json",
+  };
+}
+
+// Akamai Kona Site Defender JSON event
+//   { "clientIp": "203.0.113.5", "host": "myapp.com", "ruleId": "950001",
+//     "ruleGroup": "SQL_Injection", "action": "deny", "geo": "CN", "severity": "high" }
+function parseAkamaiKonaJson(obj: any): NormalizedLog | null {
+  if (!obj?.ruleId && !obj?.akamai_rule_id) return null;
+  if (!obj?.ruleGroup && !obj?.action) return null;
+  if (!/sql|xss|traversal|injection|scanner|rce/i.test(obj.ruleGroup || "")) return null;
+  const isBlocked = /deny|block/i.test(obj.action || "");
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(obj.severity || "") ? "error" : "warn";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "akamai-kona",
+    level: lvl,
+    category: "waf",
+    message: `[AkamaiKona] rule=${obj.ruleId || ""} group=${obj.ruleGroup || ""} src=${obj.clientIp || ""} geo=${obj.geo || ""} action=${obj.action || ""}`,
+    sourceIp: obj.clientIp,
+    hostname: obj.host,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "akamai-kona-json",
+  };
+}
+
+// F5 Silverline WAF JSON event
+//   { "src_ip": "203.0.113.5", "dst_host": "myapp.com", "violation": "SQL_injection",
+//     "severity": "high", "policy": "AppProtect", "action": "blocked", "sig_id": 200001 }
+function parseF5SilverlineJson(obj: any): NormalizedLog | null {
+  if (!obj?.violation && !obj?.f5_silverline_event) return null;
+  if (!obj?.sig_id && !obj?.policy) return null;
+  const lvl: "error" | "warn" | "info" = /high|critical/i.test(obj.severity || "") ? "error" : "warn";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "f5-silverline",
+    level: lvl,
+    category: "waf",
+    message: `[F5Silverline] violation=${obj.violation || ""} sig=${obj.sig_id || ""} src=${obj.src_ip || ""} dst=${obj.dst_host || ""} action=${obj.action || ""}`,
+    sourceIp: obj.src_ip,
+    hostname: obj.dst_host,
+    protocol: "https",
+    action: /blocked|mitigated/i.test(obj.action || "") ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "f5-silverline-json",
+  };
+}
+
+// Sucuri WAF JSON event
+//   { "clientIP": "203.0.113.5", "domain": "myapp.com", "attack": "SQLI",
+//     "block": true, "rule": 1010, "country": "CN", "ua": "curl/7.64" }
+function parseSucuriWAFJson(obj: any): NormalizedLog | null {
+  if (!obj?.attack && !obj?.sucuri_attack) return null;
+  if (!obj?.domain && !obj?.clientIP) return null;
+  const isBlocked = obj.block === true || obj.block === "true";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "sucuri-waf",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[SucuriWAF] attack=${obj.attack || ""} rule=${obj.rule || ""} src=${obj.clientIP || ""} domain=${obj.domain || ""} country=${obj.country || ""}`,
+    sourceIp: obj.clientIP,
+    hostname: obj.domain,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sucuri-waf-json",
+  };
+}
+
+// Reblaze WAF JSON event
+//   { "ip": "203.0.113.5", "site": "myapp.com", "reason": "SQLi",
+//     "action": "block", "status": 403, "request_id": "xyz789", "tags": ["bot", "sqli"] }
+function parseReblazeJson(obj: any): NormalizedLog | null {
+  if (!obj?.ip && !obj?.reblaze_ip) return null;
+  if (!obj?.reason && !obj?.action) return null;
+  if (!/block|allow|monitor/i.test(obj.action || "")) return null;
+  const isBlocked = /block/.test(obj.action || "") || obj.status === 403;
+  const tags = Array.isArray(obj.tags) ? obj.tags.join(",") : obj.tags || "";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "reblaze",
+    level: isBlocked ? "warn" : "info",
+    category: "waf",
+    message: `[Reblaze] reason=${obj.reason || ""} src=${obj.ip || ""} site=${obj.site || ""} action=${obj.action || ""} tags=${tags}`,
+    sourceIp: obj.ip,
+    hostname: obj.site,
+    protocol: "https",
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "reblaze-json",
   };
 }
 
@@ -27472,6 +27726,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 82 JSON parsers — Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze ──────────
+
+    // Fastly Next-Gen WAF — needs rule_id|fastly_waf_rule + type (sqli|xss|rce|…)
+    const fastlyNGWAFJ = parseFastlyNGWAFJson(obj);
+    if (fastlyNGWAFJ) return fastlyNGWAFJ;
+
+    // Akamai Kona — needs ruleId|akamai_rule_id + ruleGroup (sql|xss|traversal) + action
+    const akamaiKonaJ = parseAkamaiKonaJson(obj);
+    if (akamaiKonaJ) return akamaiKonaJ;
+
+    // F5 Silverline — needs violation|f5_silverline_event + sig_id + policy
+    const f5SilverlineJ = parseF5SilverlineJson(obj);
+    if (f5SilverlineJ) return f5SilverlineJ;
+
+    // Sucuri WAF — needs attack|sucuri_attack + domain + clientIP
+    const sucuriWAFJ = parseSucuriWAFJson(obj);
+    if (sucuriWAFJ) return sucuriWAFJ;
+
+    // Reblaze — needs ip|reblaze_ip + reason + action (block|allow|monitor)
+    const reblazeJ = parseReblazeJson(obj);
+    if (reblazeJ) return reblazeJ;
+
     // ── Batch 81 JSON parsers — Symantec DLP, Digital Guardian, Nightfall AI, QNAP, Synology ────────
 
     // Symantec DLP — needs policy_name + incident_id + action (blocked|detected) + user
@@ -30957,6 +31233,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 82 — Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze WAF ──────────────────
+
+  // 557. Fastly Next-Gen WAF (Signal Sciences)
+  if (/\b(?:fastly[.\-]ngwaf|fastly[.\-]waf|signal[.\-]sciences)\b/i.test(trimmed) && /\b(?:rule_id=\d|anomaly_score=|type=sqli|type=xss|type=rce|fastly_waf=|response=406)\b/i.test(trimmed)) {
+    const parsed = parseFastlyNGWAFSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 558. Akamai Kona Site Defender WAF
+  if (/\b(?:akamai[.\-]kona|akamai[.\-]waf|kona[.\-]site[.\-]defender)\b/i.test(trimmed) && /\b(?:ruleId=\d|ruleGroup=|action=deny|kona_rule=|akamai_waf=|alert=true)\b/i.test(trimmed)) {
+    const parsed = parseAkamaiKonaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 559. F5 Silverline WAF / Distributed Cloud
+  if (/\b(?:f5[.\-]silverline|silverline[.\-]waf|f5[.\-]distributed[.\-]cloud)\b/i.test(trimmed) && /\b(?:violation=|sig_id=\d|silverline_waf=|f5_policy=|action=blocked|action=mitigated)\b/i.test(trimmed)) {
+    const parsed = parseF5SilverlineSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 560. Sucuri WAF / CloudProxy
+  if (/\b(?:sucuri[.\-]waf|sucuri[.\-]cdn|sucuri[.\-]cloudproxy)\b/i.test(trimmed) && /\b(?:attack=|block=true|sucuri_block=|rule=\d|sucuri_alert=)\b/i.test(trimmed)) {
+    const parsed = parseSucuriWAFSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 561. Reblaze WAF platform
+  if (/\b(?:reblaze[.\-]io|reblaze[.\-]waf|reblaze[.\-]platform)\b/i.test(trimmed) && /\b(?:reason=|action=block|reblaze_action=|tags=bot|tags=sqli|status=403|reblaze_alert=)\b/i.test(trimmed)) {
+    const parsed = parseReblazeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 81 — Symantec DLP, Digital Guardian, Nightfall AI, QNAP NAS, Synology NAS ─────────────
 
   // 552. Symantec DLP policy violation
@@ -33367,6 +33675,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 82: Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze WAF ───────────────────────
+  { name: "Fastly Next-Gen WAF (syslog)", format: "Syslog/Text", vendors: "Fastly Next-Gen WAF (Signal Sciences) syslog", detector: "fastly-ngwaf|signal-sciences keyword with rule_id=N|anomaly_score=|type=sqli|xss|rce fields" },
+  { name: "Akamai Kona Site Defender (syslog)", format: "Syslog/Text", vendors: "Akamai Kona Site Defender WAF syslog", detector: "akamai-kona|kona-site-defender keyword with ruleId=N|ruleGroup=|action=deny|akamai_waf= fields" },
+  { name: "F5 Silverline WAF (syslog)", format: "Syslog/Text", vendors: "F5 Silverline WAF / Distributed Cloud syslog", detector: "f5-silverline|silverline-waf keyword with violation=|sig_id=N|action=blocked|mitigated fields" },
+  { name: "Sucuri WAF (syslog)", format: "Syslog/Text", vendors: "Sucuri WAF / CloudProxy syslog", detector: "sucuri-waf|sucuri-cdn keyword with attack=|block=true|sucuri_block=|rule=N fields" },
+  { name: "Reblaze WAF (syslog)", format: "Syslog/Text", vendors: "Reblaze WAF platform syslog", detector: "reblaze-io|reblaze-waf keyword with reason=|action=block|reblaze_action=|tags=bot|sqli fields" },
+  { name: "Fastly Next-Gen WAF (JSON)", format: "JSON", vendors: "Fastly Next-Gen WAF (Signal Sciences) JSON event", detector: "rule_id|fastly_waf_rule + type (sqli|xss|rce|lfi|bot) + anomaly_score in JSON" },
+  { name: "Akamai Kona Site Defender (JSON)", format: "JSON", vendors: "Akamai Kona Site Defender WAF JSON event", detector: "ruleId|akamai_rule_id + ruleGroup (sql|xss|traversal) + action in JSON" },
+  { name: "F5 Silverline WAF (JSON)", format: "JSON", vendors: "F5 Silverline WAF / Distributed Cloud JSON event", detector: "violation|f5_silverline_event + sig_id + policy in JSON" },
+  { name: "Sucuri WAF (JSON)", format: "JSON", vendors: "Sucuri WAF / CloudProxy JSON event", detector: "attack|sucuri_attack + domain + clientIP + block in JSON" },
+  { name: "Reblaze WAF (JSON)", format: "JSON", vendors: "Reblaze WAF platform JSON event", detector: "ip|reblaze_ip + reason + action (block|allow|monitor) in JSON" },
 
   // ── Batch 81: Symantec DLP, Digital Guardian, Nightfall AI, QNAP NAS, Synology NAS ────────────────────
   { name: "Symantec DLP (syslog)", format: "Syslog/Text", vendors: "Symantec (Broadcom) DLP policy violation syslog", detector: "symantec-dlp|broadcom-dlp keyword with policy_name=|incident_id=N|action=BLOCKED|DETECTED fields" },
