@@ -5379,6 +5379,219 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 63 — Kubernetes Audit, containerd, Istio, Aqua Security ──────────────────────────────
+
+// Kubernetes API server audit log syslog
+//   kube-apiserver: verb=create resource=pods namespace=default user=system:serviceaccount:kube-system:coredns srcip=10.0.0.1 code=201 name=nginx-pod
+function parseKubeAuditSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kube[.\-]apiserver|kube-audit|k8s-audit)\b/i.test(line)) return null;
+  if (!/\b(?:verb=|resource=|namespace=|code=\d{3}|user=system:)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const verb = /verb=(\S+)/i.exec(line)?.[1] ?? "";
+  const resource = /resource=(\S+)/i.exec(line)?.[1] ?? "";
+  const namespace = /namespace=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const code = /code=(\d{3})/i.exec(line)?.[1] ?? "";
+  const name = /\bname=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /srcip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const codeNum = parseInt(code || "200", 10);
+  const lvl: "error" | "warn" | "info" = codeNum >= 400 || /delete|exec|escalat/i.test(verb) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "kube-apiserver",
+    level: lvl,
+    category: "security",
+    message: `K8s Audit ${verb} ${resource}/${name} ns=${namespace} user=${user} src=${srcIp} code=${code}`,
+    user,
+    sourceIp: srcIp,
+    action: verb,
+    rawLine: line,
+    parserUsed: "parseKubeAuditSyslog",
+  };
+}
+
+// containerd runtime syslog
+//   containerd: event=ContainerStarted id=abc123def456 image=nginx:1.25-alpine namespace=production pod=web-7d4f9b-xxxx runtime=runc pid=12345
+function parseContainerdSyslog(line: string): NormalizedLog | null {
+  if (!/\bcontainerd\b/i.test(line)) return null;
+  if (!/\b(?:ContainerStart|ContainerStop|ContainerKill|image=|runtime=runc|pid=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const containerId = /\bid=([a-f0-9]{12,64})/i.exec(line)?.[1] ?? "";
+  const image = /image=(\S+)/i.exec(line)?.[1] ?? "";
+  const namespace = /namespace=(\S+)/i.exec(line)?.[1] ?? "";
+  const pod = /pod=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /Kill|OOM|privileged|root/i.test(event + user) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "containerd",
+    level: lvl,
+    category: "security",
+    message: `containerd ${event} container=${containerId.slice(0, 12)} image=${image} ns=${namespace} pod=${pod} user=${user}`,
+    user,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseContainerdSyslog",
+  };
+}
+
+// Istio service mesh syslog
+//   istio: response_code=403 method=POST path=/api/v1/admin src_workload=frontend dst_workload=admin-svc src_ip=10.0.1.5
+function parseIstioSyslog(line: string): NormalizedLog | null {
+  if (!/\bistio\b/i.test(line)) return null;
+  if (!/\b(?:src_workload=|dst_workload=|response_code=|x-forwarded-for=|istio.*policy)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const code = /response_code=(\d{3})/i.exec(line)?.[1] ?? "";
+  const method = /method=(\S+)/i.exec(line)?.[1] ?? "";
+  const path = /path=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcWorkload = /src_workload=(\S+)/i.exec(line)?.[1] ?? "";
+  const dstWorkload = /dst_workload=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = parseInt(code || "200", 10) >= 400 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "istio",
+    level: lvl,
+    category: "network",
+    message: `Istio ${method} ${path} code=${code} src=${srcWorkload} dst=${dstWorkload} ip=${srcIp}`,
+    sourceIp: srcIp,
+    action: method,
+    rawLine: line,
+    parserUsed: "parseIstioSyslog",
+  };
+}
+
+// Aqua Security container security syslog
+//   aqua-security: event=BlockedExec container_id=abc123 image=nginx:latest user=nobody cmd="curl http://attacker.com" action=blocked risk=critical
+function parseAquaSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aqua[.\-]security|aqua.*policy|aqua.*runtime)\b/i.test(line)) return null;
+  if (!/\b(?:BlockedExec|container_id=|image=|policy=.*Policy|action=blocked)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const containerId = /container_id=([a-f0-9]{12,64})/i.exec(line)?.[1] ?? "";
+  const image = /image=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const cmd = /cmd="([^"]+)"/i.exec(line)?.[1] ?? /cmd=(\S+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const risk = /risk=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /critical|high|blocked/i.test(risk + action) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "aqua-security",
+    level: lvl,
+    category: "security",
+    message: `Aqua ${event} container=${containerId.slice(0, 12)} image=${image} user=${user} cmd="${cmd}" action=${action} risk=${risk}`,
+    user,
+    action,
+    rawLine: line,
+    parserUsed: "parseAquaSecuritySyslog",
+  };
+}
+
+// Kubernetes Audit JSON
+function parseKubeAuditJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const kind = obj.kind ?? "";
+  if (kind !== "Event" && kind !== "EventList") return null;
+  const verb = obj.verb ?? "";
+  if (!verb) return null;
+  const resource = obj.objectRef?.resource ?? obj.resource ?? "";
+  const namespace = obj.objectRef?.namespace ?? obj.namespace ?? "";
+  const name = obj.objectRef?.name ?? obj.name ?? "";
+  const user = obj.user?.username ?? obj.userAgent ?? "";
+  const code = obj.responseStatus?.code ?? obj.statusCode ?? 0;
+  const srcIp = Array.isArray(obj.sourceIPs) ? obj.sourceIPs[0] : (obj.sourceIPs ?? "");
+  const lvl: "error" | "warn" | "info" = (Number(code) >= 400) || /delete|exec|escalat/i.test(verb) ? "warn" : "info";
+  return {
+    timestamp: obj.requestReceivedTimestamp ? new Date(obj.requestReceivedTimestamp) : obj.stageTimestamp ? new Date(obj.stageTimestamp) : new Date(),
+    source: "kube-apiserver",
+    level: lvl,
+    category: "security",
+    message: `K8s Audit ${verb} ${resource}/${name} ns=${namespace} user=${user} src=${srcIp} code=${code}`,
+    user,
+    sourceIp: String(srcIp),
+    action: verb,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseKubeAuditJson",
+  };
+}
+
+// containerd runtime JSON
+function parseContainerdJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const topic = obj.topic ?? obj.Topic ?? "";
+  if (!topic.startsWith("/tasks/") && !topic.startsWith("/containers/") && !obj.containerId) return null;
+  const event = topic.split("/").pop() ?? obj.event ?? "";
+  const containerId = obj.id ?? obj.containerId ?? obj.container_id ?? "";
+  const namespace = obj.namespace ?? obj.Namespace ?? "";
+  const image = obj.image ?? obj.Image ?? "";
+  const pid = obj.pid ?? obj.Pid ?? 0;
+  const lvl: "error" | "warn" | "info" = /kill|oom|exit/i.test(String(event)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "containerd",
+    level: lvl,
+    category: "security",
+    message: `containerd ${event} container=${String(containerId).slice(0, 12)} ns=${namespace} image=${image} pid=${pid}`,
+    action: String(event),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseContainerdJson",
+  };
+}
+
+// Istio access/policy JSON
+function parseIstioJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const responseCode = obj.response_code ?? obj.responseCode ?? 0;
+  const method = obj.method ?? obj.request_method ?? "";
+  if (!responseCode && !method) return null;
+  if (!obj.destination_workload && !obj.dst_workload && !obj.upstream_cluster) return null;
+  const path = obj.path ?? obj.request_url_path ?? "";
+  const srcWorkload = obj.source_workload ?? obj.src_workload ?? "";
+  const dstWorkload = obj.destination_workload ?? obj.dst_workload ?? "";
+  const srcIp = obj.source_address ?? obj.source_ip ?? "";
+  const duration = obj.duration ?? obj.response_duration ?? 0;
+  const lvl: "error" | "warn" | "info" = Number(responseCode) >= 400 ? "warn" : "info";
+  return {
+    timestamp: obj.start_time ? new Date(obj.start_time) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "istio",
+    level: lvl,
+    category: "network",
+    message: `Istio ${method} ${path} code=${responseCode} src=${srcWorkload} dst=${dstWorkload} ip=${srcIp} duration=${duration}ms`,
+    sourceIp: String(srcIp),
+    action: method,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseIstioJson",
+  };
+}
+
+// Aqua Security JSON
+function parseAquaSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const category = obj.category ?? obj.type ?? "";
+  if (!/runtime|network|drift|malware|compliance/i.test(String(category))) return null;
+  const containerId = obj.container_id ?? obj.containerId ?? "";
+  const image = obj.image ?? obj.image_name ?? "";
+  if (!containerId && !image) return null;
+  const user = obj.user ?? obj.process_user ?? "";
+  const cmd = obj.cmd ?? obj.command ?? obj.process_name ?? "";
+  const action = obj.action ?? obj.result ?? "";
+  const risk = obj.risk ?? obj.severity ?? "";
+  const lvl: "error" | "warn" | "info" = /critical|high|block/i.test(String(risk) + String(action)) ? "warn" : "info";
+  return {
+    timestamp: obj.date ? new Date(obj.date) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "aqua-security",
+    level: lvl,
+    category: "security",
+    message: `Aqua ${category} container=${String(containerId).slice(0, 12)} image=${image} user=${user} cmd="${cmd}" action=${action} risk=${risk}`,
+    user,
+    action: String(action),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAquaSecurityJson",
+  };
+}
+
 // ── Batch 62 — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ──────────────────────────────
 
 // AWS S3 CloudTrail audit syslog
@@ -23527,6 +23740,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 63 JSON parsers — Kubernetes Audit, containerd, Istio, Aqua Security ──────────────
+
+    // K8s Audit — needs kind=Event + verb + objectRef.resource + user.username
+    const kubeAuditJ = parseKubeAuditJson(obj);
+    if (kubeAuditJ) return kubeAuditJ;
+
+    // containerd — needs topic starting /tasks/ or /containers/ + container id
+    const containerdJ = parseContainerdJson(obj);
+    if (containerdJ) return containerdJ;
+
+    // Istio — needs response_code + method + destination_workload
+    const istioJ = parseIstioJson(obj);
+    if (istioJ) return istioJ;
+
+    // Aqua Security — needs category (runtime/network/drift) + container_id + image + action
+    const aquaSecJ = parseAquaSecurityJson(obj);
+    if (aquaSecJ) return aquaSecJ;
+
     // ── Batch 62 JSON parsers — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ──────────────
 
     // AWS S3 CloudTrail — needs eventSource=s3.amazonaws.com + eventName (GetObject etc.)
@@ -26658,6 +26889,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 63 — Kubernetes Audit, containerd, Istio, Aqua Security ──────────────────────────────
+
+  // 465. Kubernetes API server audit
+  if (/\b(?:kube[.\-]apiserver|kube-audit|k8s-audit)\b/i.test(trimmed) && /\b(?:verb=|resource=|namespace=|code=\d{3}|user=system:)\b/i.test(trimmed)) {
+    const parsed = parseKubeAuditSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 466. containerd container runtime event
+  if (/\bcontainerd\b/i.test(trimmed) && /\b(?:ContainerStart|ContainerStop|ContainerKill|image=|runtime=runc|pid=)\b/i.test(trimmed)) {
+    const parsed = parseContainerdSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 467. Istio service mesh access/policy
+  if (/\bistio\b/i.test(trimmed) && /\b(?:src_workload=|dst_workload=|response_code=|x-forwarded-for=|istio.*policy)\b/i.test(trimmed)) {
+    const parsed = parseIstioSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 468. Aqua Security container policy
+  if (/\b(?:aqua[.\-]security|aqua.*policy|aqua.*runtime)\b/i.test(trimmed) && /\b(?:BlockedExec|container_id=|image=|policy=.*Policy|action=blocked)\b/i.test(trimmed)) {
+    const parsed = parseAquaSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 62 — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ──────────────────────────────
 
   // 460. AWS S3 CloudTrail syslog
@@ -28484,6 +28741,16 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 63: Kubernetes Audit, containerd, Istio, Aqua Security ────────────────────────────────
+  { name: "Kubernetes API Audit (syslog)", format: "Syslog/Text", vendors: "Kubernetes API server audit log syslog", detector: "kube-apiserver|kube-audit keyword with verb=|resource=|namespace=|code=|user=system: fields" },
+  { name: "containerd (syslog)", format: "Syslog/Text", vendors: "containerd container runtime event syslog", detector: "containerd keyword with ContainerStart|ContainerKill|image=|runtime=runc|pid= fields" },
+  { name: "Istio Service Mesh (syslog)", format: "Syslog/Text", vendors: "Istio service mesh access and policy syslog", detector: "istio keyword with src_workload=|dst_workload=|response_code=|x-forwarded-for= fields" },
+  { name: "Aqua Security (syslog)", format: "Syslog/Text", vendors: "Aqua Security container runtime security syslog", detector: "aqua-security|aqua.*policy keyword with BlockedExec|container_id=|action=blocked fields" },
+  { name: "Kubernetes API Audit (JSON)", format: "JSON", vendors: "Kubernetes API server audit log JSON (kube-apiserver --audit-log)", detector: "kind=Event + verb + objectRef.resource + user.username + responseStatus.code in JSON" },
+  { name: "containerd (JSON)", format: "JSON", vendors: "containerd container runtime gRPC event JSON", detector: "topic starting /tasks/ or /containers/ + id (container hash) + namespace in JSON" },
+  { name: "Istio Service Mesh (JSON)", format: "JSON", vendors: "Istio Envoy proxy access log JSON", detector: "response_code + method + destination_workload + source_workload in JSON" },
+  { name: "Aqua Security (JSON)", format: "JSON", vendors: "Aqua Security container runtime/compliance event JSON", detector: "category (runtime/network/drift) + container_id + image + action + risk in JSON" },
 
   // ── Batch 62: AWS S3, Azure Blob, Databricks, Snowflake, Redshift ───────────────────────────────
   { name: "AWS S3 (syslog)", format: "Syslog/Text", vendors: "AWS S3 CloudTrail data event syslog", detector: "aws-s3 keyword with bucket=|GetObject|PutObject|DeleteObject|ListBucket fields" },
