@@ -5379,6 +5379,140 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 56 — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ─────────────────────────
+
+// Tenable.sc (SecurityCenter) on-premises vulnerability management syslog
+//   tenable-sc: scan_id=SC-1234 scan_name="Weekly Full Scan" severity=Critical vuln_count=42 target=192.168.1.0/24 plugin_id=99999 status=completed
+function parseTenableSCSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tenable[.\-]sc|securitycenter)\b/i.test(line)) return null;
+  if (!/\b(?:scan_id=|scan_name=|vuln_count=|plugin_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const scanId = /scan_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const scanName = /scan_name="([^"]+)"/i.exec(line)?.[1] ?? /scan_name=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "";
+  const vulnCount = /vuln_count=(\d+)/i.exec(line)?.[1] ?? "0";
+  const target = /target=(\S+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /critical/i.test(severity) ? "error" : /high/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "tenable-sc",
+    level: lvl,
+    category: "vulnerability",
+    message: `Tenable.sc scan=${scanId} name="${scanName}" severity=${severity} vulns=${vulnCount} target=${target} status=${status}`,
+    hostname: target,
+    action: status,
+    rawLine: line,
+    parserUsed: "parseTenableSCSyslog",
+  };
+}
+
+// Qualys VMDR (Vulnerability Management Detection & Response) syslog
+//   qualys-vmdr: QID=91345 Title="OpenSSL Heap Overflow" Severity=5 IP=10.0.1.5 OS="Windows 10" CVE=CVE-2022-0778 CVSS=9.8 Status=Active
+function parseQualysVMDRSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:qualys[.\-]vmdr|qualys.*vmdr)\b/i.test(line)) return null;
+  if (!/\b(?:QID=|Severity=|CVE=|CVSS=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const qid = /QID=(\d+)/i.exec(line)?.[1] ?? "";
+  const title = /Title="([^"]+)"/i.exec(line)?.[1] ?? /Title=(\S+)/i.exec(line)?.[1] ?? "";
+  const severity = /Severity=(\d)/i.exec(line)?.[1] ?? "";
+  const ip = /IP=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const cve = /CVE=(CVE-\d{4}-\d+)/i.exec(line)?.[1] ?? "";
+  const cvss = /CVSS=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const status = /Status=(\w+)/i.exec(line)?.[1] ?? "";
+  const sevNum = parseInt(severity || "0", 10);
+  const lvl = sevNum >= 5 ? "error" : sevNum >= 3 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "qualys-vmdr",
+    level: lvl,
+    category: "vulnerability",
+    message: `Qualys VMDR QID=${qid} "${title}" severity=${severity} cvss=${cvss} ip=${ip} cve=${cve} status=${status}`,
+    sourceIp: ip,
+    rawLine: line,
+    parserUsed: "parseQualysVMDRSyslog",
+  };
+}
+
+// Nessus vulnerability scanner syslog output
+//   nessus: host=10.0.0.5 port=443 protocol=TCP plugin_id=51192 severity=CRITICAL name="SSL Certificate Cannot Be Trusted" family=General cvss_base_score=6.4
+function parseNessusScanSyslog(line: string): NormalizedLog | null {
+  if (!/\bnessus\b/i.test(line)) return null;
+  if (!/\b(?:plugin_id=|severity=|cvss_base_score=|plugin_name=|name=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = /host=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const port = /port=(\d+)/i.exec(line)?.[1] ?? "";
+  const pluginId = /plugin_id=(\d+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "";
+  const name = /name="([^"]+)"/i.exec(line)?.[1] ?? /name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const cvss = /cvss_base_score=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /critical/i.test(severity) ? "error" : /high/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "nessus",
+    level: lvl,
+    category: "vulnerability",
+    message: `Nessus plugin=${pluginId} "${name}" severity=${severity} cvss=${cvss} host=${host} port=${port}`,
+    sourceIp: host,
+    port: port ? parseInt(port, 10) : undefined,
+    rawLine: line,
+    parserUsed: "parseNessusScanSyslog",
+  };
+}
+
+// ESET Endpoint Security / ESET Protect syslog
+//   eset: THREAT_FOUND computer=WS-ALICE user=alice threat="Win32/Filecoder.AO" object="C:\Temp\bad.exe" action=cleaned scanner=OnAccess
+function parseEsetEndpointSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:eset|nod32|eset.*protect|eset.*endpoint)\b/i.test(line)) return null;
+  if (!/\b(?:threat=|THREAT_FOUND|scanner=|computer=|action=cleaned|action=quarantined)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const computer = /computer=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const threat = /threat="([^"]+)"/i.exec(line)?.[1] ?? /threat=(\S+)/i.exec(line)?.[1] ?? "";
+  const object = /object="([^"]+)"/i.exec(line)?.[1] ?? /object=(\S+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const scanner = /scanner=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = threat ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "eset-endpoint",
+    level: lvl,
+    category: "endpoint",
+    message: `ESET threat="${threat}" object="${object}" action=${action} computer=${computer} user=${user} scanner=${scanner}`,
+    hostname: computer,
+    user,
+    action,
+    rawLine: line,
+    parserUsed: "parseEsetEndpointSyslog",
+  };
+}
+
+// KnowBe4 Security Awareness Training syslog
+//   knowbe4: event=PhishingSimulation user=bob@corp.com campaign="Q2 Phish Test" result=clicked_link risk_score=85 training_assigned=true
+function parseKnowBe4Syslog(line: string): NormalizedLog | null {
+  if (!/\bknowbe4\b/i.test(line)) return null;
+  if (!/\b(?:campaign=|phish|training_assigned=|risk_score=|result=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const campaign = /campaign="([^"]+)"/i.exec(line)?.[1] ?? /campaign=(\S+)/i.exec(line)?.[1] ?? "";
+  const result = /result=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const riskScore = /risk_score=(\d+)/i.exec(line)?.[1] ?? "";
+  const training = /training_assigned=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /clicked|reported_phish/i.test(result) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "knowbe4",
+    level: lvl,
+    category: "security",
+    message: `KnowBe4 ${event} user=${user} campaign="${campaign}" result=${result} risk=${riskScore} training=${training}`,
+    user,
+    action: result,
+    rawLine: line,
+    parserUsed: "parseKnowBe4Syslog",
+  };
+}
+
 // ── Batch 55 — SailPoint IdentityNow, BeyondTrust PAM, One Identity, Saviynt, Entrust HSM ──────
 
 // SailPoint IdentityNow (cloud IGA) syslog
@@ -10702,6 +10836,113 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 56 JSON parsers — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ─────────────
+
+function parseTenableSCJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Tenable.sc JSON: scanId + scanName + severity + vulnCount + ipAddress
+  const scanId = obj.scanId ?? obj.scan_id ?? obj.id ?? "";
+  const scanName = obj.scanName ?? obj.scan_name ?? obj.name ?? "";
+  if (!scanId && !scanName) return null;
+  if (!obj.severity && !obj.vulnCount && !obj.vuln_count && !obj.ipAddress) return null;
+  const severity = String(obj.severity ?? obj.riskFactor ?? "").toLowerCase();
+  const vulnCount = obj.vulnCount ?? obj.vuln_count ?? obj.count ?? 0;
+  const ip = obj.ipAddress ?? obj.ip ?? obj.target ?? "";
+  const pluginId = obj.pluginId ?? obj.plugin_id ?? "";
+  const cve = Array.isArray(obj.cve) ? obj.cve[0] : (obj.cve ?? "");
+  const cvss = obj.cvssBaseScore ?? obj.cvss_base_score ?? obj.cvss ?? 0;
+  const lvl: "error" | "warn" | "info" = /critical/i.test(severity) ? "error" : /high/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.lastModifiedDate ? new Date(obj.lastModifiedDate) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "tenable-sc",
+    level: lvl,
+    category: "vulnerability",
+    message: `Tenable.sc scan="${scanName}" severity=${severity} vulns=${vulnCount} ip=${ip} plugin=${pluginId} cve=${cve} cvss=${cvss}`,
+    sourceIp: ip,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTenableSCJson",
+  };
+}
+
+function parseQualysVMDRJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Qualys VMDR JSON: QID + Severity + IP/HostAssetId + CVE + Status
+  const qid = obj.QID ?? obj.qid ?? obj.id ?? "";
+  const title = obj.Title ?? obj.title ?? obj.name ?? "";
+  if (!qid && !title) return null;
+  if (!obj.Severity && !obj.severity && !obj.CVE && !obj.cve) return null;
+  const severity = obj.Severity ?? obj.severity ?? 0;
+  const ip = obj.IP ?? obj.ip ?? obj.ipAddress ?? obj.hostIp ?? "";
+  const cve = Array.isArray(obj.CVE) ? obj.CVE.join(",") : (obj.CVE ?? obj.cve ?? "");
+  const cvss = obj.CVSS ?? obj.cvss ?? obj.cvssScore ?? 0;
+  const status = obj.Status ?? obj.status ?? "";
+  const sevNum = Number(severity);
+  const lvl: "error" | "warn" | "info" = sevNum >= 5 ? "error" : sevNum >= 3 ? "warn" : "info";
+  return {
+    timestamp: obj.LastUpdated ? new Date(obj.LastUpdated) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "qualys-vmdr",
+    level: lvl,
+    category: "vulnerability",
+    message: `Qualys VMDR QID=${qid} "${title}" severity=${severity} cvss=${cvss} ip=${ip} cve=${cve} status=${status}`,
+    sourceIp: String(ip),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseQualysVMDRJson",
+  };
+}
+
+function parseEsetEndpointJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // ESET Protect JSON: event_type=Threat_Event + threat + object_uri + computer + username + action
+  const eventType = obj.event_type ?? obj.eventType ?? "";
+  const threat = obj.threat ?? obj.threat_name ?? obj.malware_name ?? "";
+  if (!threat) return null;
+  if (!obj.computer && !obj.hostname && !obj.device_uuid) return null;
+  const computer = obj.computer ?? obj.hostname ?? obj.device_name ?? "";
+  const user = obj.username ?? obj.user ?? "";
+  const objectUri = obj.object_uri ?? obj.object ?? obj.file_path ?? "";
+  const action = obj.action ?? obj.action_taken ?? "";
+  const scanner = obj.scanner ?? obj.scanner_id ?? "";
+  const severity = obj.severity ?? obj.threat_flags ?? "";
+  const lvl: "error" | "warn" | "info" = /critical|high/i.test(String(severity)) ? "error" : "warn";
+  return {
+    timestamp: obj.occured ? new Date(obj.occured) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "eset-endpoint",
+    level: lvl,
+    category: "endpoint",
+    message: `ESET ${eventType} threat="${threat}" object="${objectUri}" action=${action} computer=${computer} user=${user} scanner=${scanner}`,
+    hostname: computer,
+    user,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseEsetEndpointJson",
+  };
+}
+
+function parseKnowBe4Json(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // KnowBe4 JSON: event_type + recipient_email + phishing_campaign + click_link + risk_score
+  const eventType = obj.event_type ?? obj.eventType ?? obj.event ?? "";
+  const user = obj.recipient_email ?? obj.email ?? obj.user ?? "";
+  if (!eventType && !user) return null;
+  if (!obj.campaign_name && !obj.phish_link_clicked && !obj.risk_score) return null;
+  const campaign = obj.campaign_name ?? obj.campaign ?? "";
+  const result = obj.clicked_link ?? obj.phish_link_clicked ?? obj.result ?? "";
+  const riskScore = obj.risk_score ?? obj.riskScore ?? 0;
+  const training = obj.training_assigned ?? obj.remediation ?? false;
+  const lvl: "error" | "warn" | "info" = (result === true || /clicked/i.test(String(result))) ? "warn" : "info";
+  return {
+    timestamp: obj.sent_at ? new Date(obj.sent_at) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "knowbe4",
+    level: lvl,
+    category: "security",
+    message: `KnowBe4 ${eventType} user=${user} campaign="${campaign}" clicked=${result} risk=${riskScore} training=${training}`,
+    user,
+    action: String(eventType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseKnowBe4Json",
   };
 }
 
@@ -21821,6 +22062,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 56 JSON parsers — Tenable.sc, Qualys VMDR, ESET Endpoint, KnowBe4 ──────────────────
+
+    // Tenable.sc — needs scanId/scanName + severity/vulnCount + ipAddress
+    const tenableSC = parseTenableSCJson(obj);
+    if (tenableSC) return tenableSC;
+
+    // Qualys VMDR — needs QID + Severity + IP + CVE/Status
+    const qualysVMDR = parseQualysVMDRJson(obj);
+    if (qualysVMDR) return qualysVMDR;
+
+    // ESET Endpoint — needs threat + computer + action
+    const esetEP = parseEsetEndpointJson(obj);
+    if (esetEP) return esetEP;
+
+    // KnowBe4 — needs event_type + recipient_email + campaign_name/risk_score
+    const kb4 = parseKnowBe4Json(obj);
+    if (kb4) return kb4;
+
     // ── Batch 55 JSON parsers — SailPoint IdentityNow, BeyondTrust, OneIdentity, Saviynt, Entrust ──
 
     // SailPoint IdentityNow — needs event + identityId + entitlementName/applicationName
@@ -24818,6 +25077,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 56 — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ──────────────────────────
+
+  // 433. Tenable.sc on-premises vulnerability management
+  if (/\b(?:tenable[.\-]sc|securitycenter)\b/i.test(trimmed) && /\b(?:scan_id=|scan_name=|vuln_count=|plugin_id=)\b/i.test(trimmed)) {
+    const parsed = parseTenableSCSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 434. Qualys VMDR vulnerability management
+  if (/\b(?:qualys[.\-]vmdr|qualys.*vmdr)\b/i.test(trimmed) && /\b(?:QID=|Severity=|CVE=|CVSS=)\b/i.test(trimmed)) {
+    const parsed = parseQualysVMDRSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 435. Nessus vulnerability scanner syslog
+  if (/\bnessus\b/i.test(trimmed) && /\b(?:plugin_id=|severity=|cvss_base_score=)\b/i.test(trimmed)) {
+    const parsed = parseNessusScanSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 436. ESET Endpoint Security / ESET Protect
+  if (/\b(?:eset|nod32|eset.*protect|eset.*endpoint)\b/i.test(trimmed) && /\b(?:threat=|THREAT_FOUND|scanner=|action=cleaned|action=quarantined)\b/i.test(trimmed)) {
+    const parsed = parseEsetEndpointSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 437. KnowBe4 security awareness training
+  if (/\bknowbe4\b/i.test(trimmed) && /\b(?:campaign=|phish|training_assigned=|risk_score=|result=)\b/i.test(trimmed)) {
+    const parsed = parseKnowBe4Syslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 55 — SailPoint IdentityNow, BeyondTrust, One Identity, Saviynt, Entrust HSM ──────────
 
   // 428. SailPoint IdentityNow cloud IGA syslog
@@ -26438,6 +26729,17 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 56: Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ──────────────────────────
+  { name: "Tenable.sc (syslog)", format: "Syslog/Text", vendors: "Tenable SecurityCenter on-premises vulnerability management syslog", detector: "tenable-sc|securitycenter keyword with scan_id=|scan_name=|vuln_count=|plugin_id= fields" },
+  { name: "Qualys VMDR (syslog)", format: "Syslog/Text", vendors: "Qualys Vulnerability Management Detection & Response syslog", detector: "qualys-vmdr|qualys.*vmdr keyword with QID=|Severity=|CVE=|CVSS= fields" },
+  { name: "Nessus Scan (syslog)", format: "Syslog/Text", vendors: "Tenable Nessus vulnerability scanner syslog output", detector: "nessus keyword with plugin_id=|severity=|cvss_base_score= fields" },
+  { name: "ESET Endpoint Security (syslog)", format: "Syslog/Text", vendors: "ESET Protect / ESET Endpoint Security threat event syslog", detector: "eset|nod32|eset.*protect keyword with threat=|THREAT_FOUND|scanner= fields" },
+  { name: "KnowBe4 Security Awareness (syslog)", format: "Syslog/Text", vendors: "KnowBe4 phishing simulation and security awareness training syslog", detector: "knowbe4 keyword with campaign=|phish|training_assigned=|risk_score= fields" },
+  { name: "Tenable.sc (JSON)", format: "JSON", vendors: "Tenable SecurityCenter REST API vulnerability JSON export", detector: "scanId/scan_id + severity/riskFactor + vulnCount/ipAddress in JSON" },
+  { name: "Qualys VMDR (JSON)", format: "JSON", vendors: "Qualys VMDR API vulnerability detection JSON", detector: "QID + Severity + IP + CVE + Status in JSON" },
+  { name: "ESET Endpoint Security (JSON)", format: "JSON", vendors: "ESET Protect cloud API threat event JSON", detector: "event_type=Threat_Event + threat + computer + username + action in JSON" },
+  { name: "KnowBe4 Security Awareness (JSON)", format: "JSON", vendors: "KnowBe4 API phishing simulation event JSON", detector: "event_type + recipient_email + campaign_name + risk_score in JSON" },
 
   // ── Batch 55: SailPoint IdentityNow, BeyondTrust PAM, One Identity, Saviynt, Entrust HSM ────────
   { name: "SailPoint IdentityNow (syslog)", format: "Syslog/Text", vendors: "SailPoint IdentityNow cloud IGA provisioning syslog", detector: "identitynow|sailpoint.*cloud keyword with event=|identity=|entitlement= fields" },
