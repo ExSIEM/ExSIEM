@@ -5257,6 +5257,122 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 35 — CSPM/IaC, MDM, AV, Secrets Management, Vulnerability Mgmt ──────
+
+// Prowler CSPM syslog
+//   prowler: check_id=... account_id=... region=... severity=... service=... status=...
+function parseProwler(line: string): NormalizedLog | null {
+  if (!/\bprowler\b/i.test(line)) return null;
+  const checkId = line.match(/\bcheck_id=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const service = line.match(/\bservice=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const region = line.match(/\bregion=([^\s,;]+)/i)?.[1];
+  const accountId = line.match(/\baccount_id=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  const isFail = /fail|FAIL/i.test(status ?? "");
+  return {
+    timestamp: new Date(),
+    source: "prowler",
+    level: isFail ? (sevMap[(severity ?? "").toLowerCase()] ?? "warn") : "info",
+    category: "cloud_security",
+    message: `Prowler: ${status ?? "check"} ${checkId ?? ""}${service ? ` [${service}]` : ""}${region ? ` in ${region}` : ""}${accountId ? ` (${accountId})` : ""} — ${severity ?? "?"}`,
+    rawLine: line,
+    parserUsed: "prowler-syslog",
+  };
+}
+
+// Avast / AVG Business antivirus syslog
+//   avast: threat=... file=... action=... severity=... user=...
+function parseAvastAVG(line: string): NormalizedLog | null {
+  if (!/\b(?:avast|avg)\b/i.test(line)) return null;
+  const threat = line.match(/\bthreat=([^\s,;]+)/i)?.[1];
+  const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\bhostname=([^\s,;]+)/i)?.[1];
+  const isBlock = /quarantine|block|clean|removed|deleted/i.test(action ?? "");
+  return {
+    timestamp: new Date(),
+    source: "avast-avg",
+    level: "warn",
+    category: "malware",
+    message: `Avast/AVG: threat "${threat ?? "detected"}"${file ? ` in ${file}` : ""}${action ? ` — ${action}` : ""}`,
+    user,
+    hostname: hostname ?? undefined,
+    rawLine: line,
+    parserUsed: "avast-avg",
+  };
+}
+
+// Webroot SecureAnywhere / Business Endpoint Protection syslog
+//   webroot: threat=... classification=... host=... action=... md5=...
+function parseWebroot(line: string): NormalizedLog | null {
+  if (!/\bwebroot\b/i.test(line)) return null;
+  const threat = line.match(/\bthreat=([^\s,;]+)/i)?.[1];
+  const classification = line.match(/\bclassification=([^\s,;]+)/i)?.[1];
+  const host = line.match(/\bhost=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
+  const md5 = line.match(/\bmd5=([0-9a-fA-F]{32})/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "webroot",
+    level: "warn",
+    category: "malware",
+    message: `Webroot: ${classification ?? "threat"} "${threat ?? "detected"}"${host ? ` on ${host}` : ""}${action ? ` — ${action}` : ""}${md5 ? ` [${md5}]` : ""}`,
+    hostname: host ?? undefined,
+    rawLine: line,
+    parserUsed: "webroot",
+  };
+}
+
+// Conjur secrets management syslog
+//   conjur: operation=... role=... resource=... result=... client_ip=...
+function parseConjur(line: string): NormalizedLog | null {
+  if (!/\bconjur\b/i.test(line)) return null;
+  const operation = line.match(/\boperation=([^\s,;]+)/i)?.[1];
+  const role = line.match(/\brole=([^\s,;]+)/i)?.[1];
+  const resource = line.match(/\bresource=([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,;]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
+  const isSensitive = /fetch|retrieve|secret|rotate|update/i.test(operation ?? "");
+  const isFail = /fail|denied|error/i.test(result ?? "");
+  return {
+    timestamp: new Date(),
+    source: "conjur",
+    level: isFail ? "warn" : isSensitive ? "warn" : "info",
+    category: "privileged_access",
+    message: `Conjur: ${operation ?? "operation"} ${resource ?? "resource"} by ${role ?? "unknown"} — ${result ?? "?"}`,
+    sourceIp: clientIp,
+    user: role,
+    rawLine: line,
+    parserUsed: "conjur",
+  };
+}
+
+// Chef InSpec compliance check syslog
+//   inspec: profile=... control=... status=... impact=... title=...
+function parseChefInSpec(line: string): NormalizedLog | null {
+  if (!/\b(?:inspec|chef.*compliance|inspec.*profile)\b/i.test(line)) return null;
+  const profile = line.match(/\bprofile=([^\s,;]+)/i)?.[1];
+  const control = line.match(/\bcontrol=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const impact = line.match(/\bimpact=([^\s,;]+)/i)?.[1];
+  const isFail = /failed?/i.test(status ?? "");
+  const isSkipped = /skipped/i.test(status ?? "");
+  return {
+    timestamp: new Date(),
+    source: "chef-inspec",
+    level: isFail ? "warn" : "info",
+    category: "compliance",
+    message: `InSpec: ${status ?? "check"} — ${control ?? profile ?? "control"}${impact ? ` (impact ${impact})` : ""}`,
+    rawLine: line,
+    parserUsed: "chef-inspec",
+  };
+}
+
 // ── Batch 34 — Application Security, DevSecOps, SAST/DAST, Observability ──────
 
 // Checkmarx SAST syslog
@@ -8001,6 +8117,219 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 35 JSON parsers — CSPM/IaC, MDM, AV, Secrets Mgmt, Vuln Mgmt ───────
+
+// Prowler CSPM JSON (--output-modes json)
+//   { "CheckID": "...", "ServiceName": "...", "Region": "...", "Severity": "high", "Status": "FAIL",
+//     "ResourceArn": "...", "AccountId": "..." }
+function parseProwlerJson(obj: any): NormalizedLog | null {
+  if (!obj?.CheckID && !obj?.check_id) return null;
+  if (!obj?.Status && !obj?.status) return null;
+  if (!obj?.Severity && !obj?.severity) return null;
+  const checkId = String(obj.CheckID ?? obj.check_id ?? "");
+  const severity = String(obj.Severity ?? obj.severity ?? "").toLowerCase();
+  const status = String(obj.Status ?? obj.status ?? "");
+  const service = String(obj.ServiceName ?? obj.service ?? "");
+  const region = String(obj.Region ?? obj.region ?? "");
+  const account = String(obj.AccountId ?? obj.account_id ?? "");
+  const resource = String(obj.ResourceArn ?? obj.resource_arn ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  const isFail = /fail/i.test(status);
+  return {
+    timestamp: new Date(obj.Timestamp ?? obj.timestamp ?? Date.now()),
+    source: "prowler",
+    level: isFail ? (sevMap[severity] ?? "warn") : "info",
+    category: "cloud_security",
+    message: `Prowler: [${severity.toUpperCase()}] ${status} — ${checkId}${service ? ` (${service})` : ""}${region ? ` in ${region}` : ""}${account ? ` account ${account}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "prowler-json",
+  };
+}
+
+// ScoutSuite multi-cloud audit JSON
+//   { "service": "iam", "rule": "...", "flagged_items": 3, "level": "danger|warning|good", "account_id": "..." }
+function parseScoutSuite(obj: any): NormalizedLog | null {
+  if (!obj?.rule && !obj?.path) return null;
+  if (!obj?.level && !obj?.flagged_items) return null;
+  if (!obj?.service && !obj?.account_id) return null;
+  const rule = String(obj.rule ?? obj.path ?? "");
+  const level = String(obj.level ?? "").toLowerCase();
+  const flagged = Number(obj.flagged_items ?? 0);
+  const service = String(obj.service ?? "");
+  const accountId = String(obj.account_id ?? obj.subscriptionId ?? "");
+  const levelMap: Record<string, "error" | "warn" | "info"> = {
+    danger: "error", warning: "warn", good: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.last_run ?? Date.now()),
+    source: "scoutsuite",
+    level: levelMap[level] ?? "info",
+    category: "cloud_security",
+    message: `ScoutSuite: [${level}] ${rule}${service ? ` in ${service}` : ""} — ${flagged} flagged${accountId ? ` (${accountId})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "scoutsuite-json",
+  };
+}
+
+// Checkov IaC security scan JSON
+//   { "check_id": "CKV_AWS_1", "check_type": "terraform", "resource": "...", "check_result": { "result": "failed" },
+//     "file_path": "main.tf", "severity": "HIGH" }
+function parseCheckovJson(obj: any): NormalizedLog | null {
+  if (!obj?.check_id && !obj?.check?.id) return null;
+  if (!obj?.check_result && !obj?.result) return null;
+  const checkId = String(obj.check_id ?? obj.check?.id ?? "");
+  const result = String(obj.check_result?.result ?? obj.result ?? "");
+  const resource = String(obj.resource ?? obj.check?.resource ?? "");
+  const filePath = String(obj.file_path ?? obj.repo_file_path ?? "");
+  const severity = String(obj.severity ?? obj.check?.severity ?? "UNKNOWN").toUpperCase();
+  const checkType = String(obj.check_type ?? obj.type ?? "");
+  const isFail = /fail/i.test(result);
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", UNKNOWN: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ?? Date.now()),
+    source: "checkov",
+    level: isFail ? (sevMap[severity] ?? "warn") : "info",
+    category: "cloud_security",
+    message: `Checkov: [${severity}] ${checkId} ${result}${resource ? ` — ${resource}` : ""}${filePath ? ` in ${filePath}` : ""}${checkType ? ` (${checkType})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "checkov-json",
+  };
+}
+
+// Rapid7 Nexpose / InsightVM vulnerability JSON
+//   { "id": "vuln-id", "title": "...", "riskScore": 950, "severity": "Critical", "cvssScore": 9.8,
+//     "exploits": [...], "asset": { "hostName": "...", "ip": "..." } }
+function parseNexpose(obj: any): NormalizedLog | null {
+  if (!obj?.riskScore && !obj?.cvssScore && !obj?.severity) return null;
+  if (!obj?.title && !obj?.vulnerability?.title) return null;
+  if (!obj?.asset && !obj?.hostName && !obj?.ip) return null;
+  const title = String(obj.title ?? obj.vulnerability?.title ?? "");
+  const severity = String(obj.severity ?? "").toUpperCase();
+  const riskScore = Number(obj.riskScore ?? 0);
+  const cvss = Number(obj.cvssScore ?? obj.cvss?.v3Score ?? 0);
+  const hostName = String(obj.asset?.hostName ?? obj.hostName ?? "");
+  const ip = String(obj.asset?.ip ?? obj.ip ?? "");
+  const exploitCount = Array.isArray(obj.exploits) ? obj.exploits.length : 0;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
+  };
+  return {
+    timestamp: new Date(obj.firstFound ?? obj.lastFound ?? Date.now()),
+    source: "nexpose",
+    level: exploitCount > 0 ? "error" : (sevMap[severity] ?? "info"),
+    category: "vulnerability_management",
+    message: `Nexpose/InsightVM: [${severity}] ${title}${hostName ? ` on ${hostName}` : ""}${ip ? ` (${ip})` : ""}${cvss ? ` CVSS ${cvss}` : ""}${exploitCount ? ` — ${exploitCount} exploit(s)` : ""}`,
+    sourceIp: ip || undefined,
+    hostname: hostName || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "nexpose-json",
+  };
+}
+
+// IBM MaaS360 MDM JSON alert
+//   { "alertType": "...", "device": { "deviceName": "...", "udid": "...", "os": "..." }, "severity": "...", "username": "..." }
+function parseMaaS360(obj: any): NormalizedLog | null {
+  if (!obj?.device?.deviceName && !obj?.deviceName) return null;
+  if (!obj?.alertType && !obj?.complianceState) return null;
+  const alertType = String(obj.alertType ?? obj.complianceState ?? "");
+  const deviceName = String(obj.device?.deviceName ?? obj.deviceName ?? "");
+  const os = String(obj.device?.os ?? obj.os ?? "");
+  const username = String(obj.username ?? obj.user ?? obj.device?.username ?? "");
+  const severity = String(obj.severity ?? "medium").toLowerCase();
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", critical: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.alertTime ?? Date.now()),
+    source: "ibm-maas360",
+    level: sevMap[severity] ?? "info",
+    category: "mobile_security",
+    message: `IBM MaaS360: ${alertType} on ${deviceName}${os ? ` (${os})` : ""}${username ? ` — user ${username}` : ""}`,
+    user: username || undefined,
+    hostname: deviceName || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "maas360-json",
+  };
+}
+
+// Chef InSpec compliance JSON result
+//   { "profiles": [{ "name": "...", "controls": [{ "id": "...", "title": "...", "impact": 0.7, "status": "failed" }] }] }
+function parseChefInSpecJson(obj: any): NormalizedLog | null {
+  if (!obj?.profiles || !Array.isArray(obj.profiles)) return null;
+  if (!obj?.statistics && !obj?.version) return null;
+  const profile = obj.profiles[0];
+  if (!profile?.controls) return null;
+  const profileName = String(profile.name ?? "");
+  const controls = profile.controls ?? [];
+  const failedCount = controls.filter((c: any) => c.status === "failed").length;
+  const passedCount = controls.filter((c: any) => c.status === "passed").length;
+  const topFailed = controls.find((c: any) => c.status === "failed");
+  const totalControls = controls.length;
+  return {
+    timestamp: new Date(obj.statistics?.start_time ?? Date.now()),
+    source: "chef-inspec",
+    level: failedCount > 0 ? "warn" : "info",
+    category: "compliance",
+    message: `InSpec: profile "${profileName}" — ${failedCount} failed, ${passedCount} passed of ${totalControls}${topFailed ? `; top failure: ${topFailed.id ?? topFailed.title}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "chef-inspec-json",
+  };
+}
+
+// Avast/AVG Business JSON threat event
+//   { "threatName": "...", "type": "Malware", "action": "quarantined", "filePath": "...", "hostname": "...", "username": "..." }
+function parseAvastAVGJson(obj: any): NormalizedLog | null {
+  if (!obj?.threatName && !obj?.threat_name) return null;
+  if (!obj?.action && !obj?.result) return null;
+  if (!obj?.type && !obj?.threatType) return null;
+  const threatName = String(obj.threatName ?? obj.threat_name ?? "");
+  const type = String(obj.type ?? obj.threatType ?? "");
+  const action = String(obj.action ?? obj.result ?? "");
+  const filePath = String(obj.filePath ?? obj.file_path ?? "");
+  const hostname = String(obj.hostname ?? obj.computer ?? "");
+  const username = String(obj.username ?? obj.user ?? "");
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.detectedAt ?? Date.now()),
+    source: "avast-avg",
+    level: "warn",
+    category: "malware",
+    message: `Avast/AVG: ${type} "${threatName}" ${action}${filePath ? ` — ${filePath}` : ""}${hostname ? ` on ${hostname}` : ""}`,
+    user: username || undefined,
+    hostname: hostname || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "avast-avg-json",
+  };
+}
+
+// Webroot Business Endpoint Protection JSON event
+//   { "threat": "...", "classification": "...", "host": "...", "action": "...", "md5": "...", "path": "..." }
+function parseWebrootJson(obj: any): NormalizedLog | null {
+  if (!obj?.threat && !obj?.detection_name) return null;
+  if (!obj?.classification && !obj?.action) return null;
+  if (!obj?.host && !obj?.hostname && !obj?.machine) return null;
+  const threat = String(obj.threat ?? obj.detection_name ?? "");
+  const classification = String(obj.classification ?? "");
+  const action = String(obj.action ?? "detected");
+  const host = String(obj.host ?? obj.hostname ?? obj.machine ?? "");
+  const md5 = String(obj.md5 ?? obj.hash ?? "");
+  const path = String(obj.path ?? obj.file_path ?? "");
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.date ?? Date.now()),
+    source: "webroot",
+    level: "warn",
+    category: "malware",
+    message: `Webroot: ${classification || "threat"} "${threat}" — ${action}${path ? ` in ${path}` : ""}${host ? ` on ${host}` : ""}${md5 ? ` [${md5}]` : ""}`,
+    hostname: host || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "webroot-json",
   };
 }
 
@@ -15536,6 +15865,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 35 JSON parsers — CSPM/IaC, MDM, AV, Secrets Mgmt, Vuln Mgmt ───────
+
+    // Prowler JSON — needs CheckID + Status + Severity
+    const prowler = parseProwlerJson(obj);
+    if (prowler) return prowler;
+
+    // ScoutSuite JSON — needs rule + level + flagged_items + service
+    const scoutsuite = parseScoutSuite(obj);
+    if (scoutsuite) return scoutsuite;
+
+    // Checkov JSON — needs check_id + check_result + resource
+    const checkov = parseCheckovJson(obj);
+    if (checkov) return checkov;
+
+    // Rapid7 Nexpose JSON — needs title + severity + riskScore + asset
+    const nexpose = parseNexpose(obj);
+    if (nexpose) return nexpose;
+
+    // IBM MaaS360 JSON — needs device.deviceName + alertType
+    const maas360 = parseMaaS360(obj);
+    if (maas360) return maas360;
+
+    // Chef InSpec JSON — needs profiles[].controls[] + statistics
+    const inspec = parseChefInSpecJson(obj);
+    if (inspec) return inspec;
+
+    // Avast/AVG Business JSON — needs threatName + type + action
+    const avast = parseAvastAVGJson(obj);
+    if (avast) return avast;
+
+    // Webroot Business JSON — needs threat + classification + host
+    const webroot = parseWebrootJson(obj);
+    if (webroot) return webroot;
+
     // ── Batch 34 JSON parsers — SAST/DAST, DevSecOps, Observability ─────────────
 
     // Checkmarx SAST JSON — needs query.name + severity + status
@@ -17867,6 +18230,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 35 — CSPM/IaC, MDM, AV, Secrets Management, Vulnerability Mgmt ──────
+
+  // 331. Prowler CSPM syslog
+  if (/\bprowler\b/i.test(trimmed) && /\b(?:check_id|severity|status|service)=/i.test(trimmed)) {
+    const parsed = parseProwler(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 332. Avast / AVG Business antivirus syslog
+  if (/\b(?:avast|avg)\b/i.test(trimmed) && /\b(?:threat|file|action|user)=/i.test(trimmed)) {
+    const parsed = parseAvastAVG(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 333. Webroot antivirus syslog
+  if (/\bwebroot\b/i.test(trimmed) && /\b(?:threat|classification|host|action)=/i.test(trimmed)) {
+    const parsed = parseWebroot(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 334. Conjur secrets management syslog
+  if (/\bconjur\b/i.test(trimmed) && /\b(?:operation|role|resource|result|client_ip)=/i.test(trimmed)) {
+    const parsed = parseConjur(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 335. Chef InSpec compliance syslog
+  if (/\b(?:inspec|chef.*compliance)\b/i.test(trimmed) && /\b(?:profile|control|status|impact)=/i.test(trimmed)) {
+    const parsed = parseChefInSpec(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 34 — Application Security, DevSecOps, SAST/DAST, Observability ─────
 
   // 327. Checkmarx SAST syslog
@@ -18833,6 +19228,21 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 35: CSPM/IaC, MDM, AV, Secrets Management, Vulnerability Mgmt ────
+  { name: "Prowler CSPM (syslog)", format: "Syslog/Text", vendors: "Prowler AWS/GCP/Azure cloud security assessment tool", detector: "prowler keyword with check_id=|severity=|status=|service= fields" },
+  { name: "Avast / AVG Business (syslog)", format: "Syslog/Text", vendors: "Avast Business / AVG Business endpoint antivirus", detector: "avast|avg keyword with threat=|file=|action=|user= fields" },
+  { name: "Webroot SecureAnywhere (syslog)", format: "Syslog/Text", vendors: "Webroot SecureAnywhere Business Endpoint Protection", detector: "webroot keyword with threat=|classification=|host=|action= fields" },
+  { name: "Conjur Secrets Manager (syslog)", format: "Syslog/Text", vendors: "CyberArk Conjur Enterprise secrets management", detector: "conjur keyword with operation=|role=|resource=|result=|client_ip= fields" },
+  { name: "Chef InSpec Compliance (syslog)", format: "Syslog/Text", vendors: "Chef InSpec infrastructure compliance automation", detector: "inspec|chef.compliance keyword with profile=|control=|status=|impact= fields" },
+  { name: "Prowler CSPM (JSON)", format: "JSON", vendors: "Prowler open-source cloud security tool JSON output", detector: "CheckID + Status + Severity + Region + AccountId in JSON" },
+  { name: "ScoutSuite Multi-Cloud Audit (JSON)", format: "JSON", vendors: "NCC Group ScoutSuite multi-cloud security auditing", detector: "rule + level (danger|warning|good) + flagged_items + service in JSON" },
+  { name: "Checkov IaC Security Scan (JSON)", format: "JSON", vendors: "Bridgecrew Checkov Infrastructure-as-Code security scanner", detector: "check_id + check_result.result + resource + severity in JSON" },
+  { name: "Rapid7 Nexpose / InsightVM (JSON)", format: "JSON", vendors: "Rapid7 Nexpose vulnerability management / InsightVM", detector: "title + severity + riskScore + asset.hostName in JSON" },
+  { name: "IBM MaaS360 MDM (JSON)", format: "JSON", vendors: "IBM MaaS360 Mobile Device Management alerts", detector: "device.deviceName + alertType + complianceState in JSON" },
+  { name: "Chef InSpec Compliance (JSON)", format: "JSON", vendors: "Chef InSpec compliance scan result JSON report", detector: "profiles[].controls[] + statistics + version in JSON" },
+  { name: "Avast / AVG Business (JSON)", format: "JSON", vendors: "Avast Business / AVG Business JSON threat event", detector: "threatName + type + action + filePath + hostname in JSON" },
+  { name: "Webroot SecureAnywhere (JSON)", format: "JSON", vendors: "Webroot Business Endpoint Protection JSON event", detector: "threat + classification + host + action + md5 in JSON" },
 
   // ── Batch 34: Application Security, DevSecOps, SAST/DAST, Observability ─────
   { name: "Checkmarx SAST (syslog)", format: "Syslog/Text", vendors: "Checkmarx Static Application Security Testing", detector: "checkmarx keyword with project=|query=|severity=|language=|status= fields" },
