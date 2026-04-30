@@ -5379,6 +5379,129 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 92 — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow ─────────────────────
+
+// Apache Airflow syslog
+//   airflow-scheduler: dag_id=etl_pipeline task_id=extract_data execution_date=2024-01-15T10:00:00 state=failed try_number=3 operator=PythonOperator airflow_host=airflow01.corp
+function parseAirflowSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:airflow[.\-]scheduler|airflow[.\-]worker|airflow[.\-]webserver|airflow[.\-]triggerer)\b/i.test(line)) return null;
+  if (!/\b(?:dag_id=|task_id=|execution_date=|airflow_alert=|state=failed|state=success|try_number=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const dag = line.match(/dag_id=(\S+)/)?.[1] ?? "unknown";
+  const task = line.match(/task_id=(\S+)/)?.[1];
+  const state = line.match(/state=(\S+)/i)?.[1] ?? "unknown";
+  const tryNum = line.match(/try_number=(\d+)/)?.[1];
+  const op = line.match(/operator=(\S+)/)?.[1];
+  const host = line.match(/airflow_host=(\S+)/)?.[1] ?? line.match(/hostname=(\S+)/)?.[1];
+  const level = /state=failed/i.test(line) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "airflow",
+    level,
+    category: "workflow-orchestration",
+    message: `Airflow: dag=${dag}${task ? ` task=${task}` : ""} state=${state}${tryNum ? ` try=${tryNum}` : ""}${op ? ` op=${op}` : ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "airflow-syslog",
+  };
+}
+
+// Prefect syslog
+//   prefect-server: flow_run_id=PRF-abc123 flow_name=data-ingestion state=Failed task_run_id=PRF-task456 prefect_version=2.14 env=production prefect_alert=1
+function parsePrefectSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:prefect[.\-]server|prefect[.\-]agent|prefect[.\-]worker|prefect[.\-]orion)\b/i.test(line)) return null;
+  if (!/\b(?:flow_run_id=PRF-|flow_name=|prefect_alert=|state=Failed|state=Completed|state=Crashed|prefect_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const runId = line.match(/flow_run_id=(PRF-\S+)/)?.[1] ?? line.match(/flow_run_id=(\S+)/)?.[1];
+  const flowName = line.match(/flow_name=(\S+)/)?.[1] ?? "unknown";
+  const state = line.match(/state=(\S+)/)?.[1] ?? "unknown";
+  const host = line.match(/prefect_host=(\S+)/)?.[1] ?? line.match(/hostname=(\S+)/)?.[1];
+  const level = /state=Failed|state=Crashed/i.test(line) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "prefect",
+    level,
+    category: "workflow-orchestration",
+    message: `Prefect: flow=${flowName} state=${state}${runId ? ` run=${runId}` : ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "prefect-syslog",
+  };
+}
+
+// Dagster syslog
+//   dagster-daemon: run_id=DGS-789xyz pipeline=data_lake op=transform_assets status=FAILURE partition=2024-01-15 dagster_alert=1
+function parseDagsterSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:dagster[.\-]daemon|dagster[.\-]webserver|dagster[.\-]grpc|dagit[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:run_id=DGS-|pipeline=|dagster_alert=|status=FAILURE|status=SUCCESS|op=|asset_key=|dagster_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const runId = line.match(/run_id=(DGS-\S+)/)?.[1] ?? line.match(/run_id=(\S+)/)?.[1];
+  const pipeline = line.match(/pipeline=(\S+)/)?.[1] ?? "unknown";
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const op = line.match(/op=(\S+)/)?.[1];
+  const host = line.match(/dagster_host=(\S+)/)?.[1] ?? line.match(/hostname=(\S+)/)?.[1];
+  const level = /status=FAILURE/i.test(line) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "dagster",
+    level,
+    category: "workflow-orchestration",
+    message: `Dagster: pipeline=${pipeline} status=${status}${op ? ` op=${op}` : ""}${runId ? ` run=${runId}` : ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "dagster-syslog",
+  };
+}
+
+// Kubeflow Pipelines syslog
+//   kubeflow-pipelines: run_id=KFP-run001 pipeline_name=training-pipeline component=model-train status=Failed experiment_id=exp-abc kubeflow_alert=1
+function parseKubeflowPipelinesSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kubeflow[.\-]pipelines|kubeflow[.\-]ml|kfp[.\-]server|kubeflow[.\-]central)\b/i.test(line)) return null;
+  if (!/\b(?:run_id=KFP-|pipeline_name=|kubeflow_alert=|status=Failed|status=Succeeded|component=|experiment_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const runId = line.match(/run_id=(KFP-\S+)/)?.[1] ?? line.match(/run_id=(\S+)/)?.[1];
+  const pipelineName = line.match(/pipeline_name=(\S+)/)?.[1] ?? "unknown";
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const component = line.match(/component=(\S+)/)?.[1];
+  const host = line.match(/kubeflow_host=(\S+)/)?.[1] ?? line.match(/hostname=(\S+)/)?.[1];
+  const level = /status=Failed/i.test(line) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "kubeflow-pipelines",
+    level,
+    category: "mlops",
+    message: `Kubeflow: pipeline=${pipelineName} status=${status}${component ? ` component=${component}` : ""}${runId ? ` run=${runId}` : ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "kubeflow-pipelines-syslog",
+  };
+}
+
+// MLflow syslog
+//   mlflow-server: run_id=MLF-run789 experiment_id=exp001 experiment_name=churn-model status=FAILED metric_key=accuracy metric_value=0.72 mlflow_alert=1
+function parseMLflowSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:mlflow[.\-]server|mlflow[.\-]tracking|mlflow[.\-]models|mlflow[.\-]registry)\b/i.test(line)) return null;
+  if (!/\b(?:run_id=MLF-|experiment_name=|mlflow_alert=|status=FAILED|status=FINISHED|metric_key=|model_name=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const runId = line.match(/run_id=(MLF-\S+)/)?.[1] ?? line.match(/run_id=(\S+)/)?.[1];
+  const expName = line.match(/experiment_name=(\S+)/)?.[1] ?? "unknown";
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const metricKey = line.match(/metric_key=(\S+)/)?.[1];
+  const metricVal = line.match(/metric_value=(\S+)/)?.[1];
+  const host = line.match(/mlflow_host=(\S+)/)?.[1] ?? line.match(/hostname=(\S+)/)?.[1];
+  const level = /status=FAILED/i.test(line) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "mlflow",
+    level,
+    category: "mlops",
+    message: `MLflow: experiment=${expName} status=${status}${runId ? ` run=${runId}` : ""}${metricKey ? ` ${metricKey}=${metricVal ?? "?"}` : ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "mlflow-syslog",
+  };
+}
+
 // ── Batch 91 — Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton Pipelines ──────────
 
 // Puppet Enterprise syslog
@@ -8771,6 +8894,125 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 92 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Apache Airflow JSON event
+//   { "dag_id": "etl_pipeline", "task_id": "extract_data", "execution_date": "2024-01-15T10:00:00", "state": "failed", "try_number": 3, "operator": "PythonOperator" }
+function parseAirflowJson(obj: any): NormalizedLog | null {
+  if (!obj?.dag_id) return null;
+  if (!obj?.state && !obj?.task_id && !obj?.execution_date) return null;
+  if (!obj?.operator && !obj?.try_number && !obj?.airflow_version) return null;
+  const ts = obj.execution_date ?? obj.start_date ?? obj.timestamp ?? new Date().toISOString();
+  const dag = obj.dag_id;
+  const task = obj.task_id;
+  const state = obj.state ?? "unknown";
+  const tryNum = obj.try_number;
+  const op = obj.operator;
+  const level = /failed|error/i.test(state) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "airflow",
+    level,
+    category: "workflow-orchestration",
+    message: `Airflow: dag=${dag}${task ? ` task=${task}` : ""} state=${state}${tryNum ? ` try=${tryNum}` : ""}${op ? ` op=${op}` : ""}`,
+    hostname: obj.hostname ?? obj.airflow_host,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "airflow-json",
+  };
+}
+
+// Prefect JSON event
+//   { "flow_run_id": "PRF-abc123", "flow_name": "data-ingestion", "state": "Failed", "state_type": "FAILED", "prefect_version": "2.14", "environment": "production" }
+function parsePrefectJson(obj: any): NormalizedLog | null {
+  if (!obj?.flow_run_id || !/^PRF-/i.test(obj.flow_run_id)) return null;
+  if (!obj?.flow_name && !obj?.prefect_version) return null;
+  const ts = obj.timestamp ?? obj.start_time ?? new Date().toISOString();
+  const runId = obj.flow_run_id;
+  const flowName = obj.flow_name ?? "unknown";
+  const state = obj.state ?? obj.state_type ?? "unknown";
+  const level = /failed|crashed/i.test(state) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "prefect",
+    level,
+    category: "workflow-orchestration",
+    message: `Prefect: flow=${flowName} state=${state} run=${runId}`,
+    hostname: obj.hostname ?? obj.prefect_host,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "prefect-json",
+  };
+}
+
+// Dagster JSON event
+//   { "run_id": "DGS-789xyz", "pipeline": "data_lake", "op": "transform_assets", "status": "FAILURE", "partition": "2024-01-15", "dagster_version": "1.5" }
+function parseDagsterJson(obj: any): NormalizedLog | null {
+  if (!obj?.run_id || !/^DGS-/i.test(obj.run_id)) return null;
+  if (!obj?.pipeline && !obj?.job_name && !obj?.dagster_version) return null;
+  const ts = obj.timestamp ?? obj.start_time ?? new Date().toISOString();
+  const runId = obj.run_id;
+  const pipeline = obj.pipeline ?? obj.job_name ?? "unknown";
+  const status = obj.status ?? "unknown";
+  const op = obj.op ?? obj.solid;
+  const level = /failure|failed/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "dagster",
+    level,
+    category: "workflow-orchestration",
+    message: `Dagster: pipeline=${pipeline} status=${status}${op ? ` op=${op}` : ""} run=${runId}`,
+    hostname: obj.hostname ?? obj.dagster_host,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "dagster-json",
+  };
+}
+
+// Kubeflow Pipelines JSON event
+//   { "run_id": "KFP-run001", "pipeline_name": "training-pipeline", "component": "model-train", "status": "Failed", "experiment_id": "exp-abc", "kubeflow_version": "2.0" }
+function parseKubeflowPipelinesJson(obj: any): NormalizedLog | null {
+  if (!obj?.run_id || !/^KFP-/i.test(obj.run_id)) return null;
+  if (!obj?.pipeline_name && !obj?.kubeflow_version) return null;
+  const ts = obj.timestamp ?? obj.created_at ?? new Date().toISOString();
+  const runId = obj.run_id;
+  const pipelineName = obj.pipeline_name ?? "unknown";
+  const status = obj.status ?? "unknown";
+  const component = obj.component;
+  const level = /failed/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "kubeflow-pipelines",
+    level,
+    category: "mlops",
+    message: `Kubeflow: pipeline=${pipelineName} status=${status}${component ? ` component=${component}` : ""} run=${runId}`,
+    hostname: obj.hostname ?? obj.kubeflow_host,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "kubeflow-pipelines-json",
+  };
+}
+
+// MLflow JSON event
+//   { "run_id": "MLF-run789", "experiment_name": "churn-model", "status": "FAILED", "metric_key": "accuracy", "metric_value": 0.72, "mlflow_version": "2.9" }
+function parseMLflowJson(obj: any): NormalizedLog | null {
+  if (!obj?.run_id || !/^MLF-/i.test(obj.run_id)) return null;
+  if (!obj?.experiment_name && !obj?.mlflow_version) return null;
+  const ts = obj.timestamp ?? obj.start_time ?? new Date().toISOString();
+  const runId = obj.run_id;
+  const expName = obj.experiment_name ?? "unknown";
+  const status = obj.status ?? "unknown";
+  const metricKey = obj.metric_key;
+  const metricVal = obj.metric_value;
+  const level = /failed/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "mlflow",
+    level,
+    category: "mlops",
+    message: `MLflow: experiment=${expName} status=${status} run=${runId}${metricKey ? ` ${metricKey}=${metricVal ?? "?"}` : ""}`,
+    hostname: obj.hostname ?? obj.mlflow_host,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mlflow-json",
   };
 }
 
@@ -29974,6 +30216,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 92 JSON parsers — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow
+    const airflowJ = parseAirflowJson(obj); if (airflowJ) return airflowJ;
+    const prefectJ = parsePrefectJson(obj); if (prefectJ) return prefectJ;
+    const dagsterJ = parseDagsterJson(obj); if (dagsterJ) return dagsterJ;
+    const kubeflowPipelinesJ = parseKubeflowPipelinesJson(obj); if (kubeflowPipelinesJ) return kubeflowPipelinesJ;
+    const mlflowJ = parseMLflowJson(obj); if (mlflowJ) return mlflowJ;
+
     // ── Batch 91 JSON parsers — Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton
     const puppetEnterpriseJ = parsePuppetEnterpriseJson(obj); if (puppetEnterpriseJ) return puppetEnterpriseJ;
     const saltStackJ = parseSaltStackJson(obj); if (saltStackJ) return saltStackJ;
@@ -33664,6 +33913,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 92 — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow ──────────────────────
+
+  // 607. Apache Airflow
+  if (/\b(?:airflow[.\-]scheduler|airflow[.\-]worker|airflow[.\-]webserver|airflow[.\-]triggerer)\b/i.test(trimmed) && /\b(?:dag_id=|task_id=|airflow_alert=|state=failed|state=success|try_number=)\b/i.test(trimmed)) {
+    const parsed = parseAirflowSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 608. Prefect
+  if (/\b(?:prefect[.\-]server|prefect[.\-]agent|prefect[.\-]worker|prefect[.\-]orion)\b/i.test(trimmed) && /\b(?:flow_run_id=PRF-|flow_name=|prefect_alert=|state=Failed|state=Completed|state=Crashed)\b/i.test(trimmed)) {
+    const parsed = parsePrefectSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 609. Dagster
+  if (/\b(?:dagster[.\-]daemon|dagster[.\-]webserver|dagster[.\-]grpc|dagit[.\-]server)\b/i.test(trimmed) && /\b(?:run_id=DGS-|pipeline=|dagster_alert=|status=FAILURE|status=SUCCESS|op=|asset_key=)\b/i.test(trimmed)) {
+    const parsed = parseDagsterSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 610. Kubeflow Pipelines
+  if (/\b(?:kubeflow[.\-]pipelines|kubeflow[.\-]ml|kfp[.\-]server|kubeflow[.\-]central)\b/i.test(trimmed) && /\b(?:run_id=KFP-|pipeline_name=|kubeflow_alert=|status=Failed|status=Succeeded|component=)\b/i.test(trimmed)) {
+    const parsed = parseKubeflowPipelinesSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 611. MLflow
+  if (/\b(?:mlflow[.\-]server|mlflow[.\-]tracking|mlflow[.\-]models|mlflow[.\-]registry)\b/i.test(trimmed) && /\b(?:run_id=MLF-|experiment_name=|mlflow_alert=|status=FAILED|status=FINISHED|metric_key=|model_name=)\b/i.test(trimmed)) {
+    const parsed = parseMLflowSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 91 — Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton Pipelines ──────────
 
   // 602. Puppet Enterprise
@@ -36394,6 +36675,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 92: Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow ─────────────────────────────
+  { name: "Apache Airflow (syslog)", format: "Syslog/Text", vendors: "Apache Airflow Scheduler / Worker / Webserver syslog", detector: "airflow-scheduler|airflow-worker keyword with dag_id=|task_id=|state=failed|try_number= fields" },
+  { name: "Prefect (syslog)", format: "Syslog/Text", vendors: "Prefect Server / Agent / Worker syslog", detector: "prefect-server|prefect-agent keyword with flow_run_id=PRF-|flow_name=|state=Failed|state=Crashed fields" },
+  { name: "Dagster (syslog)", format: "Syslog/Text", vendors: "Dagster Daemon / Webserver / gRPC server syslog", detector: "dagster-daemon|dagster-webserver keyword with run_id=DGS-|pipeline=|status=FAILURE|op= fields" },
+  { name: "Kubeflow Pipelines (syslog)", format: "Syslog/Text", vendors: "Kubeflow Pipelines / KFP Server syslog", detector: "kubeflow-pipelines|kfp-server keyword with run_id=KFP-|pipeline_name=|status=Failed|component= fields" },
+  { name: "MLflow (syslog)", format: "Syslog/Text", vendors: "MLflow Tracking Server / Model Registry syslog", detector: "mlflow-server|mlflow-tracking keyword with run_id=MLF-|experiment_name=|status=FAILED|metric_key= fields" },
+  { name: "Apache Airflow (JSON)", format: "JSON", vendors: "Apache Airflow JSON event", detector: "dag_id + task_id + state + execution_date + operator in JSON" },
+  { name: "Prefect (JSON)", format: "JSON", vendors: "Prefect JSON event", detector: "flow_run_id (PRF-*) + flow_name + state + prefect_version in JSON" },
+  { name: "Dagster (JSON)", format: "JSON", vendors: "Dagster JSON event", detector: "run_id (DGS-*) + pipeline + status + op in JSON" },
+  { name: "Kubeflow Pipelines (JSON)", format: "JSON", vendors: "Kubeflow Pipelines JSON event", detector: "run_id (KFP-*) + pipeline_name + status + component in JSON" },
+  { name: "MLflow (JSON)", format: "JSON", vendors: "MLflow JSON event", detector: "run_id (MLF-*) + experiment_name + status + metric_key in JSON" },
 
   // ── Batch 91: Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton Pipelines ────────────────
   { name: "Puppet Enterprise (syslog)", format: "Syslog/Text", vendors: "Puppet Enterprise / Puppet Server / Puppet Agent syslog", detector: "puppet-enterprise|puppet-server|puppet-agent|puppetlabs keyword with catalog_type=|puppet_version=|status=failed|resource=File fields" },
