@@ -5379,6 +5379,96 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 45 — AWS Security Services: Detective, Shield, SSM, Route53, Organizations ─────────
+
+// AWS Detective finding syslog
+//   aws-detective: finding_type=... severity=... entity_arn=... account_id=... description=...
+function parseAWSDetectiveSyslog(line: string): NormalizedLog | null {
+  if (!/\baws.detective\b/i.test(line)) return null;
+  const findingType = line.match(/\bfinding(?:_type)?=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const entityArn = line.match(/\bentity(?:_arn)?=([^\s,;]+)/i)?.[1];
+  const accountId = line.match(/\baccount(?:_id)?=([^\s,;]+)/i)?.[1];
+  if (!findingType && !entityArn) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "aws-detective",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "cloud_security",
+    message: `AWS Detective: ${findingType ?? "finding"} severity=${severity ?? "?"} entity=${entityArn ?? "?"} account=${accountId ?? "?"}`,
+    rawLine: line,
+    parserUsed: "parseAWSDetectiveSyslog",
+  };
+}
+
+// AWS Shield Advanced syslog
+//   aws-shield: attack_type=... vector=... bps=... pps=... resource_arn=... action=...
+function parseAWSShieldSyslog(line: string): NormalizedLog | null {
+  if (!/\baws.shield\b/i.test(line)) return null;
+  const attackType = line.match(/\battack(?:_type)?=([^\s,;]+)/i)?.[1];
+  const vector = line.match(/\bvector=([^\s,;]+)/i)?.[1];
+  const bps = line.match(/\bbps=([^\s,;]+)/i)?.[1];
+  const resource = line.match(/\bresource(?:_arn)?=([^\s,;]+)/i)?.[1];
+  if (!attackType && !vector) return null;
+  return {
+    timestamp: new Date(),
+    source: "aws-shield",
+    level: "error",
+    category: "network",
+    message: `AWS Shield: ${attackType ?? "DDoS"} attack vector=${vector ?? "?"} bps=${bps ?? "?"} resource=${resource ?? "?"}`,
+    rawLine: line,
+    parserUsed: "parseAWSShieldSyslog",
+  };
+}
+
+// AWS Systems Manager (SSM) Session Manager syslog
+//   aws-ssm: session_id=... target=... user=... started=... command=...
+function parseAWSSSMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws.ssm|systems.manager|ssm.session)\b/i.test(line)) return null;
+  const sessionId = line.match(/\bsession(?:_id)?=([^\s,;]+)/i)?.[1];
+  const target = line.match(/\btarget=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const command = line.match(/\bcommand=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  if (!sessionId && !target) return null;
+  return {
+    timestamp: new Date(),
+    source: "aws-ssm",
+    level: "warn",
+    category: "endpoint",
+    message: `AWS SSM: session=${sessionId ?? "?"} target=${target ?? "?"} user=${user ?? "?"} status=${status ?? "?"}${command ? " cmd=" + command.slice(0, 60) : ""}`,
+    user: user,
+    rawLine: line,
+    parserUsed: "parseAWSSSMSyslog",
+  };
+}
+
+// AWS Route53 Resolver DNS query log syslog
+//   aws-route53: query_name=... query_type=A src_ip=... answer=... vpc_id=...
+function parseAWSRoute53ResolverSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws.route53|route53.*resolver|r53.resolver)\b/i.test(line)) return null;
+  const queryName = line.match(/\bquery(?:_name)?=([^\s,;]+)/i)?.[1];
+  const queryType = line.match(/\bquery(?:_type)?=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc(?:_ip)?=([^\s,;]+)/i)?.[1];
+  const answer = line.match(/\banswer=([^\s,;]+)/i)?.[1];
+  const vpcId = line.match(/\bvpc(?:_id)?=([^\s,;]+)/i)?.[1];
+  if (!queryName && !srcIp) return null;
+  const isSuspicious = /\.onion$|\.bit$|\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}|tunneling|dga/i.test(queryName ?? "");
+  return {
+    timestamp: new Date(),
+    source: "aws-route53-resolver",
+    level: isSuspicious ? "warn" : "info",
+    category: "network",
+    message: `AWS Route53 Resolver: DNS ${queryType ?? "query"} for ${queryName ?? "?"} from=${srcIp ?? "?"} answer=${answer ?? "?"} vpc=${vpcId ?? "?"}`,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "parseAWSRoute53ResolverSyslog",
+  };
+}
+
 // ── Batch 44 — Microsoft 365, Azure AD PIM, Azure Services, Exchange Online ──────────────
 
 // Exchange Online transport/mail flow rule syslog
@@ -9476,6 +9566,197 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 45 JSON parsers — AWS Detective, Shield, SSM, Route53, Organizations ──────────────
+
+// AWS Detective finding JSON (integrated from GuardDuty/Security Hub)
+//   { "findingType": "TTP:...", "severity": "HIGH", "entityArn": "arn:aws:iam::...", "accountId": "...", "description": "..." }
+function parseAWSDetectiveJson(obj: any): NormalizedLog | null {
+  const findingType = obj?.findingType ?? obj?.finding_type;
+  const entityArn = obj?.entityArn ?? obj?.entity_arn;
+  const accountId = obj?.accountId ?? obj?.account_id;
+  const severity = obj?.severity;
+  const description = obj?.description ?? obj?.title;
+  if (!findingType && !entityArn) return null;
+  if (!accountId && !description) return null;
+  if (!obj?.service && !severity) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
+  };
+  return {
+    timestamp: obj?.updatedAt ?? obj?.createdAt ? new Date(obj?.updatedAt ?? obj?.createdAt) : new Date(),
+    source: "aws-detective",
+    level: sevMap[(severity ?? "").toUpperCase()] ?? "warn",
+    category: "cloud_security",
+    message: `AWS Detective: ${findingType ?? "finding"} [${severity ?? "?"}] ${description ? description.slice(0, 80) : ""} account=${accountId ?? "?"}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSDetectiveJson",
+  };
+}
+
+// AWS Shield Advanced attack event JSON
+//   { "AttackId": "...", "AttackVectors": [{ "VectorType": "UDP_FRAGMENT", "VectorCounters": [{ "Name": "Bps", "Max": 1000000 }] }], "ResourceArn": "...", "StartTime": "..." }
+function parseAWSShieldJson(obj: any): NormalizedLog | null {
+  const attackId = obj?.AttackId ?? obj?.attack_id;
+  const vectors = obj?.AttackVectors ?? obj?.attack_vectors;
+  const resource = obj?.ResourceArn ?? obj?.resource_arn;
+  const attackType = obj?.AttackType ?? obj?.alert_type ?? vectors?.[0]?.VectorType;
+  if (!attackId && !attackType) return null;
+  if (!resource && !vectors) return null;
+  const bps = vectors?.[0]?.VectorCounters?.find((c: any) => c.Name === "Bps")?.Max;
+  const pps = vectors?.[0]?.VectorCounters?.find((c: any) => c.Name === "Pps")?.Max;
+  return {
+    timestamp: obj?.StartTime ? new Date(obj.StartTime) : new Date(),
+    source: "aws-shield",
+    level: "error",
+    category: "network",
+    message: `AWS Shield: ${attackType ?? "DDoS attack"} id=${attackId ?? "?"} resource=${resource ?? "?"}${bps ? " bps=" + bps : ""}${pps ? " pps=" + pps : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSShieldJson",
+  };
+}
+
+// AWS Systems Manager (SSM) Session Manager JSON
+//   { "eventType": "SessionManagerEventType", "sessionId": "...", "target": "i-...", "initiatorId": "...", "command": "...", "status": "Connected" }
+function parseAWSSSMJson(obj: any): NormalizedLog | null {
+  const eventType = obj?.eventType ?? obj?.event_type;
+  const sessionId = obj?.sessionId ?? obj?.session_id;
+  const target = obj?.target ?? obj?.Target;
+  const initiator = obj?.initiatorId ?? obj?.initiator_id ?? obj?.principalId;
+  const status = obj?.status ?? obj?.Status;
+  if (!sessionId && !target) return null;
+  if (!eventType && !initiator) return null;
+  return {
+    timestamp: obj?.startDate ?? obj?.timestamp ? new Date(obj?.startDate ?? obj?.timestamp) : new Date(),
+    source: "aws-ssm",
+    level: "warn",
+    category: "endpoint",
+    message: `AWS SSM: ${eventType ?? "session"} target=${target ?? "?"} initiator=${initiator ?? "?"} session=${sessionId ?? "?"} status=${status ?? "?"}`,
+    user: initiator,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSSSMJson",
+  };
+}
+
+// AWS Route53 Resolver DNS query log JSON
+//   { "version": "1.100000", "account_id": "...", "region": "...", "query_name": "example.com.", "query_type": "A", "src_addr": "10.0.0.1", "answers": [{ "Rdata": "93.184.216.34" }] }
+function parseAWSRoute53ResolverJson(obj: any): NormalizedLog | null {
+  const queryName = obj?.query_name ?? obj?.queryName;
+  const queryType = obj?.query_type ?? obj?.queryType;
+  const srcAddr = obj?.src_addr ?? obj?.srcAddress ?? obj?.clientIp;
+  const answers = obj?.answers ?? obj?.queryAnswer;
+  const vpcId = obj?.vpc_id ?? obj?.vpcId;
+  if (!queryName || !srcAddr) return null;
+  if (!obj?.version && !vpcId && !answers) return null;
+  const firstAnswer = Array.isArray(answers) ? answers[0]?.Rdata : answers;
+  const isSuspicious = queryName.length > 60 || /\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}|\.onion$/.test(queryName);
+  return {
+    timestamp: obj?.query_timestamp ?? obj?.timestamp ? new Date(obj?.query_timestamp ?? obj?.timestamp) : new Date(),
+    source: "aws-route53-resolver",
+    level: isSuspicious ? "warn" : "info",
+    category: "network",
+    message: `AWS Route53 DNS: ${queryType ?? "query"} ${queryName} from=${srcAddr} answer=${firstAnswer ?? "?"} vpc=${vpcId ?? "?"}`,
+    sourceIp: srcAddr,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSRoute53ResolverJson",
+  };
+}
+
+// AWS Organizations policy change JSON (CloudTrail event)
+//   { "eventName": "CreatePolicy", "eventSource": "organizations.amazonaws.com", "userIdentity": { "arn": "..." }, "requestParameters": { "name": "...", "type": "SERVICE_CONTROL_POLICY" } }
+function parseAWSOrganizationsJson(obj: any): NormalizedLog | null {
+  const evtSource = obj?.eventSource ?? obj?.event_source;
+  if (evtSource !== "organizations.amazonaws.com") return null;
+  const evtName = obj?.eventName ?? obj?.event_name;
+  const policyName = obj?.requestParameters?.name ?? obj?.requestParameters?.policyName;
+  const policyType = obj?.requestParameters?.type;
+  const userArn = obj?.userIdentity?.arn ?? obj?.userIdentity?.userName;
+  const accountId = obj?.requestParameters?.accountId ?? obj?.recipientAccountId;
+  if (!evtName) return null;
+  const isRisky = /Detach|Delete|Disable|Leave|Remove/i.test(evtName);
+  return {
+    timestamp: obj?.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "aws-organizations",
+    level: isRisky ? "warn" : "info",
+    category: "cloud_security",
+    message: `AWS Organizations: ${evtName} policy="${policyName ?? "?"}" type=${policyType ?? "?"} by=${userArn ?? "?"} account=${accountId ?? "?"}`,
+    user: userArn,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSOrganizationsJson",
+  };
+}
+
+// AWS Secrets Manager access JSON (CloudTrail event)
+//   { "eventSource": "secretsmanager.amazonaws.com", "eventName": "GetSecretValue", "requestParameters": { "secretId": "..." }, "userIdentity": { "arn": "..." }, "sourceIPAddress": "..." }
+function parseAWSSecretsManagerJson(obj: any): NormalizedLog | null {
+  const evtSource = obj?.eventSource ?? obj?.event_source;
+  if (evtSource !== "secretsmanager.amazonaws.com") return null;
+  const evtName = obj?.eventName ?? obj?.event_name;
+  const secretId = obj?.requestParameters?.secretId ?? obj?.requestParameters?.name;
+  const userArn = obj?.userIdentity?.arn ?? obj?.userIdentity?.principalId;
+  const srcIp = obj?.sourceIPAddress ?? obj?.source_ip_address;
+  const errorCode = obj?.errorCode ?? obj?.error_code;
+  if (!evtName || !secretId) return null;
+  const isRisky = /GetSecretValue|DeleteSecret|UpdateSecret/i.test(evtName);
+  return {
+    timestamp: obj?.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "aws-secrets-manager",
+    level: (isRisky || errorCode) ? "warn" : "info",
+    category: "credential_access",
+    message: `AWS Secrets Manager: ${evtName} secret=${secretId} by=${userArn ?? "?"} from=${srcIp ?? "?"}${errorCode ? " error=" + errorCode : ""}`,
+    user: userArn,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSSecretsManagerJson",
+  };
+}
+
+// AWS CloudWatch Alarm state change JSON (SNS notification)
+//   { "AlarmName": "...", "NewStateValue": "ALARM", "OldStateValue": "OK", "NewStateReason": "...", "MetricName": "...", "Threshold": 100 }
+function parseAWSCloudWatchAlarmJson(obj: any): NormalizedLog | null {
+  const alarmName = obj?.AlarmName ?? obj?.alarm_name;
+  const newState = obj?.NewStateValue ?? obj?.new_state;
+  const oldState = obj?.OldStateValue ?? obj?.old_state;
+  const reason = obj?.NewStateReason ?? obj?.reason;
+  const metric = obj?.Trigger?.MetricName ?? obj?.MetricName;
+  if (!alarmName || !newState) return null;
+  return {
+    timestamp: obj?.StateChangeTime ? new Date(obj.StateChangeTime) : new Date(),
+    source: "aws-cloudwatch",
+    level: newState === "ALARM" ? "warn" : newState === "INSUFFICIENT_DATA" ? "info" : "info",
+    category: "alert",
+    message: `CloudWatch Alarm: "${alarmName}" ${oldState ?? "?"} → ${newState} metric=${metric ?? "?"} reason=${reason ? reason.slice(0, 80) : "?"}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSCloudWatchAlarmJson",
+  };
+}
+
+// AWS IAM Identity Center (SSO) event JSON (CloudTrail)
+//   { "eventSource": "sso.amazonaws.com", "eventName": "Authenticate", "requestParameters": { "AccountId": "...", "PermissionSetArn": "..." }, "userIdentity": { "userName": "..." } }
+function parseAWSIdentityCenterJson(obj: any): NormalizedLog | null {
+  const evtSource = obj?.eventSource ?? obj?.event_source;
+  if (!/sso|identity.*center/i.test(evtSource ?? "")) return null;
+  const evtName = obj?.eventName ?? obj?.event_name;
+  const user = obj?.userIdentity?.userName ?? obj?.userIdentity?.principalId;
+  const accountId = obj?.requestParameters?.AccountId ?? obj?.requestParameters?.accountId;
+  const permSet = obj?.requestParameters?.PermissionSetArn ?? obj?.requestParameters?.permissionSetArn;
+  const srcIp = obj?.sourceIPAddress;
+  const errorCode = obj?.errorCode;
+  if (!evtName || (!user && !accountId)) return null;
+  const isRisky = /Authenticate|CreateAccountAssignment|DeleteAccountAssignment|ProvisionPermissionSet/i.test(evtName);
+  return {
+    timestamp: obj?.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "aws-identity-center",
+    level: errorCode ? "warn" : isRisky ? "info" : "info",
+    category: "authentication",
+    message: `AWS Identity Center: ${evtName} user=${user ?? "?"} account=${accountId ?? "?"} permSet=${permSet ? permSet.split("/").pop() : "?"}${errorCode ? " error=" + errorCode : ""} from=${srcIp ?? "?"}`,
+    user: user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSIdentityCenterJson",
   };
 }
 
@@ -19084,6 +19365,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 45 JSON parsers — AWS Detective, Shield, SSM, Route53, Organizations ────────────────
+
+    // AWS Detective JSON — needs findingType + entityArn + accountId + service/severity
+    const detectiveB45 = parseAWSDetectiveJson(obj);
+    if (detectiveB45) return detectiveB45;
+
+    // AWS Shield Advanced JSON — needs AttackId + AttackVectors/AttackType + ResourceArn
+    const shieldB45 = parseAWSShieldJson(obj);
+    if (shieldB45) return shieldB45;
+
+    // AWS SSM Session Manager JSON — needs sessionId/target + eventType/initiatorId
+    const ssmB45 = parseAWSSSMJson(obj);
+    if (ssmB45) return ssmB45;
+
+    // AWS Route53 Resolver DNS query JSON — needs query_name + src_addr + version/vpc_id
+    const route53B45 = parseAWSRoute53ResolverJson(obj);
+    if (route53B45) return route53B45;
+
+    // AWS Organizations CloudTrail JSON — needs eventSource=organizations.amazonaws.com
+    const orgB45 = parseAWSOrganizationsJson(obj);
+    if (orgB45) return orgB45;
+
+    // AWS Secrets Manager CloudTrail JSON — needs eventSource=secretsmanager.amazonaws.com + secretId
+    const smB45 = parseAWSSecretsManagerJson(obj);
+    if (smB45) return smB45;
+
+    // AWS CloudWatch Alarm JSON — needs AlarmName + NewStateValue + NewStateReason
+    const cwAlarmB45 = parseAWSCloudWatchAlarmJson(obj);
+    if (cwAlarmB45) return cwAlarmB45;
+
+    // AWS IAM Identity Center (SSO) CloudTrail JSON — needs eventSource=sso.amazonaws.com + eventName
+    const ssoB45 = parseAWSIdentityCenterJson(obj);
+    if (ssoB45) return ssoB45;
+
     // ── Batch 44 JSON parsers — M365, Azure AD PIM, Azure Services, Exchange Online ─────────────
 
     // Exchange Online Unified Audit JSON — needs Operation + UserId/MailboxOwnerUPN + Exchange workload
@@ -21775,6 +22090,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 45 — AWS Security Services: Detective, Shield, SSM, Route53, Organizations ─────────
+
+  // 381. AWS Detective syslog
+  if (/\baws.detective\b/i.test(trimmed) && /\b(?:finding_type|severity|entity_arn)=/i.test(trimmed)) {
+    const parsed = parseAWSDetectiveSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 382. AWS Shield Advanced syslog
+  if (/\baws.shield\b/i.test(trimmed) && /\b(?:attack_type|vector|bps|resource)=/i.test(trimmed)) {
+    const parsed = parseAWSShieldSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 383. AWS SSM Session Manager syslog
+  if (/\b(?:aws.ssm|systems.manager|ssm.session)\b/i.test(trimmed) && /\b(?:session_id|target|user|command)=/i.test(trimmed)) {
+    const parsed = parseAWSSSMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 384. AWS Route53 Resolver DNS query syslog
+  if (/\b(?:aws.route53|route53.*resolver|r53.resolver)\b/i.test(trimmed) && /\b(?:query_name|query_type|src_ip)=/i.test(trimmed)) {
+    const parsed = parseAWSRoute53ResolverSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 44 — Microsoft 365, Azure AD PIM, Azure Services, Exchange Online ─────────────
 
   // 378. Exchange Online transport/mail flow syslog
@@ -23061,6 +23402,20 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 45: AWS Security Services — Detective, Shield, SSM, Route53, Organizations ────────
+  { name: "AWS Detective (syslog)", format: "Syslog/Text", vendors: "AWS Detective security graph analysis finding", detector: "aws.detective keyword with finding_type=|severity=|entity_arn= fields" },
+  { name: "AWS Shield Advanced (syslog)", format: "Syslog/Text", vendors: "AWS Shield Advanced DDoS protection alert", detector: "aws.shield keyword with attack_type=|vector=|bps=|resource= fields" },
+  { name: "AWS Systems Manager / SSM Session Manager (syslog)", format: "Syslog/Text", vendors: "AWS Systems Manager Session Manager remote session", detector: "aws.ssm|systems.manager keyword with session_id=|target=|user= fields" },
+  { name: "AWS Route53 Resolver DNS Query Log (syslog)", format: "Syslog/Text", vendors: "AWS Route53 Resolver DNS query log", detector: "aws.route53|route53.*resolver keyword with query_name=|src_ip= fields" },
+  { name: "AWS Detective (JSON)", format: "JSON", vendors: "AWS Detective finding JSON (from GuardDuty/Security Hub integration)", detector: "findingType + entityArn + accountId + service/severity in JSON" },
+  { name: "AWS Shield Advanced (JSON)", format: "JSON", vendors: "AWS Shield Advanced attack event JSON", detector: "AttackId + AttackVectors[].VectorType + ResourceArn in JSON" },
+  { name: "AWS Systems Manager / SSM Session Manager (JSON)", format: "JSON", vendors: "AWS SSM Session Manager JSON event", detector: "sessionId + target + initiatorId + eventType in JSON" },
+  { name: "AWS Route53 Resolver DNS Query Log (JSON)", format: "JSON", vendors: "AWS Route53 Resolver DNS query log JSON", detector: "query_name + src_addr + query_type + answers[] + version in JSON" },
+  { name: "AWS Organizations Policy Change (JSON)", format: "JSON", vendors: "AWS Organizations management CloudTrail events", detector: "eventSource=organizations.amazonaws.com + eventName + requestParameters in JSON" },
+  { name: "AWS Secrets Manager Access (JSON)", format: "JSON", vendors: "AWS Secrets Manager CloudTrail event (GetSecretValue, DeleteSecret, etc.)", detector: "eventSource=secretsmanager.amazonaws.com + eventName + requestParameters.secretId in JSON" },
+  { name: "AWS CloudWatch Alarm (JSON)", format: "JSON", vendors: "AWS CloudWatch Alarm state change (via SNS notification)", detector: "AlarmName + NewStateValue + OldStateValue + NewStateReason in JSON" },
+  { name: "AWS IAM Identity Center / SSO (JSON)", format: "JSON", vendors: "AWS IAM Identity Center (SSO) CloudTrail events", detector: "eventSource=sso.amazonaws.com + eventName + userIdentity.userName in JSON" },
 
   // ── Batch 44: Microsoft 365, Azure AD PIM, Azure Services, Exchange Online ──────────────────
   { name: "Exchange Online Transport / Mail Flow (syslog)", format: "Syslog/Text", vendors: "Microsoft Exchange Online transport/mail flow rule syslog", detector: "exchange.*online|ExchangeOnline keyword with sender=|recipient=|operation= fields" },
