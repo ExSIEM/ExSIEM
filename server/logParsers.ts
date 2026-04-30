@@ -4078,6 +4078,187 @@ function parseNetBackup(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Webex / Teams meeting / collaboration audit
+//   Syslog: webex|Webex with event_type= actor= target= action=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoWebex(line: string): NormalizedLog | null {
+  if (!/\bwebex\b|Webex|WEBEX|cisco.webex/i.test(line)) return null;
+  const actor = line.match(/actor[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const target = line.match(/target[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/(?:ip|ipAddress)[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "cisco-webex",
+    level: /delete|remove|violation|blocked/i.test(evType || "") ? "warn" : "info",
+    category: "application",
+    message: `${evType || "event"} actor=${actor || ""} target=${target || ""}`,
+    sourceIp: ip,
+    user: actor,
+    rawLine: line,
+    parserUsed: "cisco-webex",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Zoom (video conferencing security events)
+//   Text: zoom|Zoom with operation= user_id= account_id= action=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseZoom(line: string): NormalizedLog | null {
+  if (!/\bzoom\b|Zoom|ZOOM/i.test(line)) return null;
+  if (!/account_id=|user_id=|meeting_id=|operation=/i.test(line)) return null;
+  const user = line.match(/user_?id[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const op = line.match(/operation[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const meeting = line.match(/meeting_id[=:\s]+"?([^"',\s]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "zoom",
+    level: /delete|remove|terminated|violation/i.test(op || "") ? "warn" : "info",
+    category: "application",
+    message: `${op || "event"} user=${user || ""} meeting=${meeting || ""}`,
+    user: user,
+    rawLine: line,
+    parserUsed: "zoom",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HashiCorp Nomad (workload orchestrator) audit log
+//   Text: nomad|Nomad with EventType= Namespace= Job= Node= Stage=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNomad(line: string): NormalizedLog | null {
+  if (!/\bnomad\b|Nomad|NOMAD|hashicorp.nomad/i.test(line)) return null;
+  if (!/EventType=|Namespace=|JobID=|Job\s*=/i.test(line)) return null;
+  const evType = line.match(/EventType[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const job = line.match(/(?:JobID|Job)[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ns = line.match(/Namespace[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const stage = line.match(/Stage[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /error|fail|denied/i.test(evType || line);
+  return {
+    timestamp: new Date(),
+    source: "nomad",
+    level: isFailure ? "error" : "info",
+    category: "devops",
+    message: `${evType || "event"} job=${job || ""} ns=${ns || ""} stage=${stage || ""}`,
+    rawLine: line,
+    parserUsed: "nomad",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Stealthwatch / Secure Network Analytics
+//   Text: stealthwatch|Stealthwatch|Cisco SNA with AlarmId= AlarmName= Subject=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoSNA(line: string): NormalizedLog | null {
+  if (!/stealthwatch|Stealthwatch|Cisco\s*SNA|SecureNetworkAnalytics/i.test(line)) return null;
+  const alarm = line.match(/AlarmName[=:\s]+"?([^"'\n]+)"?/i)?.[1]?.trim();
+  const subject = line.match(/Subject\s+IP\s+Address[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const severity = line.match(/Alarm\s*Severity[=:\s]+"?(\S+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "cisco-sna",
+    level: /High|Critical/i.test(severity || "") ? "error" : /Medium/i.test(severity || "") ? "warn" : "info",
+    category: "network_detection",
+    message: `${alarm || "alarm"} subject=${subject || ""} severity=${severity || ""}`,
+    sourceIp: subject,
+    rawLine: line,
+    parserUsed: "cisco-sna",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BeyondTrust Remote Support (remote access audit — distinct from PAM)
+//   Text: bomgar|BeyondTrust.*Remote with session_type= customer= username=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBomgar(line: string): NormalizedLog | null {
+  if (!/bomgar|Bomgar|BeyondTrust.*Remote\s*Support/i.test(line)) return null;
+  const user = line.match(/(?:username|rep_username)[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const customer = line.match(/customer[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/(?:ip_address|remote_ip)[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "bomgar",
+    level: /terminated|closed|denied/i.test(evType || "") ? "info" : "info",
+    category: "privileged_access",
+    message: `${evType || "session"} user=${user || ""} customer=${customer || ""}`,
+    sourceIp: ip,
+    user: user,
+    rawLine: line,
+    parserUsed: "bomgar",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Trellix (McAfee) Network Security Platform (NSP / IPS)
+//   Text: trellix.nsp|McAfee IPS|NSP with AlertName= AttackId= SrcIP= DstIP=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTrellixNSP(line: string): NormalizedLog | null {
+  if (!/trellix.nsp|McAfee\s*IPS|McAfee\s*NSP|NetworkSecurityPlatform/i.test(line)) return null;
+  const alertName = line.match(/AlertName[=:\s]+"?([^"'\n]+)"?/i)?.[1]?.trim();
+  const srcIp = line.match(/SrcIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const dstIp = line.match(/DstIP[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const severity = line.match(/Severity[=:\s]+"?(\S+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "trellix-nsp",
+    level: /High|Critical/i.test(severity || "") ? "error" : /Medium/i.test(severity || "") ? "warn" : "info",
+    category: "ids",
+    message: `${alertName || "alert"} src=${srcIp || ""} dst=${dstIp || ""} severity=${severity || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: line,
+    parserUsed: "trellix-nsp",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Zimperium zIPS / MTDS (mobile threat defense)
+//   Text: zimperium|zIPS|MTDS with threat_name= device_id= severity=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseZimperium(line: string): NormalizedLog | null {
+  if (!/zimperium|zIPS|MTDS|mobile\s*threat/i.test(line)) return null;
+  const threat = line.match(/threat_name[=:\s]+"?([^"',\n]+)"?/i)?.[1]?.trim();
+  const device = line.match(/device_id[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const severity = line.match(/severity[=:\s]+"?(\S+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "zimperium",
+    level: /high|critical/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info",
+    category: "mobile_security",
+    message: `${threat || "threat"} device=${device || ""} severity=${severity || ""}`,
+    rawLine: line,
+    parserUsed: "zimperium",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Duo Mobile Push audit (text syslog from Duo)
+//   Text: duo with eventType=auth result=ALLOW|DENY factor= username= ip=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDuoText(line: string): NormalizedLog | null {
+  if (!/\bduo\b|\bDuo\b/i.test(line)) return null;
+  if (!/result=(?:ALLOW|DENY|FRAUD)|factor=|username=/i.test(line)) return null;
+  const result = line.match(/result[=:\s]+"?(\S+)"?/i)?.[1];
+  const factor = line.match(/factor[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const user = line.match(/username[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const ip = line.match(/(?:ip|access_device_ip)[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const isFailure = /DENY|FRAUD/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "duo",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${result || "auth"} user=${user || ""} factor=${factor || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "duo",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -6022,6 +6203,164 @@ function parseArea1(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Microsoft Teams (compliance / security audit — E5 license)
+//    { "Workload": "MicrosoftTeams", "Operation": "...", "UserId": "...", "ClientIP": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMSTeams(obj: any): NormalizedLog | null {
+  if (obj?.Workload !== "MicrosoftTeams") return null;
+  if (!obj?.Operation || !obj?.UserId) return null;
+  const isRisky = /delete|remove|bypass|leak|exfil|external/i.test(obj.Operation);
+  return {
+    timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
+    source: "ms-teams",
+    level: isRisky ? "warn" : "info",
+    category: "application",
+    message: `${obj.Operation}: user=${obj.UserId} ip=${obj.ClientIP || ""}`,
+    sourceIp: obj.ClientIP,
+    user: obj.UserId,
+    action: obj.Operation.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "ms-teams",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Google Drive / Google Workspace Drive events (separate from general Workspace)
+//    { "kind": "admin#reports#activity", "actor": {...}, "events": [{ "name": "download|share|..." }] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGoogleDrive(obj: any): NormalizedLog | null {
+  if (obj?.kind !== "admin#reports#activity") return null;
+  if (!obj?.actor?.email || !obj?.events) return null;
+  if (!obj?.id?.applicationName?.includes("drive")) return null;
+  const ev = (obj.events || [])[0] || {};
+  const isRisky = /share|download|delete|move|external/i.test(ev.name || "");
+  return {
+    timestamp: obj.id?.time ? new Date(obj.id.time) : new Date(),
+    source: "google-drive",
+    level: isRisky ? "warn" : "info",
+    category: "application",
+    message: `${ev.name || "event"}: user=${obj.actor?.email || ""} ip=${obj.ipAddress || ""}`,
+    sourceIp: obj.ipAddress,
+    user: obj.actor?.email,
+    action: (ev.name || "").toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "google-drive",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Dropbox Business (enterprise file sharing audit)
+//    { "events": [{ "event_type": { "description": "..." }, "actor": { "user": {...} } }] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDropbox(obj: any): NormalizedLog | null {
+  const events = obj?.events;
+  if (!Array.isArray(events) || events.length === 0) return null;
+  const ev = events[0];
+  if (!ev?.event_type?.description || !ev?.actor) return null;
+  const isRisky = /delete|share|external|download|password|admin/i.test(ev.event_type.description);
+  const ip = ev.origin?.geo_location?.ip_address;
+  const user = ev.actor?.user?.email;
+  return {
+    timestamp: ev.timestamp ? new Date(ev.timestamp) : new Date(),
+    source: "dropbox",
+    level: isRisky ? "warn" : "info",
+    category: "application",
+    message: `${ev.event_type.description}: user=${user || ""}`,
+    sourceIp: ip,
+    user: user,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "dropbox",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Webex JSON (Webex Control Hub compliance audit)
+//    { "actorId": "...", "actorEmail": "...", "eventType": "...", "targetType": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoWebexJson(obj: any): NormalizedLog | null {
+  if (!obj?.actorEmail || !obj?.eventType) return null;
+  if (!obj?.actorId && !obj?.targetType) return null;
+  if (!obj?.orgId) return null;
+  const isRisky = /delete|remove|ban|blocked|exfil|data_loss/i.test(obj.eventType);
+  return {
+    timestamp: obj.created ? new Date(obj.created) : new Date(),
+    source: "cisco-webex",
+    level: isRisky ? "warn" : "info",
+    category: "application",
+    message: `${obj.eventType}: user=${obj.actorEmail} target=${obj.targetType || ""}`,
+    user: obj.actorEmail,
+    action: obj.eventType.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-webex",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Okta System Log (newer format — separate from existing Okta parser)
+//    { "eventType": "...", "actor": { "alternateId": "...", "type": "User" }, "client": { "ipAddress": "..." } }
+// This supplements the existing parseOkta with broader event coverage.
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOktaV2(obj: any): NormalizedLog | null {
+  if (!obj?.eventType || !obj?.actor?.alternateId || !obj?.client?.ipAddress) return null;
+  if (!obj?.uuid || !obj?.published) return null;
+  const isFailure = /fail|FAIL|denied|suspended|locked/i.test(obj.outcome?.result || obj.eventType);
+  const isRisky = /admin|privilege|mfa|factor|bypass|policy/i.test(obj.eventType);
+  return {
+    timestamp: new Date(obj.published),
+    source: "okta",
+    level: isFailure ? "warn" : isRisky ? "warn" : "info",
+    category: "authentication",
+    message: `${obj.eventType}: ${obj.outcome?.reason || ""} user=${obj.actor?.alternateId} ip=${obj.client?.ipAddress}`,
+    sourceIp: obj.client?.ipAddress,
+    user: obj.actor?.alternateId,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "okta",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Proofpoint TAP (Targeted Attack Protection) — webhooks/SIEM JSON
+//    { "GUID": "...", "classification": "malware|phish|...", "severity": "critical|high|...", "recipients": [...] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseProofpointTAP(obj: any): NormalizedLog | null {
+  if (!obj?.GUID || !obj?.classification || !obj?.recipients) return null;
+  if (!obj?.severity && !obj?.scoreThreshold) return null;
+  const sev = String(obj.severity || "medium").toLowerCase();
+  const recipient = (obj.recipients || [])[0] || "";
+  return {
+    timestamp: obj.messageTime ? new Date(obj.messageTime) : new Date(),
+    source: "proofpoint-tap",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "email_security",
+    message: `[${sev}] ${obj.classification}: ${obj.subject || ""} to=${recipient}`,
+    user: recipient,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "proofpoint-tap",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Mimecast SIEM Integration (JSON API export — complements existing Mimecast parser)
+//    { "type": "MTA|PROCESS|JRNL|AV|SPAM|...", "senderAddress": "...", "recipientAddress": "...", "action": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMimecastJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.senderAddress || !obj?.recipientAddress) return null;
+  if (!["MTA", "PROCESS", "JRNL", "AV", "SPAM", "IMPERSONATION", "URL", "ATTACHMENT"].includes(obj.type)) return null;
+  const isBlocked = /block|reject|quarantine/i.test(obj.action || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "mimecast",
+    level: /AV|SPAM|IMPERSONATION/.test(obj.type) ? "warn" : "info",
+    category: "email_security",
+    message: `[${obj.type}] ${obj.action || ""}: from=${obj.senderAddress} to=${obj.recipientAddress}`,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "mimecast",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -6474,6 +6813,34 @@ function parseJSON(line: string): NormalizedLog | null {
     // Area 1 / Cloudflare Email Security — needs alert.type=BEC|PHISHING + score + sender
     const area1 = parseArea1(obj);
     if (area1) return area1;
+
+    // Microsoft Teams compliance — needs Workload=MicrosoftTeams + Operation + UserId
+    const msTeams = parseMSTeams(obj);
+    if (msTeams) return msTeams;
+
+    // Google Drive audit — needs kind=admin#reports#activity + actor.email + drive in applicationName
+    const googleDrive = parseGoogleDrive(obj);
+    if (googleDrive) return googleDrive;
+
+    // Dropbox Business — needs events[].event_type.description + events[].actor
+    const dropbox = parseDropbox(obj);
+    if (dropbox) return dropbox;
+
+    // Cisco Webex JSON — needs actorEmail + eventType + orgId
+    const webexJson = parseCiscoWebexJson(obj);
+    if (webexJson) return webexJson;
+
+    // Okta v2 system log — needs eventType + actor.alternateId + client.ipAddress + uuid + published
+    const oktaV2 = parseOktaV2(obj);
+    if (oktaV2) return oktaV2;
+
+    // Proofpoint TAP — needs GUID + classification + recipients[] + severity
+    const proofpointTAP = parseProofpointTAP(obj);
+    if (proofpointTAP) return proofpointTAP;
+
+    // Mimecast JSON SIEM — needs type=MTA|AV|SPAM + senderAddress + recipientAddress
+    const mimecastJson = parseMimecastJson(obj);
+    if (mimecastJson) return mimecastJson;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -7348,6 +7715,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 135. Cisco Webex (text format)
+  if (/\bwebex\b|Webex|cisco.webex/i.test(trimmed) && /event_type=|actor=|target=/i.test(trimmed)) {
+    const parsed = parseCiscoWebex(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 136. Zoom (security audit text)
+  if (/\bzoom\b|Zoom/i.test(trimmed) && /account_id=|user_id=|meeting_id=/i.test(trimmed)) {
+    const parsed = parseZoom(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 137. HashiCorp Nomad
+  if (/\bnomad\b|Nomad|hashicorp.nomad/i.test(trimmed) && /EventType=|Namespace=|JobID=/i.test(trimmed)) {
+    const parsed = parseNomad(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 138. Cisco Stealthwatch / SNA
+  if (/stealthwatch|Stealthwatch|Cisco\s*SNA/i.test(trimmed)) {
+    const parsed = parseCiscoSNA(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 139. BeyondTrust Remote Support (Bomgar)
+  if (/bomgar|Bomgar|BeyondTrust.*Remote\s*Support/i.test(trimmed)) {
+    const parsed = parseBomgar(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 140. Trellix Network Security Platform (NSP/IPS)
+  if (/trellix.nsp|McAfee\s*IPS|McAfee\s*NSP|NetworkSecurityPlatform/i.test(trimmed)) {
+    const parsed = parseTrellixNSP(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 141. Zimperium mobile threat defense
+  if (/zimperium|zIPS|MTDS|mobile\s*threat/i.test(trimmed)) {
+    const parsed = parseZimperium(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 142. Duo (text syslog — complements JSON Duo parser)
+  if (/\bduo\b|\bDuo\b/i.test(trimmed) && /result=(?:ALLOW|DENY|FRAUD)|factor=/i.test(trimmed)) {
+    const parsed = parseDuoText(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -7639,4 +8054,20 @@ export const PARSER_REGISTRY = [
   { name: "Elastic Security Alerts", format: "JSON", vendors: "Elastic Security (detection engine), Elastic SIEM", detector: "kibana.alert.rule.name + kibana.alert.severity + kibana.alert.status in JSON" },
   { name: "Abnormal Security", format: "JSON", vendors: "Abnormal Security (BEC/email security)", detector: "threatId + attackType + severity + recipientAddress/senderAddress in JSON" },
   { name: "Area 1 / Cloudflare Email Security", format: "JSON", vendors: "Area 1 Security, Cloudflare Email Security", detector: "alert.type=BEC|PHISHING|MALWARE + score + sender in JSON" },
+  // ── Batch 11: SaaS collaboration, email security, mobile, additional vendors ─
+  { name: "Cisco Webex (text)", format: "Syslog/Text", vendors: "Cisco Webex collaboration platform", detector: "webex/Webex keyword with event_type= actor= target= fields" },
+  { name: "Cisco Webex (JSON)", format: "JSON", vendors: "Cisco Webex Control Hub compliance API", detector: "actorEmail + eventType + orgId + actorId in JSON" },
+  { name: "Zoom Security Audit", format: "Syslog/Text", vendors: "Zoom Video Communications", detector: "zoom keyword with account_id= user_id= meeting_id= operation= fields" },
+  { name: "HashiCorp Nomad", format: "Syslog/Text", vendors: "HashiCorp Nomad workload orchestrator", detector: "nomad keyword with EventType= Namespace= JobID= Stage= fields" },
+  { name: "Cisco Stealthwatch / SNA", format: "Syslog/Text", vendors: "Cisco Secure Network Analytics (Stealthwatch)", detector: "stealthwatch/Cisco SNA keyword with AlarmName= AlarmSeverity= Subject IP Address= fields" },
+  { name: "BeyondTrust Remote Support (Bomgar)", format: "Syslog/Text", vendors: "BeyondTrust Remote Support (formerly Bomgar)", detector: "bomgar/Bomgar/BeyondTrust Remote Support with event_type= rep_username= customer= fields" },
+  { name: "Trellix Network Security Platform", format: "Syslog/Text", vendors: "Trellix NSP (McAfee Network Security Platform / IPS)", detector: "trellix.nsp/McAfee IPS/NSP keyword with AlertName= SrcIP= DstIP= Severity= fields" },
+  { name: "Zimperium Mobile Threat Defense", format: "Syslog/Text", vendors: "Zimperium zIPS / zDEFEND mobile threat defense", detector: "zimperium/zIPS/MTDS keyword with threat_name= device_id= severity= fields" },
+  { name: "Duo (text syslog)", format: "Syslog", vendors: "Cisco Duo MFA (text/syslog format, complementing JSON Duo parser)", detector: "duo keyword with result=ALLOW|DENY|FRAUD + factor= + username= fields" },
+  { name: "Microsoft Teams", format: "JSON", vendors: "Microsoft Teams (E5 compliance audit)", detector: "Workload=MicrosoftTeams + Operation + UserId in JSON" },
+  { name: "Google Drive Audit", format: "JSON", vendors: "Google Drive (Workspace Reports API)", detector: "kind=admin#reports#activity + actor.email + applicationName includes 'drive' in JSON" },
+  { name: "Dropbox Business", format: "JSON", vendors: "Dropbox Business enterprise", detector: "events[].event_type.description + events[].actor.user.email in JSON" },
+  { name: "Okta System Log (v2)", format: "JSON", vendors: "Okta identity platform (System Log API v1/v2)", detector: "eventType + actor.alternateId + client.ipAddress + uuid + published in JSON" },
+  { name: "Proofpoint TAP", format: "JSON", vendors: "Proofpoint Targeted Attack Protection (SIEM API)", detector: "GUID + classification + recipients[] + severity in JSON" },
+  { name: "Mimecast SIEM JSON", format: "JSON", vendors: "Mimecast (SIEM integration JSON API)", detector: "type=MTA|PROCESS|JRNL|AV|SPAM + senderAddress + recipientAddress in JSON" },
 ];
