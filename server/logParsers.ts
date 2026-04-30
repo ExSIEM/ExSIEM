@@ -5379,6 +5379,175 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 43 — Windows Security Telemetry, Sysmon, PowerShell, WMI, Lateral Movement ─────
+
+// Sysmon enhanced syslog (enriched beyond basic parseSysmon)
+//   Sysmon: EventID=1 ProcessCreate Image=C:\Windows\System32\cmd.exe CommandLine=... ParentImage=... User=... Hashes=SHA256=...
+function parseSysmonEnhanced(line: string): NormalizedLog | null {
+  if (!/\bSysmon\b/i.test(line)) return null;
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!eid) return null;
+  // Only handle Sysmon-specific EIDs not handled by the base parseSysmon
+  if (!["1","2","3","5","6","7","8","9","10","11","12","13","14","15","17","18","19","20","21","22","23","25","26"].includes(eid)) return null;
+  const image = line.match(/\bImage[=:\s]+([^\s,;]+)/i)?.[1];
+  const cmdLine = line.match(/\bCommandLine[=:\s]+(.*?)(?:\s+ParentI|;|$)/i)?.[1]?.trim();
+  const parent = line.match(/\bParentImage[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\bUser[=:\s]+([^\s,;]+)/i)?.[1];
+  const hashes = line.match(/\bHashes[=:\s]+([^\s,;]+)/i)?.[1];
+  const targetObj = line.match(/\bTargetObject[=:\s]+([^\s,;]+)/i)?.[1];
+  const destIp = line.match(/\bDestinationIp[=:\s]+([^\s,;]+)/i)?.[1];
+  const destPort = line.match(/\bDestinationPort[=:\s]+([^\s,;]+)/i)?.[1];
+  const sysmonEventMap: Record<string, { desc: string; level: "error" | "warn" | "info" }> = {
+    "1": { desc: "Process Create", level: "info" },
+    "2": { desc: "File creation time changed", level: "warn" },
+    "3": { desc: "Network connection", level: "info" },
+    "5": { desc: "Process terminated", level: "info" },
+    "6": { desc: "Driver loaded", level: "warn" },
+    "7": { desc: "Image loaded", level: "info" },
+    "8": { desc: "CreateRemoteThread", level: "error" },
+    "9": { desc: "RawAccessRead", level: "warn" },
+    "10": { desc: "ProcessAccess (credential theft)", level: "error" },
+    "11": { desc: "FileCreate", level: "info" },
+    "12": { desc: "RegistryEvent (Create/Delete)", level: "warn" },
+    "13": { desc: "RegistryEvent (Value Set)", level: "warn" },
+    "14": { desc: "RegistryEvent (Key Rename)", level: "warn" },
+    "15": { desc: "FileCreateStreamHash (ADS)", level: "warn" },
+    "17": { desc: "Pipe Created", level: "warn" },
+    "18": { desc: "Pipe Connected", level: "warn" },
+    "19": { desc: "WmiEvent (Filter)", level: "error" },
+    "20": { desc: "WmiEvent (Consumer)", level: "error" },
+    "21": { desc: "WmiEvent (Subscription)", level: "error" },
+    "22": { desc: "DNS Query", level: "info" },
+    "23": { desc: "File Delete (Archived)", level: "warn" },
+    "25": { desc: "Process Tampering", level: "error" },
+    "26": { desc: "File Delete Detected", level: "warn" },
+  };
+  const evtInfo = sysmonEventMap[eid] ?? { desc: `Sysmon Event ${eid}`, level: "info" as const };
+  const isShell = /cmd\.exe|powershell|wscript|cscript|mshta|regsvr32|rundll32|schtasks|bitsadmin/i.test(image ?? "");
+  return {
+    timestamp: new Date(),
+    source: "sysmon",
+    level: isShell && ["1","3"].includes(eid) ? "warn" : evtInfo.level,
+    category: "endpoint",
+    message: `Sysmon [${eid}] ${evtInfo.desc}: ${image ?? targetObj ?? destIp ?? "?"} user=${user ?? "?"}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${parent ? " parent=" + parent.split("\\").pop() : ""}`,
+    user: user,
+    destinationIp: destIp,
+    rawLine: line,
+    parserUsed: "parseSysmonEnhanced",
+  };
+}
+
+// Windows PowerShell Operational event syslog (EID 4103/4104/4105/4106)
+//   PowerShell: EventID=4104 Path=... ScriptBlockText=... UserName=... HostName=...
+function parseWindowsPowerShellEvent(line: string): NormalizedLog | null {
+  if (!/\bPowerShell\b/i.test(line) && !/\bPSEventLog\b/i.test(line)) return null;
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!["4103","4104","4105","4106","600"].includes(eid ?? "")) return null;
+  const scriptText = line.match(/ScriptBlockText[=:\s]+(.*?)(?:UserName|;|$)/i)?.[1]?.trim();
+  const path = line.match(/\bPath[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\b(?:UserName|User)[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostName = line.match(/\b(?:HostName|Computer)[=:\s]+([^\s,;]+)/i)?.[1];
+  if (!scriptText && !path) return null;
+  const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|webclient|base64|encodedcommand|bypass|hidden|noprofile|amsiutils|mimikatz/i.test(scriptText ?? path ?? "");
+  return {
+    timestamp: new Date(),
+    source: "powershell",
+    level: isSuspicious ? "error" : eid === "4104" ? "warn" : "info",
+    category: "endpoint",
+    message: `PowerShell [EID ${eid}]: ${isSuspicious ? "SUSPICIOUS " : ""}${path ?? "script block"} user=${user ?? "?"}${scriptText ? " script=" + scriptText.slice(0, 60) + "..." : ""}`,
+    user: user,
+    hostname: hostName,
+    rawLine: line,
+    parserUsed: "parseWindowsPowerShellEvent",
+  };
+}
+
+// Windows lateral movement detection syslog (composite: 4648 + 4624 logon type 3 + net use)
+//   Pattern: EventID=4648 TargetServerName=... TargetUserName=... SubjectUserName=... IpAddress=...
+function parseWindowsLateralMovement(line: string): NormalizedLog | null {
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!["4648","4624","4768","4769"].includes(eid ?? "")) return null;
+  const logonType = line.match(/\bLogonType[=:\s]+(\d+)/i)?.[1];
+  // 4648 = explicit creds (lateral), 4624 type 3 = network logon, type 10 = RemoteInteractive (RDP)
+  if (eid === "4624" && !["3","9","10"].includes(logonType ?? "")) return null;
+  const targetUser = line.match(/\bTargetUserName[=:\s]+([^\s,;]+)/i)?.[1];
+  const targetDomain = line.match(/\bTargetDomainName[=:\s]+([^\s,;]+)/i)?.[1];
+  const subjectUser = line.match(/\bSubjectUserName[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\b(?:IpAddress|WorkstationName)[=:\s]+([^\s,;$-]+)/i)?.[1];
+  const targetServer = line.match(/\bTargetServer(?:Name)?[=:\s]+([^\s,;]+)/i)?.[1];
+  const authPkg = line.match(/\bAuthenticationPackageName[=:\s]+([^\s,;]+)/i)?.[1];
+  if (!targetUser && !subjectUser) return null;
+  const user = targetDomain && targetUser ? `${targetDomain}\\${targetUser}` : targetUser;
+  const logonTypeDesc: Record<string, string> = {
+    "2": "interactive", "3": "network", "4": "batch", "5": "service",
+    "7": "unlock", "8": "networkCleartext", "9": "newCredentials", "10": "remoteInteractive", "11": "cachedInteractive",
+  };
+  return {
+    timestamp: new Date(),
+    source: "windows-security",
+    level: eid === "4648" || logonType === "9" ? "warn" : "info",
+    category: "lateral_movement",
+    message: `Windows [EID ${eid}] ${WIN_EVENT_MAP[eid ?? ""]?.desc ?? "logon"} user=${user ?? "?"} from=${srcIp ?? "?"} to=${targetServer ?? "?"} logonType=${logonType ? (logonTypeDesc[logonType] ?? logonType) : "?"} pkg=${authPkg ?? "?"}`,
+    user: user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "parseWindowsLateralMovement",
+  };
+}
+
+// Windows credential access events syslog (LSASS, SAM, vault, mimikatz indicators)
+//   Sysmon EID 10 (ProcessAccess lsass) or EventID=4661 (SAM access)
+function parseWindowsCredentialAccess(line: string): NormalizedLog | null {
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!["10","4661","4662","5379","5381","5382"].includes(eid ?? "")) return null;
+  const targetImage = line.match(/\bTargetImage[=:\s]+([^\s,;]+)/i)?.[1];
+  const isLsass = /lsass/i.test(targetImage ?? line);
+  const isSam = /(?:SAM|security\.hive|ntds\.dit)/i.test(line);
+  if (eid === "10" && !isLsass) return null;
+  const sourceImg = line.match(/\bSourceImage[=:\s]+([^\s,;]+)/i)?.[1];
+  const grantedAccess = line.match(/\bGrantedAccess[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\b(?:UserName|SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: hostname ?? "windows-security",
+    level: "error",
+    category: "credential_access",
+    message: `Windows CredAccess [EID ${eid}]: ${isLsass ? "LSASS access" : isSam ? "SAM access" : "credential access"} source=${sourceImg?.split("\\").pop() ?? "?"} grantedAccess=${grantedAccess ?? "?"} user=${user ?? "?"}`,
+    user: user,
+    hostname: hostname,
+    rawLine: line,
+    parserUsed: "parseWindowsCredentialAccess",
+  };
+}
+
+// Windows persistence mechanisms syslog (services, scheduled tasks, startup)
+//   EventID=4697 (service install), 4698/4702 (scheduled task create/update), 4720 (account create)
+function parseWindowsPersistence(line: string): NormalizedLog | null {
+  const eid = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!["4697","4698","4699","4700","4701","4702","7045","7040"].includes(eid ?? "")) return null;
+  const serviceName = line.match(/\bServiceName[=:\s]+([^\s,;]+)/i)?.[1];
+  const taskName = line.match(/\bTaskName[=:\s]+([^\s,;]+)/i)?.[1];
+  const imagePath = line.match(/\b(?:ServiceFileName|ImagePath)[=:\s]+([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const taskContent = line.match(/\bTaskContent[=:\s]+([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const user = line.match(/\b(?:SubjectUserName|AccountName)[=:\s]+([^\s,;]+)/i)?.[1];
+  const hostname = line.match(/\b(?:Computer|ComputerName)[=:\s]+([^\s,;]+)/i)?.[1];
+  if (!serviceName && !taskName) return null;
+  const desc = WIN_EVENT_MAP[eid ?? ""]?.desc ?? `Windows Event ${eid}`;
+  const isSuspicious = /powershell|cmd\.exe|wscript|cscript|mshta|regsvr32|rundll32|bitsadmin|certutil/i.test(imagePath ?? taskContent ?? "");
+  return {
+    timestamp: new Date(),
+    source: hostname ?? "windows-security",
+    level: isSuspicious ? "error" : "warn",
+    category: "persistence",
+    message: `Windows [EID ${eid}] ${desc}: ${serviceName ?? taskName ?? "?"} user=${user ?? "?"}${imagePath ? " path=" + imagePath.slice(0, 60) : ""}`,
+    user: user,
+    hostname: hostname,
+    rawLine: line,
+    parserUsed: "parseWindowsPersistence",
+  };
+}
+
 // ── Batch 42 — Deep Endpoint Security: CrowdStrike, Palo XDR, McAfee/Trellix, Defender ──
 
 // CrowdStrike Falcon Device Control syslog
@@ -9234,6 +9403,231 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 43 JSON parsers — Windows Telemetry, Sysmon, PowerShell, Lateral Movement ──────────
+
+// Sysmon JSON output (e.g., via NXLog or Winlogbeat with full event_data)
+//   { "EventID": 1, "Image": "C:\\...\\cmd.exe", "CommandLine": "...", "ParentImage": "...", "User": "...", "Hashes": "...", "Computer": "..." }
+function parseSysmonJson(obj: any): NormalizedLog | null {
+  const eid = obj?.EventID ?? obj?.event?.code;
+  if (!eid) return null;
+  const eidStr = String(eid);
+  if (!["1","2","3","5","6","7","8","9","10","11","12","13","14","15","17","18","19","20","21","22","23","25","26"].includes(eidStr)) return null;
+  const channel = obj?.Channel ?? obj?.winlog?.channel;
+  if (channel && !/microsoft.windows.sysmon|sysmon/i.test(String(channel))) return null;
+  const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
+  const image = ed?.Image ?? obj?.Image;
+  const cmdLine = ed?.CommandLine ?? obj?.CommandLine;
+  const parent = ed?.ParentImage ?? obj?.ParentImage;
+  const user = ed?.User ?? obj?.User ?? obj?.user?.name;
+  const computer = obj?.Computer ?? obj?.host?.name;
+  const hashes = ed?.Hashes ?? obj?.Hashes;
+  const targetImg = ed?.TargetImage ?? obj?.TargetImage;
+  const destIp = ed?.DestinationIp ?? obj?.DestinationIp;
+  const destPort = ed?.DestinationPort ?? obj?.DestinationPort;
+  const queryName = ed?.QueryName ?? obj?.QueryName;
+  const sysmonEventMap: Record<string, { desc: string; level: "error" | "warn" | "info" }> = {
+    "1": { desc: "Process Create", level: "info" },
+    "2": { desc: "File Time Changed", level: "warn" },
+    "3": { desc: "Network Connect", level: "info" },
+    "5": { desc: "Process Exit", level: "info" },
+    "6": { desc: "Driver Load", level: "warn" },
+    "7": { desc: "Image Load", level: "info" },
+    "8": { desc: "CreateRemoteThread", level: "error" },
+    "9": { desc: "RawAccessRead (disk)", level: "warn" },
+    "10": { desc: "ProcessAccess (LSASS?)", level: "error" },
+    "11": { desc: "FileCreate", level: "info" },
+    "12": { desc: "Registry Create/Delete", level: "warn" },
+    "13": { desc: "Registry Value Set", level: "warn" },
+    "14": { desc: "Registry Key Rename", level: "warn" },
+    "15": { desc: "FileCreate (ADS)", level: "warn" },
+    "17": { desc: "Pipe Created", level: "warn" },
+    "18": { desc: "Pipe Connected", level: "warn" },
+    "19": { desc: "WMI Filter Created", level: "error" },
+    "20": { desc: "WMI Consumer Created", level: "error" },
+    "21": { desc: "WMI Subscription", level: "error" },
+    "22": { desc: "DNS Query", level: "info" },
+    "23": { desc: "File Deleted (archived)", level: "warn" },
+    "25": { desc: "Process Tamper", level: "error" },
+    "26": { desc: "File Delete Detected", level: "warn" },
+  };
+  const evtInfo = sysmonEventMap[eidStr] ?? { desc: `Sysmon ${eidStr}`, level: "info" as const };
+  const isShell = /cmd\.exe|powershell|wscript|cscript|mshta|regsvr32|rundll32/i.test(image ?? "");
+  const isLsass = /lsass/i.test(targetImg ?? "");
+  return {
+    timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: computer ?? "sysmon",
+    level: (eidStr === "10" && isLsass) ? "error" : isShell && eidStr === "1" ? "warn" : evtInfo.level,
+    category: "endpoint",
+    message: `Sysmon [${eidStr}] ${evtInfo.desc}: ${image ?? targetImg ?? queryName ?? destIp ?? "?"} user=${user ?? "?"}${parent ? " parent=" + parent.split("\\").pop() : ""}${destIp ? " dst=" + destIp + ":" + (destPort ?? "?") : ""}${hashes ? " " + hashes.slice(0, 32) + "..." : ""}`,
+    user: user,
+    hostname: computer,
+    destinationIp: destIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSysmonJson",
+  };
+}
+
+// Windows PowerShell Script Block Logging JSON (EID 4103/4104)
+//   { "EventID": 4104, "ScriptBlockText": "...", "Path": "...", "UserName": "DOMAIN\\user", "Computer": "..." }
+function parseWindowsPowerShellJson(obj: any): NormalizedLog | null {
+  const eid = obj?.EventID ?? obj?.event?.code;
+  const eidStr = String(eid);
+  if (!["4103","4104","4105","4106","600","403"].includes(eidStr)) return null;
+  const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
+  const scriptText = ed?.ScriptBlockText ?? obj?.ScriptBlockText ?? obj?.Payload;
+  const path = ed?.Path ?? obj?.Path;
+  const user = ed?.UserName ?? obj?.UserName ?? obj?.user?.name;
+  const computer = obj?.Computer ?? obj?.host?.name;
+  if (!scriptText && !path) return null;
+  const isSuspicious = /invoke-expression|iex\s*\(|downloadstring|system\.net\.webclient|frombase64|encodedcommand|-bypass|-noprofile|-hidden|amsiutils|mimikatz|invoke-mimikatz|invoke-bloodhound|sharphound|cobalt|rubeus/i.test(scriptText ?? path ?? "");
+  const isEncoded = /[A-Za-z0-9+/]{20,}={0,2}/.test(scriptText ?? "") && /frombase64|encodedcommand/i.test(scriptText ?? "");
+  return {
+    timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: computer ?? "powershell",
+    level: isSuspicious ? "error" : eidStr === "4104" ? "warn" : "info",
+    category: "endpoint",
+    message: `PowerShell [EID ${eidStr}]${isSuspicious ? " [SUSPICIOUS]" : ""}${isEncoded ? " [ENCODED]" : ""}: ${path ?? "script block"} user=${user ?? "?"}${scriptText ? " script=" + scriptText.slice(0, 100) + "..." : ""}`,
+    user: user,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseWindowsPowerShellJson",
+  };
+}
+
+// Windows enriched logon event JSON (4624 with full logon type and network fields)
+//   { "EventID": 4624, "TargetUserName": "...", "TargetDomainName": "...", "LogonType": 3, "IpAddress": "...", "Computer": "...", "AuthenticationPackageName": "NTLM" }
+function parseWindowsLogonJson(obj: any): NormalizedLog | null {
+  const eid = obj?.EventID ?? obj?.event?.code;
+  const eidStr = String(eid);
+  if (!["4624","4625","4634","4647","4648","4649"].includes(eidStr)) return null;
+  const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
+  const targetUser = ed?.TargetUserName ?? obj?.TargetUserName;
+  const targetDomain = ed?.TargetDomainName ?? obj?.TargetDomainName;
+  const logonType = ed?.LogonType ?? obj?.LogonType;
+  const srcIp = ed?.IpAddress ?? obj?.IpAddress ?? ed?.SourceAddress;
+  const computer = obj?.Computer ?? obj?.host?.name;
+  const authPkg = ed?.AuthenticationPackageName ?? obj?.AuthenticationPackageName;
+  const failureReason = ed?.FailureReason ?? ed?.SubStatus ?? obj?.FailureReason;
+  if (!targetUser) return null;
+  const fullUser = targetDomain && targetUser && targetDomain !== "-" ? `${targetDomain}\\${targetUser}` : targetUser;
+  const logonTypeMap: Record<string, string> = {
+    "2": "interactive", "3": "network", "4": "batch", "5": "service",
+    "7": "unlock", "8": "networkCleartext", "9": "newCredentials", "10": "remoteInteractive(RDP)", "11": "cachedInteractive",
+  };
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: `Windows logon event ${eidStr}` };
+  const ltStr = logonType ? (logonTypeMap[String(logonType)] ?? String(logonType)) : "?";
+  return {
+    timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: computer ?? "windows-security",
+    level: eidStr === "4625" || eidStr === "4649" ? "warn" : evt.level,
+    category: evt.category,
+    message: `[EID ${eidStr}] ${evt.desc}: user=${fullUser} logonType=${ltStr} from=${srcIp ?? "?"} auth=${authPkg ?? "?"}${failureReason ? " reason=" + failureReason : ""}`,
+    user: fullUser,
+    sourceIp: srcIp,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseWindowsLogonJson",
+  };
+}
+
+// Windows process creation enriched JSON (EID 4688 with command line + parent process)
+//   { "EventID": 4688, "NewProcessName": "...", "CommandLine": "...", "ParentProcessName": "...", "SubjectUserName": "...", "Computer": "..." }
+function parseWindowsProcessCreateJson(obj: any): NormalizedLog | null {
+  const eid = obj?.EventID ?? obj?.event?.code;
+  if (String(eid) !== "4688") return null;
+  const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
+  const newProc = ed?.NewProcessName ?? obj?.NewProcessName;
+  const cmdLine = ed?.CommandLine ?? obj?.CommandLine ?? ed?.ProcessCommandLine;
+  const parentProc = ed?.ParentProcessName ?? obj?.ParentProcessName;
+  const user = ed?.SubjectUserName ?? obj?.SubjectUserName ?? ed?.TargetUserName;
+  const domain = ed?.SubjectDomainName ?? obj?.SubjectDomainName;
+  const computer = obj?.Computer ?? obj?.host?.name;
+  if (!newProc) return null;
+  const fullUser = domain && user && domain !== "-" ? `${domain}\\${user}` : user;
+  const procName = newProc.split("\\").pop() ?? newProc;
+  const parentName = parentProc?.split("\\").pop() ?? parentProc;
+  const isSuspicious = /cmd\.exe|powershell|wscript|cscript|mshta|regsvr32|rundll32|bitsadmin|certutil|msiexec|wmic/i.test(procName ?? "");
+  const isParentSuspicious = /office|winword|excel|outlook|iexplore|chrome|firefox/i.test(parentName ?? "");
+  return {
+    timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: computer ?? "windows-security",
+    level: (isSuspicious && isParentSuspicious) ? "error" : isSuspicious ? "warn" : "info",
+    category: "process",
+    message: `[EID 4688] Process Create: ${procName} parent=${parentName ?? "?"} user=${fullUser ?? "?"}${cmdLine ? " cmd=" + cmdLine.slice(0, 80) + (cmdLine.length > 80 ? "..." : "") : ""}`,
+    user: fullUser,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseWindowsProcessCreateJson",
+  };
+}
+
+// Windows Kerberos enriched JSON (EID 4768/4769/4771 with SPN and encryption type)
+//   { "EventID": 4769, "ServiceName": "host/dc01.corp.com", "TargetUserName": "...", "IpAddress": "...", "TicketEncryptionType": "0x17", "Status": "0x0" }
+function parseWindowsKerberosJson(obj: any): NormalizedLog | null {
+  const eid = obj?.EventID ?? obj?.event?.code;
+  const eidStr = String(eid);
+  if (!["4768","4769","4770","4771","4820","4821"].includes(eidStr)) return null;
+  const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
+  const targetUser = ed?.TargetUserName ?? obj?.TargetUserName;
+  const serviceName = ed?.ServiceName ?? obj?.ServiceName;
+  const srcIp = ed?.IpAddress ?? obj?.IpAddress;
+  const encType = ed?.TicketEncryptionType ?? obj?.TicketEncryptionType;
+  const status = ed?.Status ?? obj?.Status;
+  const ticketOptions = ed?.TicketOptions ?? obj?.TicketOptions;
+  const computer = obj?.Computer ?? obj?.host?.name;
+  if (!targetUser && !serviceName) return null;
+  const encTypes: Record<string, string> = {
+    "0x17": "RC4-HMAC(weak)", "0x18": "RC4-HMAC-EXP(weak)", "0x3": "DES(weak)",
+    "0x11": "AES128", "0x12": "AES256",
+  };
+  const encDesc = encType ? (encTypes[encType.toLowerCase()] ?? encType) : "?";
+  const isWeak = /0x17|0x18|0x3/.test(encType?.toLowerCase() ?? "");
+  const isFail = status && status !== "0x0";
+  const evt = WIN_EVENT_MAP[eidStr] ?? { level: "info" as const, category: "authentication", desc: `Kerberos event ${eidStr}` };
+  return {
+    timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: computer ?? "windows-kerberos",
+    level: (isWeak || isFail) ? "warn" : evt.level,
+    category: "authentication",
+    message: `[EID ${eidStr}] ${evt.desc}: user=${targetUser ?? "?"} service=${serviceName ?? "?"} from=${srcIp ?? "?"} enc=${encDesc} status=${status ?? "0x0"}`,
+    user: targetUser,
+    sourceIp: srcIp,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseWindowsKerberosJson",
+  };
+}
+
+// Windows WMI persistence JSON (Sysmon EID 19/20/21 or WMI operational log)
+//   { "EventID": 19, "EventNamespace": "root\\CimV2", "Name": "backdoor_filter", "Query": "SELECT * FROM __InstanceModificationEvent..." }
+function parseWindowsWMIPersistenceJson(obj: any): NormalizedLog | null {
+  const eid = obj?.EventID ?? obj?.event?.code;
+  const eidStr = String(eid);
+  if (!["19","20","21"].includes(eidStr)) return null;
+  const ed = obj?.event_data ?? obj?.winlog?.event_data ?? obj;
+  const evtNamespace = ed?.EventNamespace ?? obj?.EventNamespace;
+  const filterName = ed?.Name ?? obj?.Name;
+  const query = ed?.Query ?? obj?.Query;
+  const consumer = ed?.Consumer ?? obj?.Consumer;
+  const user = ed?.User ?? obj?.user?.name ?? obj?.User;
+  const computer = obj?.Computer ?? obj?.host?.name;
+  const evtMap: Record<string, string> = {
+    "19": "WMI Filter Created", "20": "WMI Consumer Created", "21": "WMI Subscription Created",
+  };
+  return {
+    timestamp: obj?.EventTime ? new Date(obj.EventTime) : obj?.["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: computer ?? "windows-sysmon",
+    level: "error",
+    category: "persistence",
+    message: `Sysmon [EID ${eidStr}] ${evtMap[eidStr] ?? "WMI event"}: name=${filterName ?? "?"} ns=${evtNamespace ?? "?"} query=${(query ?? consumer ?? "").slice(0, 80)}`,
+    user: user,
+    hostname: computer,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseWindowsWMIPersistenceJson",
   };
 }
 
@@ -18411,6 +18805,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 43 JSON parsers — Windows Telemetry, Sysmon, PowerShell, Lateral Movement ──────────
+
+    // Sysmon JSON — needs EventID in [1-26] + Sysmon channel + Image/TargetImage
+    const sysmonB43 = parseSysmonJson(obj);
+    if (sysmonB43) return sysmonB43;
+
+    // PowerShell Script Block JSON — needs EventID 4103/4104 + ScriptBlockText/Path
+    const psB43 = parseWindowsPowerShellJson(obj);
+    if (psB43) return psB43;
+
+    // Windows Logon enriched JSON — needs EventID 4624/4625 + TargetUserName + LogonType
+    const winLogonB43 = parseWindowsLogonJson(obj);
+    if (winLogonB43) return winLogonB43;
+
+    // Windows Process Create JSON (EID 4688) — needs NewProcessName + SubjectUserName
+    const winProcB43 = parseWindowsProcessCreateJson(obj);
+    if (winProcB43) return winProcB43;
+
+    // Windows Kerberos enriched JSON — needs EventID 4768/4769/4771 + TargetUserName/ServiceName
+    const winKerbB43 = parseWindowsKerberosJson(obj);
+    if (winKerbB43) return winKerbB43;
+
+    // Windows WMI Persistence JSON — needs EventID 19/20/21 + EventNamespace/Name
+    const winWMIB43 = parseWindowsWMIPersistenceJson(obj);
+    if (winWMIB43) return winWMIB43;
+
     // ── Batch 42 JSON parsers — Deep Endpoint: CrowdStrike, Palo XDR, Trellix, Defender ──────
 
     // CrowdStrike Falcon Device Control JSON — needs DeviceId/USBVendorId + Policy/EventType
@@ -21042,6 +21462,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 43 — Windows Security Telemetry, Sysmon, PowerShell, WMI, Lateral Movement ────────
+
+  // 373. Sysmon enhanced event (process, network, registry, WMI, pipe)
+  if (/\bSysmon\b/i.test(trimmed) && /\bEventID[=:\s]+[0-9]+/i.test(trimmed)) {
+    const parsed = parseSysmonEnhanced(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 374. Windows PowerShell script block logging (EID 4103/4104)
+  if (/\bPowerShell\b/i.test(trimmed) && /\bEventID[=:\s]+(?:4103|4104|4105|4106|600)/i.test(trimmed)) {
+    const parsed = parseWindowsPowerShellEvent(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 375. Windows lateral movement detection (4648, 4624 type 3/10, 4768/4769)
+  if (/\bEventID[=:\s]+(?:4648|4624|4768|4769)\b/i.test(trimmed) && /\b(?:TargetUserName|SubjectUserName|LogonType|TargetServerName|IpAddress)=/i.test(trimmed)) {
+    const parsed = parseWindowsLateralMovement(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 376. Windows credential access (Sysmon EID 10 LSASS, EID 4661/4662 SAM, vault reads)
+  if (/\bEventID[=:\s]+(?:10|4661|4662|5379|5381|5382)\b/i.test(trimmed) && /\b(?:TargetImage|lsass|SAM|SubjectUserName|AccountName)=/i.test(trimmed)) {
+    const parsed = parseWindowsCredentialAccess(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 377. Windows persistence detection (service install, scheduled tasks — EID 4697/4698/7045)
+  if (/\bEventID[=:\s]+(?:4697|4698|4699|4700|4701|4702|7045|7040)\b/i.test(trimmed) && /\b(?:ServiceName|TaskName|ImagePath|ServiceFileName)=/i.test(trimmed)) {
+    const parsed = parseWindowsPersistence(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 42 — Deep Endpoint: CrowdStrike, Palo XDR, McAfee/Trellix, Defender ────────
 
   // 367. CrowdStrike Falcon Device Control syslog
@@ -22276,6 +22728,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 43: Windows Security Telemetry, Sysmon, PowerShell, Lateral Movement ────────────
+  { name: "Sysmon Enhanced (syslog)", format: "Syslog/Text", vendors: "Microsoft Sysinternals Sysmon (System Monitor) enriched events", detector: "Sysmon keyword with EventID=[1-26] and process/network/registry/WMI fields" },
+  { name: "Windows PowerShell Script Block Logging (syslog)", format: "Syslog/Text", vendors: "Windows PowerShell Operational log EID 4103/4104/4105/4106", detector: "PowerShell keyword with EventID=4104 and ScriptBlockText=|Path= fields" },
+  { name: "Windows Lateral Movement Detection (syslog)", format: "Syslog/Text", vendors: "Windows Security log lateral movement events (EID 4648/4624/4768/4769)", detector: "EventID=4648/4624/4768/4769 with TargetUserName=|LogonType=|TargetServerName= fields" },
+  { name: "Windows Credential Access Detection (syslog)", format: "Syslog/Text", vendors: "Windows LSASS/SAM credential access events (Sysmon EID 10, 4661/4662/5379-5382)", detector: "EventID=10/4661/4662/5379-5382 with TargetImage=|lsass|SAM patterns" },
+  { name: "Windows Persistence Detection (syslog)", format: "Syslog/Text", vendors: "Windows service install and scheduled task events (EID 4697/4698/7045)", detector: "EventID=4697/4698/4699-4702/7045 with ServiceName=|TaskName=|ImagePath= fields" },
+  { name: "Sysmon Enhanced (JSON)", format: "JSON", vendors: "Microsoft Sysinternals Sysmon JSON via NXLog, Winlogbeat, Elastic Agent", detector: "EventID in [1-26] + Sysmon channel + Image/TargetImage/DestinationIp/QueryName in JSON" },
+  { name: "Windows PowerShell Script Block Logging (JSON)", format: "JSON", vendors: "PowerShell Script Block Logging EID 4103/4104 JSON via NXLog/Winlogbeat", detector: "EventID=4103/4104 + ScriptBlockText/Path + suspicious pattern detection in JSON" },
+  { name: "Windows Logon Enriched (JSON)", format: "JSON", vendors: "Windows Security EventID 4624/4625/4648/4649 with full logon type mapping", detector: "EventID=4624/4625/4634/4647/4648/4649 + TargetUserName + LogonType in JSON" },
+  { name: "Windows Process Create Enriched (JSON)", format: "JSON", vendors: "Windows Security EventID 4688 with command line and parent process", detector: "EventID=4688 + NewProcessName + CommandLine + ParentProcessName in JSON" },
+  { name: "Windows Kerberos Enriched (JSON)", format: "JSON", vendors: "Windows Security Kerberos events EID 4768/4769/4770/4771 with encryption type", detector: "EventID=4768/4769/4770/4771 + ServiceName/TargetUserName + TicketEncryptionType in JSON" },
+  { name: "Windows WMI Persistence (JSON)", format: "JSON", vendors: "Sysmon EID 19/20/21 WMI filter/consumer/subscription creation events", detector: "EventID=19/20/21 + EventNamespace + Name/Query/Consumer in JSON" },
 
   // ── Batch 42: Deep Endpoint — CrowdStrike, Palo XDR, McAfee/Trellix, Defender ─────────
   { name: "CrowdStrike Falcon Device Control (syslog)", format: "Syslog/Text", vendors: "CrowdStrike Falcon Device Control USB/peripheral management", detector: "crowdstrike|falcon keyword with USB|DeviceControl + DeviceId=|USBVendorId= fields" },
