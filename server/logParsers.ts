@@ -5379,6 +5379,148 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 54 — Cisco Meraki, Palo Alto Panorama, Checkpoint, Juniper Mist, New Relic ───────────
+
+// Cisco Meraki MX/MR syslog
+//   meraki: flows src=10.1.2.3 dst=8.8.8.8 port=443 proto=tcp pattern=deny mac=aa:bb:cc:dd:ee:ff
+function parseCiscoMerakiSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:meraki|cisco.*meraki)\b/i.test(line)) return null;
+  if (!/\b(?:src=|dst=|pattern=|flows)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const srcIp = /src=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dst=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const port = /port=(\d+)/i.exec(line)?.[1] ?? "";
+  const proto = /proto=(\w+)/i.exec(line)?.[1] ?? "";
+  const pattern = /pattern=(\w+)/i.exec(line)?.[1] ?? "";
+  const mac = /mac=([\da-f:]+)/i.exec(line)?.[1] ?? "";
+  const action = pattern || "flow";
+  const lvl = /deny|block/i.test(pattern) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cisco-meraki",
+    level: lvl,
+    category: "network",
+    message: `Meraki ${action} ${proto} ${srcIp}→${dstIp}:${port} mac=${mac}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: port ? parseInt(port, 10) : undefined,
+    protocol: proto,
+    action,
+    rawLine: line,
+    parserUsed: "parseCiscoMerakiSyslog",
+  };
+}
+
+// Palo Alto Panorama / NGFW aggregate syslog
+//   panorama: type=THREAT subtype=vulnerability serial=PA-001 src=1.2.3.4 dst=5.6.7.8 rule=DenyAll severity=critical
+function parsePaloAltoPanoramaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:panorama|palo.*alto.*panorama|PANORAMA)\b/i.test(line)) return null;
+  if (!/\b(?:type=THREAT|type=TRAFFIC|serial=|subtype=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const type = /type=(\w+)/i.exec(line)?.[1] ?? "";
+  const subtype = /subtype=(\w+)/i.exec(line)?.[1] ?? "";
+  const serial = /serial=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dst=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const rule = /rule=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "informational";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "paloalto-panorama",
+    level: lvl,
+    category: type === "THREAT" ? "threat" : "network",
+    message: `Panorama ${type}/${subtype} serial=${serial} src=${srcIp}→${dstIp} rule=${rule} severity=${severity}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: action || rule,
+    rawLine: line,
+    parserUsed: "parsePaloAltoPanoramaSyslog",
+  };
+}
+
+// Check Point Infinity / SmartConsole syslog
+//   checkpoint: action=Drop src=1.2.3.4 dst=5.6.7.8 proto=6 dport=22 rule_name=BlockSSH blade=Firewall policy=Corporate
+function parseCheckPointInfinitySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:checkpoint|check.*point|SmartConsole|blade=)\b/i.test(line)) return null;
+  if (!/\b(?:blade=|policy=|rule_name=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dst=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dport = /dport=(\d+)/i.exec(line)?.[1] ?? "";
+  const ruleName = /rule_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const blade = /blade=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /Drop|Reject|Block/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "checkpoint-infinity",
+    level: lvl,
+    category: "network",
+    message: `Checkpoint ${action} src=${srcIp}→${dstIp}:${dport} rule=${ruleName} blade=${blade} policy=${policy}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dport ? parseInt(dport, 10) : undefined,
+    action,
+    rawLine: line,
+    parserUsed: "parseCheckPointInfinitySyslog",
+  };
+}
+
+// Juniper Mist (wireless/SD-WAN) syslog
+//   juniper-mist: event_type=CLIENT_SESSION user=alice mac=aa:bb:cc ssid=Corp ap=AP001 site=HQ vlan=100 auth=802.1X
+function parseJuniperMistSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:juniper.*mist|mist.*juniper|mist.*wireless|mist.*ai)\b/i.test(line)) return null;
+  if (!/\b(?:event_type=|ssid=|ap=|site=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const eventType = /event_type=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const mac = /mac=([\da-f:]+)/i.exec(line)?.[1] ?? "";
+  const ssid = /ssid=(\S+)/i.exec(line)?.[1] ?? "";
+  const ap = /ap=(\S+)/i.exec(line)?.[1] ?? "";
+  const site = /site=(\S+)/i.exec(line)?.[1] ?? "";
+  const auth = /auth=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /DISCONNECT|FAIL|BLOCK/i.test(eventType) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "juniper-mist",
+    level: lvl,
+    category: "network",
+    message: `Mist ${eventType} user=${user} mac=${mac} ssid=${ssid} ap=${ap} site=${site} auth=${auth}`,
+    user,
+    action: eventType,
+    rawLine: line,
+    parserUsed: "parseJuniperMistSyslog",
+  };
+}
+
+// New Relic NRQL security syslog
+//   newrelic: alert_name=HighErrorRate policy=Production condition=ErrorRate threshold=5 actual=12 account_id=123456
+function parseNewRelicSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:newrelic|new.*relic|NRQL)\b/i.test(line)) return null;
+  if (!/\b(?:alert_name=|condition=|threshold=|account_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alertName = /alert_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const condition = /condition=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const threshold = /threshold=(\S+)/i.exec(line)?.[1] ?? "";
+  const actual = /actual=(\S+)/i.exec(line)?.[1] ?? "";
+  const accountId = /account_id=(\d+)/i.exec(line)?.[1] ?? "";
+  const lvl = "warn";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "newrelic",
+    level: lvl,
+    category: "threat",
+    message: `NewRelic ${alertName} policy=${policy} condition=${condition} threshold=${threshold} actual=${actual} account=${accountId}`,
+    action: alertName || condition,
+    rawLine: line,
+    parserUsed: "parseNewRelicSecuritySyslog",
+  };
+}
+
 // ── Batch 53 — Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security, Orca Security ───────────────
 
 // Falco runtime security syslog
@@ -10452,6 +10594,110 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 54 JSON parsers — Cisco Meraki, Panorama, Checkpoint, Juniper Mist, New Relic ─────────
+
+function parsePaloAltoPanoramaJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Palo Alto Panorama JSON: type + subtype + serial + threat_id
+  const type = obj.type ?? obj.log_type ?? "";
+  const serial = obj.serial ?? obj.device_serial ?? "";
+  if (!type || !serial) return null;
+  if (!obj.src && !obj.dst && !obj.rule && !obj.threat_id) return null;
+  const subtype = obj.subtype ?? "";
+  const srcIp = obj.src ?? obj.source_ip ?? "";
+  const dstIp = obj.dst ?? obj.destination_ip ?? "";
+  const rule = obj.rule ?? obj.rule_name ?? "";
+  const severity = obj.severity ?? obj.threat_category ?? "informational";
+  const action = obj.action ?? "";
+  const lvl = /critical|high/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.receive_time ? new Date(obj.receive_time) : obj.time_generated ? new Date(obj.time_generated) : new Date(),
+    source: "paloalto-panorama",
+    level: lvl,
+    category: type === "THREAT" ? "threat" : "network",
+    message: `Panorama ${type}/${subtype} serial=${serial} src=${srcIp}→${dstIp} rule=${rule} severity=${severity}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: action || rule,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parsePaloAltoPanoramaJson",
+  };
+}
+
+function parseCheckPointInfinityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Check Point Smart-1 / Infinity JSON: product + action + src + dst
+  const product = obj.product ?? obj.Product ?? "";
+  if (!/checkpoint|check.point|SmartConsole|blade/i.test(product + (obj.blade ?? "") + (obj.type ?? ""))) return null;
+  const action = obj.action ?? obj.Action ?? "";
+  const srcIp = obj.src ?? obj.source_ip ?? "";
+  const dstIp = obj.dst ?? obj.destination_ip ?? "";
+  const dport = obj.dport ?? obj.destination_port ?? "";
+  const rule = obj.rule_name ?? obj.rule ?? "";
+  const blade = obj.blade ?? obj.Blade ?? "";
+  const lvl = /Drop|Reject|Block/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time * 1000) : new Date(),
+    source: "checkpoint-infinity",
+    level: lvl,
+    category: "network",
+    message: `Checkpoint ${action} src=${srcIp}→${dstIp}:${dport} rule=${rule} blade=${blade} product=${product}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dport ? parseInt(String(dport), 10) : undefined,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCheckPointInfinityJson",
+  };
+}
+
+function parseNewRelicSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // New Relic alert notification JSON: condition_name + policy_name + current_state
+  const conditionName = obj.condition_name ?? obj.alert_name ?? obj.title ?? "";
+  const policyName = obj.policy_name ?? obj.policy ?? "";
+  if (!conditionName && !policyName) return null;
+  if (!obj.account_id && !obj.current_state && !obj.condition_id) return null;
+  const state = obj.current_state ?? obj.status ?? "open";
+  const threshold = obj.condition?.terms?.[0]?.threshold ?? obj.threshold ?? "";
+  const currentValue = obj.current_value ?? "";
+  const accountId = obj.account_id ?? "";
+  const lvl = /open|critical/i.test(state) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "newrelic",
+    level: lvl,
+    category: "threat",
+    message: `NewRelic ${conditionName} policy=${policyName} state=${state} threshold=${threshold} value=${currentValue} account=${accountId}`,
+    action: conditionName || policyName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseNewRelicSecurityJson",
+  };
+}
+
+function parseDynatraceSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Dynatrace security problem: displayId + title + severityLevel + impactLevel
+  const displayId = obj.displayId ?? obj.problemId ?? "";
+  const title = obj.title ?? obj.displayName ?? "";
+  if (!displayId && !title) return null;
+  if (!obj.severityLevel && !obj.impactLevel && !obj.rootCauseEntity) return null;
+  const severity = obj.severityLevel ?? obj.impactLevel ?? "PERFORMANCE";
+  const status = obj.status ?? "OPEN";
+  const rootCause = obj.rootCauseEntity?.displayName ?? obj.rootCauseEntity?.entityId?.id ?? "";
+  const lvl = /AVAILABILITY|ERROR/i.test(severity) ? "error" : /PERFORMANCE/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.startTime ? new Date(obj.startTime) : new Date(),
+    source: "dynatrace",
+    level: lvl,
+    category: "threat",
+    message: `Dynatrace ${displayId} ${title} severity=${severity} status=${status} rootCause=${rootCause}`,
+    action: title || displayId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDynatraceSecurityJson",
   };
 }
 
@@ -21389,6 +21635,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 54 JSON parsers — Cisco Meraki, Panorama, Checkpoint, Juniper Mist, New Relic ────────
+
+    // Cisco Meraki event — needs type + organizationName/deviceName includes meraki + srcIp
+    const merakiB54 = parseCiscoMerakiJson(obj);
+    if (merakiB54) return merakiB54;
+
+    // Palo Alto Panorama — needs type + serial + src + dst + rule + threat_id
+    const panoramaB54 = parsePaloAltoPanoramaJson(obj);
+    if (panoramaB54) return panoramaB54;
+
+    // Check Point Infinity — needs product=checkpoint + action + src + dst + blade
+    const checkpointB54 = parseCheckPointInfinityJson(obj);
+    if (checkpointB54) return checkpointB54;
+
+    // Juniper Mist wireless — needs type + client_mac + ssid + ap_id + site_name
+    const mistB54 = parseJuniperMistJson(obj);
+    if (mistB54) return mistB54;
+
+    // New Relic alert — needs condition_name + policy_name + current_state + account_id
+    const newrelicB54 = parseNewRelicSecurityJson(obj);
+    if (newrelicB54) return newrelicB54;
+
+    // Dynatrace security problem — needs displayId + title + severityLevel + impactLevel
+    const dynatraceB54 = parseDynatraceSecurityJson(obj);
+    if (dynatraceB54) return dynatraceB54;
+
     // ── Batch 53 JSON parsers — Falco, Trivy, OWASP ZAP, Semgrep, Datadog, Orca ──────────────────
 
     // Falco runtime security — needs rule + priority + output_fields.proc.name
@@ -24338,6 +24610,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 54 — Cisco Meraki, Palo Alto Panorama, Checkpoint, Juniper Mist, New Relic ───────────
+
+  // 423. Cisco Meraki MX/MR syslog
+  if (/\b(?:meraki|cisco.*meraki)\b/i.test(trimmed) && /\b(?:src=|dst=|pattern=|flows)\b/i.test(trimmed)) {
+    const parsed = parseCiscoMerakiSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 424. Palo Alto Panorama aggregate syslog
+  if (/\b(?:panorama|PANORAMA)\b/i.test(trimmed) && /\b(?:type=THREAT|type=TRAFFIC|serial=)\b/i.test(trimmed)) {
+    const parsed = parsePaloAltoPanoramaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 425. Check Point Infinity syslog
+  if (/\b(?:checkpoint|check.*point|blade=)\b/i.test(trimmed) && /\b(?:blade=|policy=|rule_name=)\b/i.test(trimmed)) {
+    const parsed = parseCheckPointInfinitySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 426. Juniper Mist wireless syslog
+  if (/\b(?:juniper.*mist|mist.*juniper|mist.*wireless)\b/i.test(trimmed) && /\b(?:event_type=|ssid=|ap=|site=)\b/i.test(trimmed)) {
+    const parsed = parseJuniperMistSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 427. New Relic security alert syslog
+  if (/\b(?:newrelic|new.*relic|NRQL)\b/i.test(trimmed) && /\b(?:alert_name=|condition=|threshold=)\b/i.test(trimmed)) {
+    const parsed = parseNewRelicSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 53 — Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security ───────────────────────────
 
   // 418. Falco runtime security syslog
@@ -25894,6 +26198,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 54: Cisco Meraki, Palo Alto Panorama, Checkpoint, Juniper Mist, New Relic, Dynatrace ──
+  { name: "Cisco Meraki MX/MR (syslog)", format: "Syslog/Text", vendors: "Cisco Meraki security appliance / wireless access point syslog", detector: "meraki keyword with src=|dst=|pattern=|flows fields" },
+  { name: "Palo Alto Panorama (syslog)", format: "Syslog/Text", vendors: "Palo Alto Networks Panorama management / aggregate NGFW syslog", detector: "panorama keyword with type=THREAT|TRAFFIC + serial= fields" },
+  { name: "Check Point Infinity (syslog)", format: "Syslog/Text", vendors: "Check Point Infinity / SmartConsole next-gen firewall syslog", detector: "checkpoint|check.point keyword with blade=|policy=|rule_name= fields" },
+  { name: "Juniper Mist Wireless (syslog)", format: "Syslog/Text", vendors: "Juniper Mist AI-driven wireless and SD-WAN syslog", detector: "juniper.*mist keyword with event_type=|ssid=|ap=|site= fields" },
+  { name: "New Relic Security Alert (syslog)", format: "Syslog/Text", vendors: "New Relic observability platform security/alert syslog", detector: "newrelic|NRQL keyword with alert_name=|condition=|threshold= fields" },
+  { name: "Cisco Meraki MX/MR (JSON)", format: "JSON", vendors: "Cisco Meraki event JSON (Dashboard API / webhooks)", detector: "type + organizationName/deviceName includes meraki + srcIp + disposition in JSON" },
+  { name: "Palo Alto Panorama (JSON)", format: "JSON", vendors: "Palo Alto Networks Panorama log JSON (device serial + type + src/dst)", detector: "type + serial + src + dst + rule + threat_id in JSON" },
+  { name: "Check Point Infinity (JSON)", format: "JSON", vendors: "Check Point Smart-1 / Infinity JSON audit log", detector: "product=checkpoint + action + src + dst + blade in JSON" },
+  { name: "Juniper Mist Wireless (JSON)", format: "JSON", vendors: "Juniper Mist AI wireless event JSON (API / webhooks)", detector: "type + client_mac + ssid + ap_id + site_name in JSON" },
+  { name: "New Relic Security Alert (JSON)", format: "JSON", vendors: "New Relic alert notification JSON (webhook)", detector: "condition_name + policy_name + current_state + account_id in JSON" },
+  { name: "Dynatrace Security Problem (JSON)", format: "JSON", vendors: "Dynatrace security / performance problem JSON (API / webhook)", detector: "displayId + title + severityLevel + impactLevel + rootCauseEntity in JSON" },
 
   // ── Batch 53: Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security, Orca Security ────────────────
   { name: "Falco Runtime Security (syslog)", format: "Syslog/Text", vendors: "Falco open-source runtime security syslog", detector: "falco keyword with rule=|priority=|proc.name= fields" },
