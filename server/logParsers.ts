@@ -5379,6 +5379,128 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 80 — Zerto DR, Arcserve Backup, Veritas Backup Exec, Druva inSync, Egnyte ──────────────
+
+// Zerto IT Resilience Platform (DR) syslog
+//   zerto: vpg_name=Corp_DR zvm=zerto01 event=VPG_ENTER_ERROR rpo_alert=true alert_type=RPO site=DR_SITE
+function parseZertoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zerto[.\-]io|zerto[.\-]dr|zerto[.\-]replication)\b/i.test(line)) return null;
+  if (!/\b(?:vpg_name=|zvm=|event=VPG_|rpo_alert=|alert_type=RPO|zerto_alert=)\b/i.test(line)) return null;
+  const vpg = line.match(/\bvpg_name=([^\s,]+)/i)?.[1];
+  const event = line.match(/\bevent=([^\s,]+)/i)?.[1];
+  const alertType = line.match(/\b(?:alert_type|zerto_alert)=([^\s,]+)/i)?.[1];
+  const site = line.match(/\bsite=([^\s,]+)/i)?.[1];
+  const rpoAlert = line.match(/\brpo_alert=(true|false)/i)?.[1];
+  const isAlert = /error|fail|warn|rpo/i.test(event || alertType || "");
+  return {
+    timestamp: new Date(),
+    source: "zerto",
+    level: isAlert ? "error" : "info",
+    category: "backup-dr",
+    message: `[Zerto] event=${event || ""} vpg=${vpg || ""} alert=${alertType || ""} site=${site || ""}`,
+    action: isAlert ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "zerto-syslog",
+  };
+}
+
+// Arcserve Backup syslog
+//   arcserve: job_id=12345 job_type=Backup status=Failed node=server01 session=Full error_code=E3215 message=MediaError
+function parseArcserveSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:arcserve[.\-]backup|arcserve[.\-]udp|arcserve[.\-]replication)\b/i.test(line)) return null;
+  if (!/\b(?:job_id=\d|job_type=Backup|status=Failed|status=Succeeded|arcserve_job=|error_code=E)\b/i.test(line)) return null;
+  const jobId = line.match(/\bjob_id=(\d+)/i)?.[1];
+  const jobType = line.match(/\bjob_type=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const node = line.match(/\bnode=([^\s,]+)/i)?.[1];
+  const errorCode = line.match(/\berror_code=([^\s,]+)/i)?.[1];
+  const isFailure = /fail|error/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "arcserve",
+    level: isFailure ? "error" : "info",
+    category: "backup-dr",
+    message: `[Arcserve] job=${jobId || ""} type=${jobType || ""} status=${status || ""} node=${node || ""} error=${errorCode || ""}`,
+    hostname: node,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "arcserve-syslog",
+  };
+}
+
+// Veritas Backup Exec syslog
+//   backup-exec: job_name=DailyBackup_Server01 status=FAILED selection=SERVER01 media=Tape1 error_code=0xe000844c
+function parseBackupExecSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:backup[.\-]exec|backupexec[.\-]veritas|bex[.\-]job)\b/i.test(line)) return null;
+  if (!/\b(?:job_name=|status=FAILED|status=COMPLETED|status=CANCELLED|media=|backup_exec_job=|error_code=0x)\b/i.test(line)) return null;
+  const jobName = line.match(/\bjob_name=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const selection = line.match(/\bselection=([^\s,]+)/i)?.[1];
+  const media = line.match(/\bmedia=([^\s,]+)/i)?.[1];
+  const errorCode = line.match(/\berror_code=(0x[^\s,]+)/i)?.[1];
+  const isFailure = /fail|error|cancel/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "backup-exec",
+    level: isFailure ? "error" : "info",
+    category: "backup-dr",
+    message: `[BackupExec] job=${jobName || ""} status=${status || ""} selection=${selection || ""} media=${media || ""} error=${errorCode || ""}`,
+    hostname: selection,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "backup-exec-syslog",
+  };
+}
+
+// Druva inSync endpoint backup syslog
+//   druva-insync: user=jdoe@corp.com device_name=LAPTOP01 profile=Corporate event=BACKUP_FAILED data_loss=true quota_exceeded=false
+function parseDruvaInSyncSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:druva[.\-]insync|druva[.\-]phoenix|druva[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:event=BACKUP_|device_name=|druva_event=|data_loss=|quota_exceeded=|admin_action=)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const device = line.match(/\bdevice_name=([^\s,]+)/i)?.[1];
+  const event = line.match(/\bevent=([^\s,]+)/i)?.[1];
+  const dataLoss = line.match(/\bdata_loss=(true|false)/i)?.[1];
+  const isAlert = /fail|error|loss|exceeded/i.test(event || dataLoss || "");
+  return {
+    timestamp: new Date(),
+    source: "druva-insync",
+    level: isAlert ? "error" : "info",
+    category: "backup-dr",
+    message: `[DruvaInSync] event=${event || ""} user=${user || ""} device=${device || ""} data_loss=${dataLoss || "false"}`,
+    user,
+    hostname: device,
+    action: isAlert ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "druva-insync-syslog",
+  };
+}
+
+// Egnyte content collaboration security syslog
+//   egnyte: user=jdoe@corp.com action=PERMISSION_CHANGE path=/Shared/Finance file=Q4_Results.xlsx ip=203.0.113.5 target_user=external@partner.com
+function parseEgnyteSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:egnyte[.\-]com|egnyte[.\-]security|egnyte[.\-]audit)\b/i.test(line)) return null;
+  if (!/\b(?:action=PERMISSION_|action=DOWNLOAD|action=DELETE|action=SHARE_LINK|egnyte_action=|path=\/)\b/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const path = line.match(/\bpath=([^\s,]+)/i)?.[1];
+  const file = line.match(/\bfile=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const isRisky = /external|permission|delete|share/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "egnyte",
+    level: isRisky ? "warn" : "info",
+    category: "dlp",
+    message: `[Egnyte] action=${action || ""} user=${user || ""} path=${path || ""} file=${file || ""}`,
+    sourceIp: srcIp,
+    user,
+    action: /delete|block/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "egnyte-syslog",
+  };
+}
+
 // ── Batch 79 — Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix Gateway, ZeroTier ──────
 
 // Cisco AnyConnect VPN syslog
@@ -7254,6 +7376,114 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 80 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Zerto DR platform JSON event
+//   { "vpg_name": "Corp_DR", "zvm": "zerto01", "event": "VPG_ENTER_ERROR",
+//     "rpo_alert": true, "alert_type": "RPO", "site": "DR_SITE", "rpo_seconds": 900 }
+function parseZertoJson(obj: any): NormalizedLog | null {
+  if (!obj?.vpg_name && !obj?.zerto_event) return null;
+  if (!obj?.event && !obj?.alert_type) return null;
+  if (!/vpg|rpo|replication|failover/i.test(obj.event || obj.alert_type || "")) return null;
+  const isAlert = /error|fail|warn|rpo/i.test(obj.event || obj.alert_type || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "zerto",
+    level: isAlert ? "error" : "info",
+    category: "backup-dr",
+    message: `[Zerto] event=${obj.event || ""} vpg=${obj.vpg_name || ""} alert=${obj.alert_type || ""} site=${obj.site || ""}`,
+    action: isAlert ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "zerto-json",
+  };
+}
+
+// Arcserve Backup JSON job event
+//   { "job_id": 12345, "job_type": "Backup", "status": "Failed",
+//     "node": "server01", "session_type": "Full", "error_code": "E3215", "message": "MediaError" }
+function parseArcserveJson(obj: any): NormalizedLog | null {
+  if (!obj?.job_id && !obj?.arcserve_job_id) return null;
+  if (!obj?.status && !obj?.job_type) return null;
+  if (!/backup|restore|replicate|migrate/i.test(obj.job_type || "")) return null;
+  const isFailure = /fail|error/i.test(obj.status || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "arcserve",
+    level: isFailure ? "error" : "info",
+    category: "backup-dr",
+    message: `[Arcserve] job=${obj.job_id || ""} type=${obj.job_type || ""} status=${obj.status || ""} node=${obj.node || ""} error=${obj.error_code || ""}`,
+    hostname: obj.node,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "arcserve-json",
+  };
+}
+
+// Veritas Backup Exec JSON job event
+//   { "job_name": "DailyBackup_Server01", "status": "FAILED", "selection": "SERVER01",
+//     "media": "Tape1", "error_code": "0xe000844c", "backup_exec_version": "21.3" }
+function parseBackupExecJson(obj: any): NormalizedLog | null {
+  if (!obj?.job_name && !obj?.backup_exec_job) return null;
+  if (!obj?.status && !obj?.backup_exec_version) return null;
+  if (!/failed|completed|cancelled|running/i.test(obj.status || "")) return null;
+  const isFailure = /fail|error|cancel/i.test(obj.status || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "backup-exec",
+    level: isFailure ? "error" : "info",
+    category: "backup-dr",
+    message: `[BackupExec] job=${obj.job_name || ""} status=${obj.status || ""} selection=${obj.selection || ""} media=${obj.media || ""} error=${obj.error_code || ""}`,
+    hostname: obj.selection,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "backup-exec-json",
+  };
+}
+
+// Druva inSync endpoint backup JSON event
+//   { "user": "jdoe@corp.com", "device_name": "LAPTOP01", "profile": "Corporate",
+//     "event": "BACKUP_FAILED", "data_loss": true, "quota_exceeded": false, "cloud_path": "/backup" }
+function parseDruvaInSyncJson(obj: any): NormalizedLog | null {
+  if (!obj?.event?.startsWith("BACKUP") && !obj?.druva_event) return null;
+  if (!obj?.device_name && !obj?.user) return null;
+  const isAlert = /fail|error|loss|exceeded/i.test(obj.event || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "druva-insync",
+    level: isAlert ? "error" : "info",
+    category: "backup-dr",
+    message: `[DruvaInSync] event=${obj.event || ""} user=${obj.user || ""} device=${obj.device_name || ""} data_loss=${obj.data_loss || false}`,
+    user: obj.user,
+    hostname: obj.device_name,
+    action: isAlert ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "druva-insync-json",
+  };
+}
+
+// Egnyte content collaboration JSON audit event
+//   { "user": "jdoe@corp.com", "action": "PERMISSION_CHANGE", "path": "/Shared/Finance",
+//     "file": "Q4_Results.xlsx", "ip": "203.0.113.5", "target_user": "external@partner.com" }
+function parseEgnyteJson(obj: any): NormalizedLog | null {
+  if (!obj?.action && !obj?.egnyte_action) return null;
+  if (!obj?.path && !obj?.user) return null;
+  if (!/permission|download|delete|share|upload|move/i.test(obj.action || obj.egnyte_action || "")) return null;
+  const action = obj.action || obj.egnyte_action || "";
+  const isRisky = /external|permission|delete|share/i.test(action);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "egnyte",
+    level: isRisky ? "warn" : "info",
+    category: "dlp",
+    message: `[Egnyte] action=${action} user=${obj.user || ""} path=${obj.path || ""} file=${obj.file || ""}`,
+    sourceIp: obj.ip,
+    user: obj.user,
+    action: /delete|block/i.test(action) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "egnyte-json",
   };
 }
 
@@ -26994,6 +27224,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 80 JSON parsers — Zerto DR, Arcserve, Backup Exec, Druva inSync, Egnyte ─────────────
+
+    // Zerto DR — needs vpg_name + event (VPG_*|rpo*) + alert_type
+    const zertoJ = parseZertoJson(obj);
+    if (zertoJ) return zertoJ;
+
+    // Arcserve Backup — needs job_id + job_type (backup|restore) + status
+    const arcserveJ = parseArcserveJson(obj);
+    if (arcserveJ) return arcserveJ;
+
+    // Veritas Backup Exec — needs job_name + status (FAILED|COMPLETED|CANCELLED)
+    const backupExecJ = parseBackupExecJson(obj);
+    if (backupExecJ) return backupExecJ;
+
+    // Druva inSync — needs event (BACKUP_*) + device_name|user
+    const druvaJ = parseDruvaInSyncJson(obj);
+    if (druvaJ) return druvaJ;
+
+    // Egnyte — needs action (permission|download|delete|share|upload) + path + user
+    const egnyteJ = parseEgnyteJson(obj);
+    if (egnyteJ) return egnyteJ;
+
     // ── Batch 79 JSON parsers — Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix, ZeroTier
 
     // Cisco AnyConnect VPN — needs action (VPN_session_*) + client_ip|ClientAddress
@@ -30435,6 +30687,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 80 — Zerto DR, Arcserve Backup, Veritas Backup Exec, Druva inSync, Egnyte ──────────────
+
+  // 547. Zerto IT Resilience Platform (DR)
+  if (/\b(?:zerto[.\-]io|zerto[.\-]dr|zerto[.\-]replication)\b/i.test(trimmed) && /\b(?:vpg_name=|zvm=|event=VPG_|rpo_alert=|alert_type=RPO|zerto_alert=)\b/i.test(trimmed)) {
+    const parsed = parseZertoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 548. Arcserve Backup
+  if (/\b(?:arcserve[.\-]backup|arcserve[.\-]udp|arcserve[.\-]replication)\b/i.test(trimmed) && /\b(?:job_id=\d|job_type=Backup|status=Failed|status=Succeeded|arcserve_job=|error_code=E)\b/i.test(trimmed)) {
+    const parsed = parseArcserveSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 549. Veritas Backup Exec
+  if (/\b(?:backup[.\-]exec|backupexec[.\-]veritas|bex[.\-]job)\b/i.test(trimmed) && /\b(?:job_name=|status=FAILED|status=COMPLETED|status=CANCELLED|media=|backup_exec_job=|error_code=0x)\b/i.test(trimmed)) {
+    const parsed = parseBackupExecSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 550. Druva inSync endpoint backup
+  if (/\b(?:druva[.\-]insync|druva[.\-]phoenix|druva[.\-]cloud)\b/i.test(trimmed) && /\b(?:event=BACKUP_|device_name=|druva_event=|data_loss=|quota_exceeded=|admin_action=)\b/i.test(trimmed)) {
+    const parsed = parseDruvaInSyncSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 551. Egnyte content collaboration security
+  if (/\b(?:egnyte[.\-]com|egnyte[.\-]security|egnyte[.\-]audit)\b/i.test(trimmed) && /\b(?:action=PERMISSION_|action=DOWNLOAD|action=DELETE|action=SHARE_LINK|egnyte_action=|path=\/)\b/i.test(trimmed)) {
+    const parsed = parseEgnyteSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 79 — Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix Gateway, ZeroTier ──────
 
   // 542. Cisco AnyConnect VPN session
@@ -32781,6 +33065,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 80: Zerto DR, Arcserve Backup, Veritas Backup Exec, Druva inSync, Egnyte ──────────────────
+  { name: "Zerto DR Platform (syslog)", format: "Syslog/Text", vendors: "Zerto IT resilience and disaster recovery syslog", detector: "zerto-io|zerto-dr keyword with vpg_name=|event=VPG_|rpo_alert=|alert_type=RPO fields" },
+  { name: "Arcserve Backup (syslog)", format: "Syslog/Text", vendors: "Arcserve enterprise backup job syslog", detector: "arcserve-backup|arcserve-udp keyword with job_id=N|job_type=Backup|status=Failed|error_code=E fields" },
+  { name: "Veritas Backup Exec (syslog)", format: "Syslog/Text", vendors: "Veritas Backup Exec job syslog", detector: "backup-exec|backupexec-veritas keyword with job_name=|status=FAILED|COMPLETED|media=|error_code=0x fields" },
+  { name: "Druva inSync (syslog)", format: "Syslog/Text", vendors: "Druva inSync endpoint cloud backup syslog", detector: "druva-insync|druva-phoenix keyword with event=BACKUP_|device_name=|druva_event=|data_loss= fields" },
+  { name: "Egnyte Content Security (syslog)", format: "Syslog/Text", vendors: "Egnyte content collaboration security syslog", detector: "egnyte-com|egnyte-audit keyword with action=PERMISSION_|DOWNLOAD|DELETE|SHARE_LINK|egnyte_action= fields" },
+  { name: "Zerto DR Platform (JSON)", format: "JSON", vendors: "Zerto IT resilience and disaster recovery JSON event", detector: "vpg_name + event (VPG_*) + alert_type (RPO) + site in JSON" },
+  { name: "Arcserve Backup (JSON)", format: "JSON", vendors: "Arcserve enterprise backup job JSON event", detector: "job_id + job_type (backup|restore) + status (Failed|Succeeded) in JSON" },
+  { name: "Veritas Backup Exec (JSON)", format: "JSON", vendors: "Veritas Backup Exec job JSON event", detector: "job_name + status (FAILED|COMPLETED|CANCELLED) + selection + media in JSON" },
+  { name: "Druva inSync (JSON)", format: "JSON", vendors: "Druva inSync endpoint backup JSON event", detector: "event (BACKUP_*) + device_name + user + data_loss in JSON" },
+  { name: "Egnyte Content Security (JSON)", format: "JSON", vendors: "Egnyte content collaboration security JSON audit event", detector: "action (permission|download|delete|share|upload) + path + user + ip in JSON" },
 
   // ── Batch 79: Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix Gateway, ZeroTier ──────────
   { name: "Cisco AnyConnect VPN (syslog)", format: "Syslog/Text", vendors: "Cisco AnyConnect SSL VPN session syslog", detector: "cisco-anyconnect|anyconnect-vpn keyword with VPN_session_started|ended|anyconnect_login|GROUP= fields" },
