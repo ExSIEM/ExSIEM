@@ -5379,6 +5379,128 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 83 — Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb ───────────
+
+// Imperva Cloud WAF syslog
+//   incapsula: site_id=12345 src_ip=198.51.100.7 rule_id=37 action=REQ_BLOCKED attack_type=SQL_Injection url=/login.php
+function parseImpervaCloudWAFSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:incapsula|imperva[.\-]cloud|imperva[.\-]waf|imperva[.\-]cwaf)\b/i.test(line)) return null;
+  if (!/\b(?:rule_id=\d|action=REQ_BLOCKED|action=REQ_ALLOW|attack_type=|imperva_waf=|incapsula_action=)\b/i.test(line)) return null;
+  const siteId = line.match(/\bsite_id=(\d+)/i)?.[1];
+  const attackType = line.match(/\battack_type=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const ruleId = line.match(/\brule_id=(\d+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const url = line.match(/\burl=([^\s,]+)/i)?.[1];
+  const level = /REQ_BLOCKED|BLOCK|HIGH/i.test(action || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "imperva-cloud-waf",
+    level,
+    category: "waf",
+    message: `Imperva WAF ${action || "event"}: ${attackType || "unknown"} from ${srcIp || "unknown"} rule=${ruleId || "?"}${url ? " url=" + url : ""}${siteId ? " site=" + siteId : ""}`,
+    sourceIp: srcIp,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "imperva-cloud-waf-syslog",
+  };
+}
+
+// Barracuda WAF syslog
+//   barracuda-waf: log_type=WF transaction_id=abc123 src_ip=203.0.113.9 severity=5 attack_detail=SQL_Injection rule_id=R1200 action=DENY
+function parseBarracudaWAFSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:barracuda[.\-]waf|barracuda[.\-]networks|barracuda[.\-]web[.\-]app)\b/i.test(line)) return null;
+  if (!/\b(?:log_type=WF|attack_detail=|rule_id=R\d|barracuda_waf=|action=DENY|action=ALLOW|barracuda_action=)\b/i.test(line)) return null;
+  const attackDetail = line.match(/\battack_detail=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const ruleId = line.match(/\brule_id=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=(\d+)/i)?.[1];
+  const level = parseInt(severity || "0") >= 4 ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "barracuda-waf",
+    level,
+    category: "waf",
+    message: `Barracuda WAF ${action || "event"}: ${attackDetail || "unknown"} from ${srcIp || "unknown"}${ruleId ? " rule=" + ruleId : ""}${severity ? " sev=" + severity : ""}`,
+    sourceIp: srcIp,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "barracuda-waf-syslog",
+  };
+}
+
+// DenyAll WAF syslog
+//   denyall-waf: event_id=DA-9876 client_ip=10.0.1.22 method=POST uri=/api/v1/login threat=SQLI score=75 decision=BLOCKED
+function parseDenyAllWAFSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:denyall[.\-]waf|denyall[.\-]seclabs|denyall[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:event_id=DA-|threat=SQLI|threat=XSS|threat=LFI|decision=BLOCKED|denyall_action=|denyall_waf=)\b/i.test(line)) return null;
+  const threat = line.match(/\bthreat=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const decision = line.match(/\bdecision=([^\s,]+)/i)?.[1];
+  const score = line.match(/\bscore=(\d+)/i)?.[1];
+  const uri = line.match(/\buri=([^\s,]+)/i)?.[1];
+  const level = /BLOCKED|HIGH/i.test(decision || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "denyall-waf",
+    level,
+    category: "waf",
+    message: `DenyAll WAF ${decision || "event"}: ${threat || "unknown"} from ${clientIp || "unknown"}${score ? " score=" + score : ""}${uri ? " uri=" + uri : ""}`,
+    sourceIp: clientIp,
+    action: decision?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "denyall-waf-syslog",
+  };
+}
+
+// Radware AppWall WAF syslog
+//   radware-appwall: policy=Default_Policy src_ip=192.0.2.88 violation_type=SQL_Injection severity=Critical action=Block transaction_id=TXN-5678
+function parseRadwareAppWallSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:radware[.\-]appwall|radware[.\-]waf|appwall[.\-]radware)\b/i.test(line)) return null;
+  if (!/\b(?:violation_type=|radware_waf=|action=Block|action=Allow|appwall_action=|transaction_id=TXN-)\b/i.test(line)) return null;
+  const violationType = line.match(/\bviolation_type=([^\s,]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const level = /Block|Critical|High/i.test(action || severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "radware-appwall",
+    level,
+    category: "waf",
+    message: `Radware AppWall ${action || "event"}: ${violationType || "unknown"} from ${srcIp || "unknown"}${severity ? " sev=" + severity : ""}${policy ? " policy=" + policy : ""}`,
+    sourceIp: srcIp,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "radware-appwall-syslog",
+  };
+}
+
+// Fortinet FortiWeb WAF syslog
+//   fortiweb: type=attack main_type="SQL Injection" sub_type=blind src=198.51.100.44 action=Alert_&_Deny policy=main_policy
+function parseFortiWebSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(line)) return null;
+  const mainType = line.match(/\bmain_type="?([^",\n]+)"?/i)?.[1];
+  const srcIp = line.match(/\bsrc=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const action = line.match(/\baction=([^\s,&]+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const level = /Deny|Block|Alert.*Deny/i.test(action || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "fortiweb",
+    level,
+    category: "waf",
+    message: `FortiWeb ${action || "event"}: ${mainType || "unknown"} from ${srcIp || "unknown"}${policy ? " policy=" + policy : ""}`,
+    sourceIp: srcIp,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "fortiweb-syslog",
+  };
+}
+
 // ── Batch 82 — Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze WAF ──────────────────
 
 // Fastly Next-Gen WAF syslog
@@ -7648,6 +7770,128 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 83 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Imperva Cloud WAF JSON event
+//   { "site_id": "12345", "src_ip": "198.51.100.7", "rule_id": 37, "action": "REQ_BLOCKED", "attack_type": "SQL_Injection", "url": "/login.php" }
+function parseImpervaCloudWAFJson(obj: any): NormalizedLog | null {
+  if (!obj?.site_id && !obj?.imperva_site_id) return null;
+  if (!obj?.attack_type && !obj?.rule_id) return null;
+  if (!obj?.action) return null;
+  const action: string = obj.action || "";
+  const attackType: string = obj.attack_type || obj.imperva_attack_type || "unknown";
+  const srcIp: string = obj.src_ip || obj.sourceIp || "";
+  const siteId: string = String(obj.site_id || obj.imperva_site_id || "");
+  const level = /BLOCKED|DENY|block/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "imperva-cloud-waf",
+    level,
+    category: "waf",
+    message: `Imperva WAF ${action}: ${attackType} from ${srcIp || "unknown"}${siteId ? " site=" + siteId : ""}`,
+    sourceIp: srcIp || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "imperva-cloud-waf-json",
+  };
+}
+
+// Barracuda WAF JSON event
+//   { "log_type": "WF", "src_ip": "203.0.113.9", "severity": 5, "attack_detail": "SQL_Injection", "rule_id": "R1200", "action": "DENY" }
+function parseBarracudaWAFJson(obj: any): NormalizedLog | null {
+  if (!obj?.attack_detail && !obj?.barracuda_attack) return null;
+  if (obj?.log_type !== "WF" && !obj?.barracuda_waf) return null;
+  const attackDetail: string = obj.attack_detail || obj.barracuda_attack || "unknown";
+  const srcIp: string = obj.src_ip || obj.sourceIp || "";
+  const action: string = obj.action || "";
+  const ruleId: string = obj.rule_id || "";
+  const severity: number = parseInt(obj.severity || "0");
+  const level = severity >= 4 || /DENY|BLOCK/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "barracuda-waf",
+    level,
+    category: "waf",
+    message: `Barracuda WAF ${action || "event"}: ${attackDetail} from ${srcIp || "unknown"}${ruleId ? " rule=" + ruleId : ""}`,
+    sourceIp: srcIp || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "barracuda-waf-json",
+  };
+}
+
+// DenyAll WAF JSON event
+//   { "event_id": "DA-9876", "client_ip": "10.0.1.22", "threat": "SQLI", "score": 75, "decision": "BLOCKED", "uri": "/api/login" }
+function parseDenyAllWAFJson(obj: any): NormalizedLog | null {
+  if (!obj?.threat && !obj?.denyall_threat) return null;
+  if (!obj?.decision && !obj?.denyall_action) return null;
+  if (!/SQLI|XSS|LFI|RFI|RCE|CSRF|BOT/i.test(obj.threat || obj.denyall_threat || "")) return null;
+  const threat: string = obj.threat || obj.denyall_threat || "unknown";
+  const clientIp: string = obj.client_ip || obj.sourceIp || "";
+  const decision: string = obj.decision || obj.denyall_action || "";
+  const score: number = parseInt(obj.score || "0");
+  const level = /BLOCKED|HIGH/i.test(decision) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "denyall-waf",
+    level,
+    category: "waf",
+    message: `DenyAll WAF ${decision}: ${threat} from ${clientIp || "unknown"}${score ? " score=" + score : ""}`,
+    sourceIp: clientIp || undefined,
+    action: decision.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "denyall-waf-json",
+  };
+}
+
+// Radware AppWall WAF JSON event
+//   { "policy": "Default_Policy", "src_ip": "192.0.2.88", "violation_type": "SQL_Injection", "severity": "Critical", "action": "Block" }
+function parseRadwareAppWallJson(obj: any): NormalizedLog | null {
+  if (!obj?.violation_type && !obj?.radware_violation) return null;
+  if (!obj?.action && !obj?.appwall_action) return null;
+  const violationType: string = obj.violation_type || obj.radware_violation || "unknown";
+  const srcIp: string = obj.src_ip || obj.sourceIp || "";
+  const action: string = obj.action || obj.appwall_action || "";
+  const severity: string = obj.severity || "";
+  const policy: string = obj.policy || "";
+  const level = /Block|Critical|High/i.test(action + severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "radware-appwall",
+    level,
+    category: "waf",
+    message: `Radware AppWall ${action}: ${violationType} from ${srcIp || "unknown"}${severity ? " sev=" + severity : ""}${policy ? " policy=" + policy : ""}`,
+    sourceIp: srcIp || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "radware-appwall-json",
+  };
+}
+
+// FortiWeb WAF JSON event
+//   { "type": "attack", "main_type": "SQL Injection", "sub_type": "blind", "src": "198.51.100.44", "action": "Alert_&_Deny", "policy": "main_policy" }
+function parseFortiWebJson(obj: any): NormalizedLog | null {
+  if (!obj?.main_type && !obj?.fortiweb_attack) return null;
+  if (!obj?.action && !obj?.fortiweb_action) return null;
+  if (obj?.type !== "attack" && !obj?.fortiweb_event) return null;
+  const mainType: string = obj.main_type || obj.fortiweb_attack || "unknown";
+  const srcIp: string = obj.src || obj.src_ip || obj.sourceIp || "";
+  const action: string = obj.action || obj.fortiweb_action || "";
+  const policy: string = obj.policy || "";
+  const level = /Deny|Block/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "fortiweb",
+    level,
+    category: "waf",
+    message: `FortiWeb ${action}: ${mainType} from ${srcIp || "unknown"}${policy ? " policy=" + policy : ""}`,
+    sourceIp: srcIp || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "fortiweb-json",
   };
 }
 
@@ -27726,6 +27970,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 83 JSON parsers — Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb
+
+    // Imperva Cloud WAF — needs site_id + attack_type + action (REQ_BLOCKED)
+    const impervaCloudWAFJ = parseImpervaCloudWAFJson(obj);
+    if (impervaCloudWAFJ) return impervaCloudWAFJ;
+
+    // Barracuda WAF — needs log_type=WF + attack_detail + action (DENY|ALLOW)
+    const barracudaWAFJ = parseBarracudaWAFJson(obj);
+    if (barracudaWAFJ) return barracudaWAFJ;
+
+    // DenyAll WAF — needs threat (SQLI|XSS|LFI) + decision (BLOCKED) + score
+    const denyAllWAFJ = parseDenyAllWAFJson(obj);
+    if (denyAllWAFJ) return denyAllWAFJ;
+
+    // Radware AppWall — needs violation_type + action (Block|Allow) + policy
+    const radwareAppWallJ = parseRadwareAppWallJson(obj);
+    if (radwareAppWallJ) return radwareAppWallJ;
+
+    // FortiWeb — needs type=attack + main_type + action (Deny|Block) + policy
+    const fortiWebJ = parseFortiWebJson(obj);
+    if (fortiWebJ) return fortiWebJ;
+
     // ── Batch 82 JSON parsers — Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze ──────────
 
     // Fastly Next-Gen WAF — needs rule_id|fastly_waf_rule + type (sqli|xss|rce|…)
@@ -31233,6 +31499,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 83 — Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb ───────────
+
+  // 562. Imperva Cloud WAF (Incapsula)
+  if (/\b(?:incapsula|imperva[.\-]cloud|imperva[.\-]waf|imperva[.\-]cwaf)\b/i.test(trimmed) && /\b(?:rule_id=\d|action=REQ_BLOCKED|action=REQ_ALLOW|attack_type=|imperva_waf=|incapsula_action=)\b/i.test(trimmed)) {
+    const parsed = parseImpervaCloudWAFSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 563. Barracuda WAF
+  if (/\b(?:barracuda[.\-]waf|barracuda[.\-]networks|barracuda[.\-]web[.\-]app)\b/i.test(trimmed) && /\b(?:log_type=WF|attack_detail=|rule_id=R\d|barracuda_waf=|action=DENY|action=ALLOW|barracuda_action=)\b/i.test(trimmed)) {
+    const parsed = parseBarracudaWAFSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 564. DenyAll WAF
+  if (/\b(?:denyall[.\-]waf|denyall[.\-]seclabs|denyall[.\-]platform)\b/i.test(trimmed) && /\b(?:event_id=DA-|threat=SQLI|threat=XSS|threat=LFI|decision=BLOCKED|denyall_action=|denyall_waf=)\b/i.test(trimmed)) {
+    const parsed = parseDenyAllWAFSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 565. Radware AppWall WAF
+  if (/\b(?:radware[.\-]appwall|radware[.\-]waf|appwall[.\-]radware)\b/i.test(trimmed) && /\b(?:violation_type=|radware_waf=|action=Block|action=Allow|appwall_action=|transaction_id=TXN-)\b/i.test(trimmed)) {
+    const parsed = parseRadwareAppWallSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 566. Fortinet FortiWeb WAF
+  if (/\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(trimmed) && /\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(trimmed)) {
+    const parsed = parseFortiWebSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 82 — Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze WAF ──────────────────
 
   // 557. Fastly Next-Gen WAF (Signal Sciences)
@@ -33675,6 +33973,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 83: Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb ─────────────────
+  { name: "Imperva Cloud WAF (syslog)", format: "Syslog/Text", vendors: "Imperva (Incapsula) Cloud WAF syslog", detector: "incapsula|imperva-cloud|imperva-waf keyword with rule_id=N|action=REQ_BLOCKED|attack_type= fields" },
+  { name: "Barracuda WAF (syslog)", format: "Syslog/Text", vendors: "Barracuda Networks Web Application Firewall syslog", detector: "barracuda-waf|barracuda-networks keyword with log_type=WF|attack_detail=|rule_id=RN|action=DENY fields" },
+  { name: "DenyAll WAF (syslog)", format: "Syslog/Text", vendors: "DenyAll WAF / Seclabs WAF syslog", detector: "denyall-waf|denyall-seclabs keyword with event_id=DA-|threat=SQLI|XSS|LFI|decision=BLOCKED fields" },
+  { name: "Radware AppWall WAF (syslog)", format: "Syslog/Text", vendors: "Radware AppWall WAF syslog", detector: "radware-appwall|radware-waf keyword with violation_type=|action=Block|transaction_id=TXN- fields" },
+  { name: "FortiWeb WAF (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiWeb WAF syslog", detector: "fortiweb|fortinet-web|fortiweb-cloud keyword with main_type=|sub_type=|action=Deny|Block fields" },
+  { name: "Imperva Cloud WAF (JSON)", format: "JSON", vendors: "Imperva (Incapsula) Cloud WAF JSON event", detector: "site_id + attack_type + action (REQ_BLOCKED|ALLOW) in JSON" },
+  { name: "Barracuda WAF (JSON)", format: "JSON", vendors: "Barracuda Networks WAF JSON event", detector: "log_type=WF + attack_detail + action (DENY|ALLOW) + severity in JSON" },
+  { name: "DenyAll WAF (JSON)", format: "JSON", vendors: "DenyAll WAF JSON event", detector: "threat (SQLI|XSS|LFI) + decision (BLOCKED) + score in JSON" },
+  { name: "Radware AppWall WAF (JSON)", format: "JSON", vendors: "Radware AppWall WAF JSON event", detector: "violation_type + action (Block|Allow) + severity + policy in JSON" },
+  { name: "FortiWeb WAF (JSON)", format: "JSON", vendors: "Fortinet FortiWeb WAF JSON event", detector: "type=attack + main_type + action (Deny|Block) + policy in JSON" },
 
   // ── Batch 82: Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze WAF ───────────────────────
   { name: "Fastly Next-Gen WAF (syslog)", format: "Syslog/Text", vendors: "Fastly Next-Gen WAF (Signal Sciences) syslog", detector: "fastly-ngwaf|signal-sciences keyword with rule_id=N|anomaly_score=|type=sqli|xss|rce fields" },
