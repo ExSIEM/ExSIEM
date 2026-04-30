@@ -5379,6 +5379,127 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 91 — Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton Pipelines ──────────
+
+// Puppet Enterprise syslog
+//   puppet-enterprise: node=webserver01.corp catalog_type=apply status=failed resource=File[/etc/ssh/sshd_config] error=permission_denied environment=production puppet_version=7.24
+function parsePuppetEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:puppet[.\-]enterprise|puppet[.\-]server|puppet[.\-]agent|puppetlabs)\b/i.test(line)) return null;
+  if (!/\b(?:catalog_type=|puppet_version=|status=failed|status=changed|resource=File|resource=Exec|puppet_alert=)\b/i.test(line)) return null;
+  const node = line.match(/\bnode=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
+  const error = line.match(/\berror=([^\s,]+)/i)?.[1];
+  const environment = line.match(/\benvironment=([^\s,]+)/i)?.[1];
+  const level = /failed|error/i.test(status || error || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "puppet-enterprise",
+    level,
+    category: "config-management",
+    message: `Puppet Enterprise ${status || "event"} on ${node || "unknown"}${resource ? " resource=" + resource : ""}${error ? " error=" + error : ""}${environment ? " env=" + environment : ""}`,
+    hostname: node,
+    action: status?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "puppet-enterprise-syslog",
+  };
+}
+
+// SaltStack / Salt Master syslog
+//   saltstack: master=salt-master01 minion=db01.corp function=state.apply jid=20240415120030123456 result=False error=dependency_failed duration_ms=4512 salt_env=prod
+function parseSaltStackSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:saltstack[.\-]master|salt[.\-]master|salt[.\-]minion|saltstack[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:jid=\d|minion=|function=state|function=cmd|salt_env=|result=False|result=True|saltstack_alert=)\b/i.test(line)) return null;
+  const minion = line.match(/\bminion=([^\s,]+)/i)?.[1];
+  const func = line.match(/\bfunction=([^\s,]+)/i)?.[1];
+  const result = line.match(/\bresult=(True|False)/i)?.[1];
+  const error = line.match(/\berror=([^\s,]+)/i)?.[1];
+  const jid = line.match(/\bjid=(\d+)/i)?.[1];
+  const level = result === "False" || error ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "saltstack",
+    level,
+    category: "config-management",
+    message: `SaltStack ${func || "job"} on ${minion || "unknown"} result=${result || "?"}${error ? " error=" + error : ""}${jid ? " jid=" + jid : ""}`,
+    hostname: minion,
+    action: result === "False" ? "fail" : "success",
+    rawLine: line,
+    parserUsed: "saltstack-syslog",
+  };
+}
+
+// Harness CI/CD syslog
+//   harness-cicd: pipeline_id=HRN-5523 stage=Deploy service=payment-api status=FAILED step=k8s_rolling_deploy error=image_pull_failed environment=prod account=mycompany
+function parseHarnessCICDSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:harness[.\-]cicd|harness[.\-]io|harness[.\-]platform|harness[.\-]cd)\b/i.test(line)) return null;
+  if (!/\b(?:pipeline_id=HRN-|harness_action=|status=FAILED|status=SUCCESS|stage=Deploy|harness_alert=|error=image_pull)\b/i.test(line)) return null;
+  const pipelineId = line.match(/\bpipeline_id=([^\s,]+)/i)?.[1];
+  const service = line.match(/\bservice=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const stage = line.match(/\bstage=([^\s,]+)/i)?.[1];
+  const error = line.match(/\berror=([^\s,]+)/i)?.[1];
+  const environment = line.match(/\benvironment=([^\s,]+)/i)?.[1];
+  const level = /FAILED|error/i.test(status || error || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "harness-cicd",
+    level,
+    category: "cicd",
+    message: `Harness CI/CD ${stage || "pipeline"} ${status || "event"} for ${service || "service"}${error ? " error=" + error : ""}${environment ? " env=" + environment : ""}${pipelineId ? " id=" + pipelineId : ""}`,
+    action: status?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "harness-cicd-syslog",
+  };
+}
+
+// Spinnaker CD syslog
+//   spinnaker-cd: pipeline=Deploy_to_Prod application=order-service stage=DeployManifest status=TERMINAL cause=Deploy_Timed_Out account=k8s-prod spinnaker_alert=true
+function parseSpinnakerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:spinnaker[.\-]cd|spinnaker[.\-]io|spinnaker[.\-]gate|orca[.\-]spinnaker)\b/i.test(line)) return null;
+  if (!/\b(?:status=TERMINAL|status=SUCCEEDED|spinnaker_alert=|stage=DeployManifest|spinnaker_action=|cause=Deploy)\b/i.test(line)) return null;
+  const pipeline = line.match(/\bpipeline=([^\s,]+)/i)?.[1];
+  const application = line.match(/\bapplication=([^\s,]+)/i)?.[1];
+  const stage = line.match(/\bstage=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const cause = line.match(/\bcause=([^\s,]+)/i)?.[1];
+  const account = line.match(/\baccount=([^\s,]+)/i)?.[1];
+  const level = /TERMINAL|failed/i.test(status || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "spinnaker",
+    level,
+    category: "cicd",
+    message: `Spinnaker ${pipeline || "pipeline"} ${stage || "stage"} ${status || "event"} for ${application || "app"}${cause ? " cause=" + cause : ""}${account ? " account=" + account : ""}`,
+    action: status?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "spinnaker-syslog",
+  };
+}
+
+// Tekton Pipelines syslog
+//   tekton-pipelines: pipeline=build-and-deploy taskrun=build-image step=build-step namespace=ci-cd status=Failed reason=CreateContainerError container=build tekton_alert=true
+function parseTektonSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tekton[.\-]pipelines|tekton[.\-]cd|tekton[.\-]triggers)\b/i.test(line)) return null;
+  if (!/\b(?:taskrun=|pipelinerun=|tekton_alert=|status=Failed|status=Succeeded|reason=CreateContainerError|tekton_action=)\b/i.test(line)) return null;
+  const pipeline = line.match(/\bpipeline=([^\s,]+)/i)?.[1];
+  const namespace = line.match(/\bnamespace=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const reason = line.match(/\breason=([^\s,]+)/i)?.[1];
+  const taskrun = line.match(/\btaskrun=([^\s,]+)/i)?.[1];
+  const level = /Failed|Error/i.test(status || reason || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "tekton",
+    level,
+    category: "cicd",
+    message: `Tekton ${pipeline || "pipeline"} ${taskrun || "taskrun"} ${status || "event"}${reason ? " reason=" + reason : ""}${namespace ? " ns=" + namespace : ""}`,
+    action: status?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "tekton-syslog",
+  };
+}
+
 // ── Batch 90 — RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue Cloud ──────
 
 // RSA Archer GRC syslog
@@ -8650,6 +8771,127 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 91 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Puppet Enterprise JSON event
+//   { "node": "webserver01.corp", "catalog_type": "apply", "status": "failed", "resource": "File[/etc/ssh/sshd_config]", "error": "permission_denied", "environment": "production" }
+function parsePuppetEnterpriseJson(obj: any): NormalizedLog | null {
+  if (!obj?.catalog_type && !obj?.puppet_catalog) return null;
+  if (!obj?.node && !obj?.puppet_node) return null;
+  if (!obj?.status && !obj?.puppet_status) return null;
+  const node: string = obj.node || obj.puppet_node || "";
+  const status: string = obj.status || obj.puppet_status || "";
+  const resource: string = obj.resource || obj.puppet_resource || "";
+  const error: string = obj.error || obj.puppet_error || "";
+  const environment: string = obj.environment || obj.puppet_env || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "puppet-enterprise",
+    level: /failed|error/i.test(status + error) ? "warn" : "info",
+    category: "config-management",
+    message: `Puppet Enterprise ${status} on ${node}${resource ? " resource=" + resource : ""}${error ? " error=" + error : ""}${environment ? " env=" + environment : ""}`,
+    hostname: node || undefined,
+    action: status.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "puppet-enterprise-json",
+  };
+}
+
+// SaltStack JSON event
+//   { "master": "salt-master01", "minion": "db01.corp", "function": "state.apply", "jid": "20240415120030123456", "result": false, "error": "dependency_failed" }
+function parseSaltStackJson(obj: any): NormalizedLog | null {
+  if (!obj?.jid && !obj?.salt_jid) return null;
+  if (!obj?.minion && !obj?.salt_minion) return null;
+  if (!obj?.function && !obj?.salt_function) return null;
+  const minion: string = obj.minion || obj.salt_minion || "";
+  const func: string = obj.function || obj.salt_function || "";
+  const result = obj.result;
+  const error: string = obj.error || obj.salt_error || "";
+  const jid: string = String(obj.jid || obj.salt_jid || "");
+  const failed = result === false || result === "False" || !!error;
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "saltstack",
+    level: failed ? "warn" : "info",
+    category: "config-management",
+    message: `SaltStack ${func} on ${minion} result=${result}${error ? " error=" + error : ""}${jid ? " jid=" + jid : ""}`,
+    hostname: minion || undefined,
+    action: failed ? "fail" : "success",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "saltstack-json",
+  };
+}
+
+// Harness CI/CD JSON event
+//   { "pipeline_id": "HRN-5523", "stage": "Deploy", "service": "payment-api", "status": "FAILED", "error": "image_pull_failed", "environment": "prod" }
+function parseHarnessCICDJson(obj: any): NormalizedLog | null {
+  if (!obj?.pipeline_id && !obj?.harness_pipeline) return null;
+  if (!String(obj.pipeline_id || "").startsWith("HRN-") && !obj.harness_pipeline) return null;
+  if (!obj?.status && !obj?.harness_status) return null;
+  const service: string = obj.service || obj.harness_service || "";
+  const status: string = obj.status || obj.harness_status || "";
+  const stage: string = obj.stage || obj.harness_stage || "";
+  const error: string = obj.error || obj.harness_error || "";
+  const environment: string = obj.environment || obj.harness_env || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "harness-cicd",
+    level: /FAILED|error/i.test(status + error) ? "warn" : "info",
+    category: "cicd",
+    message: `Harness CI/CD ${stage} ${status} for ${service || "service"}${error ? " error=" + error : ""}${environment ? " env=" + environment : ""}`,
+    action: status.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "harness-cicd-json",
+  };
+}
+
+// Spinnaker CD JSON event
+//   { "pipeline": "Deploy_to_Prod", "application": "order-service", "stage": "DeployManifest", "status": "TERMINAL", "cause": "Deploy_Timed_Out", "account": "k8s-prod" }
+function parseSpinnakerJson(obj: any): NormalizedLog | null {
+  if (!obj?.pipeline && !obj?.spinnaker_pipeline) return null;
+  if (!obj?.application && !obj?.spinnaker_app) return null;
+  if (!obj?.status && !obj?.spinnaker_status) return null;
+  if (!/TERMINAL|SUCCEEDED|RUNNING|FAILED/i.test(obj.status || obj.spinnaker_status || "")) return null;
+  const pipeline: string = obj.pipeline || obj.spinnaker_pipeline || "";
+  const application: string = obj.application || obj.spinnaker_app || "";
+  const stage: string = obj.stage || obj.spinnaker_stage || "";
+  const status: string = obj.status || obj.spinnaker_status || "";
+  const cause: string = obj.cause || obj.spinnaker_cause || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "spinnaker",
+    level: /TERMINAL|FAILED/i.test(status) ? "warn" : "info",
+    category: "cicd",
+    message: `Spinnaker ${pipeline} ${stage} ${status} for ${application}${cause ? " cause=" + cause : ""}`,
+    action: status.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "spinnaker-json",
+  };
+}
+
+// Tekton Pipelines JSON event
+//   { "pipeline": "build-and-deploy", "taskrun": "build-image", "namespace": "ci-cd", "status": "Failed", "reason": "CreateContainerError" }
+function parseTektonJson(obj: any): NormalizedLog | null {
+  if (!obj?.taskrun && !obj?.pipelinerun && !obj?.tekton_taskrun) return null;
+  if (!obj?.status && !obj?.tekton_status) return null;
+  if (!/Failed|Succeeded|Running/i.test(obj.status || obj.tekton_status || "")) return null;
+  const pipeline: string = obj.pipeline || obj.tekton_pipeline || "";
+  const taskrun: string = obj.taskrun || obj.pipelinerun || obj.tekton_taskrun || "";
+  const namespace: string = obj.namespace || obj.tekton_ns || "";
+  const status: string = obj.status || obj.tekton_status || "";
+  const reason: string = obj.reason || obj.tekton_reason || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "tekton",
+    level: /Failed|Error/i.test(status + reason) ? "warn" : "info",
+    category: "cicd",
+    message: `Tekton ${pipeline} ${taskrun} ${status}${reason ? " reason=" + reason : ""}${namespace ? " ns=" + namespace : ""}`,
+    action: status.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "tekton-json",
   };
 }
 
@@ -29732,6 +29974,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 91 JSON parsers — Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton
+    const puppetEnterpriseJ = parsePuppetEnterpriseJson(obj); if (puppetEnterpriseJ) return puppetEnterpriseJ;
+    const saltStackJ = parseSaltStackJson(obj); if (saltStackJ) return saltStackJ;
+    const harnessCICDJ = parseHarnessCICDJson(obj); if (harnessCICDJ) return harnessCICDJ;
+    const spinnakerJ = parseSpinnakerJson(obj); if (spinnakerJ) return spinnakerJ;
+    const tektonJ = parseTektonJson(obj); if (tektonJ) return tektonJ;
+
     // ── Batch 90 JSON parsers — RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue
 
     // RSA Archer GRC — needs record_id (ARC-*) + module + risk_rating
@@ -33415,6 +33664,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 91 — Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton Pipelines ──────────
+
+  // 602. Puppet Enterprise
+  if (/\b(?:puppet[.\-]enterprise|puppet[.\-]server|puppet[.\-]agent|puppetlabs)\b/i.test(trimmed) && /\b(?:catalog_type=|puppet_version=|status=failed|status=changed|resource=File|resource=Exec|puppet_alert=)\b/i.test(trimmed)) {
+    const parsed = parsePuppetEnterpriseSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 603. SaltStack / Salt Master
+  if (/\b(?:saltstack[.\-]master|salt[.\-]master|salt[.\-]minion|saltstack[.\-]cloud)\b/i.test(trimmed) && /\b(?:jid=\d|minion=|function=state|function=cmd|salt_env=|result=False|result=True|saltstack_alert=)\b/i.test(trimmed)) {
+    const parsed = parseSaltStackSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 604. Harness CI/CD
+  if (/\b(?:harness[.\-]cicd|harness[.\-]io|harness[.\-]platform|harness[.\-]cd)\b/i.test(trimmed) && /\b(?:pipeline_id=HRN-|harness_action=|status=FAILED|status=SUCCESS|stage=Deploy|harness_alert=|error=image_pull)\b/i.test(trimmed)) {
+    const parsed = parseHarnessCICDSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 605. Spinnaker CD
+  if (/\b(?:spinnaker[.\-]cd|spinnaker[.\-]io|spinnaker[.\-]gate|orca[.\-]spinnaker)\b/i.test(trimmed) && /\b(?:status=TERMINAL|status=SUCCEEDED|spinnaker_alert=|stage=DeployManifest|spinnaker_action=|cause=Deploy)\b/i.test(trimmed)) {
+    const parsed = parseSpinnakerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 606. Tekton Pipelines
+  if (/\b(?:tekton[.\-]pipelines|tekton[.\-]cd|tekton[.\-]triggers)\b/i.test(trimmed) && /\b(?:taskrun=|pipelinerun=|tekton_alert=|status=Failed|status=Succeeded|reason=CreateContainerError|tekton_action=)\b/i.test(trimmed)) {
+    const parsed = parseTektonSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 90 — RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue Cloud ──────
 
   // 597. RSA Archer GRC
@@ -36113,6 +36394,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 91: Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton Pipelines ────────────────
+  { name: "Puppet Enterprise (syslog)", format: "Syslog/Text", vendors: "Puppet Enterprise / Puppet Server / Puppet Agent syslog", detector: "puppet-enterprise|puppet-server|puppet-agent|puppetlabs keyword with catalog_type=|puppet_version=|status=failed|resource=File fields" },
+  { name: "SaltStack (syslog)", format: "Syslog/Text", vendors: "SaltStack Master / Minion / Cloud syslog", detector: "saltstack-master|salt-master|salt-minion keyword with jid=|minion=|function=state|result=False fields" },
+  { name: "Harness CI/CD (syslog)", format: "Syslog/Text", vendors: "Harness CI/CD Platform syslog", detector: "harness-cicd|harness-io|harness-platform keyword with pipeline_id=HRN-|harness_action=|status=FAILED|stage=Deploy fields" },
+  { name: "Spinnaker (syslog)", format: "Syslog/Text", vendors: "Spinnaker Continuous Delivery syslog", detector: "spinnaker-cd|spinnaker-io|spinnaker-gate|orca-spinnaker keyword with status=TERMINAL|SUCCEEDED|stage=DeployManifest fields" },
+  { name: "Tekton Pipelines (syslog)", format: "Syslog/Text", vendors: "Tekton Pipelines / Tekton Triggers syslog", detector: "tekton-pipelines|tekton-cd|tekton-triggers keyword with taskrun=|pipelinerun=|status=Failed|reason=CreateContainerError fields" },
+  { name: "Puppet Enterprise (JSON)", format: "JSON", vendors: "Puppet Enterprise JSON event", detector: "catalog_type + puppet_version + status + resource_count in JSON" },
+  { name: "SaltStack (JSON)", format: "JSON", vendors: "SaltStack JSON event", detector: "jid + minion + function + result in JSON" },
+  { name: "Harness CI/CD (JSON)", format: "JSON", vendors: "Harness CI/CD Platform JSON event", detector: "pipeline_id (HRN-*) + harness_action + status + stage in JSON" },
+  { name: "Spinnaker (JSON)", format: "JSON", vendors: "Spinnaker Continuous Delivery JSON event", detector: "executionId + status + stage + cause in JSON" },
+  { name: "Tekton Pipelines (JSON)", format: "JSON", vendors: "Tekton Pipelines JSON event", detector: "pipelinerun + taskrun + status + reason in JSON" },
 
   // ── Batch 90: RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue Cloud ────────────
   { name: "RSA Archer GRC (syslog)", format: "Syslog/Text", vendors: "RSA Archer Governance, Risk and Compliance Platform syslog", detector: "rsa-archer|archer-grc keyword with record_id=ARC-|module=|risk_rating=|finding=|archer_alert= fields" },
