@@ -5379,6 +5379,180 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 64 — Suricata, Zeek, MISP, OpenCTI, RSA NetWitness ───────────────────────────────────
+
+// Suricata IDS/IPS alert syslog (fast.log format)
+//   suricata: [1:2100498:7] GPL ATTACK_RESPONSE id check returned root [Classification: Potentially Bad Traffic] [Priority: 2] {TCP} 203.0.113.5:4444 -> 10.0.0.5:12345
+function parseSuricataSyslog(line: string): NormalizedLog | null {
+  if (!/\bsuricata\b/i.test(line)) return null;
+  if (!/\b(?:\[\d+:\d+:\d+\]|Classification:|Priority:|ALERT|suricata.*alert)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const sigMatch = /\[(\d+:\d+:\d+)\]/.exec(line);
+  const sigId = sigMatch?.[1] ?? "";
+  const msgMatch = /\[\d+:\d+:\d+\]\s+([^\[]+?)\s+\[/.exec(line);
+  const msg = msgMatch?.[1]?.trim() ?? "";
+  const classification = /Classification:\s*([^\]]+)/.exec(line)?.[1]?.trim() ?? "";
+  const priority = /Priority:\s*(\d+)/.exec(line)?.[1] ?? "";
+  const proto = /\{(\w+)\}/.exec(line)?.[1] ?? "";
+  const ipMatch = /\{[A-Z]+\}\s+([\d.]+):(\d+)\s+->\s+([\d.]+):(\d+)/.exec(line);
+  const srcIp = ipMatch?.[1] ?? "";
+  const dstIp = ipMatch?.[3] ?? "";
+  const dstPort = ipMatch?.[4] ?? "";
+  const lvl: "error" | "warn" | "info" = parseInt(priority || "3", 10) <= 2 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "suricata",
+    level: lvl,
+    category: "network",
+    message: `Suricata [${sigId}] ${msg || classification} ${proto} src=${srcIp} dst=${dstIp}:${dstPort} priority=${priority}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort, 10) : undefined,
+    protocol: proto.toLowerCase(),
+    action: "alert",
+    rawLine: line,
+    parserUsed: "parseSuricataSyslog",
+  };
+}
+
+// MISP threat intel syslog
+//   misp: event_id=12345 event_title="APT29 Campaign IoCs" attribute_type=ip-dst value=203.0.113.5 category=Network_activity threat_level=High org=CERT-EU
+function parseMISPSyslog(line: string): NormalizedLog | null {
+  if (!/\bmisp\b/i.test(line)) return null;
+  if (!/\b(?:event_id=|attribute_type=|threat_level=|event_title=|ioc=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const eventId = /event_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const title = /event_title="([^"]+)"/i.exec(line)?.[1] ?? /event_title=(\S+)/i.exec(line)?.[1] ?? "";
+  const attrType = /attribute_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const value = /value=(\S+)/i.exec(line)?.[1] ?? "";
+  const threatLevel = /threat_level=(\w+)/i.exec(line)?.[1] ?? "";
+  const org = /org=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /high|medium/i.test(threatLevel) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "misp",
+    level: lvl,
+    category: "threat-intel",
+    message: `MISP event=${eventId} "${title}" type=${attrType} value=${value} threat=${threatLevel} org=${org}`,
+    action: "threat-indicator",
+    rawLine: line,
+    parserUsed: "parseMISPSyslog",
+  };
+}
+
+// OpenCTI threat intelligence platform syslog
+//   opencti: event=IndicatorCreated indicator_type=ipv4-addr value=203.0.113.5 confidence=85 tlp=amber threat_actor="APT28" kill_chain=command-and-control
+function parseOpenCTISyslog(line: string): NormalizedLog | null {
+  if (!/\bopencti\b/i.test(line)) return null;
+  if (!/\b(?:indicator_type=|IndicatorCreated|confidence=|tlp=|threat_actor=|kill_chain=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const indicatorType = /indicator_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const value = /value=(\S+)/i.exec(line)?.[1] ?? "";
+  const confidence = /confidence=(\d+)/i.exec(line)?.[1] ?? "";
+  const tlp = /tlp=(\S+)/i.exec(line)?.[1] ?? "";
+  const threatActor = /threat_actor="([^"]+)"/i.exec(line)?.[1] ?? /threat_actor=(\S+)/i.exec(line)?.[1] ?? "";
+  const killChain = /kill_chain=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = parseInt(confidence || "0", 10) >= 75 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "opencti",
+    level: lvl,
+    category: "threat-intel",
+    message: `OpenCTI ${event} type=${indicatorType} value=${value} confidence=${confidence} tlp=${tlp} actor="${threatActor}" killchain=${killChain}`,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseOpenCTISyslog",
+  };
+}
+
+// RSA NetWitness syslog
+//   netwitness: device_class=Network action=blocked src_ip=203.0.113.5 dst_ip=10.0.0.1 dport=443 alert_name="Suspicious Outbound TLS" score=92 session_id=NW-001
+function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:netwitness|rsa.*netwitness)\b/i.test(line)) return null;
+  if (!/\b(?:device_class=|device_type=|alert_name=|session_id=NW|score=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const deviceClass = /device_class=(\S+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /src_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dst_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const dstPort = /dport=(\d+)/i.exec(line)?.[1] ?? "";
+  const alertName = /alert_name="([^"]+)"/i.exec(line)?.[1] ?? /alert_name=(\S+)/i.exec(line)?.[1] ?? "";
+  const score = /score=(\d+)/i.exec(line)?.[1] ?? "0";
+  const lvl: "error" | "warn" | "info" = parseInt(score || "0", 10) >= 75 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "rsa-netwitness",
+    level: lvl,
+    category: "network",
+    message: `NetWitness ${deviceClass} action=${action} src=${srcIp} dst=${dstIp}:${dstPort} alert="${alertName}" score=${score}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort, 10) : undefined,
+    action,
+    rawLine: line,
+    parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// Zeek JSON log (conn/http/dns)
+function parseZeekJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const uid = obj.uid ?? "";
+  const ts = obj.ts ?? 0;
+  if (!uid || !ts) return null;
+  const origH = obj["id.orig_h"] ?? obj.id?.orig_h ?? "";
+  const respH = obj["id.resp_h"] ?? obj.id?.resp_h ?? "";
+  if (!origH && !respH) return null;
+  const proto = obj.proto ?? "";
+  const respPort = obj["id.resp_p"] ?? obj.id?.resp_p ?? 0;
+  const logType = obj._path ?? (obj.method ? "http" : obj.qtype_name ? "dns" : "conn");
+  const action = obj.conn_state ?? obj.method ?? obj.qtype_name ?? "seen";
+  const lvl: "error" | "warn" | "info" = /REJ|RSTO|OTH|S0/i.test(String(obj.conn_state ?? "")) ? "warn" : "info";
+  return {
+    timestamp: ts ? new Date(Number(ts) * 1000) : new Date(),
+    source: "zeek",
+    level: lvl,
+    category: "network",
+    message: `Zeek [${logType}] uid=${uid} src=${origH} dst=${respH}:${respPort} proto=${proto} state=${action}`,
+    sourceIp: origH,
+    destinationIp: respH,
+    port: Number(respPort) || undefined,
+    protocol: proto,
+    action: String(action),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseZeekJson",
+  };
+}
+
+// RSA NetWitness JSON
+function parseRSANetWitnessJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const deviceClass = obj.device_class ?? obj.deviceClass ?? "";
+  const alertName = obj.alert_name ?? obj.alertName ?? obj.rule_name ?? "";
+  if (!deviceClass && !alertName) return null;
+  if (!obj.source_ip && !obj.src_ip && !obj.session_id) return null;
+  const action = obj.action ?? obj.verdict ?? "";
+  const srcIp = obj.source_ip ?? obj.src_ip ?? "";
+  const dstIp = obj.destination_ip ?? obj.dst_ip ?? "";
+  const dstPort = obj.destination_port ?? obj.dst_port ?? 0;
+  const score = Number(obj.score ?? obj.risk_score ?? 0);
+  const lvl: "error" | "warn" | "info" = score >= 75 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "rsa-netwitness",
+    level: lvl,
+    category: "network",
+    message: `NetWitness ${deviceClass} action=${action} src=${srcIp} dst=${dstIp}:${dstPort} alert="${alertName}" score=${score}`,
+    sourceIp: String(srcIp),
+    destinationIp: String(dstIp),
+    port: Number(dstPort) || undefined,
+    action: String(action),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseRSANetWitnessJson",
+  };
+}
+
 // ── Batch 63 — Kubernetes Audit, containerd, Istio, Aqua Security ──────────────────────────────
 
 // Kubernetes API server audit log syslog
@@ -23740,6 +23914,16 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 64 JSON parsers — Zeek, RSA NetWitness ─────────────────────────────────────────────
+
+    // Zeek conn/http/dns log — needs uid + ts (unix float) + id.orig_h + id.resp_h
+    const zeekJ = parseZeekJson(obj);
+    if (zeekJ) return zeekJ;
+
+    // RSA NetWitness — needs device_class + alert_name + source_ip + score
+    const rsaNWJ = parseRSANetWitnessJson(obj);
+    if (rsaNWJ) return rsaNWJ;
+
     // ── Batch 63 JSON parsers — Kubernetes Audit, containerd, Istio, Aqua Security ──────────────
 
     // K8s Audit — needs kind=Event + verb + objectRef.resource + user.username
@@ -26889,6 +27073,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 64 — Suricata, Zeek, MISP, OpenCTI, RSA NetWitness ───────────────────────────────────
+
+  // 469. Suricata IDS/IPS alert (fast.log)
+  if (/\bsuricata\b/i.test(trimmed) && /\b(?:\[\d+:\d+:\d+\]|Classification:|Priority:|ALERT|suricata.*alert)\b/i.test(trimmed)) {
+    const parsed = parseSuricataSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 470. MISP threat intel event
+  if (/\bmisp\b/i.test(trimmed) && /\b(?:event_id=|attribute_type=|threat_level=|event_title=|ioc=)\b/i.test(trimmed)) {
+    const parsed = parseMISPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 471. OpenCTI threat intel indicator
+  if (/\bopencti\b/i.test(trimmed) && /\b(?:indicator_type=|IndicatorCreated|confidence=|tlp=|threat_actor=|kill_chain=)\b/i.test(trimmed)) {
+    const parsed = parseOpenCTISyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 472. RSA NetWitness network analytics
+  if (/\b(?:netwitness|rsa.*netwitness)\b/i.test(trimmed) && /\b(?:device_class=|device_type=|alert_name=|session_id=NW|score=)\b/i.test(trimmed)) {
+    const parsed = parseRSANetWitnessSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 63 — Kubernetes Audit, containerd, Istio, Aqua Security ──────────────────────────────
 
   // 465. Kubernetes API server audit
@@ -28741,6 +28951,14 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 64: Suricata, Zeek, MISP, OpenCTI, RSA NetWitness ─────────────────────────────────────
+  { name: "Suricata IDS/IPS (syslog)", format: "Syslog/Text", vendors: "Suricata network IDS/IPS fast.log alert syslog", detector: "suricata keyword with [SID:GID:REV] + Classification: + Priority: fields" },
+  { name: "MISP Threat Intel (syslog)", format: "Syslog/Text", vendors: "MISP Malware Information Sharing Platform event syslog", detector: "misp keyword with event_id=|attribute_type=|threat_level=|event_title= fields" },
+  { name: "OpenCTI (syslog)", format: "Syslog/Text", vendors: "OpenCTI cyber threat intelligence platform syslog", detector: "opencti keyword with indicator_type=|confidence=|tlp=|threat_actor=|kill_chain= fields" },
+  { name: "RSA NetWitness (syslog)", format: "Syslog/Text", vendors: "RSA NetWitness (now NetWitness Platform) SIEM syslog", detector: "netwitness keyword with device_class=|alert_name=|session_id=NW|score= fields" },
+  { name: "Zeek (JSON)", format: "JSON", vendors: "Zeek (formerly Bro) network monitor JSON log (conn/http/dns)", detector: "uid + ts (unix float) + id.orig_h + id.resp_h + proto in JSON" },
+  { name: "RSA NetWitness (JSON)", format: "JSON", vendors: "RSA NetWitness Platform alert/event JSON", detector: "device_class + alert_name + source_ip + destination_ip + score in JSON" },
 
   // ── Batch 63: Kubernetes Audit, containerd, Istio, Aqua Security ────────────────────────────────
   { name: "Kubernetes API Audit (syslog)", format: "Syslog/Text", vendors: "Kubernetes API server audit log syslog", detector: "kube-apiserver|kube-audit keyword with verb=|resource=|namespace=|code=|user=system: fields" },
