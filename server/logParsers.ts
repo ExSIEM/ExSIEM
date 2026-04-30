@@ -4704,6 +4704,119 @@ function parseTraefik(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 17 JSON parsers ─────────────────────────────────────────────────────
+
+// Cisco Meraki MX dashboard event JSON
+//   { "occurredAt": "...", "network": { "name": "..." }, "type": "security_event|vpn_connectivity_change",
+//     "eventData": { "decision": "block|allow", "srcIp": "...", "dstIp": "..." } }
+function parseCiscoMerakiJson(obj: any): NormalizedLog | null {
+  if (!obj?.occurredAt || !obj?.network?.name || !obj?.type) return null;
+  if (!/security_event|vpn_connectivity|client_vpn|ids_alerted|flows/i.test(obj.type)) return null;
+  const data = obj.eventData || obj.alertData || {};
+  const isDeny = /block|drop|deny/i.test(data.decision || "");
+  return {
+    timestamp: new Date(obj.occurredAt),
+    source: "cisco-meraki",
+    level: /security_event|ids_alerted/i.test(obj.type) ? "warn" : "info",
+    category: /security_event/i.test(obj.type) ? "threat" : "network",
+    message: `[Meraki] ${obj.type} net=${obj.network.name} src=${data.srcIp || ""} dst=${data.dstIp || ""} decision=${data.decision || ""}`,
+    sourceIp: data.srcIp,
+    destinationIp: data.dstIp,
+    action: isDeny ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-meraki-json",
+  };
+}
+
+// Azure Active Directory / Entra ID sign-in log JSON
+//   { "userPrincipalName": "...", "status": { "errorCode": N }, "ipAddress": "...",
+//     "appDisplayName": "...", "createdDateTime": "..." }
+function parseAzureADJson(obj: any): NormalizedLog | null {
+  if (!obj?.userPrincipalName || !obj?.ipAddress || !obj?.createdDateTime) return null;
+  if (!obj?.status && !obj?.riskDetail && !obj?.conditionalAccessStatus) return null;
+  const errorCode = obj.status?.errorCode || 0;
+  const isFailure = errorCode !== 0;
+  return {
+    timestamp: new Date(obj.createdDateTime),
+    source: "azure-ad",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `[AzureAD] signin user=${obj.userPrincipalName} app=${obj.appDisplayName || ""} status=${isFailure ? `fail(${errorCode})` : "success"} ip=${obj.ipAddress}`,
+    sourceIp: obj.ipAddress,
+    user: obj.userPrincipalName,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "azure-ad-json",
+  };
+}
+
+// Zscaler Internet Access (ZIA) JSON
+//   { "time": "...", "user": "...", "url": "...", "action": "Allowed|Blocked|Quarantine",
+//     "urlcategory": "...", "clientip": "..." }
+function parseZscalerZIA(obj: any): NormalizedLog | null {
+  if (!obj?.url || !obj?.action || !obj?.time) return null;
+  if (!/Allowed|Blocked|Quarantine|Cautioned/i.test(obj.action)) return null;
+  if (!obj?.user && !obj?.clientip && !obj?.deviceName) return null;
+  if (obj?.SessionStatus !== undefined) return null;
+  const isBlock = /Blocked|Quarantine/i.test(obj.action);
+  return {
+    timestamp: new Date(obj.time),
+    source: "zscaler-zia",
+    level: isBlock ? "warn" : "info",
+    category: "web-security",
+    message: `[ZIA] action=${obj.action} user=${obj.user || ""} url=${(obj.url || "").substring(0, 100)} cat=${obj.urlcategory || ""}`,
+    sourceIp: obj.clientip,
+    user: obj.user,
+    action: isBlock ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "zscaler-zia",
+  };
+}
+
+// Abnormal Security + Proofpoint combined email threat (newer format)
+//   NOTE: distinct guard from existing parsers
+//   { "threatId": "...", "attackType": "...", "overallStatus": "...", "messages": [...] }
+function parseEmailThreat(obj: any): NormalizedLog | null {
+  if (!obj?.threatId || !obj?.attackType || !obj?.messages) return null;
+  if (!Array.isArray(obj.messages) || obj.messages.length === 0) return null;
+  if (obj.severity || obj.recipientAddress) return null;
+  const msg = obj.messages[0];
+  const sev = /ransomware|credential|bec/i.test(obj.attackType) ? "error" : "warn";
+  return {
+    timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
+    source: "email-threat",
+    level: sev,
+    category: "email-security",
+    message: `[EmailThreat] type=${obj.attackType} from=${msg.fromAddress || ""} to=${msg.toAddresses?.[0] || ""} status=${obj.overallStatus || ""}`,
+    user: msg.toAddresses?.[0],
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "email-threat",
+  };
+}
+
+// Stamus Networks NDR / Scirius Security JSON
+//   { "event_type": "alert", "src_ip": "...", "dest_ip": "...", "alert": { "signature": "...", "severity": N } }
+function parseStamusNetworks(obj: any): NormalizedLog | null {
+  if (!obj?.event_type || !obj?.alert?.signature || !obj?.src_ip) return null;
+  if (obj?.alert?.severity === undefined) return null;
+  const sev = obj.alert.severity;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "stamus",
+    level: sev === 1 ? "error" : sev === 2 ? "warn" : "info",
+    category: "ndr",
+    message: `[Stamus] ${obj.alert.signature} src=${obj.src_ip} dst=${obj.dest_ip || ""} sev=${sev}`,
+    sourceIp: obj.src_ip,
+    destinationIp: obj.dest_ip,
+    protocol: obj.proto,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "stamus",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 16 JSON parsers ─────────────────────────────────────────────────────
 
 // AWS GuardDuty finding JSON
@@ -5255,6 +5368,192 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
     action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "panther-siem",
+  };
+}
+
+// ── Batch 17 text parsers ─────────────────────────────────────────────────────
+
+// Cisco Meraki syslog (non-CEF, MX/MR/MS/MV events)
+//   <PRI>1 ts fw_src flows src=... dst=... proto=... decision=allow|drop
+function parseCiscoMeraki(line: string): NormalizedLog | null {
+  if (!/meraki|Meraki/i.test(line)) return null;
+  if (!/ flows | security_event | vpn_connectivity_change /i.test(line)) return null;
+  const src = line.match(/\bsrc=([0-9a-fA-F.:]+)/)?.[1];
+  const dst = line.match(/\bdst=([0-9a-fA-F.:]+)/)?.[1];
+  const proto = line.match(/\bproto=(\S+)/)?.[1];
+  const decision = line.match(/\bdecision=(\S+)/)?.[1] || line.match(/\btype=(\S+)/)?.[1];
+  const isDeny = /deny|drop|block/i.test(decision || "");
+  return {
+    timestamp: new Date(),
+    source: "cisco-meraki",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[Meraki] ${decision || "flow"} src=${src || ""} dst=${dst || ""} proto=${proto || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    protocol: proto,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cisco-meraki",
+  };
+}
+
+// Ubiquiti UniFi controller syslog (text/iptables)
+//   kernel: IN=... OUT=... SRC=... DST=... PROTO=... [ACCEPT|DROP]
+function parseUniFiSyslog(line: string): NormalizedLog | null {
+  if (!/ubiquiti|UniFi|unifi|ubnt/i.test(line) &&
+      !(/\bkernel:.*\bIN=.*\bSRC=/i.test(line) && /ubnt/i.test(line))) return null;
+  const src = line.match(/\bSRC=([0-9a-fA-F.:]+)/)?.[1];
+  const dst = line.match(/\bDST=([0-9a-fA-F.:]+)/)?.[1];
+  const proto = line.match(/\bPROTO=(\S+)/)?.[1];
+  const inIf = line.match(/\bIN=(\S*)/)?.[1];
+  const isDrop = /\bDROP\b|\bREJECT\b/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "unifi",
+    level: isDrop ? "warn" : "info",
+    category: "firewall",
+    message: `[UniFi] ${isDrop ? "DROP" : "ACCEPT"} IN=${inIf || ""} src=${src || ""} dst=${dst || ""} proto=${proto || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    protocol: proto,
+    action: isDrop ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "unifi",
+  };
+}
+
+// Azure Active Directory / Entra ID sign-in syslog
+//   AzureAD: UPN=user@domain Operation=Sign-in Status=Success|Failure IP=... AppName=...
+function parseAzureADSyslog(line: string): NormalizedLog | null {
+  if (!/AzureAD|Azure AD|Entra ID|AAD\b/i.test(line)) return null;
+  if (!/Sign-in|signin|UserLoggedIn|PasswordReset|RoleAssigned/i.test(line)) return null;
+  const upn = line.match(/\bUPN=([^\s,]+)/)?.[1] || line.match(/\buser(?:PrincipalName)?=([^\s,]+)/i)?.[1];
+  const ip = line.match(/\bIP=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bclientIp=([0-9a-fA-F.:]+)/i)?.[1];
+  const status = line.match(/\bStatus=(\S+)/)?.[1] || line.match(/\bresult=(\S+)/i)?.[1];
+  const app = line.match(/\bAppName=([^\s,]+)/)?.[1] || line.match(/\bapp=([^\s,]+)/i)?.[1];
+  const isFailure = /fail|error|blocked/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "azure-ad",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `[AzureAD] signin user=${upn || ""} app=${app || ""} status=${status || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: upn,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "azure-ad-syslog",
+  };
+}
+
+// Keeper Security PAM syslog
+//   keeper: type=audit action=login|share|delete user=... ip=...
+function parseKeeperSecurity(line: string): NormalizedLog | null {
+  if (!/keeper|Keeper Security|KeeperPAM/i.test(line)) return null;
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1] || line.match(/\busername=([^\s,]+)/i)?.[1];
+  const ip = line.match(/\bip=([0-9a-fA-F.:]+)/)?.[1];
+  const recordType = line.match(/\brecord_type=([^\s,]+)/i)?.[1];
+  const isDeny = /deny|fail|block|delete|remove/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "keeper-security",
+    level: isDeny ? "warn" : "info",
+    category: "pam",
+    message: `[Keeper] ${action || "event"} user=${user || ""} record_type=${recordType || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "keeper-security",
+  };
+}
+
+// ManageEngine ADAudit Plus / ADManager syslog
+//   ADAudit: EventID=... Domain=... Username=... Status=Success|Failure From=... On=...
+function parseManageEngineAD(line: string): NormalizedLog | null {
+  if (!/ADAudit|ADManager|ManageEngine.*AD|ADAP/i.test(line)) return null;
+  const eventId = line.match(/\bEventID=(\d+)/i)?.[1];
+  const domain = line.match(/\bDomain=([^\s,]+)/i)?.[1];
+  const user = line.match(/\bUsername=([^\s,]+)/i)?.[1] || line.match(/\buser=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bStatus=(\S+)/i)?.[1];
+  const from = line.match(/\bFrom=([0-9a-fA-F.:]+)/i)?.[1];
+  const isFailure = /fail|error|denied/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "manageengine-ad",
+    level: isFailure ? "warn" : "info",
+    category: "iam",
+    message: `[ADAudit] EventID=${eventId || "?"} domain=${domain || ""} user=${user || ""} status=${status || ""}`,
+    sourceIp: from,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "manageengine-ad",
+  };
+}
+
+// BigFix / HCL BigFix endpoint management syslog
+//   BigFix: action=... site=... computer=... message=...
+function parseBigFix(line: string): NormalizedLog | null {
+  if (!/bigfix|BigFix|HCL BigFix|BESAPI/i.test(line)) return null;
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const computer = line.match(/\bcomputer=([^\s,]+)/i)?.[1] || line.match(/\bdevice=([^\s,]+)/i)?.[1];
+  const msg = line.match(/\bmessage="?([^"\n]+)"?/i)?.[1];
+  const isErr = /fail|error|warning/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "bigfix",
+    level: isErr ? "warn" : "info",
+    category: "endpoint-management",
+    message: `[BigFix] ${action || "event"} host=${computer || ""} ${msg || ""}`.substring(0, 300),
+    hostname: computer,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "bigfix",
+  };
+}
+
+// Telos Automated Information Systems (AISAP) / XACTA syslog
+//   telos: control=... status=compliant|non-compliant system=... date=...
+function parseTelos(line: string): NormalizedLog | null {
+  if (!/telos|Telos|xacta|XACTA/i.test(line)) return null;
+  const control = line.match(/\bcontrol=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const system = line.match(/\bsystem=([^\s,]+)/i)?.[1];
+  const isNonCompliant = /non-compliant|noncompliant|fail/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "telos",
+    level: isNonCompliant ? "warn" : "info",
+    category: "compliance",
+    message: `[Telos] control=${control || ""} status=${status || ""} system=${system || ""}`,
+    action: isNonCompliant ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "telos",
+  };
+}
+
+// IronNet IronDefense NDR syslog
+//   ironnet: alert_name=... severity=... src_ip=... dst_ip=... confidence=...
+function parseIronNet(line: string): NormalizedLog | null {
+  if (!/ironnet|IronNet|IronDefense/i.test(line)) return null;
+  const alertName = line.match(/\balert_name=([^\s,]+)/i)?.[1] || line.match(/\balert="?([^"\n]+)"?/i)?.[1];
+  const sev = line.match(/\bseverity=(\S+)/i)?.[1];
+  const src = line.match(/\bsrc_ip=([0-9a-fA-F.:]+)/)?.[1];
+  const dst = line.match(/\bdst_ip=([0-9a-fA-F.:]+)/)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "ironnet",
+    level: /critical|high/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
+    category: "ndr",
+    message: `[IronNet] ${alertName || "alert"} sev=${sev || "?"} src=${src || ""} dst=${dst || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "ironnet",
   };
 }
 
@@ -8459,6 +8758,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 17 JSON parsers ────────────────────────────────────────────────
+
+    // Cisco Meraki MX dashboard event — needs occurredAt + network.name + type=security_event
+    const merakiJson = parseCiscoMerakiJson(obj);
+    if (merakiJson) return merakiJson;
+
+    // Azure AD / Entra ID signin — needs userPrincipalName + ipAddress + createdDateTime
+    const azureADJson = parseAzureADJson(obj);
+    if (azureADJson) return azureADJson;
+
+    // Zscaler ZIA — needs url + action=Allowed|Blocked + time (distinct from ZPA)
+    const ziaJson = parseZscalerZIA(obj);
+    if (ziaJson) return ziaJson;
+
+    // Email threat (combined format) — needs threatId + attackType + messages[]
+    const emailThreat = parseEmailThreat(obj);
+    if (emailThreat) return emailThreat;
+
+    // Stamus Networks (extended) — needs event_type=alert + alert.signature + alert.severity(number)
+    const stamusNetworks = parseStamusNetworks(obj);
+    if (stamusNetworks) return stamusNetworks;
+
     // ── Batch 16 JSON parsers ────────────────────────────────────────────────
 
     // AWS GuardDuty JSON — needs type=Category:Service/Sub + severity(number) + accountId
@@ -9736,6 +10057,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 183. Cisco Meraki MX/MR/MS syslog
+  if (/meraki|Meraki/i.test(trimmed) && / flows | security_event | vpn_connectivity_change /i.test(trimmed)) {
+    const parsed = parseCiscoMeraki(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 184. Ubiquiti UniFi controller
+  if (/ubiquiti|UniFi|unifi|ubnt/i.test(trimmed)) {
+    const parsed = parseUniFiSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 185. Azure AD / Entra ID syslog
+  if (/AzureAD|Azure AD|Entra ID|AAD\b/i.test(trimmed) && /Sign-in|signin|UserLoggedIn|PasswordReset|RoleAssigned/i.test(trimmed)) {
+    const parsed = parseAzureADSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 186. Keeper Security PAM
+  if (/keeper|Keeper Security|KeeperPAM/i.test(trimmed)) {
+    const parsed = parseKeeperSecurity(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 187. ManageEngine ADAudit Plus / ADManager
+  if (/ADAudit|ADManager|ManageEngine.*AD/i.test(trimmed)) {
+    const parsed = parseManageEngineAD(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 188. HCL BigFix / IBM BigFix
+  if (/bigfix|BigFix|BESAPI/i.test(trimmed)) {
+    const parsed = parseBigFix(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 189. Telos / XACTA GRC
+  if (/telos|Telos|xacta|XACTA/i.test(trimmed)) {
+    const parsed = parseTelos(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 190. IronNet IronDefense NDR
+  if (/ironnet|IronNet|IronDefense/i.test(trimmed)) {
+    const parsed = parseIronNet(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -10127,4 +10496,21 @@ export const PARSER_REGISTRY = [
   { name: "Semgrep SAST", format: "JSON", vendors: "Semgrep static analysis, SCA", detector: "check_id + path + extra.severity in JSON" },
   { name: "Container Scan (Anchore/Grype)", format: "JSON", vendors: "Anchore, Grype, Trivy container vulnerability scan", detector: "vulnerability.id=CVE-* + artifact.name in JSON" },
   { name: "IaC Scan (KICS/Checkov)", format: "JSON", vendors: "KICS, Checkov, Terraform compliance scanners", detector: "check_id=CKV_*/KICS_* + check_result + file_path in JSON" },
+  // ── Batch 17: Meraki, Azure AD, Umbrella, CASB, NDR, additional cloud ─────────
+  { name: "Cisco Meraki (text)", format: "Syslog/Text", vendors: "Cisco Meraki MX/MR/MS/MV cloud-managed network", detector: "meraki keyword with flows|security_event|vpn_connectivity_change in log line" },
+  { name: "Ubiquiti UniFi", format: "Syslog/Text", vendors: "Ubiquiti UniFi Network Application, USG, Dream Machine", detector: "ubiquiti|unifi|ubnt keyword with SRC= DST= PROTO= kernel iptables format" },
+  { name: "Azure AD / Entra ID (syslog)", format: "Syslog/Text", vendors: "Microsoft Azure Active Directory / Entra ID", detector: "AzureAD|Azure AD|Entra ID keyword with Sign-in|UserLoggedIn|PasswordReset fields" },
+  { name: "Keeper Security PAM", format: "Syslog/Text", vendors: "Keeper Security PAM / Enterprise Password Manager", detector: "keeper|Keeper Security keyword with action= user= record_type= ip= fields" },
+  { name: "ManageEngine ADAudit Plus", format: "Syslog/Text", vendors: "ManageEngine ADAudit Plus, ADManager Plus", detector: "ADAudit|ADManager|ManageEngine AD keyword with EventID= Username= Status= From= fields" },
+  { name: "HCL / IBM BigFix", format: "Syslog/Text", vendors: "HCL BigFix, IBM BigFix endpoint management", detector: "bigfix|BigFix|BESAPI keyword with action= computer= message= fields" },
+  { name: "Telos / XACTA GRC", format: "Syslog/Text", vendors: "Telos XACTA, Telos Automated AISAP GRC", detector: "telos|xacta keyword with control= status=compliant|non-compliant system= fields" },
+  { name: "IronNet IronDefense", format: "Syslog/Text", vendors: "IronNet IronDefense NDR platform", detector: "ironnet|IronDefense keyword with alert_name= severity= src_ip= dst_ip= fields" },
+  { name: "Cisco Meraki (JSON)", format: "JSON", vendors: "Cisco Meraki MX dashboard event API", detector: "occurredAt + network.name + type=security_event|vpn_connectivity in JSON" },
+  { name: "Azure AD / Entra ID (JSON)", format: "JSON", vendors: "Microsoft Azure AD sign-in logs API (Graph API)", detector: "userPrincipalName + ipAddress + status.errorCode + createdDateTime in JSON" },
+  { name: "Cisco Umbrella", format: "JSON", vendors: "Cisco Umbrella DNS/SWG (Investigate API / Logpush)", detector: "domain + action=allowed|blocked + internalIp + timestamp in JSON" },
+  { name: "Netskope CASB/SWG", format: "JSON", vendors: "Netskope Security Cloud (CASB, SWG, DLP)", detector: "app + user + _insertion_epoch_timestamp + action in JSON" },
+  { name: "Zscaler Internet Access (ZIA)", format: "JSON", vendors: "Zscaler Internet Access (distinct from ZPA)", detector: "url + action=Allowed|Blocked + time (no SessionStatus field) in JSON" },
+  { name: "Email Threat (combined)", format: "JSON", vendors: "Abnormal Security, combined threat report format", detector: "threatId + attackType + messages[] (no recipientAddress top-level) in JSON" },
+  { name: "Stamus Networks", format: "JSON", vendors: "Stamus Networks NDR, Scirius Security Platform", detector: "event_type=alert + alert.signature + alert.severity + src_ip in JSON" },
+  { name: "Darktrace AI NDR", format: "JSON", vendors: "Darktrace AI network detection and response", detector: "score(number) + model.name + device.ip in JSON (AI Analyst/modelBreach events)" },
 ];
