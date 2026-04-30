@@ -5379,6 +5379,126 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 76 — Cuckoo Sandbox, TheHive SOAR, ANY.RUN, Hybrid Analysis, Cortex XSOAR ─────────────
+
+// Cuckoo Sandbox malware analysis syslog
+//   cuckoo: task_id=1234 status=reported verdict=malicious family=Emotet score=8.5 sha256=abc123... target=invoice.exe
+function parseCuckooSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cuckoo[.\-]sandbox|cuckoo[.\-]analysis|cuckoo[.\-]mist)\b/i.test(line)) return null;
+  if (!/\b(?:task_id=\d|verdict=|cuckoo_score=|cuckoo_report=|family=)\b/i.test(line)) return null;
+  const taskId = line.match(/\btask_id=(\d+)/i)?.[1];
+  const verdict = line.match(/\bverdict=([^\s,]+)/i)?.[1];
+  const family = line.match(/\bfamily=([^\s,]+)/i)?.[1];
+  const score = line.match(/\b(?:score|cuckoo_score)=([^\s,]+)/i)?.[1];
+  const target = line.match(/\btarget=([^\s,]+)/i)?.[1];
+  const sha256 = line.match(/\bsha256=([a-fA-F0-9]{8,})/i)?.[1];
+  const isMalicious = /malicious|trojan|ransomware/i.test(verdict || "");
+  return {
+    timestamp: new Date(),
+    source: "cuckoo",
+    level: isMalicious ? "error" : /suspicious/i.test(verdict || "") ? "warn" : "info",
+    category: "sandbox",
+    message: `[Cuckoo] task=${taskId || ""} verdict=${verdict || ""} family=${family || ""} score=${score || ""} target=${target || ""}`,
+    action: isMalicious ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cuckoo-syslog",
+  };
+}
+
+// TheHive SOAR incident response syslog
+//   thehive: case_id=THV-5678 title=Phishing_Campaign severity=3 status=InProgress assignee=analyst1 tlp=2
+function parseTheHiveSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:thehive[.\-]io|the[.\-]hive[.\-]soar|thehive[.\-]case)\b/i.test(line)) return null;
+  if (!/\b(?:case_id=THV-|thehive_case=|hive_alert=|severity=\d|tlp=\d)\b/i.test(line)) return null;
+  const caseId = line.match(/\bcase_id=(THV-\S+)/i)?.[1];
+  const title = line.match(/\btitle=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=(\d+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const assignee = line.match(/\bassignee=([^\s,]+)/i)?.[1];
+  const sev = parseInt(severity || "1");
+  return {
+    timestamp: new Date(),
+    source: "thehive",
+    level: sev >= 3 ? "error" : sev >= 2 ? "warn" : "info",
+    category: "soar",
+    message: `[TheHive] ${title || "case"} id=${caseId || ""} severity=${severity || ""} status=${status || ""} assignee=${assignee || ""}`,
+    user: assignee,
+    action: /closed|resolved/i.test(status || "") ? "allow" : "alert",
+    rawLine: line,
+    parserUsed: "thehive-syslog",
+  };
+}
+
+// ANY.RUN interactive malware sandbox syslog
+//   anyrun: task_id=AR-9012 verdict=Malicious threat_name=AgentTesla score=100 network_activity=true sha256=abc...
+function parseAnyRunSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:any[.\-]run|anyrun[.\-]io|any[.\-]run[.\-]sandbox)\b/i.test(line)) return null;
+  if (!/\b(?:task_id=AR-|anyrun_verdict=|anyrun_score=|threat_name=)\b/i.test(line)) return null;
+  const taskId = line.match(/\btask_id=(AR-\S+)/i)?.[1];
+  const verdict = line.match(/\b(?:verdict|anyrun_verdict)=([^\s,]+)/i)?.[1];
+  const threat = line.match(/\bthreat_name=([^\s,]+)/i)?.[1];
+  const score = line.match(/\b(?:score|anyrun_score)=(\d+)/i)?.[1];
+  const isMalicious = /malicious/i.test(verdict || "");
+  return {
+    timestamp: new Date(),
+    source: "anyrun",
+    level: isMalicious ? "error" : /suspicious/i.test(verdict || "") ? "warn" : "info",
+    category: "sandbox",
+    message: `[ANY.RUN] task=${taskId || ""} verdict=${verdict || ""} threat=${threat || ""} score=${score || ""}`,
+    action: isMalicious ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "anyrun-syslog",
+  };
+}
+
+// Hybrid Analysis malware sandbox syslog
+//   hybrid-analysis: sha256=abc123 threat_score=100 verdict=malicious environment=Windows10 family=Ryuk
+function parseHybridAnalysisSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:hybrid[.\-]analysis|hybridanalysis[.\-]com|ha[.\-]sandbox)\b/i.test(line)) return null;
+  if (!/\b(?:threat_score=\d|ha_verdict=|hybrid_verdict=|environment=Windows|environment=Linux)\b/i.test(line)) return null;
+  const threatScore = line.match(/\bthreat_score=(\d+)/i)?.[1];
+  const verdict = line.match(/\b(?:verdict|ha_verdict|hybrid_verdict)=([^\s,]+)/i)?.[1];
+  const family = line.match(/\bfamily=([^\s,]+)/i)?.[1];
+  const sha256 = line.match(/\bsha256=([a-fA-F0-9]{16,})/i)?.[1];
+  const env = line.match(/\benvironment=([^\s,]+)/i)?.[1];
+  const score = parseInt(threatScore || "0");
+  return {
+    timestamp: new Date(),
+    source: "hybrid-analysis",
+    level: score >= 80 ? "error" : score >= 40 ? "warn" : "info",
+    category: "sandbox",
+    message: `[HybridAnalysis] verdict=${verdict || ""} family=${family || ""} score=${threatScore || ""} env=${env || ""}`,
+    action: score >= 70 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "hybrid-analysis-syslog",
+  };
+}
+
+// Palo Alto Cortex XSOAR automation platform syslog
+//   cortex-xsoar: incident_id=XSOAR-3456 type=Phishing severity=high status=Active playbook=Auto_Remediate owner=soc_team
+function parseCortexXSOARSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cortex[.\-]xsoar|xsoar[.\-]demisto|cortex[.\-]soar)\b/i.test(line)) return null;
+  if (!/\b(?:incident_id=XSOAR-|xsoar_alert=|playbook=|demisto_incident=)\b/i.test(line)) return null;
+  const incId = line.match(/\bincident_id=(XSOAR-\S+)/i)?.[1];
+  const incType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const playbook = line.match(/\bplaybook=([^\s,]+)/i)?.[1];
+  const owner = line.match(/\bowner=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /critical|high/i.test(severity || "") ? "error" : /medium/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "cortex-xsoar",
+    level: lvl,
+    category: "soar",
+    message: `[CortexXSOAR] ${incType || "incident"} id=${incId || ""} severity=${severity || ""} playbook=${playbook || ""} status=${status || ""}`,
+    user: owner,
+    action: /closed|resolved/i.test(status || "") ? "allow" : "alert",
+    rawLine: line,
+    parserUsed: "cortex-xsoar-syslog",
+  };
+}
+
 // ── Batch 75 — Cowrie Honeypot, OpenCanary, Glastopf, T-Pot, Vector Pipeline ─────────────────────
 
 // Cowrie SSH/Telnet honeypot syslog
@@ -6770,6 +6890,116 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 76 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Cuckoo Sandbox malware analysis JSON
+//   { "task_id": 1234, "status": "reported", "info": { "score": 8.5 },
+//     "target": { "file": { "name": "invoice.exe", "sha256": "abc123..." } },
+//     "malfamily": "Emotet", "malscore": 8.5, "signatures": [...] }
+function parseCuckooJson(obj: any): NormalizedLog | null {
+  if (!obj?.task_id && !obj?.cuckoo_task_id) return null;
+  if (!obj?.info?.score && !obj?.malscore && !obj?.verdict) return null;
+  const score = obj.malscore || obj.info?.score || 0;
+  const family = obj.malfamily || obj.info?.family;
+  const target = obj.target?.file?.name || obj.target?.url || obj.sample?.name;
+  const verdict = obj.verdict || (score >= 7 ? "malicious" : score >= 4 ? "suspicious" : "clean");
+  const isMalicious = /malicious/i.test(verdict);
+  return {
+    timestamp: obj.info?.started ? new Date(obj.info.started) : new Date(),
+    source: "cuckoo",
+    level: isMalicious ? "error" : score >= 4 ? "warn" : "info",
+    category: "sandbox",
+    message: `[Cuckoo] task=${obj.task_id || ""} verdict=${verdict} family=${family || ""} score=${score} target=${target || ""}`,
+    action: isMalicious ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cuckoo-json",
+  };
+}
+
+// TheHive SOAR case/alert JSON
+//   { "id": "THV-5678", "title": "Phishing Campaign", "severity": 3,
+//     "status": "InProgress", "assignee": "analyst1", "tlp": 2, "type": "case" }
+function parseTheHiveJson(obj: any): NormalizedLog | null {
+  if (!obj?.id?.toString().startsWith("THV-") && !obj?.thehive_id) return null;
+  if (!obj?.severity && !obj?.tlp) return null;
+  const sev = typeof obj.severity === "number" ? obj.severity : parseInt(obj.severity || "1");
+  return {
+    timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    source: "thehive",
+    level: sev >= 3 ? "error" : sev >= 2 ? "warn" : "info",
+    category: "soar",
+    message: `[TheHive] ${obj.title || "case"} id=${obj.id || ""} severity=${obj.severity || ""} status=${obj.status || ""}`,
+    user: obj.assignee || obj.owner,
+    action: /closed|resolved/i.test(obj.status || "") ? "allow" : "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "thehive-json",
+  };
+}
+
+// ANY.RUN sandbox analysis JSON
+//   { "taskId": "AR-9012", "verdict": "Malicious", "threatName": "AgentTesla",
+//     "score": 100, "networkActivity": true, "sha256": "abc...", "environment": "Windows10" }
+function parseAnyRunJson(obj: any): NormalizedLog | null {
+  if (!obj?.taskId?.toString().startsWith("AR-") && !obj?.anyrun_task_id) return null;
+  if (!obj?.verdict && !obj?.score) return null;
+  const isMalicious = /malicious/i.test(obj.verdict || "");
+  const score = typeof obj.score === "number" ? obj.score : parseInt(obj.score || "0");
+  return {
+    timestamp: obj.date ? new Date(obj.date) : new Date(),
+    source: "anyrun",
+    level: isMalicious ? "error" : score >= 50 ? "warn" : "info",
+    category: "sandbox",
+    message: `[ANY.RUN] task=${obj.taskId || ""} verdict=${obj.verdict || ""} threat=${obj.threatName || ""} score=${score}`,
+    action: isMalicious ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "anyrun-json",
+  };
+}
+
+// Hybrid Analysis malware sandbox JSON
+//   { "sha256": "abc123", "threat_score": 100, "verdict": "malicious",
+//     "environment_id": 120, "environment_description": "Windows 10 64 bit",
+//     "av_detect": 70, "vx_family": "Ryuk" }
+function parseHybridAnalysisJson(obj: any): NormalizedLog | null {
+  if (!obj?.threat_score && !obj?.hybrid_analysis_score) return null;
+  if (!obj?.verdict && !obj?.vx_family) return null;
+  const score = typeof obj.threat_score === "number" ? obj.threat_score : parseInt(obj.threat_score || "0");
+  const family = obj.vx_family || obj.family;
+  const isMalicious = /malicious/i.test(obj.verdict || "");
+  return {
+    timestamp: obj.analysis_start_time ? new Date(obj.analysis_start_time) : new Date(),
+    source: "hybrid-analysis",
+    level: score >= 80 ? "error" : score >= 40 ? "warn" : "info",
+    category: "sandbox",
+    message: `[HybridAnalysis] verdict=${obj.verdict || ""} family=${family || ""} score=${score} avDetect=${obj.av_detect || ""}%`,
+    action: isMalicious || score >= 70 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "hybrid-analysis-json",
+  };
+}
+
+// Palo Alto Cortex XSOAR incident JSON
+//   { "id": "XSOAR-3456", "type": "Phishing", "severity": 3, "status": 1,
+//     "playbookId": "Auto_Remediate", "owner": "soc_team", "name": "Phishing - jdoe" }
+function parseCortexXSOARJson(obj: any): NormalizedLog | null {
+  if (!obj?.id?.toString().startsWith("XSOAR-") && !obj?.xsoar_incident_id) return null;
+  if (!obj?.severity && !obj?.playbookId) return null;
+  const sev = typeof obj.severity === "number" ? obj.severity : parseInt(obj.severity || "0");
+  const statusMap: Record<number, string> = { 0: "Pending", 1: "Active", 2: "Done", 3: "Archive" };
+  const statusStr = statusMap[obj.status] || obj.status?.toString() || "";
+  return {
+    timestamp: obj.created ? new Date(obj.created) : new Date(),
+    source: "cortex-xsoar",
+    level: sev >= 3 ? "error" : sev >= 2 ? "warn" : "info",
+    category: "soar",
+    message: `[CortexXSOAR] ${obj.type || "incident"} id=${obj.id || ""} severity=${sev} playbook=${obj.playbookId || ""} status=${statusStr}`,
+    user: obj.owner,
+    action: statusStr === "Done" || statusStr === "Archive" ? "allow" : "alert",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cortex-xsoar-json",
   };
 }
 
@@ -26071,6 +26301,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 76 JSON parsers — Cuckoo, TheHive, ANY.RUN, Hybrid Analysis, Cortex XSOAR ───────────
+
+    // Cuckoo Sandbox — needs task_id + malscore|info.score + malfamily|verdict
+    const cuckooJ = parseCuckooJson(obj);
+    if (cuckooJ) return cuckooJ;
+
+    // TheHive SOAR — needs id (THV-*) + severity + tlp + status
+    const theHiveJ = parseTheHiveJson(obj);
+    if (theHiveJ) return theHiveJ;
+
+    // ANY.RUN — needs taskId (AR-*) + verdict + score
+    const anyRunJ = parseAnyRunJson(obj);
+    if (anyRunJ) return anyRunJ;
+
+    // Hybrid Analysis — needs threat_score + verdict|vx_family
+    const hybridAnalysisJ = parseHybridAnalysisJson(obj);
+    if (hybridAnalysisJ) return hybridAnalysisJ;
+
+    // Cortex XSOAR — needs id (XSOAR-*) + severity + playbookId
+    const cortexXSOARJ = parseCortexXSOARJson(obj);
+    if (cortexXSOARJ) return cortexXSOARJ;
+
     // ── Batch 75 JSON parsers — Cowrie, OpenCanary, Glastopf, T-Pot, Vector ───────────────────────
 
     // Cowrie honeypot — needs eventid (cowrie.*) + src_ip + sensor
@@ -29424,6 +29676,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 76 — Cuckoo Sandbox, TheHive SOAR, ANY.RUN, Hybrid Analysis, Cortex XSOAR ─────────────
+
+  // 527. Cuckoo Sandbox malware analysis
+  if (/\b(?:cuckoo[.\-]sandbox|cuckoo[.\-]analysis|cuckoo[.\-]mist)\b/i.test(trimmed) && /\b(?:task_id=\d|verdict=|cuckoo_score=|cuckoo_report=|family=)\b/i.test(trimmed)) {
+    const parsed = parseCuckooSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 528. TheHive SOAR case
+  if (/\b(?:thehive[.\-]io|the[.\-]hive[.\-]soar|thehive[.\-]case)\b/i.test(trimmed) && /\b(?:case_id=THV-|thehive_case=|hive_alert=|severity=\d|tlp=\d)\b/i.test(trimmed)) {
+    const parsed = parseTheHiveSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 529. ANY.RUN sandbox analysis
+  if (/\b(?:any[.\-]run|anyrun[.\-]io|any[.\-]run[.\-]sandbox)\b/i.test(trimmed) && /\b(?:task_id=AR-|anyrun_verdict=|anyrun_score=|threat_name=)\b/i.test(trimmed)) {
+    const parsed = parseAnyRunSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 530. Hybrid Analysis sandbox
+  if (/\b(?:hybrid[.\-]analysis|hybridanalysis[.\-]com|ha[.\-]sandbox)\b/i.test(trimmed) && /\b(?:threat_score=\d|ha_verdict=|hybrid_verdict=|environment=Windows|environment=Linux)\b/i.test(trimmed)) {
+    const parsed = parseHybridAnalysisSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 531. Palo Alto Cortex XSOAR
+  if (/\b(?:cortex[.\-]xsoar|xsoar[.\-]demisto|cortex[.\-]soar)\b/i.test(trimmed) && /\b(?:incident_id=XSOAR-|xsoar_alert=|playbook=|demisto_incident=)\b/i.test(trimmed)) {
+    const parsed = parseCortexXSOARSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 75 — Cowrie Honeypot, OpenCanary, Glastopf, T-Pot, Vector Pipeline ─────────────────────
 
   // 522. Cowrie SSH/Telnet honeypot
@@ -31642,6 +31926,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 76: Cuckoo Sandbox, TheHive SOAR, ANY.RUN, Hybrid Analysis, Cortex XSOAR ──────────────────
+  { name: "Cuckoo Sandbox (syslog)", format: "Syslog/Text", vendors: "Cuckoo malware analysis sandbox event syslog", detector: "cuckoo-sandbox keyword with task_id=N|verdict=|cuckoo_score=|family= fields" },
+  { name: "TheHive SOAR (syslog)", format: "Syslog/Text", vendors: "TheHive security incident response case syslog", detector: "thehive-io keyword with case_id=THV-|severity=N|tlp=N|thehive_case= fields" },
+  { name: "ANY.RUN Sandbox (syslog)", format: "Syslog/Text", vendors: "ANY.RUN interactive sandbox analysis syslog", detector: "any-run|anyrun-io keyword with task_id=AR-|anyrun_verdict=|threat_name= fields" },
+  { name: "Hybrid Analysis (syslog)", format: "Syslog/Text", vendors: "Hybrid Analysis malware sandbox syslog", detector: "hybrid-analysis keyword with threat_score=N|ha_verdict=|environment=Windows fields" },
+  { name: "Cortex XSOAR (syslog)", format: "Syslog/Text", vendors: "Palo Alto Cortex XSOAR SOAR platform incident syslog", detector: "cortex-xsoar keyword with incident_id=XSOAR-|playbook=|xsoar_alert= fields" },
+  { name: "Cuckoo Sandbox (JSON)", format: "JSON", vendors: "Cuckoo malware analysis sandbox JSON report", detector: "task_id + malscore|info.score + malfamily|verdict in JSON" },
+  { name: "TheHive SOAR (JSON)", format: "JSON", vendors: "TheHive security incident response case JSON", detector: "id (THV-*) + severity + tlp + status + title in JSON" },
+  { name: "ANY.RUN Sandbox (JSON)", format: "JSON", vendors: "ANY.RUN interactive sandbox analysis JSON", detector: "taskId (AR-*) + verdict + score + threatName in JSON" },
+  { name: "Hybrid Analysis (JSON)", format: "JSON", vendors: "Hybrid Analysis malware sandbox JSON report", detector: "threat_score + verdict|vx_family + av_detect in JSON" },
+  { name: "Cortex XSOAR (JSON)", format: "JSON", vendors: "Palo Alto Cortex XSOAR SOAR incident JSON", detector: "id (XSOAR-*) + severity + playbookId + owner + status in JSON" },
 
   // ── Batch 75: Cowrie Honeypot, OpenCanary, Glastopf, T-Pot, Vector Pipeline ────────────────────────
   { name: "Cowrie SSH Honeypot (syslog)", format: "Syslog/Text", vendors: "Cowrie SSH/Telnet honeypot event syslog", detector: "cowrie keyword with eventid=cowrie.*|sensor=|cowrie_session= fields" },
