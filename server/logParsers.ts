@@ -5379,6 +5379,143 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 51 — Okta Identity, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────────
+
+// Okta Workforce Identity syslog (system log)
+//   okta: actor=alice@corp.com event_type=user.session.start outcome=SUCCESS target=VPN app=Okta ip=1.2.3.4 geo=US
+function parseOktaWorkforceSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:okta|okta.*identity)\b/i.test(line)) return null;
+  if (!/\b(?:event_type=|outcome=|actor=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const actor = /actor=(\S+)/i.exec(line)?.[1] ?? "";
+  const eventType = /event_type=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const outcome = /outcome=(\w+)/i.exec(line)?.[1] ?? "";
+  const target = /target=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ip = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const geo = /geo=(\w{2})/i.exec(line)?.[1] ?? "";
+  const lvl = /FAILURE|DENIED|LOCKED/i.test(outcome) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "okta-workforce",
+    level: lvl,
+    category: "authentication",
+    message: `Okta ${eventType} outcome=${outcome} actor=${actor} target=${target} ip=${ip} geo=${geo}`,
+    user: actor,
+    sourceIp: ip,
+    action: eventType,
+    rawLine: line,
+    parserUsed: "parseOktaWorkforceSyslog",
+  };
+}
+
+// Ping Identity / PingFederate syslog
+//   pingfed: event=OAuthAuthzCode client_id=myapp user=bob@corp.com result=success grant_type=code ip=1.2.3.4
+function parsePingIdentitySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:pingfederate|pingidentity|ping.*federation|PingFed)\b/i.test(line)) return null;
+  if (!/\b(?:client_id=|grant_type=|event=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const clientId = /client_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
+  const grantType = /grant_type=(\S+)/i.exec(line)?.[1] ?? "";
+  const ip = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /fail|deny|error/i.test(result) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "ping-identity",
+    level: lvl,
+    category: "authentication",
+    message: `PingFed ${event} client=${clientId} user=${user} result=${result} grant=${grantType} ip=${ip}`,
+    user,
+    sourceIp: ip,
+    action: event,
+    rawLine: line,
+    parserUsed: "parsePingIdentitySyslog",
+  };
+}
+
+// SailPoint IdentityIQ (IIQ) syslog
+//   sailpoint: task=AccessRequest identity=bob.smith entitlement=FinanceRead approver=alice action=approved policy=SoD
+function parseSailPointIIQSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sailpoint|identityiq|IIQ\b)\b/i.test(line)) return null;
+  if (!/\b(?:identity=|entitlement=|task=|policy=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const task = /task=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const identity = /identity=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const entitlement = /entitlement=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const approver = /approver=(\S+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl = /rejected|revoke|violation/i.test(action + task) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "sailpoint-iiq",
+    level: lvl,
+    category: "identity",
+    message: `SailPoint ${task} identity=${identity} entitlement=${entitlement} approver=${approver} action=${action} policy=${policy}`,
+    user: identity,
+    action,
+    rawLine: line,
+    parserUsed: "parseSailPointIIQSyslog",
+  };
+}
+
+// CyberArk PAM syslog
+//   cyberark: vault=ProdVault safe=Finance account=svc-oracle user=alice session_id=S123 activity=Retrieve action=success
+function parseCyberArkSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cyberark|CyberArk|EPM\b)\b/i.test(line)) return null;
+  if (!/\b(?:vault=|safe=|account=|session_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const vault = /vault=(\S+)/i.exec(line)?.[1] ?? "";
+  const safe = /safe=(\S+)/i.exec(line)?.[1] ?? "";
+  const account = /account=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const sessionId = /session_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const activity = /activity=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /fail|deny|error|illegal/i.test(action + activity) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cyberark-pam",
+    level: lvl,
+    category: "identity",
+    message: `CyberArk ${activity} vault=${vault} safe=${safe} account=${account} user=${user} session=${sessionId} action=${action}`,
+    user,
+    action,
+    rawLine: line,
+    parserUsed: "parseCyberArkSyslog",
+  };
+}
+
+// Delinea (Thycotic) Secret Server syslog
+//   delinea: user=alice event=SecretView secret_id=42 secret_name=ProdDB folder=Servers ip=10.1.2.3 result=success
+function parseDelineaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:delinea|thycotic|secret.*server|SecretServer)\b/i.test(line)) return null;
+  if (!/\b(?:secret_id=|secret_name=|event=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const secretId = /secret_id=(\d+)/i.exec(line)?.[1] ?? "";
+  const secretName = /secret_name=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const folder = /folder=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const ip = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const result = /result=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /fail|deny/i.test(result) ? "warn" : /delete|disable|checkout.*force/i.test(event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "delinea-secret-server",
+    level: lvl,
+    category: "identity",
+    message: `Delinea ${event} user=${user} secret=${secretId}:${secretName} folder=${folder} ip=${ip} result=${result}`,
+    user,
+    sourceIp: ip,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseDelineaSyslog",
+  };
+}
+
 // ── Batch 50 — HashiCorp Vault, Kubernetes Audit, Prisma Cloud, F5 BIG-IP, Cisco Duo ──────────
 
 // HashiCorp Vault audit syslog
@@ -10151,6 +10288,86 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 51 JSON parsers — Okta, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────
+
+function parseOktaWorkforceJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Okta System Log JSON: eventType + actor.login + outcome.result
+  const eventType = obj.eventType ?? obj.event_type ?? "";
+  const actor = obj.actor?.login ?? obj.actor?.alternateId ?? "";
+  if (!eventType || !actor) return null;
+  if (!obj.outcome && !obj.target && !obj.client) return null;
+  const outcome = obj.outcome?.result ?? "";
+  const reason = obj.outcome?.reason ?? "";
+  const target = obj.target?.[0]?.displayName ?? obj.target?.[0]?.alternateId ?? "";
+  const ip = obj.client?.ipAddress ?? obj.request?.ipChain?.[0]?.ip ?? "";
+  const geo = obj.client?.geographicalContext?.country ?? "";
+  const lvl = /FAILURE|DENIED|LOCKED/i.test(outcome) ? "warn" : "info";
+  return {
+    timestamp: obj.published ? new Date(obj.published) : new Date(),
+    source: "okta-workforce",
+    level: lvl,
+    category: "authentication",
+    message: `Okta ${eventType} outcome=${outcome} actor=${actor} target=${target} ip=${ip} geo=${geo} reason=${reason}`,
+    user: actor,
+    sourceIp: ip,
+    action: eventType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseOktaWorkforceJson",
+  };
+}
+
+function parseSailPointIIQJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // SailPoint IIQ REST API event: taskName + ownerName + completionStatus
+  const taskName = obj.taskName ?? obj.task?.name ?? obj.type ?? "";
+  const identity = obj.targetName ?? obj.nativeIdentity ?? obj.ownerName ?? "";
+  if (!taskName && !identity) return null;
+  if (!obj.entitlementChanges && !obj.completionStatus && !obj.policyViolations) return null;
+  const status = obj.completionStatus ?? obj.status ?? "";
+  const approver = obj.requesterDisplayName ?? obj.approver ?? "";
+  const entitlement = obj.entitlementChanges?.[0]?.displayName ?? "";
+  const lvl = /Failed|Rejected|Violation/i.test(status + taskName) ? "warn" : "info";
+  return {
+    timestamp: obj.created ? new Date(obj.created) : new Date(),
+    source: "sailpoint-iiq",
+    level: lvl,
+    category: "identity",
+    message: `SailPoint ${taskName} identity=${identity} entitlement=${entitlement} approver=${approver} status=${status}`,
+    user: identity,
+    action: taskName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseSailPointIIQJson",
+  };
+}
+
+function parseDelineaJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Delinea Secret Server: EventType + SecretId + SecretName + UserDisplayName
+  const eventType = obj.EventType ?? obj.event_type ?? obj.Action ?? "";
+  const secretId = obj.SecretId ?? obj.secret_id ?? "";
+  if (!eventType && !secretId) return null;
+  if (!obj.SecretName && !obj.UserDisplayName && !obj.FolderPath) return null;
+  const secretName = obj.SecretName ?? obj.secret_name ?? "";
+  const user = obj.UserDisplayName ?? obj.UserName ?? obj.user ?? "";
+  const folder = obj.FolderPath ?? obj.folder ?? "";
+  const ip = obj.IpAddress ?? obj.ip ?? "";
+  const result = obj.Result ?? obj.result ?? "";
+  const lvl = /fail|deny/i.test(result) ? "warn" : /Delete|Disable|Force/i.test(eventType) ? "warn" : "info";
+  return {
+    timestamp: obj.DateRecorded ? new Date(obj.DateRecorded) : new Date(),
+    source: "delinea-secret-server",
+    level: lvl,
+    category: "identity",
+    message: `Delinea ${eventType} user=${user} secret=${secretId}:${secretName} folder=${folder} ip=${ip} result=${result}`,
+    user,
+    sourceIp: ip,
+    action: eventType,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDelineaJson",
   };
 }
 
@@ -20848,6 +21065,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 51 JSON parsers — Okta, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ────────
+
+    // Okta System Log — needs eventType + actor.login + outcome.result + client.ipAddress
+    const oktaB51 = parseOktaWorkforceJson(obj);
+    if (oktaB51) return oktaB51;
+
+    // Ping Identity / PingFederate — needs event.type + actorUserId + applicationId
+    const pingB51 = parsePingIdentityJson(obj);
+    if (pingB51) return pingB51;
+
+    // SailPoint IdentityIQ — needs taskName + targetName + completionStatus + entitlementChanges
+    const sailpointB51 = parseSailPointIIQJson(obj);
+    if (sailpointB51) return sailpointB51;
+
+    // CyberArk PAM — needs Vault + Safe + Activity + AccountName + User
+    const cyberarkB51 = parseCyberArkJson(obj);
+    if (cyberarkB51) return cyberarkB51;
+
+    // Delinea Secret Server — needs EventType + SecretId + SecretName + UserDisplayName
+    const delineaB51 = parseDelineaJson(obj);
+    if (delineaB51) return delineaB51;
+
     // ── Batch 50 JSON parsers — HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework ────
 
     // HashiCorp Vault audit — needs type=request|response + request.path + auth.display_name
@@ -23723,6 +23962,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 51 — Okta Identity, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────────
+
+  // 408. Okta Workforce Identity syslog
+  if (/\b(?:okta|okta.*identity)\b/i.test(trimmed) && /\b(?:event_type=|outcome=|actor=)\b/i.test(trimmed)) {
+    const parsed = parseOktaWorkforceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 409. Ping Identity / PingFederate syslog
+  if (/\b(?:pingfederate|pingidentity|ping.*federation|PingFed)\b/i.test(trimmed) && /\b(?:client_id=|grant_type=|event=)\b/i.test(trimmed)) {
+    const parsed = parsePingIdentitySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 410. SailPoint IdentityIQ syslog
+  if (/\b(?:sailpoint|identityiq|IIQ\b)\b/i.test(trimmed) && /\b(?:identity=|entitlement=|task=)\b/i.test(trimmed)) {
+    const parsed = parseSailPointIIQSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 411. CyberArk PAM syslog
+  if (/\b(?:cyberark|CyberArk|EPM\b)\b/i.test(trimmed) && /\b(?:vault=|safe=|session_id=)\b/i.test(trimmed)) {
+    const parsed = parseCyberArkSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 412. Delinea / Thycotic Secret Server syslog
+  if (/\b(?:delinea|thycotic|secret.*server|SecretServer)\b/i.test(trimmed) && /\b(?:secret_id=|secret_name=|event=)\b/i.test(trimmed)) {
+    const parsed = parseDelineaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 50 — HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework ───────────────
 
   // 403. HashiCorp Vault audit syslog
@@ -25183,6 +25454,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 51: Okta Identity, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────────
+  { name: "Okta Workforce Identity (syslog)", format: "Syslog/Text", vendors: "Okta Workforce Identity Cloud system log syslog", detector: "okta keyword with event_type=|outcome=|actor= fields" },
+  { name: "Ping Identity / PingFederate (syslog)", format: "Syslog/Text", vendors: "Ping Identity / PingFederate OAuth/OIDC federation syslog", detector: "pingfederate|pingidentity keyword with client_id=|grant_type=|event= fields" },
+  { name: "SailPoint IdentityIQ (syslog)", format: "Syslog/Text", vendors: "SailPoint IdentityIQ (IIQ) access request and governance syslog", detector: "sailpoint|identityiq keyword with identity=|entitlement=|task= fields" },
+  { name: "CyberArk PAM (syslog)", format: "Syslog/Text", vendors: "CyberArk Enterprise Password Vault / PAM privileged access syslog", detector: "cyberark keyword with vault=|safe=|session_id= fields" },
+  { name: "Delinea / Thycotic Secret Server (syslog)", format: "Syslog/Text", vendors: "Delinea (formerly Thycotic) Secret Server privileged access syslog", detector: "delinea|thycotic|secret.*server keyword with secret_id=|secret_name=|event= fields" },
+  { name: "Okta Workforce Identity (JSON)", format: "JSON", vendors: "Okta System Log JSON (Events API / LogStream)", detector: "eventType + actor.login + outcome.result + client.ipAddress in JSON" },
+  { name: "Ping Identity / PingFederate (JSON)", format: "JSON", vendors: "Ping Identity / PingOne / PingFederate event JSON", detector: "event.type + actorUserId + applicationId + ipAddress in JSON" },
+  { name: "SailPoint IdentityIQ (JSON)", format: "JSON", vendors: "SailPoint IdentityIQ access request / certification event JSON (REST API)", detector: "taskName + targetName + completionStatus + entitlementChanges[] in JSON" },
+  { name: "CyberArk PAM (JSON)", format: "JSON", vendors: "CyberArk Enterprise Password Vault / PAS JSON audit event", detector: "Vault + Safe + Activity + AccountName + User + Timestamp in JSON" },
+  { name: "Delinea / Thycotic Secret Server (JSON)", format: "JSON", vendors: "Delinea Secret Server secret access / audit event JSON (REST API)", detector: "EventType + SecretId + SecretName + UserDisplayName + IpAddress in JSON" },
 
   // ── Batch 50: HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework, Wiz ─────────────
   { name: "HashiCorp Vault Audit (syslog)", format: "Syslog/Text", vendors: "HashiCorp Vault secrets management audit syslog", detector: "vault|hashicorp.*vault keyword with path=|op=|client_token=|auth_type= fields" },
