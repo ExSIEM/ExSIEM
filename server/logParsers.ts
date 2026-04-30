@@ -4704,6 +4704,133 @@ function parseTraefik(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 15 JSON parsers ─────────────────────────────────────────────────────
+
+// Trend Micro Vision One / XDR alert JSON
+//   { "id": "...", "severity": "critical|high|medium|low", "alertProvider": "...", "model": "...", "indicators": [...] }
+function parseTrendMicroXDR(obj: any): NormalizedLog | null {
+  if (!obj?.alertProvider || !obj?.severity || !obj?.model) return null;
+  if (!/trend|trendmicro|visionone/i.test(String(obj.alertProvider || ""))) return null;
+  const sev = String(obj.severity).toLowerCase();
+  return {
+    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    source: "trendmicro-xdr",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "edr",
+    message: `[${obj.alertProvider}] ${obj.model || obj.description || ""} sev=${obj.severity}`,
+    sourceIp: (obj.indicators || []).find((i: any) => i.type === "ip")?.value,
+    user: (obj.indicators || []).find((i: any) => i.type === "user")?.value,
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "trendmicro-xdr",
+  };
+}
+
+// Microsoft Defender XDR / 365 Defender alert JSON
+//   { "id": "...", "alertType": "...", "title": "...", "severity": "High|Medium|Low|Informational",
+//     "serviceSource": "microsoftDefenderForEndpoint|...", "category": "..." }
+function parseMSDefenderXDR(obj: any): NormalizedLog | null {
+  if (!obj?.alertType || !obj?.serviceSource || !obj?.title) return null;
+  if (!/microsoft|Defender|Endpoint|Office365|CloudAppSecurity/i.test(obj.serviceSource)) return null;
+  if (obj.severity === undefined && !obj.status) return null;
+  const sev = String(obj.severity || "").toLowerCase();
+  return {
+    timestamp: obj.createdDateTime ? new Date(obj.createdDateTime) : new Date(),
+    source: "ms-defender-xdr",
+    level: /high|critical/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: obj.category || "threat-detection",
+    message: `[${obj.serviceSource}] ${obj.title} sev=${obj.severity || "?"}`,
+    sourceIp: obj.evidence?.find((e: any) => e["@odata.type"]?.includes("ip"))?.ipAddress,
+    user: obj.evidence?.find((e: any) => e["@odata.type"]?.includes("user"))?.userPrincipalName,
+    action: /high|critical/.test(sev) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "ms-defender-xdr",
+  };
+}
+
+// Deep Instinct prevention platform JSON
+//   { "type": "STATIC_ANALYSIS|BEHAVIORAL", "threat_severity": "VERY_HIGH|HIGH|...",
+//     "file_name": "...", "device_name": "...", "status": "PREVENTED|DETECTED" }
+function parseDeepInstinct(obj: any): NormalizedLog | null {
+  if (!obj?.threat_severity || !obj?.file_name || !obj?.device_name) return null;
+  if (!/STATIC_ANALYSIS|BEHAVIORAL|RANSOMWARE|EXPLOIT/i.test(obj.type || obj.threat_type || "")) return null;
+  const sev = String(obj.threat_severity).toUpperCase();
+  const isPrevented = /PREVENTED|BLOCKED/i.test(obj.status || "");
+  return {
+    timestamp: obj.timestamp || obj.insertion_timestamp ? new Date(obj.timestamp || obj.insertion_timestamp) : new Date(),
+    source: "deep-instinct",
+    level: /VERY_HIGH|HIGH/.test(sev) ? "error" : /MEDIUM/.test(sev) ? "warn" : "info",
+    category: "endpoint-security",
+    message: `[DeepInstinct] ${obj.type || obj.threat_type || ""} file=${obj.file_name} device=${obj.device_name} status=${obj.status || "?"}`,
+    hostname: obj.device_name,
+    user: obj.user_name,
+    action: isPrevented ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "deep-instinct",
+  };
+}
+
+// IBM QRadar SIEM REST API offense JSON
+//   { "id": N, "description": "...", "offense_type": N, "severity": N, "magnitude": N,
+//     "source_address_ids": [...], "status": "OPEN|CLOSED" }
+function parseQRadarJson(obj: any): NormalizedLog | null {
+  if (!obj?.offense_type || obj?.severity === undefined || !obj?.description) return null;
+  if (typeof obj.offense_type !== "number" || typeof obj.severity !== "number") return null;
+  const sev = obj.severity || 0;
+  return {
+    timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
+    source: "qradar",
+    level: sev >= 8 ? "error" : sev >= 5 ? "warn" : "info",
+    category: "siem",
+    message: `[QRadar] offense#${obj.id || "?"} sev=${sev} mag=${obj.magnitude || "?"}: ${obj.description.substring(0, 200)}`,
+    action: sev >= 7 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "qradar-json",
+  };
+}
+
+// Nessus / Tenable.sc vulnerability scan JSON
+//   { "plugin_id": N, "severity": N(0-4), "plugin_name": "...", "host": { "hostname": "...", "ip": "..." } }
+function parseNessusScan(obj: any): NormalizedLog | null {
+  if (!obj?.plugin_id || typeof obj?.severity !== "number" || !obj?.plugin_name) return null;
+  if (!obj?.host?.ip && !obj?.host?.hostname) return null;
+  const sevMap: Record<number, "error"|"warn"|"info"> = { 4: "error", 3: "error", 2: "warn", 1: "info", 0: "info" };
+  return {
+    timestamp: obj.first_found || obj.last_found ? new Date(obj.first_found || obj.last_found) : new Date(),
+    source: "nessus",
+    level: sevMap[obj.severity] || "info",
+    category: "vulnerability",
+    message: `[Nessus] plugin=${obj.plugin_id} "${obj.plugin_name}" sev=${obj.severity} host=${obj.host.ip || obj.host.hostname}`,
+    sourceIp: obj.host?.ip,
+    hostname: obj.host?.hostname,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "nessus",
+  };
+}
+
+// WithSecure (F-Secure) Elements JSON
+//   { "engine": "epProtection|epDetection|epResponse", "severity": "critical|high|...",
+//     "device": { "name": "...", "id": "..." }, "details": { "reason": "...", "filePath": "..." } }
+function parseWithSecure(obj: any): NormalizedLog | null {
+  if (!obj?.engine || !obj?.severity || !obj?.device) return null;
+  if (!/epProtection|epDetection|epResponse|SecurityEvent|EPP|EDR/i.test(obj.engine)) return null;
+  const sev = String(obj.severity).toLowerCase();
+  return {
+    timestamp: obj.timestamp || obj.created ? new Date(obj.timestamp || obj.created) : new Date(),
+    source: "withsecure",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "endpoint-security",
+    message: `[WithSecure] ${obj.engine} sev=${obj.severity} device=${obj.device?.name || ""} ${obj.details?.reason || ""}`,
+    hostname: obj.device?.name,
+    user: obj.user?.name,
+    action: /block|prevented/i.test(obj.action || obj.details?.action || "") ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "withsecure",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 14 JSON parsers ─────────────────────────────────────────────────────
 
 // Sophos XG / SFOS JSON (UTM events via Sophos Central API)
@@ -4961,6 +5088,187 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
     action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "panther-siem",
+  };
+}
+
+// ── Batch 15 text parsers ─────────────────────────────────────────────────────
+
+// Mimecast email security syslog (non-JSON)
+//   MTA accept/reject log: Mon DD HH:MM:SS mta1 mimecast[PID]: ... from=<...> to=<...> status=...
+function parseMimecastSyslog(line: string): NormalizedLog | null {
+  if (!/mimecast|MIMECAST|MC_LOG/i.test(line)) return null;
+  const from = line.match(/\bfrom=<([^>]+)>/)?.[1] || line.match(/\bsender=([^\s,]+)/i)?.[1];
+  const to = line.match(/\bto=<([^>]+)>/)?.[1] || line.match(/\brecipient=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=(\S+)/)?.[1];
+  const act = line.match(/\baction=(\S+)/i)?.[1];
+  const isBlock = /reject|block|quarantine|hold|spam|virus/i.test(status || act || "");
+  return {
+    timestamp: new Date(),
+    source: "mimecast",
+    level: isBlock ? "warn" : "info",
+    category: "email-security",
+    message: `[mimecast] from=${from || ""} to=${to || ""} status=${status || act || ""}`,
+    user: from,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "mimecast-syslog",
+  };
+}
+
+// Forcepoint Web / DLP syslog
+//   forcepoint: user=... category=... action=permitted|denied url=...
+function parseForcepointWeb(line: string): NormalizedLog | null {
+  if (!/forcepoint|Forcepoint|websense|WEBSENSE/i.test(line)) return null;
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const url = line.match(/\burl=([^\s,]+)/i)?.[1] || line.match(/\bURI=([^\s,]+)/)?.[1];
+  const cat = line.match(/\bcategory="?([^"\s,]+)"?/i)?.[1];
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const isDeny = /denied|blocked|quarantine/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "forcepoint",
+    level: isDeny ? "warn" : "info",
+    category: "web-security",
+    message: `[forcepoint] user=${user || ""} url=${url || ""} cat=${cat || ""} action=${action || ""}`,
+    user,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "forcepoint",
+  };
+}
+
+// Symantec Endpoint Protection (SEP) syslog
+//   Symantec Endpoint: Site: ... Server: ... Risk name: ... File: ...
+function parseSymantecSEP(line: string): NormalizedLog | null {
+  if (!/symantec.endpoint|Symantec Endpoint|SEP\b|norton.*endpoint/i.test(line)) return null;
+  const risk = line.match(/Risk name:\s*([^,\n]+)/)?.[1]?.trim();
+  const file = line.match(/File:\s*([^,\n]+)/)?.[1]?.trim();
+  const computer = line.match(/Computer:\s*([^\s,\n]+)/)?.[1];
+  const action = line.match(/\bAction:\s*(\S+)/)?.[1] || line.match(/\baction=(\S+)/i)?.[1];
+  const isBlock = /block|quarantine|delete/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "symantec-sep",
+    level: risk ? "error" : isBlock ? "warn" : "info",
+    category: "endpoint-security",
+    message: `[SEP] risk=${risk || "none"} file=${file || ""} action=${action || ""} host=${computer || ""}`,
+    hostname: computer,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "symantec-sep",
+  };
+}
+
+// Trend Micro Deep Security / Apex One syslog (text/non-CEF)
+//   Plain syslog with TM_OPP, DS_ event codes
+function parseTrendMicroSyslog(line: string): NormalizedLog | null {
+  if (!/trend.?micro|TrendMicro|Deep Security|Apex One|DS_/i.test(line)) return null;
+  if (/CEF:/i.test(line)) return null;
+  const eventCode = line.match(/\bDS_[A-Z_]+\b/)?.[0] || line.match(/\bTM_[A-Z_]+\b/)?.[0];
+  const host = line.match(/\bhost(?:name)?=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const threat = line.match(/\bthreat(?:_name)?=([^\s,]+)/i)?.[1];
+  const isBlock = /block|quarantine|clean|deny/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "trendmicro",
+    level: threat ? "error" : isBlock ? "warn" : "info",
+    category: "endpoint-security",
+    message: `[TrendMicro] ${eventCode || "event"} threat=${threat || "none"} action=${action || ""} host=${host || ""}`,
+    hostname: host,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "trendmicro",
+  };
+}
+
+// ESET endpoint security syslog (text)
+//   ESET: Threat detected: ... / User: ... / Object: ...
+function parseESETSyslog(line: string): NormalizedLog | null {
+  if (!/\beset\b|ESET\b|nod32|ESET Endpoint/i.test(line)) return null;
+  const threat = line.match(/Threat detected:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bthreat[=:]\s*([^\s,]+)/i)?.[1];
+  const object = line.match(/Object:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bfile[=:]\s*([^\s,]+)/i)?.[1];
+  const user = line.match(/User:\s*([^\s,\n]+)/)?.[1] || line.match(/\buser[=:]\s*([^\s,]+)/i)?.[1];
+  const action = line.match(/Action:\s*(\S+)/)?.[1] || line.match(/\baction[=:]\s*(\S+)/i)?.[1];
+  const isBlock = /block|quarantine|delete|clean/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "eset",
+    level: threat ? "error" : "info",
+    category: "endpoint-security",
+    message: `[ESET] threat=${threat || "none"} object=${object || ""} action=${action || ""}`,
+    user,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "eset",
+  };
+}
+
+// IBM QRadar SIEM syslog (native, non-LEEF events)
+//   QRadar: qid=... category=... sourceIP=... destinationIP=... username=...
+function parseQRadarSyslog(line: string): NormalizedLog | null {
+  if (!/qradar|QRadar|IBM QRadar/i.test(line) && !/\bqid=\d+/i.test(line)) return null;
+  if (/LEEF:/i.test(line)) return null;
+  const qid = line.match(/\bqid=(\d+)/i)?.[1];
+  const src = line.match(/\bsourceIP=([0-9a-fA-F.:]+)/i)?.[1];
+  const dst = line.match(/\bdestinationIP=([0-9a-fA-F.:]+)/i)?.[1];
+  const cat = line.match(/\bcategory=([^\s,]+)/i)?.[1];
+  const user = line.match(/\busername=([^\s,]+)/i)?.[1];
+  const sev = line.match(/\bseverity=(\d+)/i)?.[1];
+  const sevNum = parseInt(sev || "0");
+  return {
+    timestamp: new Date(),
+    source: "qradar",
+    level: sevNum >= 8 ? "error" : sevNum >= 5 ? "warn" : "info",
+    category: "siem",
+    message: `[QRadar] qid=${qid || "?"} cat=${cat || ""} src=${src || ""} dst=${dst || ""}`,
+    sourceIp: src,
+    destinationIp: dst,
+    user,
+    rawLine: line,
+    parserUsed: "qradar-syslog",
+  };
+}
+
+// Claroty / Dragos ICS/OT text syslog (newer format)
+//   claroty: asset=... protocol=... alert_type=... severity=...
+function parseClarotyDragosSyslog(line: string): NormalizedLog | null {
+  if (!/claroty|Claroty|dragos|Dragos/i.test(line)) return null;
+  if (!/alert|threat|anomaly|policy/i.test(line)) return null;
+  const asset = line.match(/\basset[=:]\s*([^\s,]+)/i)?.[1] || line.match(/\bdevice[=:]\s*([^\s,]+)/i)?.[1];
+  const proto = line.match(/\bprotocol[=:]\s*([^\s,]+)/i)?.[1];
+  const alertType = line.match(/\balert.?type[=:]\s*"?([^"\s,]+)"?/i)?.[1];
+  const sev = line.match(/\bseverity[=:]\s*"?(\w+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "ot-security",
+    level: /critical|high/i.test(sev || "") ? "error" : /medium/i.test(sev || "") ? "warn" : "info",
+    category: "ot-security",
+    message: `[OT] ${alertType || "alert"} asset=${asset || ""} protocol=${proto || ""} sev=${sev || "?"}`,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "ot-security-syslog",
+  };
+}
+
+// Rapid7 InsightVM / Nexpose vulnerability syslog
+//   r7-insight|nexpose: scan_start|scan_end|vulnerability_found asset=... vuln=...
+function parseInsightVM(line: string): NormalizedLog | null {
+  if (!/insightvm|InsightVM|nexpose|Nexpose|rapid7.*scan/i.test(line)) return null;
+  const asset = line.match(/\basset[=:]\s*([^\s,]+)/i)?.[1] || line.match(/\bhost[=:]\s*([^\s,]+)/i)?.[1];
+  const vuln = line.match(/\bvuln(?:erability)?[=:]\s*"?([^"\s,]+)"?/i)?.[1];
+  const sev = line.match(/\bseverity[=:]\s*"?(\w+)"?/i)?.[1] || line.match(/\briskscore[=:]\s*(\d+)/i)?.[1];
+  const sevNum = parseFloat(sev || "0");
+  return {
+    timestamp: new Date(),
+    source: "insightvm",
+    level: sevNum >= 7 || /critical|high/i.test(sev || "") ? "error" : sevNum >= 4 || /medium/i.test(sev || "") ? "warn" : "info",
+    category: "vulnerability",
+    message: `[InsightVM] vuln=${vuln || "scan event"} asset=${asset || ""} sev=${sev || "?"}`,
+    hostname: asset,
+    action: "allow",
+    rawLine: line,
+    parserUsed: "insightvm",
   };
 }
 
@@ -7805,6 +8113,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 15 JSON parsers ────────────────────────────────────────────────
+
+    // Trend Micro Vision One / XDR — needs alertProvider + severity + model
+    const tmXDR = parseTrendMicroXDR(obj);
+    if (tmXDR) return tmXDR;
+
+    // Microsoft Defender XDR — needs alertType + serviceSource + title
+    const msDefXDR = parseMSDefenderXDR(obj);
+    if (msDefXDR) return msDefXDR;
+
+    // Deep Instinct — needs threat_severity + file_name + device_name + STATIC_ANALYSIS|BEHAVIORAL
+    const deepInstinct = parseDeepInstinct(obj);
+    if (deepInstinct) return deepInstinct;
+
+    // IBM QRadar offense — needs offense_type(number) + severity(number) + description
+    const qradarJson = parseQRadarJson(obj);
+    if (qradarJson) return qradarJson;
+
+    // Nessus / Tenable.sc — needs plugin_id + severity(number) + plugin_name + host.ip
+    const nessus = parseNessusScan(obj);
+    if (nessus) return nessus;
+
+    // WithSecure / F-Secure Elements — needs engine=epProtection|epDetection + severity + device
+    const withSecure = parseWithSecure(obj);
+    if (withSecure) return withSecure;
+
     // ── Batch 14 JSON parsers ────────────────────────────────────────────────
 
     // Sophos XG JSON — needs type=Event::Firewall|ATP|IPS + date
@@ -8925,6 +9259,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 167. Mimecast email security syslog
+  if (/mimecast|MIMECAST|MC_LOG/i.test(trimmed)) {
+    const parsed = parseMimecastSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 168. Forcepoint Web / DLP
+  if (/forcepoint|Forcepoint|websense|WEBSENSE/i.test(trimmed)) {
+    const parsed = parseForcepointWeb(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 169. Symantec Endpoint Protection (SEP)
+  if (/symantec.endpoint|Symantec Endpoint|SEP\b|norton.*endpoint/i.test(trimmed)) {
+    const parsed = parseSymantecSEP(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 170. Trend Micro Deep Security / Apex One syslog (non-CEF)
+  if (/trend.?micro|TrendMicro|Deep Security|Apex One|DS_/i.test(trimmed) && !(/CEF:/i.test(trimmed))) {
+    const parsed = parseTrendMicroSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 171. ESET Endpoint Security syslog
+  if (/\beset\b|ESET\b|nod32/i.test(trimmed)) {
+    const parsed = parseESETSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 172. IBM QRadar syslog (non-LEEF)
+  if ((/qradar|QRadar|IBM QRadar/i.test(trimmed) || /\bqid=\d+/i.test(trimmed)) && !(/LEEF:/i.test(trimmed))) {
+    const parsed = parseQRadarSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 173. Claroty / Dragos ICS/OT syslog
+  if (/claroty|Claroty|dragos|Dragos/i.test(trimmed) && /alert|threat|anomaly|policy/i.test(trimmed)) {
+    const parsed = parseClarotyDragosSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 174. Rapid7 InsightVM / Nexpose
+  if (/insightvm|InsightVM|nexpose|Nexpose|rapid7.*scan/i.test(trimmed)) {
+    const parsed = parseInsightVM(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -9282,4 +9664,21 @@ export const PARSER_REGISTRY = [
   { name: "CyberArk PAS (JSON)", format: "JSON", vendors: "CyberArk Privileged Access Security (PAM Vault)", detector: "Type=CyberArk or PAMActionID + Username + Reason in JSON" },
   { name: "Deception (Attivo / Smokescreen)", format: "JSON", vendors: "Attivo Networks ThreatDefend, Smokescreen, deception platforms", detector: "attacker_ip + alert_type + severity in JSON" },
   { name: "Sumo Logic CSE", format: "JSON", vendors: "Sumo Logic Cloud SIEM Enterprise (CSE)", detector: "signalId + ruleId + severity(number) + entities[] in JSON" },
+  // ── Batch 15: endpoint AV/EPP/EDR, vulnerability scanning, additional SIEM ───
+  { name: "Mimecast (syslog)", format: "Syslog/Text", vendors: "Mimecast email security (MTA syslog export)", detector: "mimecast/MIMECAST keyword with from=<> to=<> status= fields" },
+  { name: "Forcepoint Web / DLP", format: "Syslog/KV", vendors: "Forcepoint Web Security, DLP (Websense)", detector: "forcepoint/websense keyword with user= url= category= action= fields" },
+  { name: "Symantec Endpoint Protection (SEP)", format: "Syslog/Text", vendors: "Symantec Endpoint Protection, Broadcom SEP", detector: "symantec.endpoint|SEP keyword with Risk name: File: Computer: Action: fields" },
+  { name: "Trend Micro Deep Security (syslog)", format: "Syslog/Text", vendors: "Trend Micro Deep Security, Apex One (non-CEF)", detector: "trend.micro|Deep Security keyword with DS_/TM_ event codes and action= fields" },
+  { name: "ESET Endpoint Security", format: "Syslog/Text", vendors: "ESET Endpoint Antivirus, ESET NOD32", detector: "eset|nod32 keyword with Threat detected: Object: Action: fields" },
+  { name: "IBM QRadar (syslog)", format: "Syslog/Text", vendors: "IBM QRadar SIEM (native syslog, non-LEEF)", detector: "qradar|QRadar keyword or qid= with sourceIP= destinationIP= severity= fields" },
+  { name: "Claroty / Dragos OT (syslog)", format: "Syslog/Text", vendors: "Claroty, Dragos (ICS/OT security) text syslog", detector: "claroty|dragos keyword with alert_type= asset= severity= fields" },
+  { name: "Rapid7 InsightVM / Nexpose", format: "Syslog/Text", vendors: "Rapid7 InsightVM, Nexpose vulnerability scanner", detector: "insightvm|nexpose keyword with vuln= asset= severity= fields" },
+  { name: "Trend Micro Vision One / XDR", format: "JSON", vendors: "Trend Micro Vision One, XDR platform", detector: "alertProvider=trendmicro + severity + model + indicators[] in JSON" },
+  { name: "Rapid7 InsightIDR", format: "JSON", vendors: "Rapid7 InsightIDR cloud SIEM", detector: "rule_name + priority=CRITICAL|HIGH|MEDIUM + ingested_at + assets[] in JSON" },
+  { name: "Microsoft Defender XDR", format: "JSON", vendors: "Microsoft Defender XDR (365 Defender), MDE, MDO", detector: "alertType + serviceSource=microsoftDefenderForEndpoint|... + title + severity in JSON" },
+  { name: "Cybereason EDR", format: "JSON", vendors: "Cybereason endpoint detection and response", detector: "malopDetectionType + malopActivityType + creationTime + affectedMachines[] in JSON" },
+  { name: "Deep Instinct", format: "JSON", vendors: "Deep Instinct prevention platform (EPP/EDR)", detector: "threat_severity + file_name + device_name + STATIC_ANALYSIS|BEHAVIORAL type in JSON" },
+  { name: "IBM QRadar offense (JSON)", format: "JSON", vendors: "IBM QRadar SIEM REST API offense export", detector: "offense_type(number) + severity(number) + description + source_address_ids in JSON" },
+  { name: "Nessus / Tenable.sc", format: "JSON", vendors: "Nessus, Tenable.sc, Tenable Security Center", detector: "plugin_id + severity(number 0-4) + plugin_name + host.ip in JSON" },
+  { name: "WithSecure / F-Secure Elements", format: "JSON", vendors: "WithSecure Elements (F-Secure) endpoint protection", detector: "engine=epProtection|epDetection|epResponse + severity + device in JSON" },
 ];
