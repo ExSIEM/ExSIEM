@@ -5053,6 +5053,203 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 22 text parsers ─────────────────────────────────────────────────────
+
+// SELinux AVC denial (audit.log / /var/log/audit/audit.log)
+//   type=AVC msg=audit(1704067200.123:456): avc: denied { read } for pid=1234 comm="bash"
+//   path="/etc/shadow" dev="sda1" ino=12345 scontext=... tcontext=...
+function parseSELinuxAVC(line: string): NormalizedLog | null {
+  if (!/type=AVC/i.test(line) || !/avc:\s+(denied|granted)/i.test(line)) return null;
+  const action = line.match(/avc:\s+(denied|granted)/i)?.[1];
+  const pid = line.match(/\bpid=(\d+)/)?.[1];
+  const comm = line.match(/\bcomm="([^"]+)"/)?.[1] || line.match(/\bcomm=([^\s]+)/)?.[1];
+  const path = line.match(/\bpath="([^"]+)"/)?.[1];
+  const perm = line.match(/\{\s+([^}]+)\s+\}/)?.[1]?.trim();
+  const ts = line.match(/audit\((\d+)\.\d+:\d+\)/)?.[1];
+  const isDenied = /denied/i.test(action || "");
+  return {
+    timestamp: ts ? new Date(parseInt(ts) * 1000) : new Date(),
+    source: "selinux",
+    level: isDenied ? "warn" : "info",
+    category: "system",
+    message: `[SELinux AVC] ${action || "denied"} { ${perm || ""} } comm="${comm || ""}" path="${path || ""}" pid=${pid || ""}`,
+    action: isDenied ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "selinux-avc",
+  };
+}
+
+// AppArmor syslog denial / audit record
+//   kernel: apparmor="DENIED" operation="open" profile="/usr/sbin/apache2" name="/etc/shadow"
+//   pid=1234 comm="apache2" requested_mask="r" denied_mask="r" fsuid=33 ouid=0
+function parseAppArmor(line: string): NormalizedLog | null {
+  if (!/apparmor=/i.test(line)) return null;
+  if (!/"(?:DENIED|AUDIT|ALLOWED)"/i.test(line)) return null;
+  const verdict = line.match(/apparmor="(\w+)"/i)?.[1];
+  const operation = line.match(/operation="([^"]+)"/i)?.[1];
+  const profile = line.match(/profile="([^"]+)"/i)?.[1];
+  const name = line.match(/\bname="([^"]+)"/i)?.[1];
+  const pid = line.match(/\bpid=(\d+)/)?.[1];
+  const isDenied = /DENIED/i.test(verdict || "");
+  return {
+    timestamp: new Date(),
+    source: "apparmor",
+    level: isDenied ? "warn" : "info",
+    category: "system",
+    message: `[AppArmor] ${verdict || "DENIED"} operation="${operation || ""}" profile="${profile || ""}" name="${name || ""}" pid=${pid || ""}`,
+    action: isDenied ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "apparmor",
+  };
+}
+
+// Microsoft Windows DNS Server debug/analytical log (text export)
+//   DNS Server log: PACKET client=<ip> query=<name> type=A result=NOERROR|NXDOMAIN|SERVFAIL
+function parseMicrosoftDNS(line: string): NormalizedLog | null {
+  if (!/\bDNS\b.*\bServer\b|W-DNS|microsoft.*dns/i.test(line)) return null;
+  if (!/PACKET|query=|QNAME|NXDOMAIN|SERVFAIL|NOERROR|QueryLogging/i.test(line)) return null;
+  const clientIp = line.match(/client[=:\s]+([\d.]+)/i)?.[1] || line.match(/ClientIP[=:\s]+([\d.]+)/i)?.[1];
+  const query = line.match(/\bquery[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\bQNAME[=:\s]+([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bresult[=:\s]+(\w+)/i)?.[1] || line.match(/\b(NXDOMAIN|SERVFAIL|NOERROR|REFUSED)\b/i)?.[1];
+  const isError = /NXDOMAIN|SERVFAIL|REFUSED|FORMERR/i.test(result || "");
+  return {
+    timestamp: new Date(),
+    source: "microsoft-dns",
+    level: isError ? "warn" : "info",
+    category: "dns",
+    message: `[MS DNS] client=${clientIp || ""} query="${query || ""}" result=${result || ""}`,
+    sourceIp: clientIp,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "microsoft-dns",
+  };
+}
+
+// Microsoft Windows DHCP Server log (standard DHCP log CSV format)
+//   ID,Date,Time,Description,IP Address,Host Name,MAC Address,...
+//   10,01/01/2024,12:00:00,Assign,192.168.1.100,client-pc,00-11-22-33-44-55
+function parseMicrosoftDHCP(line: string): NormalizedLog | null {
+  if (!/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
+  const parts = line.split(",");
+  if (parts.length < 5) return null;
+  const eventId = parts[0]?.trim();
+  const ip = parts[3]?.trim() || parts[4]?.trim();
+  const host = parts[4]?.trim() || parts[5]?.trim();
+  const mac = parts[5]?.trim() || parts[6]?.trim();
+  const desc = parts[2]?.trim() || parts[3]?.trim();
+  const isDenied = /deny|decline|nack/i.test(eventId || desc || "");
+  if (!/^\d+$/.test(eventId)) return null;
+  return {
+    timestamp: new Date(),
+    source: "microsoft-dhcp",
+    level: isDenied ? "warn" : "info",
+    category: "network",
+    message: `[MS DHCP] id=${eventId} action="${desc || ""}" ip=${ip || ""} host=${host || ""} mac=${mac || ""}`,
+    destinationIp: /^\d+\.\d+\.\d+\.\d+$/.test(ip) ? ip : undefined,
+    action: isDenied ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "microsoft-dhcp",
+  };
+}
+
+// Kandji Apple MDM platform audit / event syslog
+//   kandji: device_id=... blueprint=... event_type=... user=... compliance_status=...
+function parseKandji(line: string): NormalizedLog | null {
+  if (!/kandji|Kandji/i.test(line)) return null;
+  if (!/device_id=|blueprint=|event_type=|compliance_status=|managed_device/i.test(line)) return null;
+  const deviceId = line.match(/\bdevice_id[=:\s]+([^\s,;]+)/i)?.[1];
+  const blueprint = line.match(/\bblueprint[=:\s]+([^\s,;]+)/i)?.[1];
+  const eventType = line.match(/\bevent_type[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const compliance = line.match(/\bcompliance_status[=:\s]+([^\s,;]+)/i)?.[1];
+  const isNonCompliant = /fail|non.?compliant|blocked/i.test(compliance || eventType || "");
+  return {
+    timestamp: new Date(),
+    source: "kandji",
+    level: isNonCompliant ? "warn" : "info",
+    category: "application",
+    message: `[Kandji MDM] event=${eventType || ""} device=${deviceId || ""} blueprint=${blueprint || ""} compliance=${compliance || ""} user=${user || ""}`,
+    user,
+    action: isNonCompliant ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "kandji",
+  };
+}
+
+// Hexnode UEM (Unified Endpoint Management) syslog
+//   hexnode: device=... user=... action=lock|wipe|enroll policy=... platform=... status=...
+function parseHexnode(line: string): NormalizedLog | null {
+  if (!/hexnode|Hexnode/i.test(line)) return null;
+  if (!/action=|policy=|device=|platform=|enrollment|compliance/i.test(line)) return null;
+  const device = line.match(/\bdevice[=:\s]+([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
+  const policy = line.match(/\bpolicy[=:\s]+([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+(\w+)/i)?.[1];
+  const isAlert = /wipe|lock|quarantine|blocked|fail/i.test(action || status || "");
+  return {
+    timestamp: new Date(),
+    source: "hexnode",
+    level: isAlert ? "warn" : "info",
+    category: "application",
+    message: `[Hexnode UEM] action=${action || ""} device=${device || ""} user=${user || ""} policy=${policy || ""} status=${status || ""}`,
+    user,
+    action: /wipe|lock|deny|block/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "hexnode",
+  };
+}
+
+// FortiSIEM (Fortinet SIEM) correlation alert / incident syslog
+//   FortiSIEM: incidentId=... ruleName=... severity=... srcIp=... dstIp=... action=...
+function parseFortiSIEMAlert(line: string): NormalizedLog | null {
+  if (!/fortisiem|FortiSIEM|FSM\d+/i.test(line)) return null;
+  if (!/incidentId=|ruleName=|correlation|incident|alert/i.test(line)) return null;
+  const incId = line.match(/\bincidentId[=:\s]+([^\s,;]+)/i)?.[1];
+  const rule = line.match(/\bruleName[=:\s]+([^\s,;]+)/i)?.[1];
+  const sev = line.match(/\bseverity[=:\s]+(\d+)/i)?.[1];
+  const srcIp = line.match(/\bsrcIp[=:\s]+([\d.]+)/i)?.[1];
+  const dstIp = line.match(/\bdstIp[=:\s]+([\d.]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
+  const sevNum = parseInt(sev || "0");
+  return {
+    timestamp: new Date(),
+    source: "fortisiem",
+    level: sevNum >= 8 ? "error" : sevNum >= 5 ? "warn" : "info",
+    category: "threat",
+    message: `[FortiSIEM] incident=${incId || ""} rule="${rule || ""}" severity=${sev || ""} src=${srcIp || ""} dst=${dstIp || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    action: /block|deny|drop/i.test(action || "") ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "fortisiem-alert",
+  };
+}
+
+// Cisco Umbrella DNS Security / WLAN syslog
+//   umbrella: identity=... identities=... categories=... verdict=Allowed|Blocked url=... domain=...
+function parseCiscoUmbrellaDNS(line: string): NormalizedLog | null {
+  if (!/umbrella|Umbrella/i.test(line)) return null;
+  if (!/verdict=|categories=|domain=|identity=/i.test(line)) return null;
+  const domain = line.match(/\bdomain[=:\s]+([^\s,;]+)/i)?.[1];
+  const verdict = line.match(/\bverdict[=:\s]+(\w+)/i)?.[1];
+  const categories = line.match(/\bcategories[=:\s]+([^\s;]+)/i)?.[1];
+  const identity = line.match(/\bidentit(?:y|ies)[=:\s]+([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsrcip[=:\s]+([\d.]+)/i)?.[1] || line.match(/\bsrc[=:\s]+([\d.]+)/i)?.[1];
+  const isBlocked = /blocked|deny/i.test(verdict || "");
+  return {
+    timestamp: new Date(),
+    source: "cisco-umbrella",
+    level: isBlocked ? "warn" : "info",
+    category: "dns",
+    message: `[Umbrella DNS] verdict=${verdict || ""} domain=${domain || ""} identity=${identity || ""} categories=${categories || ""}`,
+    sourceIp: srcIp,
+    action: isBlocked ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cisco-umbrella-dns",
+  };
+}
+
 // ── Batch 21 text parsers ─────────────────────────────────────────────────────
 
 // FortiMail (Fortinet email security gateway) syslog
@@ -5293,6 +5490,195 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 22 JSON parsers ─────────────────────────────────────────────────────
+
+// Check Point CloudGuard / Harmony Endpoint alert JSON
+//   { "blade": "...", "action": "prevent|detect", "matchedKey": "...",
+//     "verdict": "Malicious|Suspicious", "severity": "Critical|High|Medium|Low",
+//     "src": "...", "computer_name": "..." }
+function parseCheckPointCloudGuard(obj: any): NormalizedLog | null {
+  if (!obj?.blade || !obj?.verdict) return null;
+  if (!/Malicious|Suspicious|Benign/i.test(obj.verdict)) return null;
+  if (!obj?.action && !obj?.matchedKey) return null;
+  const isMalicious = /Malicious/i.test(obj.verdict);
+  return {
+    timestamp: obj.time ? new Date(obj.time * 1000) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "checkpoint-cloudguard",
+    level: isMalicious ? "error" : "warn",
+    category: "threat",
+    message: `[CheckPoint CloudGuard] blade=${obj.blade} verdict=${obj.verdict} severity=${obj.severity || ""} src=${obj.src || ""} computer=${obj.computer_name || ""}`,
+    sourceIp: obj.src,
+    hostname: obj.computer_name,
+    action: /prevent|block/i.test(obj.action || "") ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "checkpoint-cloudguard",
+  };
+}
+
+// Sophos Intercept X / EDR alert JSON (Central API)
+//   { "type": "Event::Endpoint::Threat::Detected", "name": "...",
+//     "severity": "high|medium|low", "source": { "ip": "..." },
+//     "endpoint_id": "...", "endpoint_hostname": "..." }
+function parseSophosInterceptX(obj: any): NormalizedLog | null {
+  if (!obj?.endpoint_id || !obj?.endpoint_hostname) return null;
+  if (!obj?.type || !String(obj.type).startsWith("Event::Endpoint")) return null;
+  if (!obj?.severity && !obj?.name) return null;
+  const isThreat = /Threat|Malware|Exploit|Ransomware/i.test(obj.type || "");
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : obj.when ? new Date(obj.when) : new Date(),
+    source: "sophos-intercept-x",
+    level: /high|critical/i.test(obj.severity || "") ? "error" : /medium/i.test(obj.severity || "") ? "warn" : "info",
+    category: isThreat ? "threat" : "application",
+    message: `[Sophos Intercept X] type=${obj.type} name="${obj.name || ""}" severity=${obj.severity || ""} host=${obj.endpoint_hostname}`,
+    sourceIp: obj.source?.ip,
+    hostname: obj.endpoint_hostname,
+    action: isThreat ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sophos-intercept-x",
+  };
+}
+
+// Winlogbeat / Elastic ECS Windows event log JSON
+//   { "winlog": { "event_id": 4625, "channel": "Security", "provider_name": "...",
+//     "event_data": { "TargetUserName": "...", "IpAddress": "..." } },
+//     "event": { "code": "4625", "category": "authentication" } }
+function parseWinlogbeat(obj: any): NormalizedLog | null {
+  if (!obj?.winlog?.event_id) return null;
+  if (!obj?.winlog?.channel && !obj?.winlog?.provider_name) return null;
+  const wl = obj.winlog;
+  const eventId = Number(wl.event_id);
+  const ed = wl.event_data || {};
+  const user = ed.TargetUserName || ed.SubjectUserName || ed.UserName;
+  const srcIp = ed.IpAddress || ed.SourceAddress || ed.ClientAddress;
+  const isAuthFail = [4625, 4771, 4776].includes(eventId);
+  const isPrivEsc = [4672, 4673, 4697, 4698].includes(eventId);
+  const isSuspicious = isAuthFail || isPrivEsc || [4688, 4689, 7045, 7040].includes(eventId);
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "winlogbeat",
+    level: isAuthFail || isPrivEsc ? "warn" : "info",
+    category: wl.channel === "Security" ? "authentication" : "system",
+    message: `[Winlogbeat] EventId=${eventId} channel=${wl.channel || ""} user=${user || ""} src=${srcIp || ""} provider=${wl.provider_name || ""}`,
+    sourceIp: srcIp,
+    user,
+    action: isSuspicious ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "winlogbeat",
+  };
+}
+
+// Shodan host data JSON (search API / host API result)
+//   { "ip_str": "1.2.3.4", "ports": [22,80,443], "vulns": { "CVE-..": {...} },
+//     "org": "...", "country_name": "...", "os": "..." }
+function parseShodanHost(obj: any): NormalizedLog | null {
+  if (!obj?.ip_str || !obj?.ports) return null;
+  if (!obj?.org && !obj?.country_name && !obj?.os) return null;
+  if (!Array.isArray(obj.ports)) return null;
+  const vulnCount = obj.vulns ? Object.keys(obj.vulns).length : 0;
+  const critCVEs = obj.vulns ? Object.entries(obj.vulns as Record<string, any>).filter(([, v]) => /critical|high/i.test(v?.cvss || v?.severity || "")).length : 0;
+  return {
+    timestamp: obj.last_update ? new Date(obj.last_update) : new Date(),
+    source: "shodan",
+    level: critCVEs > 0 ? "error" : vulnCount > 0 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Shodan] ip=${obj.ip_str} ports=[${obj.ports.slice(0, 10).join(",")}] org="${obj.org || ""}" vulns=${vulnCount} critCVEs=${critCVEs} os="${obj.os || ""}"`,
+    destinationIp: obj.ip_str,
+    action: critCVEs > 0 || vulnCount > 0 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "shodan",
+  };
+}
+
+// Censys host data JSON (v2 API)
+//   { "ip": "1.2.3.4", "services": [{ "port": 22, "service_name": "SSH", "transport_protocol": "TCP" }],
+//     "location": { "country": "...", "country_code": "..." } }
+function parseCensysHost(obj: any): NormalizedLog | null {
+  if (!obj?.ip || !obj?.services) return null;
+  if (!Array.isArray(obj.services) || obj.services.length === 0) return null;
+  if (!obj?.services[0]?.port || !obj?.services[0]?.service_name) return null;
+  const ports = obj.services.map((s: any) => s.port).filter(Boolean);
+  const services = obj.services.map((s: any) => s.service_name).filter(Boolean);
+  return {
+    timestamp: obj.last_updated_at ? new Date(obj.last_updated_at) : new Date(),
+    source: "censys",
+    level: "info",
+    category: "vulnerability",
+    message: `[Censys] ip=${obj.ip} services=[${services.slice(0, 8).join(",")}] ports=[${ports.slice(0, 8).join(",")}] country=${obj.location?.country_code || ""}`,
+    destinationIp: obj.ip,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "censys",
+  };
+}
+
+// Pulsedive threat intelligence feed JSON
+//   { "indicator": "...", "type": "ip|domain|url", "risk": "critical|high|medium|low|none",
+//     "stamp_updated": "...", "threats": [{"name":"..."}] }
+function parsePulsedive(obj: any): NormalizedLog | null {
+  if (!obj?.indicator || !obj?.type || !obj?.risk) return null;
+  if (!/ip|domain|url/i.test(obj.type)) return null;
+  if (!/critical|high|medium|low|none|unknown/i.test(obj.risk)) return null;
+  const threatNames = Array.isArray(obj.threats) ? obj.threats.map((t: any) => t.name).join(",") : "";
+  const isHigh = /critical|high/i.test(obj.risk);
+  return {
+    timestamp: obj.stamp_updated ? new Date(obj.stamp_updated) : new Date(),
+    source: "pulsedive",
+    level: isHigh ? "error" : /medium/i.test(obj.risk) ? "warn" : "info",
+    category: "threat",
+    message: `[Pulsedive] indicator=${obj.indicator} type=${obj.type} risk=${obj.risk} threats="${threatNames}"`,
+    sourceIp: /ip/i.test(obj.type) ? obj.indicator : undefined,
+    action: isHigh ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "pulsedive",
+  };
+}
+
+// FortiSIEM correlation incident JSON (REST API export)
+//   { "incidentId": 12345, "ruleName": "...", "status": "active|cleared",
+//     "eventSeverity": 10, "srcIpAddr": "...", "dstIpAddr": "...", "category": "..." }
+function parseFortiSIEMJson(obj: any): NormalizedLog | null {
+  if (!obj?.incidentId || !obj?.ruleName) return null;
+  if (!obj?.eventSeverity === undefined && !obj?.incidentRiskScore === undefined) return null;
+  if (!obj?.status || !/active|cleared|closed/i.test(obj.status)) return null;
+  const sev = Number(obj.eventSeverity || obj.incidentRiskScore || 0);
+  return {
+    timestamp: obj.firstSeenTime ? new Date(obj.firstSeenTime * 1000) : obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "fortisiem",
+    level: sev >= 8 ? "error" : sev >= 5 ? "warn" : "info",
+    category: "threat",
+    message: `[FortiSIEM] incident=${obj.incidentId} rule="${obj.ruleName}" severity=${sev} status=${obj.status} src=${obj.srcIpAddr || ""} dst=${obj.dstIpAddr || ""}`,
+    sourceIp: obj.srcIpAddr,
+    destinationIp: obj.dstIpAddr,
+    action: sev >= 5 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "fortisiem-json",
+  };
+}
+
+// Microsoft Defender for Endpoint alert JSON (Graph Security API / SIEM connector)
+//   { "alertType": "...", "title": "...", "severity": "High|Medium|Low|Informational",
+//     "status": "New|InProgress|Resolved", "machineId": "...", "computerDnsName": "..." }
+function parseMSDefenderEndpoint(obj: any): NormalizedLog | null {
+  if (!obj?.machineId || !obj?.computerDnsName) return null;
+  if (!obj?.alertType && !obj?.detectionSource) return null;
+  if (!obj?.severity || !/High|Medium|Low|Informational/i.test(obj.severity)) return null;
+  if (!obj?.status || !/New|InProgress|Resolved|Suppressed/i.test(obj.status)) return null;
+  const isHigh = /High/i.test(obj.severity);
+  return {
+    timestamp: obj.alertCreationTime ? new Date(obj.alertCreationTime) : new Date(),
+    source: "ms-defender-endpoint",
+    level: isHigh ? "error" : /Medium/i.test(obj.severity) ? "warn" : "info",
+    category: "threat",
+    message: `[MDE] alert="${obj.title || obj.alertType}" severity=${obj.severity} host=${obj.computerDnsName} status=${obj.status} detection=${obj.detectionSource || ""}`,
+    hostname: obj.computerDnsName,
+    sourceIp: obj.evidence?.[0]?.ipAddress,
+    action: isHigh ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "ms-defender-endpoint",
   };
 }
 
@@ -10131,6 +10517,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 22 JSON parsers ────────────────────────────────────────────────
+
+    // Check Point CloudGuard/Harmony alert — needs blade + verdict=Malicious|Suspicious
+    const cpCloudGuard = parseCheckPointCloudGuard(obj);
+    if (cpCloudGuard) return cpCloudGuard;
+
+    // Sophos Intercept X / EDR alert — needs endpoint_id + type starting with Event::Endpoint
+    const sophosInterceptX = parseSophosInterceptX(obj);
+    if (sophosInterceptX) return sophosInterceptX;
+
+    // Winlogbeat / ECS Windows event — needs winlog.event_id + winlog.channel
+    const winlogbeat = parseWinlogbeat(obj);
+    if (winlogbeat) return winlogbeat;
+
+    // Shodan host data — needs ip_str + ports[] (Array)
+    const shodanHost = parseShodanHost(obj);
+    if (shodanHost) return shodanHost;
+
+    // Censys host data — needs ip + services[].port + services[].service_name
+    const censysHost = parseCensysHost(obj);
+    if (censysHost) return censysHost;
+
+    // Pulsedive threat intel — needs indicator + type=ip|domain|url + risk level
+    const pulsedive = parsePulsedive(obj);
+    if (pulsedive) return pulsedive;
+
+    // FortiSIEM incident JSON — needs incidentId + ruleName + status=active|cleared
+    const fortiSIEMJson = parseFortiSIEMJson(obj);
+    if (fortiSIEMJson) return fortiSIEMJson;
+
+    // Microsoft Defender for Endpoint alert — needs machineId + computerDnsName + severity
+    const msDefenderEP = parseMSDefenderEndpoint(obj);
+    if (msDefenderEP) return msDefenderEP;
+
     // ── Batch 21 JSON parsers ────────────────────────────────────────────────
 
     // AbuseIPDB IP check — needs data.ipAddress + data.abuseConfidenceScore
@@ -11820,6 +12240,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 22 text parsers ────────────────────────────────────────────────
+
+  // 230. SELinux AVC denial in audit.log
+  if (/type=AVC/i.test(trimmed) && /avc:\s+(denied|granted)/i.test(trimmed)) {
+    const parsed = parseSELinuxAVC(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 231. AppArmor denial / audit record in syslog
+  if (/apparmor=/i.test(trimmed) && /"(?:DENIED|AUDIT|ALLOWED)"/i.test(trimmed)) {
+    const parsed = parseAppArmor(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 232. Microsoft Windows DNS Server log
+  if (/\bDNS\b.*\bServer\b|W-DNS|microsoft.*dns/i.test(trimmed) && /PACKET|query=|QNAME|NXDOMAIN|SERVFAIL|NOERROR/i.test(trimmed)) {
+    const parsed = parseMicrosoftDNS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 233. Microsoft Windows DHCP Server log (CSV)
+  if (/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed)) {
+    const parsed = parseMicrosoftDHCP(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 234. Kandji Apple MDM platform syslog
+  if (/kandji|Kandji/i.test(trimmed) && /device_id=|blueprint=|event_type=|compliance_status=/i.test(trimmed)) {
+    const parsed = parseKandji(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 235. Hexnode UEM syslog
+  if (/hexnode|Hexnode/i.test(trimmed) && /action=|policy=|device=|enrollment|compliance/i.test(trimmed)) {
+    const parsed = parseHexnode(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 236. FortiSIEM correlation alert syslog
+  if (/fortisiem|FortiSIEM|FSM\d+/i.test(trimmed) && /incidentId=|ruleName=|correlation|incident/i.test(trimmed)) {
+    const parsed = parseFortiSIEMAlert(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 237. Cisco Umbrella DNS Security syslog
+  if (/umbrella|Umbrella/i.test(trimmed) && /verdict=|categories=|domain=|identity=/i.test(trimmed)) {
+    const parsed = parseCiscoUmbrellaDNS(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -12300,4 +12770,22 @@ export const PARSER_REGISTRY = [
   { name: "Tencent Cloud Audit (JSON)", format: "JSON", vendors: "Tencent Cloud CloudAudit API response", detector: "EventName + SourceIPAddress + ActionType=Read|Write + EventTime in JSON" },
   { name: "IBM Cloud Activity Tracker (JSON)", format: "JSON", vendors: "IBM Cloud Activity Tracker v4 event payload", detector: "action + outcome=success|failure + initiator.id + target.id in JSON" },
   { name: "Lookout Mobile Security", format: "JSON", vendors: "Lookout mobile threat defense platform", detector: "deviceId + threat.name + threat.severity + platform=iOS|Android in JSON" },
+
+  // ── Batch 22: SELinux/AppArmor, MDM, DNS/DHCP, threat intel, MDE ─────────────
+  { name: "SELinux AVC", format: "Audit/Text", vendors: "Linux kernel SELinux mandatory access control", detector: "type=AVC + avc: denied|granted { operation } comm= path= scontext= tcontext= pattern" },
+  { name: "AppArmor", format: "Syslog/Text", vendors: "Linux kernel AppArmor mandatory access control", detector: "apparmor=\"DENIED|AUDIT|ALLOWED\" + operation= profile= name= pid= pattern" },
+  { name: "Microsoft Windows DNS Server", format: "Syslog/Text", vendors: "Microsoft Windows Server DNS (event log export)", detector: "DNS Server keyword with PACKET|query=|QNAME|NXDOMAIN|SERVFAIL|NOERROR fields" },
+  { name: "Microsoft Windows DHCP Server", format: "CSV/Text", vendors: "Microsoft Windows Server DHCP (standard log CSV)", detector: "ID,Date,Time,Description,IP Address,Host Name,MAC Address CSV format with DHCP event IDs" },
+  { name: "Kandji MDM", format: "Syslog/Text", vendors: "Kandji Apple MDM (Mac/iPhone/iPad management)", detector: "kandji keyword with device_id=|blueprint=|event_type=|compliance_status= fields" },
+  { name: "Hexnode UEM", format: "Syslog/Text", vendors: "Hexnode Unified Endpoint Management", detector: "hexnode keyword with action=|policy=|device=|enrollment|compliance fields" },
+  { name: "FortiSIEM (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiSIEM SIEM correlation engine", detector: "fortisiem|FSM keyword with incidentId=|ruleName=|correlation|incident fields" },
+  { name: "Cisco Umbrella DNS (syslog)", format: "Syslog/Text", vendors: "Cisco Umbrella DNS Security (distinct from JSON Umbrella)", detector: "umbrella keyword with verdict=|categories=|domain=|identity= fields" },
+  { name: "Check Point CloudGuard (JSON)", format: "JSON", vendors: "Check Point CloudGuard, Harmony Endpoint (Management API)", detector: "blade + verdict=Malicious|Suspicious + action + src in JSON" },
+  { name: "Sophos Intercept X (JSON)", format: "JSON", vendors: "Sophos Intercept X EDR / XDR (Central API alert)", detector: "endpoint_id + endpoint_hostname + type starting with Event::Endpoint in JSON" },
+  { name: "Winlogbeat / ECS", format: "JSON", vendors: "Elastic Winlogbeat Windows event log shipper (ECS format)", detector: "winlog.event_id + winlog.channel + winlog.event_data in JSON" },
+  { name: "Shodan Host Data", format: "JSON", vendors: "Shodan internet search engine (host API / search result)", detector: "ip_str + ports[] + org + country_name + vulns{} in JSON" },
+  { name: "Censys Host Data", format: "JSON", vendors: "Censys internet intelligence (host API v2)", detector: "ip + services[].port + services[].service_name + location in JSON" },
+  { name: "Pulsedive Threat Intel", format: "JSON", vendors: "Pulsedive threat intelligence feed / lookup API", detector: "indicator + type=ip|domain|url + risk=critical|high|medium|low + threats[] in JSON" },
+  { name: "FortiSIEM (JSON)", format: "JSON", vendors: "Fortinet FortiSIEM REST API incident export", detector: "incidentId + ruleName + status=active|cleared + eventSeverity in JSON" },
+  { name: "Microsoft Defender for Endpoint (JSON)", format: "JSON", vendors: "Microsoft Defender for Endpoint (MDE) SIEM connector alert", detector: "machineId + computerDnsName + alertType + severity=High|Medium|Low + status in JSON" },
 ];
