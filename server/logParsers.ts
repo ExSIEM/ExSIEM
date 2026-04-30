@@ -5257,6 +5257,128 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 38 — Cisco Secure Portfolio, DNS/Email Auth, OCSF, Cloud IDS ──────────
+
+// Cisco Stealthwatch / Secure Network Analytics syslog
+//   stealthwatch: alarm_type=... source_ip=... target_ip=... severity=... host_groups=...
+function parseCiscoStealthwatch(line: string): NormalizedLog | null {
+  if (!/\b(?:stealthwatch|secure.network.analytics|SNA)\b/i.test(line)) return null;
+  const alarmType = line.match(/\balarm_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsource_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
+  const dstIp = line.match(/\btarget_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[1];
+  const hostGroups = line.match(/\bhost_groups=([^,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "cisco-stealthwatch",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "network_security",
+    message: `Stealthwatch: ${alarmType ?? "alarm"}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${hostGroups ? ` [${hostGroups}]` : ""} — ${severity ?? "?"}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: line,
+    parserUsed: "cisco-stealthwatch-syslog",
+  };
+}
+
+// DMARC aggregate report syslog line
+//   dmarc: domain=... source_ip=... disposition=... dkim=... spf=... count=...
+function parseDMARCReport(line: string): NormalizedLog | null {
+  if (!/\bdmarc\b/i.test(line) && !/<feedback>|<record>|<policy_evaluated>/i.test(line)) return null;
+  const domain = line.match(/\bdomain=([^\s,;]+)/i)?.[1] ?? line.match(/<domain>([^<]+)/)?.[1];
+  const srcIp = line.match(/\bsource_ip=([^\s,;]+)/i)?.[1] ?? line.match(/<source_ip>([^<]+)/)?.[1] ?? extractIPs(line)[0];
+  const disposition = line.match(/\bdisposition=([^\s,;]+)/i)?.[1] ?? line.match(/<disposition>([^<]+)/)?.[1];
+  const dkim = line.match(/\bdkim=([^\s,;]+)/i)?.[1];
+  const spf = line.match(/\bspf=([^\s,;]+)/i)?.[1];
+  const isFail = /fail/i.test(dkim ?? "") || /fail/i.test(spf ?? "") || /reject|quarantine/i.test(disposition ?? "");
+  return {
+    timestamp: new Date(),
+    source: "dmarc",
+    level: isFail ? "warn" : "info",
+    category: "email_security",
+    message: `DMARC: ${domain ?? "domain"} disposition=${disposition ?? "?"} dkim=${dkim ?? "?"} spf=${spf ?? "?"}${srcIp ? ` from ${srcIp}` : ""}`,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "dmarc-report",
+  };
+}
+
+// Microsoft Defender for IoT / Azure Defender for IoT syslog
+//   defender-iot: alert_type=... device_name=... source_ip=... severity=... protocol=...
+function parseMicrosoftDefenderIoT(line: string): NormalizedLog | null {
+  if (!/\b(?:defender.iot|azure.defender.*iot|defender.*for.*iot|iot.*security|iot.*hub.*alert)\b/i.test(line)) return null;
+  const alertType = line.match(/\balert_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const deviceName = line.match(/\bdevice_name=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsource_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
+  const protocol = line.match(/\bprotocol=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", critical: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "defender-iot",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "iot_security",
+    message: `Defender for IoT: ${alertType ?? "alert"} on ${deviceName ?? "device"}${srcIp ? ` [${srcIp}]` : ""}${protocol ? ` (${protocol})` : ""} — ${severity ?? "?"}`,
+    sourceIp: srcIp,
+    hostname: deviceName,
+    rawLine: line,
+    parserUsed: "defender-iot-syslog",
+  };
+}
+
+// Google Cloud IDS syslog
+//   cloud_ids: threat=... severity=... src_ip=... dst_ip=... direction=...
+function parseGoogleCloudIDSSyslog(line: string): NormalizedLog | null {
+  if (!/\bcloud.ids\b/i.test(line)) return null;
+  const threat = line.match(/\bthreat=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
+  const dstIp = line.match(/\bdst_ip=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[1];
+  const direction = line.match(/\bdirection=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "google-cloud-ids",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "network_security",
+    message: `Google Cloud IDS: ${threat ?? "threat"}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${direction ? ` [${direction}]` : ""} — ${severity ?? "?"}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: line,
+    parserUsed: "google-cloud-ids-syslog",
+  };
+}
+
+// Snyk Open Source / Code syslog (CLI output)
+//   snyk: severity=... package=... version=... vulnerability_id=... project=...
+function parseSnykSyslog(line: string): NormalizedLog | null {
+  if (!/\bsnyk\b/i.test(line)) return null;
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const pkg = line.match(/\bpackage=([^\s,;]+)/i)?.[1];
+  const vulnId = line.match(/\bvulnerability_id=([^\s,;]+)/i)?.[1];
+  const project = line.match(/\bproject=([^\s,;]+)/i)?.[1];
+  const vulnType = line.match(/\btype=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "snyk",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    category: "vulnerability_management",
+    message: `Snyk: [${severity ?? "?"}] ${vulnId ?? vulnType ?? "vulnerability"} in ${pkg ?? "package"}${project ? ` (${project})` : ""}`,
+    rawLine: line,
+    parserUsed: "snyk-syslog",
+  };
+}
+
 // ── Batch 37 — Incident Mgmt, AIOps, Network Traffic, More SAST ──────────────
 
 // OpsGenie alert syslog
@@ -8333,6 +8455,225 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 38 JSON parsers — Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ───────
+
+// Cisco Stealthwatch / Secure Network Analytics JSON alarm
+//   { "alarm_type_name": "...", "severity": "HIGH", "source_ip": "...", "target_ip": "...",
+//     "host_group_name": "...", "alarm_id": "...", "description": "..." }
+function parseCiscoStealthwatchJson(obj: any): NormalizedLog | null {
+  if (!obj?.alarm_type_name && !obj?.alarmTypeName) return null;
+  if (!obj?.severity && !obj?.Severity) return null;
+  if (!obj?.source_ip && !obj?.sourceIp && !obj?.alarm_id) return null;
+  const alarmType = String(obj.alarm_type_name ?? obj.alarmTypeName ?? "");
+  const severity = String(obj.severity ?? obj.Severity ?? "").toUpperCase();
+  const srcIp = String(obj.source_ip ?? obj.sourceIp ?? "");
+  const dstIp = String(obj.target_ip ?? obj.targetIp ?? "");
+  const hostGroup = String(obj.host_group_name ?? obj.hostGroupName ?? "");
+  const desc = String(obj.description ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(obj.alarm_time ?? obj.alarmTime ?? obj.timestamp ?? Date.now()),
+    source: "cisco-stealthwatch",
+    level: sevMap[severity] ?? "warn",
+    category: "network_security",
+    message: `Stealthwatch: [${severity}] ${alarmType}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${hostGroup ? ` [${hostGroup}]` : ""}${desc ? ` — ${desc.slice(0, 80)}` : ""}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cisco-stealthwatch-json",
+  };
+}
+
+// Cisco Threat Grid / Malware Analytics JSON analysis result
+//   { "sha256": "...", "score": 95, "verdict": "malicious", "threat_indicators": [...],
+//     "filename": "...", "threat_score": 95, "analysis_id": "..." }
+function parseCiscoThreatGridJson(obj: any): NormalizedLog | null {
+  if (!obj?.sha256 && !obj?.md5) return null;
+  if (obj?.score === undefined && obj?.threat_score === undefined) return null;
+  if (!obj?.verdict && !obj?.analysis_id) return null;
+  const sha256 = String(obj.sha256 ?? "");
+  const score = Number(obj.score ?? obj.threat_score ?? 0);
+  const verdict = String(obj.verdict ?? "").toLowerCase();
+  const filename = String(obj.filename ?? obj.sample_filename ?? "");
+  const indicators = Array.isArray(obj.threat_indicators) ? obj.threat_indicators.length : 0;
+  const isMalicious = /malicious|suspicious/i.test(verdict) || score >= 70;
+  return {
+    timestamp: new Date(obj.completed_at ?? obj.timestamp ?? Date.now()),
+    source: "cisco-threat-grid",
+    level: isMalicious ? "error" : score >= 50 ? "warn" : "info",
+    category: "malware_analysis",
+    message: `Cisco Threat Grid: score ${score}/100 [${verdict}] ${filename || sha256.slice(0, 16) + "..."}${indicators ? ` — ${indicators} threat indicator(s)` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cisco-threat-grid-json",
+  };
+}
+
+// Microsoft Defender for IoT / Azure Defender for IoT JSON alert
+//   { "alert": { "title": "...", "severity": "High", "status": "New", "deviceId": "...", "deviceName": "...",
+//     "startTime": "...", "description": "..." } }
+function parseMicrosoftDefenderIoTJson(obj: any): NormalizedLog | null {
+  const alert = obj?.alert ?? obj;
+  if (!alert?.title && !alert?.alertType) return null;
+  if (!alert?.severity && !alert?.Severity) return null;
+  if (!alert?.deviceId && !alert?.device?.id && !alert?.deviceName) return null;
+  const title = String(alert.title ?? alert.alertType ?? "");
+  const severity = String(alert.severity ?? alert.Severity ?? "").toUpperCase();
+  const status = String(alert.status ?? "");
+  const deviceName = String(alert.deviceName ?? alert.device?.name ?? "");
+  const deviceId = String(alert.deviceId ?? alert.device?.id ?? "");
+  const description = String(alert.description ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGH: "error", CRITICAL: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(alert.startTime ?? alert.timeGenerated ?? Date.now()),
+    source: "defender-iot",
+    level: sevMap[severity] ?? "warn",
+    category: "iot_security",
+    message: `Defender for IoT: [${severity}] ${title} on ${deviceName || deviceId}${status ? ` [${status}]` : ""}${description ? ` — ${description.slice(0, 80)}` : ""}`,
+    hostname: deviceName || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "defender-iot-json",
+  };
+}
+
+// AWS IAM Access Analyzer JSON finding
+//   { "finding": { "id": "...", "resourceType": "AWS::S3::Bucket", "status": "ACTIVE",
+//     "isPublic": true, "action": ["s3:GetObject"], "resource": "arn:...", "principal": {...} } }
+function parseAWSIAMAccessAnalyzerJson(obj: any): NormalizedLog | null {
+  const finding = obj?.finding ?? obj?.Finding ?? obj;
+  if (!finding?.resourceType && !finding?.ResourceType) return null;
+  if (finding?.isPublic === undefined && !finding?.status) return null;
+  if (!finding?.resource && !finding?.Resource && !finding?.id) return null;
+  const resourceType = String(finding.resourceType ?? finding.ResourceType ?? "");
+  const status = String(finding.status ?? finding.Status ?? "ACTIVE");
+  const isPublic = Boolean(finding.isPublic ?? finding.IsPublic ?? false);
+  const resource = String(finding.resource ?? finding.Resource ?? "");
+  const actions = Array.isArray(finding.action) ? finding.action.join(", ") : String(finding.action ?? "");
+  const accountId = resource.match(/::(\d{12}):/)?.[1] ?? "";
+  return {
+    timestamp: new Date(finding.createdAt ?? finding.analyzedAt ?? obj.timestamp ?? Date.now()),
+    source: "aws-iam-access-analyzer",
+    level: isPublic ? "warn" : status === "ACTIVE" ? "info" : "info",
+    category: "cloud_security",
+    message: `AWS IAM Access Analyzer: ${resourceType} ${isPublic ? "[PUBLIC]" : ""} ${status}${resource ? ` — ${resource.split(":").pop()}` : ""}${actions ? ` (${actions.slice(0, 60)})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "aws-iam-access-analyzer-json",
+  };
+}
+
+// Google Cloud IDS JSON threat finding
+//   { "finding": { "category": "...", "severity": "CRITICAL", "networkInfo": { "clientIp": "...", "serverIp": "..." },
+//     "createTime": "...", "threatIntelligences": [...] } }
+function parseGoogleCloudIDSJson(obj: any): NormalizedLog | null {
+  const finding = obj?.finding ?? obj;
+  if (!finding?.category && !finding?.threatName) return null;
+  if (!finding?.severity && !finding?.Severity) return null;
+  if (!finding?.networkInfo && !finding?.clientIp && !finding?.createTime) return null;
+  const category = String(finding.category ?? finding.threatName ?? "");
+  const severity = String(finding.severity ?? finding.Severity ?? "").toUpperCase();
+  const srcIp = String(finding.networkInfo?.clientIp ?? finding.clientIp ?? "");
+  const dstIp = String(finding.networkInfo?.serverIp ?? finding.serverIp ?? "");
+  const protocol = String(finding.networkInfo?.protocol ?? "");
+  const project = String(obj.resource?.labels?.project_id ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
+  };
+  return {
+    timestamp: new Date(finding.createTime ?? obj.receiveTimestamp ?? Date.now()),
+    source: "google-cloud-ids",
+    level: sevMap[severity] ?? "warn",
+    category: "network_security",
+    message: `Google Cloud IDS: [${severity}] ${category}${srcIp ? ` from ${srcIp}` : ""}${dstIp ? ` to ${dstIp}` : ""}${protocol ? ` [${protocol}]` : ""}${project ? ` (${project})` : ""}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "google-cloud-ids-json",
+  };
+}
+
+// IBM X-Force Exchange threat intelligence JSON
+//   { "type": "ip|url|hash|malware", "score": 7.5, "assessment": { "reasonsArray": [...] },
+//     "ip": "..." | "url": "..." | "hash": "..." }
+function parseIBMXForceExchangeJson(obj: any): NormalizedLog | null {
+  if (!obj?.type && !obj?.assessment) return null;
+  if (obj?.score === undefined && !obj?.assessment?.reasonsArray) return null;
+  if (!obj?.ip && !obj?.url && !obj?.hash && !obj?.malware) return null;
+  const type = String(obj.type ?? "indicator");
+  const score = Number(obj.score ?? 0);
+  const indicator = String(obj.ip ?? obj.url ?? obj.hash ?? obj.malware ?? "");
+  const reasons = Array.isArray(obj.assessment?.reasonsArray)
+    ? obj.assessment.reasonsArray.join(", ")
+    : String(obj.assessment?.reason ?? "");
+  const isMalicious = score >= 7 || /malware|phishing|spam/i.test(reasons);
+  return {
+    timestamp: new Date(obj.created ?? obj.modified ?? Date.now()),
+    source: "ibm-xforce",
+    level: isMalicious ? "error" : score >= 5 ? "warn" : "info",
+    category: "threat_intelligence",
+    message: `IBM X-Force: ${type} score ${score}/10 — ${indicator}${reasons ? ` [${reasons.slice(0, 80)}]` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ibm-xforce-json",
+  };
+}
+
+// Snyk OSS/Code JSON result (project vulnerability report)
+//   { "ok": false, "vulnerabilities": [{ "id": "SNYK-...", "severity": "high", "packageName": "...",
+//     "version": "...", "title": "...", "cvssScore": 7.5 }], "projectName": "...", "packageManager": "..." }
+function parseSnykOSSJson(obj: any): NormalizedLog | null {
+  if (!obj?.vulnerabilities || !Array.isArray(obj.vulnerabilities)) return null;
+  if (!obj?.projectName && !obj?.packageManager && !obj?.manageUrl) return null;
+  const vulns = obj.vulnerabilities;
+  if (vulns.length === 0) return null;
+  const critCount = vulns.filter((v: any) => /critical/i.test(v.severity ?? "")).length;
+  const highCount = vulns.filter((v: any) => /high/i.test(v.severity ?? "")).length;
+  const topVuln = vulns.find((v: any) => /critical|high/i.test(v.severity ?? "")) ?? vulns[0];
+  const project = String(obj.projectName ?? obj.displayTargetFile ?? "");
+  const pkgManager = String(obj.packageManager ?? "");
+  return {
+    timestamp: new Date(obj.timestamp ?? Date.now()),
+    source: "snyk",
+    level: critCount > 0 || highCount > 0 ? "error" : "warn",
+    category: "vulnerability_management",
+    message: `Snyk: ${project || pkgManager} — ${critCount} critical, ${highCount} high (${vulns.length} total)${topVuln ? `; top: ${topVuln.id} in ${topVuln.packageName}@${topVuln.version ?? "?"}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "snyk-oss-json",
+  };
+}
+
+// AWS Security Lake OCSF-format event JSON
+//   Open Cybersecurity Schema Framework event:
+//   { "activity_name": "...", "severity": "High", "class_name": "...",
+//     "cloud": { "account": { "uid": "..." }, "region": "..." }, "src_endpoint": { "ip": "..." } }
+function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
+  if (!obj?.activity_name && !obj?.class_name) return null;
+  if (!obj?.severity && !obj?.severity_id) return null;
+  if (!obj?.cloud && !obj?.metadata?.product) return null;
+  const activityName = String(obj.activity_name ?? "");
+  const className = String(obj.class_name ?? "");
+  const severity = String(obj.severity ?? "").toUpperCase();
+  const account = String(obj.cloud?.account?.uid ?? "");
+  const region = String(obj.cloud?.region ?? "");
+  const srcIp = String(obj.src_endpoint?.ip ?? obj.actor?.user?.uid ?? "");
+  const product = String(obj.metadata?.product?.name ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFORMATIONAL: "info",
+  };
+  return {
+    timestamp: new Date(obj.time ?? obj.start_time ?? Date.now()),
+    source: "aws-security-lake",
+    level: sevMap[severity] ?? "info",
+    category: "cloud_security",
+    message: `AWS Security Lake: [${severity}] ${className} — ${activityName}${product ? ` (${product})` : ""}${account ? ` account ${account}` : ""}${region ? ` ${region}` : ""}`,
+    sourceIp: srcIp || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "aws-security-lake-json",
   };
 }
 
@@ -16576,6 +16917,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 38 JSON parsers — Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ───────
+
+    // Cisco Stealthwatch JSON — needs alarm_type_name + severity + source_ip
+    const stealthwatch = parseCiscoStealthwatchJson(obj);
+    if (stealthwatch) return stealthwatch;
+
+    // Cisco Threat Grid JSON — needs sha256 + score + verdict
+    const threatGrid = parseCiscoThreatGridJson(obj);
+    if (threatGrid) return threatGrid;
+
+    // Microsoft Defender for IoT JSON — needs alert.title + alert.severity + deviceId
+    const defenderIoT = parseMicrosoftDefenderIoTJson(obj);
+    if (defenderIoT) return defenderIoT;
+
+    // AWS IAM Access Analyzer JSON — needs finding.resourceType + isPublic/status
+    const iamAnalyzer = parseAWSIAMAccessAnalyzerJson(obj);
+    if (iamAnalyzer) return iamAnalyzer;
+
+    // Google Cloud IDS JSON — needs finding.category + severity + networkInfo
+    const cloudIDS = parseGoogleCloudIDSJson(obj);
+    if (cloudIDS) return cloudIDS;
+
+    // IBM X-Force Exchange JSON — needs type + score + ip/url/hash
+    const xforce = parseIBMXForceExchangeJson(obj);
+    if (xforce) return xforce;
+
+    // Snyk OSS JSON — needs vulnerabilities[] + projectName
+    const snykOSS = parseSnykOSSJson(obj);
+    if (snykOSS) return snykOSS;
+
+    // AWS Security Lake OCSF JSON — needs activity_name + class_name + severity + cloud
+    const secLake = parseAWSSecurityLakeJson(obj);
+    if (secLake) return secLake;
+
     // ── Batch 37 JSON parsers — Incident Mgmt, AIOps, Network Traffic, SAST ────────
 
     // OpsGenie JSON webhook — needs alert.alertId + alert.priority
@@ -19017,6 +19392,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 38 — Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ───────────────────
+
+  // 345. Cisco Stealthwatch / Secure Network Analytics syslog
+  if (/\b(?:stealthwatch|secure.network.analytics|SNA)\b/i.test(trimmed) && /\b(?:alarm_type|severity|source_ip)=/i.test(trimmed)) {
+    const parsed = parseCiscoStealthwatch(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 346. DMARC aggregate report
+  if (/\bdmarc\b/i.test(trimmed) || /<feedback>|<record>|<policy_evaluated>/i.test(trimmed)) {
+    const parsed = parseDMARCReport(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 347. Microsoft Defender for IoT syslog
+  if (/\b(?:defender.iot|azure.defender.*iot|defender.*for.*iot)\b/i.test(trimmed)) {
+    const parsed = parseMicrosoftDefenderIoT(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 348. Google Cloud IDS syslog
+  if (/\bcloud.ids\b/i.test(trimmed) && /\b(?:threat|severity|src_ip)=/i.test(trimmed)) {
+    const parsed = parseGoogleCloudIDSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 349. Snyk syslog CLI output
+  if (/\bsnyk\b/i.test(trimmed) && /\b(?:severity|package|vulnerability_id|project)=/i.test(trimmed)) {
+    const parsed = parseSnykSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 37 — Incident Mgmt, AIOps, Network Traffic, More SAST ─────────────
 
   // 340. OpsGenie alert syslog
@@ -20073,6 +20480,21 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 38: Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ─────────────────────
+  { name: "Cisco Stealthwatch / Secure Network Analytics (syslog)", format: "Syslog/Text", vendors: "Cisco Stealthwatch / Cisco Secure Network Analytics (SNA)", detector: "stealthwatch|secure.network.analytics|SNA keyword with alarm_type=|severity=|source_ip= fields" },
+  { name: "DMARC Aggregate Report (syslog/text)", format: "Syslog/Text", vendors: "DMARC aggregate report (RFC 7489) from mail receivers", detector: "dmarc keyword with domain=|source_ip=|disposition=|dkim=|spf= or <feedback>/<policy_evaluated> XML tag" },
+  { name: "Microsoft Defender for IoT (syslog)", format: "Syslog/Text", vendors: "Microsoft Defender for IoT / Azure Defender for IoT", detector: "defender.iot|azure.defender.*iot keyword with alert_type=|device_name=|severity= fields" },
+  { name: "Google Cloud IDS (syslog)", format: "Syslog/Text", vendors: "Google Cloud Intrusion Detection System", detector: "cloud.ids keyword with threat=|severity=|src_ip= fields" },
+  { name: "Snyk CLI (syslog)", format: "Syslog/Text", vendors: "Snyk vulnerability scanning CLI syslog output", detector: "snyk keyword with severity=|package=|vulnerability_id=|project= fields" },
+  { name: "Cisco Stealthwatch / SNA (JSON)", format: "JSON", vendors: "Cisco Stealthwatch / Cisco Secure Network Analytics JSON alert", detector: "alarm_type_name + severity + source_ip/target_ip + host_group_name in JSON" },
+  { name: "Cisco Threat Grid / Malware Analytics (JSON)", format: "JSON", vendors: "Cisco Threat Grid / Cisco Secure Malware Analytics sandbox result", detector: "sha256 + score + verdict + threat_indicators in JSON" },
+  { name: "Microsoft Defender for IoT (JSON)", format: "JSON", vendors: "Microsoft Defender for IoT alert JSON payload", detector: "alert.title + alert.severity + deviceId/deviceName in JSON" },
+  { name: "AWS IAM Access Analyzer (JSON)", format: "JSON", vendors: "AWS IAM Access Analyzer public access finding", detector: "finding.resourceType + finding.isPublic + finding.status + finding.resource in JSON" },
+  { name: "Google Cloud IDS (JSON)", format: "JSON", vendors: "Google Cloud IDS threat finding JSON event", detector: "finding.category + finding.severity + finding.networkInfo.clientIp in JSON" },
+  { name: "IBM X-Force Exchange (JSON)", format: "JSON", vendors: "IBM X-Force Exchange threat intelligence feed", detector: "type (ip|url|hash) + score(number) + assessment.reasonsArray in JSON" },
+  { name: "Snyk OSS / Open Source (JSON)", format: "JSON", vendors: "Snyk Open Source SCA project vulnerability report", detector: "vulnerabilities[] + projectName + packageManager in JSON" },
+  { name: "AWS Security Lake OCSF (JSON)", format: "JSON", vendors: "AWS Security Lake OCSF-format security event", detector: "activity_name + class_name + severity + cloud.account.uid + metadata.product in JSON" },
 
   // ── Batch 37: Incident Mgmt, AIOps, Network Traffic, More SAST ────────────────
   { name: "OpsGenie (syslog)", format: "Syslog/Text", vendors: "Atlassian OpsGenie on-call and alert management", detector: "opsgenie keyword with alert_id=|priority=|status=|message= fields" },
