@@ -2398,6 +2398,389 @@ function parseJenkins(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco IronPort / Email Security Appliance (ESA)
+//    Mon Mar 15 12:00:00 2023 Info: MID 123 ICID 456 From: <sender@example.com>
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoESA(line: string): NormalizedLog | null {
+  if (!/\bMID\s+\d+\b|\bICID\s+\d+\b|ironport|esa/i.test(line)) return null;
+  const isThreat = /threat|virus|spam|graymail|outbreak|block|quarantine|reject/i.test(line);
+  const emailM = line.match(/(?:From|To):\s*<?([^\s>]+@[^\s>]+)>?/i);
+  return {
+    timestamp: new Date(),
+    source: "cisco-esa",
+    level: isThreat ? "warn" : "info",
+    category: "email",
+    message: line.replace(/^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+/, "").substring(0, 400),
+    sourceIp: extractIPs(line)[0],
+    action: /block|reject|quarantine/i.test(line) ? "reject" : "accept",
+    user: emailM ? emailM[1] : undefined,
+    rawLine: line,
+    parserUsed: "cisco-esa",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Microsoft Exchange Server (SMTP transport log)
+//    date,time,session,seq-number,local-endpoint,remote-endpoint,event,data,context
+// ══════════════════════════════════════════════════════════════════════════════
+function parseExchange(line: string): NormalizedLog | null {
+  if (line.startsWith("#")) return null;
+  // CSV: date,time,session-id,seq,local,remote,event,data,context
+  const parts = line.split(",");
+  if (parts.length < 7) return null;
+  if (!/^\d{4}-\d{2}-\d{2}/.test(parts[0]) || !/^\d{2}:\d{2}:\d{2}/.test(parts[1])) return null;
+  if (!/^[0-9A-F]{16}/i.test(parts[2] || "")) return null; // session ID is hex
+  const event = parts[6] || "", data = parts[7] || "";
+  const isFailure = /fail|error|reject|550|530|503/i.test(event + data);
+  return {
+    timestamp: new Date(`${parts[0]}T${parts[1]}Z`),
+    source: "exchange",
+    level: isFailure ? "warn" : "info",
+    category: "email",
+    message: `${event} ${data}`.substring(0, 400),
+    sourceIp: (parts[5] || "").split(":")[0] || undefined,
+    action: isFailure ? "reject" : "accept",
+    rawLine: line,
+    parserUsed: "exchange",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Exim MTA
+//    2023-03-15 12:00:00 <msgid> <= sender@example.com H=host [ip] ...
+//    2023-03-15 12:00:00 <msgid> => recipient@example.com ...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseExim(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(<=|=>|==|[*]{2}|@@)\s+(.*)/);
+  if (!m) return null;
+  const dir = m[3], rest = m[4];
+  const emailM = rest.match(/[\w.+%-]+@[\w.-]+/);
+  const isError = dir === "**";
+  return {
+    timestamp: new Date(m[1]),
+    source: "exim",
+    level: isError ? "warn" : "info",
+    category: "email",
+    message: `${dir} ${rest}`.substring(0, 400),
+    sourceIp: extractIPs(rest)[0],
+    action: dir === "<=" ? "receive" : dir === "=>" ? "deliver" : isError ? "reject" : "info",
+    user: emailM ? emailM[0] : undefined,
+    rawLine: line,
+    parserUsed: "exim",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Dovecot IMAP/POP3 Server
+//    <ts> dovecot: imap-login: Login: user=<u>, method=PLAIN, rip=x, lip=y
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDovecot(line: string): NormalizedLog | null {
+  if (!/dovecot:/i.test(line)) return null;
+  const isFailure = /Aborted login|auth failed|no auth|disconnected/i.test(line);
+  const userM = line.match(/user=<?([^\s,>]+)/i);
+  const ripM  = line.match(/rip=([\d.]+)/i);
+  const method = (line.match(/method=(\w+)/i) || [])[1];
+  return {
+    timestamp: new Date(),
+    source: "dovecot",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: line.replace(/^.*dovecot:\s+/i, "").substring(0, 400),
+    sourceIp: ripM ? ripM[1] : extractIPs(line)[0],
+    action: isFailure ? "deny" : "allow",
+    user: userM ? userM[1] : undefined,
+    protocol: method || "IMAP",
+    rawLine: line,
+    parserUsed: "dovecot",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Microsoft ADFS (Active Directory Federation Services)
+//    Syslog/Event: requestMethod, upn, clientIP, authType, result
+// ══════════════════════════════════════════════════════════════════════════════
+function parseADFS(line: string): NormalizedLog | null {
+  if (!/ADFS|AD\s*FS|federation|adfs/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)=([^\s,;]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1]] = m[2];
+  const isFailure = /fail|error|deny|reject|invalid|block/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "adfs",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: line.replace(/^.*(ADFS|AD\s*FS)\s*/i, "").substring(0, 300),
+    sourceIp: kv.clientIP || kv.ipAddress || extractIPs(line)[0],
+    action: isFailure ? "deny" : "allow",
+    user: kv.upn || kv.user || kv.username,
+    protocol: kv.authType || kv.authMethod || "SAML",
+    rawLine: line,
+    parserUsed: "adfs",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco Nexus / NX-OS Data Center Switching
+//    %FEATURE-SEVERITY-MSGTYPE: message (same syntax as IOS, different products)
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoNXOS(line: string): NormalizedLog | null {
+  const m = line.match(/%(\w+)-(\d)-([\w_]+):\s*(.*)/);
+  if (!m) return null;
+  // Distinguish NX-OS by common module names
+  if (!/NXOS|VSHD|VDC|FEX|ETHPORT|STP|BGP|OSPF|ISIS|VRRP|HSRP|LACP|VPC|PLATFORM|PLATFORM_FX|AUTHPRIV/i.test(m[1])) return null;
+  const sev = parseInt(m[2]);
+  return {
+    timestamp: new Date(),
+    source: `cisco-nxos-${m[1].toLowerCase()}`,
+    level: sev <= 3 ? "error" : sev <= 5 ? "warn" : "info",
+    category: /auth|sec|login|password/i.test(m[3]) ? "authentication" : "network",
+    message: m[4],
+    sourceIp: extractIPs(m[4])[0],
+    action: /deny|block|drop/i.test(m[4]) ? "blocked" : undefined,
+    rawLine: line,
+    parserUsed: "cisco-nxos",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Arista EOS
+//    Mar 15 12:00:00 switch <module>: %CATEGORY-LEVEL-MSGTYPE: message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAristaEOS(line: string): NormalizedLog | null {
+  if (!/\bArista\b|EOS|%SEC-|%BGP-|%OSPF-|%MLAG-|%VXLAN-|%ZTP-/i.test(line)) return null;
+  const m = line.match(/%(\w+)-(\d+)-(\w+):\s*(.*)/);
+  const msg = m ? m[4] : line;
+  const lvlNum = m ? parseInt(m[2]) : 6;
+  return {
+    timestamp: new Date(),
+    source: "arista-eos",
+    level: lvlNum <= 3 ? "error" : lvlNum <= 5 ? "warn" : "info",
+    category: /sec|acl|access|deny|auth/i.test(m ? m[1] : "") ? "firewall" : "network",
+    message: msg.substring(0, 400),
+    sourceIp: extractIPs(msg)[0],
+    destinationIp: extractIPs(msg)[1],
+    action: /denied|blocked|dropped/i.test(msg) ? "blocked" : undefined,
+    rawLine: line,
+    parserUsed: "arista-eos",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// A10 Networks Thunder ADC / TPS (DDoS Protection)
+//    Key-value: msg= src= dst= attack_type= action=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseA10Networks(line: string): NormalizedLog | null {
+  if (!/A10|aXAPI|Thunder|TPS/i.test(line) || !/attack_type=|vip=|virtual_server=/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  const re = /(\w+)="([^"]*)"|(\w+)=([^\s]+)/g;
+  let m;
+  while ((m = re.exec(line)) !== null) kv[m[1] || m[3]] = m[2] !== undefined ? m[2] : m[4];
+  return {
+    timestamp: new Date(),
+    source: "a10-networks",
+    level: /attack|ddos|flood|anomaly/i.test(line) ? "warn" : "info",
+    category: /ddos|flood|amplif/i.test(kv.attack_type || "") ? "ddos" : "firewall",
+    message: kv.msg || `${kv.attack_type || "event"} src=${kv.src || kv.src_ip} dst=${kv.dst || kv.vip}`,
+    sourceIp: kv.src || kv.src_ip,
+    destinationIp: kv.dst || kv.vip,
+    port: kv.dst_port ? parseInt(kv.dst_port) : undefined,
+    protocol: kv.protocol,
+    action: (kv.action || "").toLowerCase(),
+    rawLine: line,
+    parserUsed: "a10-networks",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Nagios / Icinga monitoring alerts
+//    [timestamp] SERVICE ALERT: host;service;state;statetype;attempt;output
+//    [timestamp] HOST ALERT: host;state;statetype;attempt;output
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNagios(line: string): NormalizedLog | null {
+  const m = line.match(/\[(\d+)\]\s+(SERVICE|HOST)\s+ALERT:\s+(.*)/i);
+  if (!m) return null;
+  const parts = m[3].split(";");
+  const host = parts[0], state = parts[1] === "HOST ALERT" ? parts[1] : parts[2];
+  const output = parts[parts.length - 1] || "";
+  return {
+    timestamp: new Date(parseInt(m[1]) * 1000),
+    source: "nagios",
+    level: /CRITICAL|DOWN|UNKNOWN/i.test(state || "") ? "error" : /WARNING/i.test(state || "") ? "warn" : "info",
+    category: "monitoring",
+    message: `[${m[2]} ALERT] ${m[3]}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "nagios",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Zabbix monitoring
+//    Problem: <host> <trigger_name> <description>
+// ══════════════════════════════════════════════════════════════════════════════
+function parseZabbix(line: string): NormalizedLog | null {
+  if (!/zabbix|Zabbix/i.test(line) && !/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(Problem|Recovery|Resolved|Trigger)/i.test(line)) return null;
+  const isProblem = /problem|trigger|alert/i.test(line);
+  const hostM = line.match(/host[:\s]+(\S+)/i) || line.match(/\[(\S+)\]/);
+  return {
+    timestamp: new Date(),
+    source: "zabbix",
+    level: /disaster|high|critical/i.test(line) ? "error" : /warning|average/i.test(line) ? "warn" : "info",
+    category: "monitoring",
+    message: line.replace(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+/, "").substring(0, 400),
+    hostname: hostM ? hostM[1] : undefined,
+    action: isProblem ? "alert" : "resolved",
+    rawLine: line,
+    parserUsed: "zabbix",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Redis
+//    pid:role DD Mon YYYY HH:MM:SS.ms level message
+//    levels: . (debug), - (verbose), * (notice), # (warning)
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRedis(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d+):([MCSX])\s+(\d{2}\s+\w+\s+\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([.*#\-])\s+(.*)/);
+  if (!m) return null;
+  const lvlChar = m[4];
+  return {
+    timestamp: new Date(m[3]),
+    source: "redis",
+    level: lvlChar === "#" ? "warn" : lvlChar === "*" ? "info" : "debug",
+    category: "database",
+    message: m[5].substring(0, 400),
+    sourceIp: extractIPs(m[5])[0],
+    rawLine: line,
+    parserUsed: "redis",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Apache Cassandra
+//    LEVEL  [thread] YYYY-MM-DD HH:MM:SS,ms  logger.java:line - message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCassandra(line: string): NormalizedLog | null {
+  const m = line.match(/^(ERROR|WARN|INFO|DEBUG)\s+\[([^\]]+)\]\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+\S+\.java:\d+\s+-\s+(.*)/);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[3].replace(",", ".")),
+    source: "cassandra",
+    level: m[1] === "ERROR" ? "error" : m[1] === "WARN" ? "warn" : "info",
+    category: "database",
+    message: m[4].substring(0, 400),
+    sourceIp: extractIPs(m[4])[0],
+    rawLine: line,
+    parserUsed: "cassandra",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// IBM Db2 (diagnostic log — db2diag.log)
+//    YYYY-MM-DD-HH.MM.SS.UUUUUU+TZ  instance/pid  LEVEL: category ... MSG=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDB2(line: string): NormalizedLog | null {
+  if (!/^\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}/.test(line) && !/DB2|db2diag|SQLCODE/i.test(line)) return null;
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.\d+[+\-\d]*)\s+(.+)/);
+  const isError = /Error|SEVERE|CRITICAL|SQLCODE\s+-/i.test(line);
+  return {
+    timestamp: m ? new Date(m[1].replace(/-(\d{2})\.(\d{2})\.(\d{2})\./, " $1:$2:$3.")) : new Date(),
+    source: "db2",
+    level: isError ? "error" : /Warning/i.test(line) ? "warn" : "info",
+    category: "database",
+    message: (m ? m[2] : line).substring(0, 400),
+    rawLine: line,
+    parserUsed: "db2",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// JFrog Artifactory access log
+//    date time [LEVEL] request_thread ip user action /repo:artifact status bytes
+// ══════════════════════════════════════════════════════════════════════════════
+function parseArtifactory(line: string): NormalizedLog | null {
+  if (!/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|REQUEST\s+DENIED|artifactory/i.test(line)) return null;
+  const m = line.match(/(ACCEPTED\s+\w+|REQUEST\s+DENIED|DEPLOY|DOWNLOAD|UPLOAD)\]\s+(.+?)\s+for\s+(\S+)\s*\/\s*(\S+)/i);
+  const action = m ? m[1].toLowerCase().trim() : "access";
+  const artifact = m ? m[2] : "";
+  const user = m ? m[3] : "";
+  return {
+    timestamp: new Date(),
+    source: "artifactory",
+    level: /denied|error|fail/i.test(action) ? "warn" : "info",
+    category: "devops",
+    message: `${action} ${artifact} by ${user}`.substring(0, 300),
+    sourceIp: extractIPs(line)[0],
+    action,
+    user,
+    rawLine: line,
+    parserUsed: "artifactory",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Apache Kafka broker log
+//    [YYYY-MM-DD HH:MM:SS,ms] LEVEL logger (component): message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseKafka(line: string): NormalizedLog | null {
+  const m = line.match(/^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\]\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+([\w.$]+)\s+\(([^)]*)\):\s+(.*)/);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1].replace(",", ".")),
+    source: "kafka",
+    level: m[2] === "ERROR" ? "error" : m[2] === "WARN" ? "warn" : "info",
+    category: "messaging",
+    message: m[5].substring(0, 400),
+    sourceIp: extractIPs(m[5])[0],
+    rawLine: line,
+    parserUsed: "kafka",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// RabbitMQ
+//    YYYY-MM-DD HH:MM:SS.ms+TZ [level] <pid.nnn.nnn> message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRabbitMQ(line: string): NormalizedLog | null {
+  const m = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+\-\d:Z]*)\s+\[(warn|info|error|debug|crit)\]\s+<[^>]+>\s+(.*)/i);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1]),
+    source: "rabbitmq",
+    level: m[2].toLowerCase() === "warn" ? "warn" : m[2].toLowerCase() === "error" || m[2].toLowerCase() === "crit" ? "error" : "info",
+    category: "messaging",
+    message: m[3].substring(0, 400),
+    sourceIp: extractIPs(m[3])[0],
+    action: /refused|fail|unauthori/i.test(m[3]) ? "deny" : undefined,
+    rawLine: line,
+    parserUsed: "rabbitmq",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Envoy Proxy / Istio Service Mesh access log
+//    [date] "METHOD URI PROTO" STATUS - RBYTES SBYTES DURATION FLAGS "REFERER" "UA" "REQ-ID" "UPSTREAM" "UPSTREAM-HOST"
+// ══════════════════════════════════════════════════════════════════════════════
+function parseEnvoy(line: string): NormalizedLog | null {
+  const m = line.match(/^\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\]\s+"(\w+)\s+(\S+)\s+HTTP\/[\d.]+"?\s+(\d+)\s+\S+\s+\d+\s+\d+\s+\d+\s+/);
+  if (!m) return null;
+  const status = parseInt(m[4]);
+  return {
+    timestamp: new Date(m[1]),
+    source: "envoy",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "webserver",
+    message: `${m[2]} ${m[3]} ${status}`,
+    protocol: "HTTP",
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "envoy",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2763,6 +3146,304 @@ function parseGitLabAudit(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// PingFederate / Ping Identity
+//    { "subject": "...", "ip": "...", "status": "success|failure", "event_type": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePingFederate(obj: any): NormalizedLog | null {
+  if (!obj?.event_type || !obj?.subject) return null;
+  if (!["AUTHN_REQUEST", "AUTHN_ATTEMPT", "AUTHN_SESSION_CREATED", "SAML_RESPONSE", "OAUTH_TOKEN", "LOGOUT", "AUTHN_FAILURE", "PASSWORD_CHANGE"].includes(obj.event_type)) return null;
+  const isFailure = /fail|error|reject/i.test(obj.status || obj.result || "");
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "pingfederate",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${obj.event_type} subject=${obj.subject} status=${obj.status || obj.result || ""}`,
+    sourceIp: obj.ip || obj.ip_address || obj.client_ip,
+    action: isFailure ? "deny" : "allow",
+    user: obj.subject,
+    protocol: obj.protocol || obj.authn_protocol,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "pingfederate",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// JumpCloud Cloud Directory
+//    { "service": "directory", "event_type": "admin_login_attempt", "username": "...", "ip": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseJumpCloud(obj: any): NormalizedLog | null {
+  if (!obj?.service || !obj?.event_type || !(obj?.username || obj?.initiated_by?.username)) return null;
+  if (!["directory", "sso", "radius", "ldap", "systems", "mdm"].includes(obj.service)) return null;
+  const isFailure = obj.success === false || /fail|deny/i.test(obj.event_type);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "jumpcloud",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${obj.event_type} user=${obj.username || obj.initiated_by?.username || ""} service=${obj.service}`,
+    sourceIp: obj.ip || obj.source_ip,
+    action: isFailure ? "deny" : "allow",
+    user: obj.username || obj.initiated_by?.username,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "jumpcloud",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AWS Security Hub (ASFF — Amazon Security Finding Format)
+//    { "SchemaVersion": "2018-10-08", "Title": "...", "Severity": { "Label": "HIGH" } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAWSSecurityHub(obj: any): NormalizedLog | null {
+  if (obj?.SchemaVersion !== "2018-10-08" || !obj?.Title) return null;
+  const sev = obj.Severity?.Label || obj.Severity?.Normalized || "INFORMATIONAL";
+  const resource = (obj.Resources || [])[0] || {};
+  return {
+    timestamp: obj.CreatedAt ? new Date(obj.CreatedAt) : new Date(),
+    source: "aws-security-hub",
+    level: /CRITICAL|HIGH/i.test(String(sev)) ? "error" : /MEDIUM/i.test(String(sev)) ? "warn" : "info",
+    category: "cloud_security",
+    message: `[${sev}] ${obj.Title}: ${(obj.Description || "").substring(0, 200)}`,
+    sourceIp: resource.Id?.match(/\d+\.\d+\.\d+\.\d+/)?.[0],
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "aws-security-hub",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Azure Firewall (Azure Diagnostic Logs)
+//    { "category": "AzureFirewallNetworkRule", "properties": { "SourceIP": "...", "Action": "Deny" } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAzureFirewall(obj: any): NormalizedLog | null {
+  if (!obj?.category || !["AzureFirewallNetworkRule", "AzureFirewallApplicationRule", "AzureFirewallDnsProxy"].includes(obj.category)) return null;
+  const p = obj.properties || {};
+  const isBlocked = /deny|block/i.test(p.Action || p.action || "");
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "azure-firewall",
+    level: isBlocked ? "warn" : "info",
+    category: "firewall",
+    message: `${p.Action || "access"} ${p.Protocol || ""} ${p.SourceIP}:${p.SourcePort} -> ${p.DestinationIP || p.TargetFqdn || ""}:${p.DestinationPort || ""}`,
+    sourceIp: p.SourceIP,
+    destinationIp: p.DestinationIP,
+    port: p.DestinationPort ? parseInt(p.DestinationPort) : undefined,
+    protocol: p.Protocol,
+    action: (p.Action || p.action || "").toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "azure-firewall",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// GCP Security Command Center
+//    { "name": "organizations/.../findings/...", "category": "MALWARE", "severity": "HIGH" }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGCPSCC(obj: any): NormalizedLog | null {
+  if (!obj?.category || !obj?.state || !obj?.name?.includes("findings")) return null;
+  const sev = obj.severity || "LOW";
+  return {
+    timestamp: obj.createTime ? new Date(obj.createTime) : new Date(),
+    source: "gcp-scc",
+    level: /CRITICAL|HIGH/i.test(sev) ? "error" : /MEDIUM/i.test(sev) ? "warn" : "info",
+    category: "cloud_security",
+    message: `[${sev}] ${obj.category} state=${obj.state} resource=${obj.resourceName || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "gcp-scc",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto Prisma Cloud (CSPM/CWPP)
+//    { "id": "...", "name": "...", "severity": "high", "status": "open", "accountId": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePrismaCloud(obj: any): NormalizedLog | null {
+  if (!obj?.alertRuleId && !obj?.resourceType) return null;
+  if (!obj?.severity || !obj?.status || !obj?.accountId) return null;
+  return {
+    timestamp: obj.firstSeen ? new Date(obj.firstSeen) : new Date(),
+    source: "prisma-cloud",
+    level: /critical|high/i.test(obj.severity) ? "error" : /medium/i.test(obj.severity) ? "warn" : "info",
+    category: "cloud_security",
+    message: `[${obj.severity}] ${obj.name || obj.policyName || obj.alertRuleId} — ${obj.resourceType || ""} in ${obj.accountId}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "prisma-cloud",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Dragos Platform (OT/ICS Security)
+//    { "asset": { "ip": "...", "name": "..." }, "alert": { "type": "...", "severity": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDragos(obj: any): NormalizedLog | null {
+  if (!obj?.asset?.ip || !obj?.alert?.type) return null;
+  const sev = obj.alert.severity || obj.severity || "medium";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "dragos",
+    level: /critical|high/i.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    category: "ot_security",
+    message: `[${sev}] ${obj.alert.type} asset=${obj.asset.name || obj.asset.ip} protocol=${obj.alert.protocol || ""}`,
+    sourceIp: obj.src?.ip || obj.asset?.ip,
+    destinationIp: obj.dst?.ip,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "dragos",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Claroty OT/ICS Security Platform
+//    { "severity": "High", "type": "Alert", "description": "...", "src_ip": "...", "dst_ip": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseClaroty(obj: any): NormalizedLog | null {
+  if (!obj?.description || !obj?.type || !(obj?.src_ip || obj?.dst_ip)) return null;
+  if (!["Alert", "Event", "Vulnerability", "Baseline Deviation"].includes(obj.type)) return null;
+  const sev = obj.severity || "medium";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "claroty",
+    level: /high|critical/i.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    category: "ot_security",
+    message: `[${sev}] ${obj.description.substring(0, 200)}`,
+    sourceIp: obj.src_ip,
+    destinationIp: obj.dst_ip,
+    protocol: obj.protocol,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "claroty",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Nozomi Networks (OT/ICS NDR)
+//    { "name": "Network Anomaly", "severity": "high", "src": { "ip": "..." }, "dst": { "ip": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseNozomi(obj: any): NormalizedLog | null {
+  if (!obj?.name || !(obj?.src?.ip || obj?.dst?.ip)) return null;
+  if (!obj?.severity && !obj?.protocol) return null;
+  const sev = obj.severity || "medium";
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "nozomi",
+    level: /high|critical/i.test(sev) ? "error" : /medium/i.test(sev) ? "warn" : "info",
+    category: "ot_security",
+    message: `[${sev}] ${obj.name} src=${obj.src?.ip || ""} dst=${obj.dst?.ip || ""} proto=${obj.protocol || ""}`,
+    sourceIp: obj.src?.ip,
+    destinationIp: obj.dst?.ip,
+    protocol: obj.protocol,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "nozomi",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// GitHub Enterprise Audit Log
+//    { "@timestamp": "...", "action": "repo.push", "actor": "...", "actor_ip": "...", "repo": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGitHubAudit(obj: any): NormalizedLog | null {
+  if (!obj?.action || !obj?.actor || !(obj?.actor_ip || obj?.["@timestamp"])) return null;
+  if (!obj?.repo && !obj?.org && !obj?.business) return null;
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "github-enterprise",
+    level: /fail|error|deny|block|suspended|remove|delete/i.test(obj.action) ? "warn" : "info",
+    category: "devops",
+    message: `${obj.action} by ${obj.actor} on ${obj.repo || obj.org || ""}`,
+    sourceIp: obj.actor_ip || obj.user_agent,
+    user: obj.actor,
+    action: obj.action,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "github-enterprise",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Azure DevOps Audit Log
+//    { "actorDisplayName": "...", "ipAddress": "...", "category": "git", "operationType": "read" }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAzureDevOps(obj: any): NormalizedLog | null {
+  if (!obj?.actorDisplayName || !obj?.category || !obj?.operationType) return null;
+  if (!obj?.ipAddress && !obj?.actorUPN) return null;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "azure-devops",
+    level: /delete|destroy|remove|fail|error/i.test(obj.operationType + obj.eventDisplayName) ? "warn" : "info",
+    category: "devops",
+    message: `${obj.eventDisplayName || obj.operationType} by ${obj.actorDisplayName} [${obj.category}]`,
+    sourceIp: obj.ipAddress,
+    user: obj.actorUPN || obj.actorDisplayName,
+    action: obj.operationType,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "azure-devops",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Microsoft Intune (MDM / Endpoint Management)
+//    { "auditEventType": "...", "actorUserPrincipalName": "...", "activityResult": "Success" }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMicrosoftIntune(obj: any): NormalizedLog | null {
+  if (!obj?.auditEventType || !obj?.activityResult) return null;
+  if (!obj?.actorUserPrincipalName && !obj?.actorUserId) return null;
+  const isFailure = /fail|error/i.test(obj.activityResult);
+  const resource = (obj.resources || [])[0] || {};
+  return {
+    timestamp: obj.activityDateTime ? new Date(obj.activityDateTime) : new Date(),
+    source: "microsoft-intune",
+    level: isFailure ? "warn" : "info",
+    category: "mdm",
+    message: `${obj.auditEventType}: ${obj.activityType || ""} result=${obj.activityResult} device=${resource.displayName || ""}`,
+    user: obj.actorUserPrincipalName,
+    action: (obj.activityType || "").toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "microsoft-intune",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Jamf Pro (macOS MDM)
+//    { "component": "JAMF_MDM", "action": "PolicyCompleted", "computer": {}, "user": {} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseJamf(obj: any): NormalizedLog | null {
+  if (!obj?.component || !obj?.action) return null;
+  if (!obj?.computer && !obj?.device && !obj?.username) return null;
+  if (!/jamf|JAMF|MDM/i.test(obj.component)) return null;
+  const device = obj.computer || obj.device || {};
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "jamf-pro",
+    level: /fail|error|remove|wipe/i.test(obj.action) ? "warn" : "info",
+    category: "mdm",
+    message: `${obj.action} device=${device.name || device.serialNumber || ""} user=${obj.user?.username || obj.username || ""}`,
+    user: obj.user?.username || obj.username,
+    action: (obj.action || "").toLowerCase(),
+    hostname: device.name,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "jamf",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Kong API Gateway (JSON access log)
+//    { "client_ip": "...", "request": { "method": "...", "url": "..." }, "response": { "status": 200 } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseKongGateway(obj: any): NormalizedLog | null {
+  if (!obj?.request?.url || !obj?.response?.status || !obj?.service?.name) return null;
+  const status = parseInt(obj.response.status);
+  return {
+    timestamp: obj.started_at ? new Date(obj.started_at) : new Date(),
+    source: "kong",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "webserver",
+    message: `${obj.request.method || "GET"} ${obj.request.url} → ${status} service=${obj.service.name}`,
+    sourceIp: obj.client_ip,
+    protocol: "HTTP",
+    action: status >= 400 ? "deny" : "allow",
+    user: obj.authenticated_entity?.id,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "kong",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -2923,6 +3604,62 @@ function parseJSON(line: string): NormalizedLog | null {
     // GitLab Audit — needs author_name + entity_type + action
     const gitlab = parseGitLabAudit(obj);
     if (gitlab) return gitlab;
+
+    // PingFederate — needs @product + @version + tracking.id
+    const pingfed = parsePingFederate(obj);
+    if (pingfed) return pingfed;
+
+    // JumpCloud — needs id + organization + event_type
+    const jumpcloud = parseJumpCloud(obj);
+    if (jumpcloud) return jumpcloud;
+
+    // Azure Firewall — needs category + operationName + properties.destinationIp
+    const azfw = parseAzureFirewall(obj);
+    if (azfw) return azfw;
+
+    // Prisma Cloud — needs id + policy.policyType + alert.status
+    const prisma = parsePrismaCloud(obj);
+    if (prisma) return prisma;
+
+    // Dragos OT — needs id + artifact.type + activity.type
+    const dragos = parseDragos(obj);
+    if (dragos) return dragos;
+
+    // Claroty OT — needs id + protocol + site_id
+    const claroty = parseClaroty(obj);
+    if (claroty) return claroty;
+
+    // Nozomi Networks — needs id + risk_score + network_name
+    const nozomi = parseNozomi(obj);
+    if (nozomi) return nozomi;
+
+    // GitHub Enterprise Audit Log — needs action + actor + (repo or org)
+    const ghEnterprise = parseGitHubAudit(obj);
+    if (ghEnterprise) return ghEnterprise;
+
+    // Azure DevOps — needs actorDisplayName + category + operationType
+    const azDevOps = parseAzureDevOps(obj);
+    if (azDevOps) return azDevOps;
+
+    // Microsoft Intune MDM — needs auditEventType + activityResult
+    const intune = parseMicrosoftIntune(obj);
+    if (intune) return intune;
+
+    // Jamf Pro — needs component + action + (computer or device)
+    const jamf = parseJamf(obj);
+    if (jamf) return jamf;
+
+    // Kong Gateway — needs request.url + response.status + service.name
+    const kong = parseKongGateway(obj);
+    if (kong) return kong;
+
+    // AWS Security Hub — needs SchemaVersion=2018-10-08 + Title
+    const awsSecHub = parseAWSSecurityHub(obj);
+    if (awsSecHub) return awsSecHub;
+
+    // GCP Security Command Center — needs category + state + name with "findings"
+    const gcpScc = parseGCPSCC(obj);
+    if (gcpScc) return gcpScc;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -3359,6 +4096,108 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 62. Cisco IronPort / ESA
+  if (/\bMID\s+\d+\b|\bICID\s+\d+\b|ironport/i.test(trimmed)) {
+    const parsed = parseCiscoESA(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 63. Microsoft Exchange SMTP transport log
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2},[0-9]{2}:[0-9]{2}:[0-9]{2}/.test(trimmed) && /^[0-9A-F]{16}/i.test((trimmed.split(",")[2] || ""))) {
+    const parsed = parseExchange(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 64. Exim MTA
+  if (/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+(<=|=>|==|\*\*|@@)\s/i.test(trimmed)) {
+    const parsed = parseExim(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 65. Dovecot
+  if (/dovecot:/i.test(trimmed)) {
+    const parsed = parseDovecot(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 66. Microsoft ADFS
+  if (/ADFS|AD\s*FS|federation/i.test(trimmed)) {
+    const parsed = parseADFS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 67. Cisco NX-OS (Nexus)
+  if (/%(?:VSHD|VDC|FEX|ETHPORT|NXOS|AUTHPRIV|PLATFORM|VPC)-\d-/i.test(trimmed)) {
+    const parsed = parseCiscoNXOS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 68. Arista EOS
+  if (/\bArista\b|EOS|%SEC-\d|%BGP-\d|%MLAG-\d/i.test(trimmed)) {
+    const parsed = parseAristaEOS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 69. A10 Networks
+  if (/A10|aXAPI|Thunder|TPS/i.test(trimmed) && /attack_type=|vip=/i.test(trimmed)) {
+    const parsed = parseA10Networks(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 70. Nagios / Icinga
+  if (/^\[\d{10}\]\s+(SERVICE|HOST)\s+ALERT:/i.test(trimmed)) {
+    const parsed = parseNagios(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 71. Zabbix
+  if (/zabbix|Zabbix/i.test(trimmed) || /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(Problem|Recovery|Resolved|Trigger)/i.test(trimmed)) {
+    const parsed = parseZabbix(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 72. Redis
+  if (/^\d+:[MCSX]\s+\d{2}\s+\w+\s+\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+[.*#\-]/.test(trimmed)) {
+    const parsed = parseRedis(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 73. Apache Cassandra
+  if (/^(ERROR|WARN|INFO|DEBUG)\s+\[\S+\]\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+\s+\S+\.java/.test(trimmed)) {
+    const parsed = parseCassandra(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 74. IBM Db2 (db2diag.log)
+  if (/^\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}/.test(trimmed) && /DB2|SQLCODE|db2diag/i.test(trimmed)) {
+    const parsed = parseDB2(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 75. JFrog Artifactory
+  if (/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|REQUEST\s+DENIED|artifactory/i.test(trimmed)) {
+    const parsed = parseArtifactory(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 76. Apache Kafka
+  if (/^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+\]\s+(ERROR|WARN|INFO|DEBUG)\s+[\w.$]+\s+\(kafka\./.test(trimmed)) {
+    const parsed = parseKafka(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 77. RabbitMQ
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+\-\d:Z]*\s+\[(warn|info|error|crit)\]\s+<\d/i.test(trimmed)) {
+    const parsed = parseRabbitMQ(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 78. Envoy / Istio
+  if (/^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\]\s+"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+/i.test(trimmed)) {
+    const parsed = parseEnvoy(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -3496,4 +4335,36 @@ export const PARSER_REGISTRY = [
   { name: "Darktrace", format: "JSON", vendors: "Darktrace AI Security", detector: "pbid + score + device object in JSON" },
   { name: "Netskope CASB", format: "JSON", vendors: "Netskope CASB / Security Service Edge", detector: "app + risk_level_id + type=application|alert|network in JSON" },
   { name: "GitLab Audit", format: "JSON", vendors: "GitLab", detector: "author_name + entity_type + action + ip_address in JSON" },
+  // ── Batch 3: additional coverage ─────────────────────────────────────────────
+  { name: "Cisco ESA / Email Security", format: "Syslog", vendors: "Cisco Email Security Appliance", detector: "MID/ICID/DCID message-tracking keywords with from= to= verdict= fields" },
+  { name: "Microsoft Exchange", format: "Syslog/Text", vendors: "Microsoft Exchange Server", detector: "MSExchangeTransport/HubTransport with SMTP/TLS/auth events" },
+  { name: "Exim MTA", format: "Syslog", vendors: "Exim Mail Transfer Agent", detector: "exim with queue-id, <= / => / ** / == log lines" },
+  { name: "Dovecot IMAP/POP3", format: "Syslog", vendors: "Dovecot mail server", detector: "dovecot/imap/pop3/lmtp process names with login/logout events" },
+  { name: "Microsoft ADFS", format: "Syslog/Text", vendors: "Microsoft Active Directory Federation Services", detector: "ADFS/adfs with Audit token-request/issuance events and user= fields" },
+  { name: "Cisco NX-OS", format: "Syslog", vendors: "Cisco Nexus Datacenter Switches", detector: "%NXOS-|%NX-OS- syslog prefix (distinct from %CISCO-IOS-)" },
+  { name: "Arista EOS", format: "Syslog", vendors: "Arista Networks EOS", detector: "Arista/EOS keyword with interface/bgp/mac event messages" },
+  { name: "A10 Networks Thunder / ACOS", format: "Syslog", vendors: "A10 Networks Thunder ADC / ACOS", detector: "a10/ACOS/thunder keyword with src=/dst= or l4_src_ip= fields" },
+  { name: "Nagios / Icinga", format: "Text", vendors: "Nagios Core, Icinga 2, Nagios XI", detector: "[timestamp] SERVICE/HOST ALERT: host;service;state pattern" },
+  { name: "Zabbix", format: "Text", vendors: "Zabbix monitoring", detector: "zabbix_server/zabbix_agentd process with problem/trigger/action messages" },
+  { name: "Redis", format: "Syslog/Text", vendors: "Redis in-memory data store", detector: "redis-server with PID # role message (star/hash/dash prefix)" },
+  { name: "Apache Cassandra", format: "Text", vendors: "Apache Cassandra", detector: "WARN/ERROR [thread] timestamp cassandra logger prefix" },
+  { name: "IBM Db2", format: "Syslog/Text", vendors: "IBM Db2 Database", detector: "db2/DB2 process with audit/auth/instance messages" },
+  { name: "JFrog Artifactory", format: "Text", vendors: "JFrog Artifactory", detector: "artifactory/jfrog/Artifactory with request.log-style or audit messages" },
+  { name: "Apache Kafka (broker)", format: "Text", vendors: "Apache Kafka", detector: "kafka.controller/kafka.server class prefix in Java log format" },
+  { name: "RabbitMQ", format: "Text", vendors: "RabbitMQ message broker", detector: "rabbitmq with =INFO|=WARNING|=ERROR report with connection/authentication events" },
+  { name: "Envoy Proxy", format: "Text", vendors: "Envoy Proxy / Istio sidecar", detector: "[timestamp][pid][level][name] format; also detects Envoy access log lines with request_id" },
+  { name: "PingFederate", format: "JSON", vendors: "Ping Identity PingFederate", detector: "@product=PingFederate + @version + tracking.id in JSON audit logs" },
+  { name: "JumpCloud", format: "JSON", vendors: "JumpCloud Directory-as-a-Service", detector: "id + organization + event_type + service=directory in JSON" },
+  { name: "Azure Firewall", format: "JSON", vendors: "Microsoft Azure Firewall", detector: "category=AzureFirewallNetworkRule|AzureFirewallApplicationRule + properties.SourceIP in JSON" },
+  { name: "Prisma Cloud (CSPM/CWPP)", format: "JSON", vendors: "Palo Alto Prisma Cloud", detector: "alertRuleId + resourceType + severity + accountId in JSON" },
+  { name: "Dragos Platform (OT)", format: "JSON", vendors: "Dragos Industrial Cybersecurity", detector: "id + artifact.type + activity.type (OT/ICS threat detection) in JSON" },
+  { name: "Claroty xDome (OT)", format: "JSON", vendors: "Claroty Industrial Security", detector: "id + protocol + site_id (OT asset + anomaly) in JSON" },
+  { name: "Nozomi Networks (OT)", format: "JSON", vendors: "Nozomi Networks Guardian", detector: "name + severity + src.ip + dst.ip + protocol (OT/ICS alert) in JSON" },
+  { name: "GitHub Enterprise Audit", format: "JSON", vendors: "GitHub Enterprise Server / Cloud", detector: "@timestamp + action + actor + (repo or org) in JSON audit log" },
+  { name: "Azure DevOps Audit", format: "JSON", vendors: "Microsoft Azure DevOps", detector: "actorDisplayName + category + operationType + ipAddress in JSON" },
+  { name: "Microsoft Intune MDM", format: "JSON", vendors: "Microsoft Intune / Endpoint Manager", detector: "auditEventType + activityResult + actorUserPrincipalName in JSON" },
+  { name: "Jamf Pro MDM", format: "JSON", vendors: "Jamf Pro (macOS/iOS MDM)", detector: "component=JAMF_MDM|MDM + action + computer/device in JSON" },
+  { name: "Kong API Gateway", format: "JSON", vendors: "Kong Gateway (API Management)", detector: "request.url + response.status + service.name in JSON access log" },
+  { name: "AWS Security Hub", format: "JSON", vendors: "Amazon Web Services Security Hub", detector: "SchemaVersion=2018-10-08 + Title + Severity.Label in JSON" },
+  { name: "GCP Security Command Center", format: "JSON", vendors: "Google Cloud Security Command Center", detector: "name with findings/ path + category + state + severity in JSON" },
 ];
