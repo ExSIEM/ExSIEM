@@ -5379,6 +5379,238 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 60 — Cisco ASA, FortiGate, SonicWall, Azure NSG Flow, GCP VPC Flow ───────────────────
+
+// Cisco ASA / ASAv firewall syslog (detailed %ASA- message format)
+//   %ASA-6-302013: Built outbound TCP connection 12345 for outside:203.0.113.5/443 to inside:10.0.1.5/58321
+function parseCiscoASASyslog(line: string): NormalizedLog | null {
+  if (!/%ASA-\d-\d{6}/.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const msgCode = /%ASA-(\d)-(\d{6})/.exec(line);
+  const severity = msgCode?.[1] ?? "6";
+  const msgId = msgCode?.[2] ?? "";
+  const action = /Built|Teardown|Denied|Permitted|allow|drop/i.exec(line)?.[0] ?? "";
+  const srcIpPort = /for \w+:([\d.]+)\/(\d+)/.exec(line);
+  const dstIpPort = /to \w+:([\d.]+)\/(\d+)/.exec(line);
+  const srcIp = srcIpPort?.[1] ?? "";
+  const srcPort = srcIpPort?.[2] ?? "";
+  const dstIp = dstIpPort?.[1] ?? "";
+  const dstPort = dstIpPort?.[2] ?? "";
+  const proto = /\b(TCP|UDP|ICMP)\b/i.exec(line)?.[1] ?? "";
+  const sevNum = parseInt(severity, 10);
+  const lvl: "error" | "warn" | "info" = sevNum <= 2 ? "error" : sevNum <= 4 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "cisco-asa",
+    level: lvl,
+    category: "network",
+    message: `Cisco ASA %ASA-${severity}-${msgId} ${action} ${proto} src=${srcIp}:${srcPort} dst=${dstIp}:${dstPort}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort, 10) : undefined,
+    protocol: proto.toLowerCase(),
+    action,
+    rawLine: line,
+    parserUsed: "parseCiscoASASyslog",
+  };
+}
+
+// FortiGate NGFW syslog (key=value log format)
+//   date=2024-01-15 time=10:30:00 devname=FG-CORP-01 logid=0000000013 type=traffic subtype=forward action=deny srcip=10.0.1.5 dstip=8.8.8.8 dstport=853 proto=17 policyname=BlockDNS-over-TLS
+function parseFortiGateSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:devname=FG|type=traffic|type=utm|logid=\d{10})\b/i.test(line)) return null;
+  if (!/\b(?:srcip=|dstip=|action=|policyid=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const devname = /devname=(\S+)/i.exec(line)?.[1] ?? "";
+  const logType = /type=(\S+)/i.exec(line)?.[1] ?? "";
+  const subtype = /subtype=(\S+)/i.exec(line)?.[1] ?? "";
+  const action = /\baction=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /srcip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dstip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const dstPort = /dstport=(\d+)/i.exec(line)?.[1] ?? "";
+  const proto = /proto=(\d+)/i.exec(line)?.[1] ?? "";
+  const policy = /policyname=(\S+)/i.exec(line)?.[1] ?? /policyid=(\d+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /deny|block|drop|virus|attack/i.test(action + subtype) ? "warn" : "info";
+  const protoName = proto === "6" ? "tcp" : proto === "17" ? "udp" : proto === "1" ? "icmp" : proto;
+  return {
+    timestamp: ts ?? new Date(),
+    source: "fortigate",
+    level: lvl,
+    category: "network",
+    message: `FortiGate ${logType}/${subtype} action=${action} src=${srcIp} dst=${dstIp}:${dstPort} policy=${policy} dev=${devname}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort, 10) : undefined,
+    protocol: protoName,
+    action,
+    rawLine: line,
+    parserUsed: "parseFortiGateSyslog",
+  };
+}
+
+// Azure NSG Flow Log syslog forwarded
+//   azure-nsg: resourceGroup=prod nsg=NSG-EAST rule=DenyAll action=D direction=I srcip=203.0.113.1 dstip=10.0.0.5 srcport=54321 dstport=22 protocol=T
+function parseAzureNSGFlowSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]nsg|nsg.*flow|NetworkSecurityGroupFlowEvent)\b/i.test(line)) return null;
+  if (!/\b(?:resourceGroup=|nsg=|action=[DA]|direction=[IO])\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const nsg = /nsg=(\S+)/i.exec(line)?.[1] ?? "";
+  const rule = /rule=(\S+)/i.exec(line)?.[1] ?? "";
+  const actionCode = /\baction=([DA])/i.exec(line)?.[1] ?? "";
+  const action = actionCode === "D" ? "deny" : actionCode === "A" ? "allow" : actionCode;
+  const direction = /direction=([IO])/i.exec(line)?.[1] === "I" ? "inbound" : "outbound";
+  const srcIp = /srcip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dstip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const dstPort = /dstport=(\d+)/i.exec(line)?.[1] ?? "";
+  const protocol = /protocol=([TU])/i.exec(line)?.[1] === "T" ? "tcp" : "udp";
+  const lvl: "error" | "warn" | "info" = action === "deny" ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "azure-nsg",
+    level: lvl,
+    category: "network",
+    message: `Azure NSG ${nsg} rule=${rule} ${action} ${direction} ${protocol} src=${srcIp} dst=${dstIp}:${dstPort}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort, 10) : undefined,
+    protocol,
+    action,
+    rawLine: line,
+    parserUsed: "parseAzureNSGFlowSyslog",
+  };
+}
+
+// Cisco ASA JSON export (via FMC or syslog-to-JSON)
+function parseCiscoASAJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const msgCode = obj.message_code ?? obj.msg_code ?? obj.cisco_asa_message_code ?? "";
+  if (!msgCode || !/ASA-\d-\d{6}/i.test(String(msgCode))) return null;
+  const action = obj.action ?? obj.disposition ?? "";
+  const srcIp = obj.src_ip ?? obj.source_ip ?? obj.src ?? "";
+  const dstIp = obj.dst_ip ?? obj.destination_ip ?? obj.dst ?? "";
+  const dstPort = obj.dst_port ?? obj.destination_port ?? obj.port ?? 0;
+  const proto = obj.protocol ?? obj.transport ?? "";
+  const sevMatch = /ASA-(\d)-/.exec(String(msgCode));
+  const sevNum = parseInt(sevMatch?.[1] ?? "6", 10);
+  const lvl: "error" | "warn" | "info" = sevNum <= 2 ? "error" : sevNum <= 4 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "cisco-asa",
+    level: lvl,
+    category: "network",
+    message: `Cisco ASA ${msgCode} ${action} ${proto} src=${srcIp} dst=${dstIp}:${dstPort}`,
+    sourceIp: String(srcIp),
+    destinationIp: String(dstIp),
+    port: Number(dstPort) || undefined,
+    protocol: String(proto).toLowerCase(),
+    action: String(action),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseCiscoASAJson",
+  };
+}
+
+// FortiGate NGFW JSON (FortiAnalyzer export)
+function parseFortiGateJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const devname = String(obj.devname ?? obj.device_name ?? "");
+  const logId = String(obj.logid ?? obj.log_id ?? "");
+  if (!logId.match(/^\d{10}$/) && !devname.startsWith("FG")) return null;
+  if (!obj.srcip && !obj.src_ip) return null;
+  const logType = obj.type ?? "";
+  const subtype = obj.subtype ?? "";
+  const action = obj.action ?? "";
+  const srcIp = obj.srcip ?? obj.src_ip ?? "";
+  const dstIp = obj.dstip ?? obj.dst_ip ?? "";
+  const dstPort = obj.dstport ?? obj.dst_port ?? 0;
+  const proto = obj.proto ?? obj.protocol ?? 0;
+  const policy = obj.policyname ?? obj.policy_name ?? obj.policyid ?? "";
+  const protoName = proto === 6 ? "tcp" : proto === 17 ? "udp" : proto === 1 ? "icmp" : String(proto);
+  const lvl: "error" | "warn" | "info" = /deny|block|drop|virus|attack/i.test(String(action) + String(subtype)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "fortigate",
+    level: lvl,
+    category: "network",
+    message: `FortiGate ${logType}/${subtype} action=${action} src=${srcIp} dst=${dstIp}:${dstPort} policy=${policy} dev=${devname}`,
+    sourceIp: String(srcIp),
+    destinationIp: String(dstIp),
+    port: Number(dstPort) || undefined,
+    protocol: protoName,
+    action: String(action),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseFortiGateJson",
+  };
+}
+
+// Azure NSG Flow Log JSON (Log Analytics / Storage export)
+function parseAzureNSGFlowJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const category = obj.category ?? obj.Category ?? "";
+  if (category !== "NetworkSecurityGroupFlowEvent" && !obj.nsgName && !obj.nsg_name) return null;
+  const nsgName = obj.nsgName ?? obj.nsg_name ?? String(obj.resourceId ?? "").split("/").pop() ?? "";
+  const flows = obj.properties?.flows ?? obj.flows ?? [];
+  if (flows.length === 0 && !obj.srcIp && !obj.src_ip) return null;
+  const firstTuple = String(flows[0]?.flows?.[0]?.flowTuples?.[0] ?? "");
+  const parts = firstTuple.split(",");
+  const srcIp = parts[1] ?? obj.srcIp ?? obj.src_ip ?? "";
+  const dstIp = parts[2] ?? obj.dstIp ?? obj.dst_ip ?? "";
+  const srcPort = parts[3] ?? "";
+  const dstPort = parts[4] ?? obj.dstPort ?? 0;
+  const proto = parts[5] === "T" ? "tcp" : parts[5] === "U" ? "udp" : "tcp";
+  const actionCode = parts[7] ?? "";
+  const action = actionCode === "D" ? "deny" : "allow";
+  const rule = flows[0]?.rule ?? obj.rule ?? "";
+  const lvl: "error" | "warn" | "info" = action === "deny" ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "azure-nsg",
+    level: lvl,
+    category: "network",
+    message: `Azure NSG ${nsgName} rule=${rule} ${action} ${proto} src=${srcIp}:${srcPort} dst=${dstIp}:${dstPort}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: Number(dstPort) || undefined,
+    protocol: proto,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAzureNSGFlowJson",
+  };
+}
+
+// GCP VPC Flow Log JSON
+function parseGCPVPCFlowJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const resourceType = obj.resource?.type ?? "";
+  const jsonPayload = obj.jsonPayload ?? obj.json_payload ?? obj;
+  const connection = jsonPayload.connection ?? {};
+  if (!connection.src_ip && !connection.dest_ip && resourceType !== "gce_subnetwork") return null;
+  if (!connection.src_ip && !connection.dest_ip) return null;
+  const srcIp = connection.src_ip ?? "";
+  const dstIp = connection.dest_ip ?? "";
+  const srcPort = connection.src_port ?? 0;
+  const dstPort = connection.dest_port ?? 0;
+  const protoNum = connection.protocol;
+  const proto = protoNum === 6 ? "tcp" : protoNum === 17 ? "udp" : protoNum === 1 ? "icmp" : String(protoNum ?? "");
+  const reporter = jsonPayload.reporter ?? "";
+  const disposition = jsonPayload.disposition ?? "ALLOWED";
+  const action = disposition === "DENIED" ? "deny" : "allow";
+  const lvl: "error" | "warn" | "info" = action === "deny" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-vpc-flow",
+    level: lvl,
+    category: "network",
+    message: `GCP VPC Flow ${action} ${proto} src=${srcIp}:${srcPort} dst=${dstIp}:${dstPort} reporter=${reporter}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: Number(dstPort) || undefined,
+    protocol: proto,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGCPVPCFlowJson",
+  };
+}
+
 // ── Batch 59 — Sectigo, DigiCert, AppViewX, cert-manager, Let's Encrypt / Venafi PKI ───────────
 
 // Sectigo Certificate Manager syslog
@@ -22781,6 +23013,24 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 60 JSON parsers — Cisco ASA, FortiGate, Azure NSG Flow, GCP VPC Flow ───────────────
+
+    // Cisco ASA — needs message_code matching ASA-X-XXXXXX pattern
+    const ciscoASAJ = parseCiscoASAJson(obj);
+    if (ciscoASAJ) return ciscoASAJ;
+
+    // FortiGate — needs logid (10-digit) + devname starts FG + srcip + action
+    const fortiGateJ = parseFortiGateJson(obj);
+    if (fortiGateJ) return fortiGateJ;
+
+    // Azure NSG Flow — needs category=NetworkSecurityGroupFlowEvent or nsgName + flows
+    const azureNSGJ = parseAzureNSGFlowJson(obj);
+    if (azureNSGJ) return azureNSGJ;
+
+    // GCP VPC Flow — needs resource.type=gce_subnetwork + jsonPayload.connection.src_ip
+    const gcpVPCJ = parseGCPVPCFlowJson(obj);
+    if (gcpVPCJ) return gcpVPCJ;
+
     // ── Batch 59 JSON parsers — Venafi, Sectigo, DigiCert, AppViewX, cert-manager ────────────────
 
     // Venafi TLS Protect — needs CertificateDN + EventName + Result + RequestedBy
@@ -25854,6 +26104,26 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 60 — Cisco ASA, FortiGate, Azure NSG Flow, GCP VPC Flow ───────────────────────────────
+
+  // 452. Cisco ASA firewall (%ASA-X-XXXXXX format)
+  if (/%ASA-\d-\d{6}/.test(trimmed)) {
+    const parsed = parseCiscoASASyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 453. FortiGate NGFW (key=value devname=FG or logid=10-digit)
+  if (/\b(?:devname=FG|type=traffic|type=utm|logid=\d{10})\b/i.test(trimmed) && /\b(?:srcip=|dstip=|action=|policyid=)\b/i.test(trimmed)) {
+    const parsed = parseFortiGateSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 454. Azure NSG Flow Log syslog
+  if (/\b(?:azure[.\-]nsg|nsg.*flow|NetworkSecurityGroupFlowEvent)\b/i.test(trimmed) && /\b(?:resourceGroup=|nsg=|action=[DA]|direction=[IO])\b/i.test(trimmed)) {
+    const parsed = parseAzureNSGFlowSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 59 — Sectigo, DigiCert, AppViewX, cert-manager, Let's Encrypt / Venafi PKI ───────────
 
   // 447. Sectigo Certificate Manager
@@ -27596,6 +27866,15 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 60: Cisco ASA, FortiGate, Azure NSG Flow, GCP VPC Flow ────────────────────────────────
+  { name: "Cisco ASA (syslog)", format: "Syslog/Text", vendors: "Cisco ASA / ASAv firewall %ASA-X-XXXXXX syslog", detector: "%ASA-X-XXXXXX message code pattern with src/dst IP and action" },
+  { name: "FortiGate NGFW (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiGate next-gen firewall key=value syslog", detector: "devname=FG or logid=10-digit with srcip=|dstip=|action=|policyid= fields" },
+  { name: "Azure NSG Flow Log (syslog)", format: "Syslog/Text", vendors: "Azure Network Security Group flow log syslog", detector: "azure-nsg|nsg.*flow keyword with resourceGroup=|nsg=|action=D|A fields" },
+  { name: "Cisco ASA (JSON)", format: "JSON", vendors: "Cisco ASA firewall JSON export via FMC or converter", detector: "message_code matching ASA-X-XXXXXX + src_ip + dst_ip + action in JSON" },
+  { name: "FortiGate NGFW (JSON)", format: "JSON", vendors: "Fortinet FortiGate FortiAnalyzer JSON log export", detector: "logid (10-digit) + devname starts FG + srcip + action + policyname in JSON" },
+  { name: "Azure NSG Flow Log (JSON)", format: "JSON", vendors: "Azure NSG flow log JSON from Log Analytics or Storage", detector: "category=NetworkSecurityGroupFlowEvent + properties.flows[].flowTuples in JSON" },
+  { name: "GCP VPC Flow Log (JSON)", format: "JSON", vendors: "Google Cloud VPC Flow Log JSON from Cloud Logging", detector: "resource.type=gce_subnetwork + jsonPayload.connection.src_ip/dest_ip in JSON" },
 
   // ── Batch 59: Sectigo, DigiCert, AppViewX, cert-manager, Let's Encrypt / Venafi PKI ─────────────
   { name: "Sectigo Certificate Manager (syslog)", format: "Syslog/Text", vendors: "Sectigo CA certificate lifecycle syslog", detector: "sectigo keyword with CertificateIssued|CertificateRevoked|cn=|serial=|validTo= fields" },
