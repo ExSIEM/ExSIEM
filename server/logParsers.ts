@@ -3700,6 +3700,189 @@ function parseCiscoCatalyst(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Splunk Universal Forwarder / indexer logs (internal Splunk events)
+//   Syslog/text: SplunkD[pid]: category=metrics|TcpOutputProc|... message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSplunk(line: string): NormalizedLog | null {
+  if (!/splunk|splunkd|SplunkD|SplunkForwarder/i.test(line)) return null;
+  const m = line.match(/(\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
+  const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG)\b/i)?.[1] || "info";
+  const category = line.match(/category[=:\s]+(\S+)/i)?.[1];
+  const isError = /error|fail|Exception|EXCEPTION/i.test(line);
+  return {
+    timestamp: m ? new Date(m[1]) : new Date(),
+    source: "splunk",
+    level: isError ? "error" : normalizeLevel(level),
+    category: "siem",
+    message: (category ? `[${category}] ` : "") + line.replace(/^[<\d>]*/, "").trim().substring(0, 300),
+    rawLine: line,
+    parserUsed: "splunk",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Grafana Alerting / Grafana On-call
+//   Syslog/text: grafana[pid]: lvl=warn msg=... alertname=... state=alerting|ok
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGrafana(line: string): NormalizedLog | null {
+  if (!/\bgrafana\b|grafana-server|GF_/i.test(line)) return null;
+  const level = line.match(/\blvl[=:\s]+(\S+)/i)?.[1] || line.match(/\b(error|warn|info|debug)\b/i)?.[1] || "info";
+  const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
+  const alertname = line.match(/(?:alertname|rule)[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const state = line.match(/state[=:\s]+(\S+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "grafana",
+    level: normalizeLevel(level),
+    category: "monitoring",
+    message: `${msg || ""} ${alertname ? `alert=${alertname}` : ""} ${state ? `state=${state}` : ""}`.trim() || line.substring(0, 200),
+    rawLine: line,
+    parserUsed: "grafana",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Prometheus Alertmanager
+//   Text: alertmanager[pid]: ts=... caller=... msg=... alertname=... labels=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAlertmanager(line: string): NormalizedLog | null {
+  if (!/alertmanager|AlertManager|prometheus.alertmanager/i.test(line)) return null;
+  const level = line.match(/level[=:\s]+"?(\S+)"?/i)?.[1] || "info";
+  const msg = line.match(/\bmsg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
+  const alert = line.match(/alertname[=:"]+([^",\s}]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "alertmanager",
+    level: normalizeLevel(level),
+    category: "monitoring",
+    message: `${msg || ""} ${alert ? `alert=${alert}` : ""}`.trim() || line.substring(0, 200),
+    rawLine: line,
+    parserUsed: "alertmanager",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// GitLab CI/CD pipeline runner (distinct from GitLab audit above)
+//   Text: gitlab-runner[pid]: level=warning msg="Job failed" job=N project=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseGitlabRunner(line: string): NormalizedLog | null {
+  if (!/gitlab.?runner|gitlab-runner/i.test(line)) return null;
+  const level = line.match(/level[=:\s]+"?(\w+)"?/i)?.[1] || "info";
+  const msg = line.match(/msg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
+  const job = line.match(/job[=:\s]+(\d+)/i)?.[1];
+  const project = line.match(/project[=:\s]+"?([^"',\s]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "gitlab-runner",
+    level: normalizeLevel(level),
+    category: "devops",
+    message: `${msg || "ci_event"} job=${job || ""} project=${project || ""}`,
+    rawLine: line,
+    parserUsed: "gitlab-runner",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SolarWinds SIEM / LEM / Threat Monitor
+//   Syslog: SolarWinds|SWSIEM with EventSeverity= EventCategory= EventText=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSolarWinds(line: string): NormalizedLog | null {
+  if (!/solarwinds|SolarWinds|SWSIEM|LEM\b|ORION|SWEvent/i.test(line)) return null;
+  const evText = line.match(/EventText[=:\s]+"?([^"',\n]+)"?/i)?.[1];
+  const severity = line.match(/(?:EventSeverity|Severity)[=:\s]+"?(\S+)"?/i)?.[1];
+  const category = line.match(/EventCategory[=:\s]+"?([^"',\s]+)"?/i)?.[1];
+  const src = line.match(/SourceIPAddress[=:\s]+"?([0-9a-fA-F.:]+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "solarwinds",
+    level: /critical|error|high/i.test(severity || "") ? "error" : /warn|medium/i.test(severity || "") ? "warn" : "info",
+    category: category?.toLowerCase() || "monitoring",
+    message: evText || line.substring(0, 300),
+    sourceIp: src,
+    rawLine: line,
+    parserUsed: "solarwinds",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Palo Alto WildFire (sandbox / threat intelligence)
+//   Syslog CSV: same format as PAN-OS but type=WILDFIRE
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWildFire(line: string): NormalizedLog | null {
+  if (!line.includes(",WILDFIRE,") && !line.includes(",WILDFIRE-VIRUS,")) return null;
+  const fields = parseCsvLine(line);
+  if (fields.length < 30) return null;
+  const verdict = fields[8] || "";
+  const sha = fields[9] || fields[10] || "";
+  const srcIp = fields[3] || "";
+  const dstIp = fields[4] || "";
+  return {
+    timestamp: fields[1] ? new Date(fields[1]) : new Date(),
+    source: "wildfire",
+    level: /malicious/i.test(verdict) ? "error" : /grayware|phishing/i.test(verdict) ? "warn" : "info",
+    category: "malware",
+    message: `WildFire verdict=${verdict} sha=${sha.substring(0, 20)} src=${srcIp} dst=${dstIp}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    rawLine: line,
+    parserUsed: "wildfire",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cato Networks SASE
+//   Syslog KV: vendor=Cato event_type=... src_ip=... dst_ip=... action=Allow|Block
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCatoNetworks(line: string): NormalizedLog | null {
+  if (!/\bcato\b|CatoNetworks|vendor=Cato\b/i.test(line)) return null;
+  const evType = line.match(/event_type[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const srcIp = line.match(/src_ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip[=:\s]+"?([0-9a-fA-F.:]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+"?(\S+)"?/i)?.[1];
+  const user = line.match(/user_name[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isBlocked = /block|deny/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "cato-networks",
+    level: isBlocked ? "warn" : "info",
+    category: "sase",
+    message: `${evType || "event"} ${srcIp || ""} -> ${dstIp || ""} action=${action || ""} user=${user || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    user: user,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "cato-networks",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Versa Networks SD-WAN / SASE
+//   Syslog KV: versa/VOS with src-ip=/dst-ip= and action=permit|deny
+// ══════════════════════════════════════════════════════════════════════════════
+function parseVersa(line: string): NormalizedLog | null {
+  if (!/versa|VOS\b|Versa\s*Networks/i.test(line)) return null;
+  const srcIp = line.match(/src.ip[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const dstIp = line.match(/dst.ip[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const action = line.match(/action[=:\s]+(permit|deny|allow|block|drop)/i)?.[1];
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isBlocked = /deny|drop|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "versa",
+    level: isBlocked ? "warn" : "info",
+    category: "sase",
+    message: `${action || "access"} ${srcIp || ""} -> ${dstIp || ""} user=${user || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    user: user,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "versa",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -5350,6 +5533,154 @@ function parseDatadog(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Splunk Cloud / HEC (HTTP Event Collector) forwarded JSON
+//    { "sourcetype": "...", "source": "...", "host": "...", "event": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSplunkHEC(obj: any): NormalizedLog | null {
+  if (!obj?.sourcetype || !obj?.host || !obj?.event) return null;
+  if (typeof obj.event !== "object" && typeof obj.event !== "string") return null;
+  const ev = typeof obj.event === "object" ? obj.event : {};
+  const msg = typeof obj.event === "string" ? obj.event : ev.message || ev.msg || JSON.stringify(ev).substring(0, 200);
+  return {
+    timestamp: obj.time ? new Date(parseFloat(obj.time) * 1000) : new Date(),
+    source: obj.source || "splunk",
+    level: normalizeLevel(ev.level || ev.severity || "info"),
+    category: obj.sourcetype?.replace(/^(?:splunk:|sourcetype:)?/, "").replace(/:/g, "_") || "application",
+    message: `[${obj.sourcetype}] ${msg}`,
+    hostname: obj.host,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "splunk-hec",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PagerDuty alert webhooks
+//    { "event": "incident.trigger|acknowledge|resolve", "incident": { "id": "...", "urgency": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePagerDuty(obj: any): NormalizedLog | null {
+  const incident = obj?.incident || (obj?.messages || [])[0]?.incident;
+  if (!incident?.id || !incident?.urgency) return null;
+  if (!obj?.event && !incident?.status) return null;
+  const urgency = String(incident.urgency).toLowerCase();
+  return {
+    timestamp: incident.created_at ? new Date(incident.created_at) : new Date(),
+    source: "pagerduty",
+    level: /high/.test(urgency) ? "error" : /low/.test(urgency) ? "warn" : "info",
+    category: "monitoring",
+    message: `${obj.event || incident.status}: #${incident.incident_number || incident.id} ${incident.title || incident.summary || ""} urgency=${urgency}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "pagerduty",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Atlassian Jira / Confluence audit logs
+//    { "type": "...", "affectedObject": { "name": "...", "id": "..." }, "author": {...} }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAtlassian(obj: any): NormalizedLog | null {
+  if (!obj?.type || !obj?.affectedObject || !obj?.author) return null;
+  if (!obj?.changedValues && !obj?.associatedItems) return null;
+  const isRisky = /delete|admin|permission|global_role|password|token|api_key/i.test(obj.type);
+  return {
+    timestamp: obj.created ? new Date(obj.created) : new Date(),
+    source: "atlassian",
+    level: isRisky ? "warn" : "info",
+    category: "application",
+    message: `${obj.type}: ${obj.affectedObject?.name || ""} by ${obj.author?.displayName || ""}`,
+    user: obj.author?.id,
+    action: obj.type.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "atlassian",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Workday (HCM / ERP security events)
+//    { "type": "SignOn", "signon": { "sysAccount": "...", "networkAddress": "...", "successful": true } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWorkday(obj: any): NormalizedLog | null {
+  const signon = obj?.signon || obj?.SignOn;
+  if (!signon?.sysAccount && !signon?.subject) return null;
+  if (!signon?.networkAddress && !signon?.ipAddress) return null;
+  const isFailure = signon.successful === false || /fail|failed/i.test(signon.sessionStatus || "");
+  return {
+    timestamp: signon.signedOn ? new Date(signon.signedOn) : new Date(),
+    source: "workday",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${isFailure ? "login_failure" : "login"} user=${signon.sysAccount || signon.subject || ""} ip=${signon.networkAddress || signon.ipAddress || ""}`,
+    sourceIp: signon.networkAddress || signon.ipAddress,
+    user: signon.sysAccount || signon.subject,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "workday",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ServiceNow Security Operations / CMDB events
+//    { "number": "INC...", "category": "...", "severity": "1|2|3|...", "state": "New|..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseServiceNow(obj: any): NormalizedLog | null {
+  if (!obj?.number || !obj?.category || !obj?.severity) return null;
+  if (!/^(?:INC|CHG|PRB|SEC)\d+/.test(obj.number)) return null;
+  const sev = parseInt(obj.severity) || 3;
+  return {
+    timestamp: obj.sys_created_on ? new Date(obj.sys_created_on) : new Date(),
+    source: "servicenow",
+    level: sev <= 1 ? "error" : sev <= 2 ? "warn" : "info",
+    category: "itsm",
+    message: `${obj.number} [sev:${sev}] ${obj.short_description || obj.category} state=${obj.state || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "servicenow",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco SecureX / XDR (threat response correlation)
+//    { "type": "judgement|verdict|indicator", "disposition": N, "observable": { "type": "ip|domain", "value": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoSecureX(obj: any): NormalizedLog | null {
+  if (!obj?.observable || !obj?.disposition) return null;
+  if (!obj?.type || !["judgement", "verdict", "indicator", "sighting"].includes(obj.type)) return null;
+  const disp = parseInt(obj.disposition) || 5;
+  const dispLabels: Record<number, string> = { 1: "clean", 2: "malicious", 3: "suspicious", 4: "common", 5: "unknown" };
+  return {
+    timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
+    source: "cisco-securex",
+    level: disp === 2 ? "error" : disp === 3 ? "warn" : "info",
+    category: "threat_intelligence",
+    message: `${obj.type} ${obj.observable?.type}=${obj.observable?.value} disposition=${dispLabels[disp] || disp}`,
+    sourceIp: obj.observable?.type === "ip" ? obj.observable?.value : undefined,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cisco-securex",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Cato Networks SASE (JSON events from Cato API)
+//    { "event_type": "...", "src_ip": "...", "dst_ip": "...", "action": "...", "account_id": N }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCatoJson(obj: any): NormalizedLog | null {
+  if (!obj?.event_type || !obj?.account_id) return null;
+  if (!obj?.src_ip && !obj?.dst_ip && !obj?.user_name) return null;
+  const isBlocked = /block|deny/i.test(obj.action || "");
+  return {
+    timestamp: obj.event_timestamp ? new Date(parseInt(obj.event_timestamp)) : new Date(),
+    source: "cato-networks",
+    level: isBlocked ? "warn" : "info",
+    category: "sase",
+    message: `${obj.event_type} ${obj.src_ip || ""} -> ${obj.dst_ip || ""} user=${obj.user_name || ""} action=${obj.action || ""}`,
+    sourceIp: obj.src_ip,
+    destinationIp: obj.dst_ip,
+    user: obj.user_name,
+    action: obj.action?.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cato-networks",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -5746,6 +6077,34 @@ function parseJSON(line: string): NormalizedLog | null {
     // Datadog security signals — needs attributes.title + attributes.severity + attributes.rule
     const datadog = parseDatadog(obj);
     if (datadog) return datadog;
+
+    // Splunk HEC JSON — needs sourcetype + host + event (object or string)
+    const splunkHEC = parseSplunkHEC(obj);
+    if (splunkHEC) return splunkHEC;
+
+    // PagerDuty webhook — needs incident.id + incident.urgency + event
+    const pagerduty = parsePagerDuty(obj);
+    if (pagerduty) return pagerduty;
+
+    // Atlassian Jira/Confluence audit — needs type + affectedObject + author
+    const atlassian = parseAtlassian(obj);
+    if (atlassian) return atlassian;
+
+    // Workday HCM — needs signon.sysAccount + signon.networkAddress
+    const workday = parseWorkday(obj);
+    if (workday) return workday;
+
+    // ServiceNow — needs number=INC*/CHG*/PRB* + category + severity
+    const servicenow = parseServiceNow(obj);
+    if (servicenow) return servicenow;
+
+    // Cisco SecureX / XDR — needs observable + disposition + type=judgement|verdict
+    const securex = parseCiscoSecureX(obj);
+    if (securex) return securex;
+
+    // Cato Networks SASE JSON — needs event_type + account_id + (src_ip or dst_ip)
+    const catoJson = parseCatoJson(obj);
+    if (catoJson) return catoJson;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -6518,6 +6877,54 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 118. Splunk (internal / forwarded events)
+  if (/splunk|splunkd|SplunkD|SplunkForwarder/i.test(trimmed)) {
+    const parsed = parseSplunk(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 119. Grafana alerting
+  if (/\bgrafana\b|grafana-server|GF_/i.test(trimmed)) {
+    const parsed = parseGrafana(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 120. Prometheus Alertmanager
+  if (/alertmanager|AlertManager/i.test(trimmed)) {
+    const parsed = parseAlertmanager(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 121. GitLab CI/CD runner
+  if (/gitlab.?runner|gitlab-runner/i.test(trimmed)) {
+    const parsed = parseGitlabRunner(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 122. SolarWinds SIEM / LEM / Orion
+  if (/solarwinds|SolarWinds|SWSIEM|LEM\b|SWEvent/i.test(trimmed)) {
+    const parsed = parseSolarWinds(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 123. Palo Alto WildFire
+  if (trimmed.includes(",WILDFIRE,") || trimmed.includes(",WILDFIRE-VIRUS,")) {
+    const parsed = parseWildFire(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 124. Cato Networks SASE (text/syslog)
+  if (/\bcato\b|CatoNetworks|vendor=Cato\b/i.test(trimmed)) {
+    const parsed = parseCatoNetworks(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 125. Versa Networks SD-WAN / SASE
+  if (/versa|VOS\b|Versa\s*Networks/i.test(trimmed)) {
+    const parsed = parseVersa(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -6776,4 +7183,20 @@ export const PARSER_REGISTRY = [
   { name: "AppDynamics APM", format: "JSON", vendors: "Cisco AppDynamics application performance monitoring", detector: "eventType + application + severity + (tier or node) in JSON" },
   { name: "New Relic", format: "JSON", vendors: "New Relic observability platform", detector: "appName + eventType + accountId in JSON; eventType matches Apm/Synthetics/Infrastructure patterns" },
   { name: "Datadog Security", format: "JSON", vendors: "Datadog security signals / SIEM", detector: "type=signal|finding + attributes.title + attributes.severity + attributes.rule in JSON" },
+  // ── Batch 9: SASE, ITSM, monitoring, SaaS platforms ─────────────────────────
+  { name: "Splunk (syslog/text)", format: "Syslog/Text", vendors: "Splunk Enterprise, Splunk Cloud (internal/forwarder)", detector: "splunk/splunkd/SplunkForwarder keyword with category= and level messages" },
+  { name: "Splunk HEC (JSON)", format: "JSON", vendors: "Splunk HTTP Event Collector (HEC)", detector: "sourcetype + host + event (object or string) in JSON" },
+  { name: "Grafana Alerting", format: "Syslog/Text", vendors: "Grafana alerting / Grafana OnCall", detector: "grafana/grafana-server/GF_ keyword with lvl= msg= alertname= state= fields" },
+  { name: "Prometheus Alertmanager", format: "Text", vendors: "Prometheus Alertmanager", detector: "alertmanager keyword with level= msg= alertname= labels= fields" },
+  { name: "GitLab CI Runner", format: "Syslog/Text", vendors: "GitLab CI/CD Runner (distinct from GitLab Audit)", detector: "gitlab-runner keyword with level= msg= job= project= fields" },
+  { name: "SolarWinds SIEM / Orion", format: "Syslog/Text", vendors: "SolarWinds Security Event Manager (SEM), LEM, Orion", detector: "solarwinds/SWSIEM/LEM/SWEvent keyword with EventSeverity= EventCategory= EventText= fields" },
+  { name: "Palo Alto WildFire", format: "CSV syslog", vendors: "Palo Alto Networks WildFire sandbox", detector: ",WILDFIRE, or ,WILDFIRE-VIRUS, in PAN-OS CSV syslog with verdict + SHA hash" },
+  { name: "Cato Networks SASE (text)", format: "Syslog/KV", vendors: "Cato Networks SASE platform", detector: "cato/CatoNetworks/vendor=Cato keyword with event_type= src_ip= dst_ip= action= fields" },
+  { name: "Cato Networks SASE (JSON)", format: "JSON", vendors: "Cato Networks SASE API", detector: "event_type + account_id + (src_ip or dst_ip) in JSON" },
+  { name: "Versa Networks SD-WAN", format: "Syslog/KV", vendors: "Versa Networks FlexVNF, VOS SD-WAN/SASE", detector: "versa/VOS/Versa Networks keyword with src-ip= dst-ip= action=permit|deny" },
+  { name: "PagerDuty", format: "JSON", vendors: "PagerDuty incident management (webhook)", detector: "incident.id + incident.urgency + event=incident.trigger|acknowledge|resolve in JSON" },
+  { name: "Atlassian Jira/Confluence", format: "JSON", vendors: "Atlassian Jira, Confluence (audit log API)", detector: "type + affectedObject + author + (changedValues or associatedItems) in JSON" },
+  { name: "Workday HCM", format: "JSON", vendors: "Workday Human Capital Management (signon events)", detector: "signon.sysAccount + signon.networkAddress + signon.successful in JSON" },
+  { name: "ServiceNow SecOps", format: "JSON", vendors: "ServiceNow Security Operations, ITSM", detector: "number=INC*/CHG*/PRB*/SEC* + category + severity in JSON" },
+  { name: "Cisco SecureX / XDR", format: "JSON", vendors: "Cisco SecureX, Cisco XDR threat response", detector: "observable + disposition + type=judgement|verdict|indicator|sighting in JSON" },
 ];
