@@ -5379,6 +5379,272 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 61 — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ───────────────────────────────────
+
+// Zendesk support/security audit syslog
+//   zendesk: event=TicketCreated ticket_id=TKT-12345 requester=alice@corp.com priority=high assignee=support-team subject="Security incident report" brand=corporate
+function parseZendeskSyslog(line: string): NormalizedLog | null {
+  if (!/\bzendesk\b/i.test(line)) return null;
+  if (!/\b(?:ticket_id=|TicketCreated|UserLogin|AgentLogin|requester=|brand=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const ticketId = /ticket_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const requester = /requester=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const priority = /priority=(\w+)/i.exec(line)?.[1] ?? "";
+  const assignee = /assignee=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const subject = /subject="([^"]+)"/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /high|urgent|security/i.test(priority + subject) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "zendesk",
+    level: lvl,
+    category: "security",
+    message: `Zendesk ${event} ticket=${ticketId} requester=${requester} priority=${priority} assignee=${assignee} subject="${subject}"`,
+    user: requester,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseZendeskSyslog",
+  };
+}
+
+// Confluence audit log syslog
+//   confluence: event=PageCreated space=SECURITY title="Incident Response Runbook" author=bob@corp.com page_id=98765 ip=10.0.1.5
+function parseConfluenceSyslog(line: string): NormalizedLog | null {
+  if (!/\bconfluence\b/i.test(line)) return null;
+  if (!/\b(?:space=|page_id=|PageCreated|SpacePermission|UserLogin|author=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const space = /space=(\S+)/i.exec(line)?.[1] ?? "";
+  const title = /title="([^"]+)"/i.exec(line)?.[1] ?? /title=(\S+)/i.exec(line)?.[1] ?? "";
+  const author = /author=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const pageId = /page_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /Permission|Denied|Delete|Admin/i.test(event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "confluence",
+    level: lvl,
+    category: "security",
+    message: `Confluence ${event} space=${space} page=${pageId} title="${title}" author=${author} src=${srcIp}`,
+    user: author,
+    sourceIp: srcIp,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseConfluenceSyslog",
+  };
+}
+
+// Bitbucket Server/Cloud audit syslog
+//   bitbucket: event=RepoPushForce repo=security-tools branch=main user=dave@corp.com commits=5 ip=10.0.2.3 project=INFRA
+function parseBitbucketSyslog(line: string): NormalizedLog | null {
+  if (!/\bbitbucket\b/i.test(line)) return null;
+  if (!/\b(?:repo=|RepoPush|PullRequest|branch=|project=|commits=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const repo = /repo=(\S+)/i.exec(line)?.[1] ?? "";
+  const branch = /branch=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const project = /project=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /force|delete|admin|secret/i.test(event + branch) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "bitbucket",
+    level: lvl,
+    category: "security",
+    message: `Bitbucket ${event} repo=${repo} branch=${branch} user=${user} project=${project} src=${srcIp}`,
+    user,
+    sourceIp: srcIp,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseBitbucketSyslog",
+  };
+}
+
+// AWS IAM policy/key event syslog
+//   aws-iam: event=CreateAccessKey user=svc-deploy key_id=AKIAIOSFODNN7EXAMPLE account=123456789 region=us-east-1 source_ip=10.0.1.5 status=Success
+function parseAWSIAMSyslog(line: string): NormalizedLog | null {
+  if (!/\baws[.\-]iam\b/i.test(line)) return null;
+  if (!/\b(?:CreateAccessKey|DeleteUser|AttachPolicy|PutRolePolicy|CreateRole|key_id=AKIA)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const keyId = /key_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const account = /account=(\S+)/i.exec(line)?.[1] ?? "";
+  const region = /region=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /source_ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /Delete|Detach|Deny|fail/i.test(event + status) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "aws-iam",
+    level: lvl,
+    category: "identity",
+    message: `AWS IAM ${event} user=${user} keyId=${keyId} account=${account} region=${region} src=${srcIp} status=${status}`,
+    user,
+    sourceIp: srcIp,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseAWSIAMSyslog",
+  };
+}
+
+// Zoom meeting/security event syslog
+//   zoom: event=MeetingJoined meeting_id=123456789 user=carol@corp.com role=Attendee join_type=WebClient ip=203.0.113.5 recording=false password_protected=true
+function parseZoomSyslog(line: string): NormalizedLog | null {
+  if (!/\bzoom\b/i.test(line)) return null;
+  if (!/\b(?:meeting_id=|MeetingJoined|MeetingEnded|ScreenShared|RecordingStarted|join_type=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const meetingId = /meeting_id=(\S+)/i.exec(line)?.[1] ?? "";
+  const user = /user=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const role = /role=(\S+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /ip=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const recording = /recording=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl: "error" | "warn" | "info" = /Record|Share|Bomb|removed/i.test(event) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "zoom",
+    level: lvl,
+    category: "security",
+    message: `Zoom ${event} meeting=${meetingId} user=${user} role=${role} src=${srcIp} recording=${recording}`,
+    user,
+    sourceIp: srcIp,
+    action: event,
+    rawLine: line,
+    parserUsed: "parseZoomSyslog",
+  };
+}
+
+// ── Batch 61 JSON parsers — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ───────────────────────
+
+function parseZendeskJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Zendesk JSON: ticket.id + requester.email + priority + status + subject
+  const ticketId = obj.ticket?.id ?? obj.ticket_id ?? obj.id ?? "";
+  const subject = obj.ticket?.subject ?? obj.subject ?? "";
+  if (!ticketId && !subject) return null;
+  if (!obj.ticket?.requester && !obj.requester && !obj.audit) return null;
+  const requester = obj.ticket?.requester?.email ?? obj.requester?.email ?? obj.email ?? "";
+  const priority = obj.ticket?.priority ?? obj.priority ?? "";
+  const status = obj.ticket?.status ?? obj.status ?? "";
+  const event = obj.audit?.events?.[0]?.type ?? obj.event ?? "TicketEvent";
+  const lvl: "error" | "warn" | "info" = /high|urgent|security/i.test(String(priority) + String(subject)) ? "warn" : "info";
+  return {
+    timestamp: obj.ticket?.created_at ? new Date(obj.ticket.created_at) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "zendesk",
+    level: lvl,
+    category: "security",
+    message: `Zendesk ${event} ticket=${ticketId} subject="${subject}" priority=${priority} status=${status} requester=${requester}`,
+    user: requester,
+    action: String(event),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseZendeskJson",
+  };
+}
+
+function parseConfluenceJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Confluence audit JSON: type/eventType + author + spaceKey + page.title/id
+  const eventType = obj.type ?? obj.eventType ?? obj.event ?? "";
+  const author = obj.author?.accountId ?? obj.author?.username ?? obj.userId ?? "";
+  if (!eventType && !author) return null;
+  if (!obj.spaceKey && !obj.space && !obj.page && !obj.content) return null;
+  const space = obj.spaceKey ?? obj.space?.key ?? "";
+  const pageTitle = obj.page?.title ?? obj.content?.title ?? "";
+  const pageId = obj.page?.id ?? obj.content?.id ?? "";
+  const srcIp = obj.remoteAddress ?? obj.ip ?? "";
+  const lvl: "error" | "warn" | "info" = /Permission|Delete|Admin|Restrict/i.test(String(eventType)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "confluence",
+    level: lvl,
+    category: "security",
+    message: `Confluence ${eventType} space=${space} page="${pageTitle}" id=${pageId} author=${author} src=${srcIp}`,
+    user: author,
+    sourceIp: srcIp,
+    action: String(eventType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseConfluenceJson",
+  };
+}
+
+function parseBitbucketJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Bitbucket webhook JSON: event_type (repo:push, pullrequest:created) + actor + repository.name
+  const eventType = obj.event_type ?? obj.eventType ?? obj.event_key ?? "";
+  const actor = obj.actor?.username ?? obj.actor?.displayName ?? obj.user?.username ?? "";
+  if (!eventType && !actor) return null;
+  if (!obj.repository && !obj.repo && !obj.pullrequest) return null;
+  const repo = obj.repository?.full_name ?? obj.repository?.name ?? obj.repo?.name ?? "";
+  const project = obj.repository?.project?.key ?? obj.project?.key ?? "";
+  const branch = obj.push?.changes?.[0]?.new?.name ?? obj.pullrequest?.source?.branch?.name ?? "";
+  const srcIp = obj.actor_ip ?? obj.ip ?? "";
+  const lvl: "error" | "warn" | "info" = /force|delete|secret/i.test(String(eventType) + String(branch)) ? "warn" : "info";
+  return {
+    timestamp: obj.created_on ? new Date(obj.created_on) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "bitbucket",
+    level: lvl,
+    category: "security",
+    message: `Bitbucket ${eventType} repo=${repo} branch=${branch} actor=${actor} project=${project}`,
+    user: actor,
+    sourceIp: srcIp,
+    action: String(eventType),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseBitbucketJson",
+  };
+}
+
+function parseAWSIAMJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // AWS IAM CloudTrail JSON: eventName (IAM-specific) + requestParameters.userName/roleName + errorCode
+  const eventName = obj.eventName ?? "";
+  if (!/^(?:Create|Delete|Attach|Detach|Put|Add|Remove|Update|Tag|Untag|Enable|Disable)(?:User|Role|Policy|Group|AccessKey|LoginProfile|VirtualMFADevice|MFADevice|InstanceProfile)/i.test(eventName)) return null;
+  const user = obj.requestParameters?.userName ?? obj.requestParameters?.roleName ?? obj.userIdentity?.arn ?? "";
+  const account = obj.recipientAccountId ?? obj.userIdentity?.accountId ?? "";
+  const region = obj.awsRegion ?? "";
+  const srcIp = obj.sourceIPAddress ?? "";
+  const errorCode = obj.errorCode ?? "";
+  const status = errorCode ? "Failure" : "Success";
+  const lvl: "error" | "warn" | "info" = /Delete|Detach|fail/i.test(eventName + errorCode) ? "warn" : "info";
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "aws-iam",
+    level: lvl,
+    category: "identity",
+    message: `AWS IAM ${eventName} user/role=${user} account=${account} region=${region} src=${srcIp} status=${status} error=${errorCode}`,
+    user: String(user),
+    sourceIp: srcIp,
+    action: eventName,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAWSIAMJson",
+  };
+}
+
+function parseZoomJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Zoom webhook JSON: event (meeting.started/ended/participant_joined) + payload.object.id + payload.operator
+  const event = obj.event ?? obj.event_type ?? "";
+  if (!event || !/^(?:meeting|webinar|recording|user)\./i.test(event)) return null;
+  const meetingId = obj.payload?.object?.id ?? obj.meeting_id ?? "";
+  const user = obj.payload?.operator ?? obj.payload?.object?.host_email ?? "";
+  const topic = obj.payload?.object?.topic ?? obj.topic ?? "";
+  const joinUrl = !!obj.payload?.object?.join_url;
+  const recording = /recording/i.test(event);
+  const lvl: "error" | "warn" | "info" = recording || /removed|bomb/i.test(event) ? "warn" : "info";
+  return {
+    timestamp: obj.event_ts ? new Date(Number(obj.event_ts)) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "zoom",
+    level: lvl,
+    category: "security",
+    message: `Zoom ${event} meeting=${meetingId} topic="${topic}" user=${user} recording=${recording}`,
+    user,
+    action: event,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseZoomJson",
+  };
+}
+
 // ── Batch 60 — Cisco ASA, FortiGate, SonicWall, Azure NSG Flow, GCP VPC Flow ───────────────────
 
 // Cisco ASA / ASAv firewall syslog (detailed %ASA- message format)
@@ -23013,6 +23279,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 61 JSON parsers — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ────────────────────
+
+    // Zendesk — needs ticket.id + requester.email + priority + subject
+    const zendeskJ = parseZendeskJson(obj);
+    if (zendeskJ) return zendeskJ;
+
+    // Confluence — needs type/eventType + author + spaceKey + page/content
+    const confluenceJ = parseConfluenceJson(obj);
+    if (confluenceJ) return confluenceJ;
+
+    // Bitbucket webhook — needs event_type (repo:push etc.) + actor + repository
+    const bitbucketJ = parseBitbucketJson(obj);
+    if (bitbucketJ) return bitbucketJ;
+
+    // AWS IAM — needs eventName matching IAM action pattern + userIdentity
+    const awsIAMJ = parseAWSIAMJson(obj);
+    if (awsIAMJ) return awsIAMJ;
+
+    // Zoom webhook — needs event (meeting.*) + payload.object.id + payload.operator
+    const zoomJ = parseZoomJson(obj);
+    if (zoomJ) return zoomJ;
+
     // ── Batch 60 JSON parsers — Cisco ASA, FortiGate, Azure NSG Flow, GCP VPC Flow ───────────────
 
     // Cisco ASA — needs message_code matching ASA-X-XXXXXX pattern
@@ -26104,6 +26392,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 61 — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ──────────────────────────────────
+
+  // 455. Zendesk support/security audit
+  if (/\bzendesk\b/i.test(trimmed) && /\b(?:ticket_id=|TicketCreated|UserLogin|AgentLogin|requester=|brand=)\b/i.test(trimmed)) {
+    const parsed = parseZendeskSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 456. Confluence audit log
+  if (/\bconfluence\b/i.test(trimmed) && /\b(?:space=|page_id=|PageCreated|SpacePermission|UserLogin|author=)\b/i.test(trimmed)) {
+    const parsed = parseConfluenceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 457. Bitbucket code repository event
+  if (/\bbitbucket\b/i.test(trimmed) && /\b(?:repo=|RepoPush|PullRequest|branch=|project=|commits=)\b/i.test(trimmed)) {
+    const parsed = parseBitbucketSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 458. AWS IAM event syslog
+  if (/\baws[.\-]iam\b/i.test(trimmed) && /\b(?:CreateAccessKey|DeleteUser|AttachPolicy|PutRolePolicy|CreateRole|key_id=AKIA)\b/i.test(trimmed)) {
+    const parsed = parseAWSIAMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 459. Zoom meeting/security event syslog
+  if (/\bzoom\b/i.test(trimmed) && /\b(?:meeting_id=|MeetingJoined|MeetingEnded|ScreenShared|RecordingStarted|join_type=)\b/i.test(trimmed)) {
+    const parsed = parseZoomSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 60 — Cisco ASA, FortiGate, Azure NSG Flow, GCP VPC Flow ───────────────────────────────
 
   // 452. Cisco ASA firewall (%ASA-X-XXXXXX format)
@@ -27866,6 +28186,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 61: Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ─────────────────────────────────────
+  { name: "Zendesk (syslog)", format: "Syslog/Text", vendors: "Zendesk support platform ticket/audit syslog", detector: "zendesk keyword with ticket_id=|TicketCreated|requester=|brand= fields" },
+  { name: "Confluence (syslog)", format: "Syslog/Text", vendors: "Atlassian Confluence wiki audit event syslog", detector: "confluence keyword with space=|page_id=|PageCreated|SpacePermission|author= fields" },
+  { name: "Bitbucket (syslog)", format: "Syslog/Text", vendors: "Atlassian Bitbucket code repository push/PR syslog", detector: "bitbucket keyword with repo=|RepoPush|PullRequest|branch=|project= fields" },
+  { name: "AWS IAM (syslog)", format: "Syslog/Text", vendors: "AWS Identity and Access Management event syslog", detector: "aws-iam keyword with CreateAccessKey|AttachPolicy|PutRolePolicy|key_id=AKIA fields" },
+  { name: "Zoom (syslog)", format: "Syslog/Text", vendors: "Zoom video conferencing meeting event syslog", detector: "zoom keyword with meeting_id=|MeetingJoined|RecordingStarted|join_type= fields" },
+  { name: "Zendesk (JSON)", format: "JSON", vendors: "Zendesk webhook/API ticket event JSON", detector: "ticket.id + requester.email + priority + status + subject in JSON" },
+  { name: "Confluence (JSON)", format: "JSON", vendors: "Atlassian Confluence audit log API JSON", detector: "type/eventType + author + spaceKey + page/content in JSON" },
+  { name: "Bitbucket (JSON)", format: "JSON", vendors: "Atlassian Bitbucket webhook event JSON (push/pullrequest)", detector: "event_type (repo:push) + actor + repository.full_name in JSON" },
+  { name: "AWS IAM (JSON)", format: "JSON", vendors: "AWS IAM CloudTrail event JSON for IAM API calls", detector: "eventName matching IAM Create/Delete/Attach/Detach pattern + userIdentity in JSON" },
+  { name: "Zoom (JSON)", format: "JSON", vendors: "Zoom webhook event JSON (meeting/recording events)", detector: "event (meeting.started/ended/participant_joined) + payload.object.id in JSON" },
 
   // ── Batch 60: Cisco ASA, FortiGate, Azure NSG Flow, GCP VPC Flow ────────────────────────────────
   { name: "Cisco ASA (syslog)", format: "Syslog/Text", vendors: "Cisco ASA / ASAv firewall %ASA-X-XXXXXX syslog", detector: "%ASA-X-XXXXXX message code pattern with src/dst IP and action" },
