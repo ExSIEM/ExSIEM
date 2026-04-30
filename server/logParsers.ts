@@ -5257,6 +5257,101 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 34 — Application Security, DevSecOps, SAST/DAST, Observability ──────
+
+// Checkmarx SAST syslog
+//   checkmarx: project=... query=... severity=... language=... status=...
+function parseCheckmarxSyslog(line: string): NormalizedLog | null {
+  if (!/\bcheckmarx\b/i.test(line)) return null;
+  const project = line.match(/\bproject=([^\s,;]+)/i)?.[1];
+  const query = line.match(/\bquery=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const language = line.match(/\blanguage=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+  };
+  const level = sevMap[(severity ?? "").toLowerCase()] ?? "info";
+  return {
+    timestamp: new Date(),
+    source: "checkmarx",
+    level,
+    category: "application_security",
+    message: `Checkmarx SAST: ${severity ?? "?"} ${query ?? "vulnerability"} in ${project ?? "project"}${language ? ` (${language})` : ""}${status ? ` — ${status}` : ""}`,
+    rawLine: line,
+    parserUsed: "checkmarx-syslog",
+  };
+}
+
+// Gitleaks secrets detection syslog
+//   gitleaks: rule=... file=... commit=... secret=... author=...
+function parseGitLeaks(line: string): NormalizedLog | null {
+  if (!/\bgitleaks\b/i.test(line)) return null;
+  const rule = line.match(/\brule=([^\s,;]+)/i)?.[1];
+  const file = line.match(/\bfile=([^\s,;]+)/i)?.[1];
+  const commit = line.match(/\bcommit=([^\s,;]+)/i)?.[1];
+  const author = line.match(/\bauthor=([^\s,;]+)/i)?.[1];
+  const repo = line.match(/\brepo=([^\s,;]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "gitleaks",
+    level: "warn",
+    category: "secrets_detection",
+    message: `Gitleaks: secret detected — rule "${rule ?? "unknown"}"${file ? ` in ${file}` : ""}${commit ? ` @ ${commit}` : ""}${author ? ` by ${author}` : ""}`,
+    user: author,
+    rawLine: line,
+    parserUsed: "gitleaks",
+  };
+}
+
+// Fortify SSC syslog
+//   fortify: kingdom=... issue_type=... confidence=... severity=... analyzer=...
+function parseFortifySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fortify|ssc\.microfocus|microfocus.*ssc)\b/i.test(line)) return null;
+  const kingdom = line.match(/\bkingdom=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const issueType = line.match(/\bissue_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const analyzer = line.match(/\banalyzer=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info",
+  };
+  const level = sevMap[(severity ?? "").toLowerCase()] ?? "info";
+  return {
+    timestamp: new Date(),
+    source: "fortify-ssc",
+    level,
+    category: "application_security",
+    message: `Fortify: ${severity ?? "?"} ${issueType ?? "issue"} [${kingdom ?? "unknown"}]${analyzer ? ` (${analyzer})` : ""}`,
+    rawLine: line,
+    parserUsed: "fortify-syslog",
+  };
+}
+
+// Dynatrace syslog problem event
+//   dynatrace: problem_id=... severity=... title=... status=... entity=...
+function parseDynatraceSyslog(line: string): NormalizedLog | null {
+  if (!/\bdynatrace\b/i.test(line)) return null;
+  const problemId = line.match(/\bproblem_id=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const title = line.match(/\btitle=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const entity = line.match(/\bentity(?:_name)?=([^\s,;]+)/i)?.[1];
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    availability: "error", error: "error", performance: "warn", resource_contention: "warn",
+    custom_alert: "info", info: "info",
+  };
+  const level = sevMap[(severity ?? "").toLowerCase()] ?? "warn";
+  return {
+    timestamp: new Date(),
+    source: "dynatrace",
+    level,
+    category: "observability",
+    message: `Dynatrace: ${severity ?? "problem"} — ${title ?? problemId ?? "alert"}${status ? ` [${status}]` : ""}${entity ? ` on ${entity}` : ""}`,
+    rawLine: line,
+    parserUsed: "dynatrace-syslog",
+  };
+}
+
 // ── Batch 33 — Email Security, PAM, Identity Providers, Cloud Security ────────
 
 // Proofpoint TAP syslog/KV (distinct from existing JSON parseProofpointTAP)
@@ -7906,6 +8001,286 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 34 JSON parsers — SAST/DAST, DevSecOps, Observability ───────────────
+
+// Checkmarx SAST JSON (REST API result)
+//   { "query": { "name": "..." }, "severity": "HIGH", "status": "NEW", "language": "...", "pathId": 1 }
+function parseCheckmarxJson(obj: any): NormalizedLog | null {
+  if (!obj?.query?.name && !obj?.queryName) return null;
+  if (!obj?.severity && !obj?.Severity) return null;
+  if (!obj?.status && !obj?.Status) return null;
+  const queryName = String(obj.query?.name ?? obj.queryName ?? "");
+  const severity = String(obj.severity ?? obj.Severity ?? "").toUpperCase();
+  const status = String(obj.status ?? obj.Status ?? "");
+  const language = String(obj.language ?? obj.Language ?? "");
+  const project = String(obj.projectName ?? obj.project?.name ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info",
+  };
+  return {
+    timestamp: new Date(obj.detectionDate ?? obj.date ?? Date.now()),
+    source: "checkmarx",
+    level: sevMap[severity] ?? "info",
+    category: "application_security",
+    message: `Checkmarx SAST: [${severity}] ${queryName}${project ? ` in ${project}` : ""}${language ? ` (${language})` : ""} — ${status}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "checkmarx-json",
+  };
+}
+
+// Veracode JSON webhook/findings
+//   { "issue_summary": "...", "severity": 5, "cwe_id": 89, "module_name": "...", "status": "..." }
+function parseVeracode(obj: any): NormalizedLog | null {
+  if (!obj?.issue_summary && !obj?.issueSummary && !obj?.flaw_details_link) return null;
+  if (obj?.severity === undefined && obj?.issue_count === undefined) return null;
+  const summary = String(obj.issue_summary ?? obj.issueSummary ?? obj.categoryName ?? "");
+  const severity = Number(obj.severity ?? 0);
+  const cweId = String(obj.cwe_id ?? obj.cweId ?? "");
+  const module = String(obj.module_name ?? obj.moduleName ?? "");
+  const appName = String(obj.app_name ?? obj.appName ?? obj.application_name ?? "");
+  // Veracode severity: 5=Very High, 4=High, 3=Medium, 2=Low, 1=VeryLow
+  const level: "error" | "warn" | "info" = severity >= 4 ? "error" : severity >= 2 ? "warn" : "info";
+  return {
+    timestamp: new Date(obj.date ?? obj.last_updated ?? Date.now()),
+    source: "veracode",
+    level,
+    category: "application_security",
+    message: `Veracode: severity-${severity} ${summary}${cweId ? ` (CWE-${cweId})` : ""}${module ? ` in ${module}` : ""}${appName ? ` — ${appName}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "veracode-json",
+  };
+}
+
+// SonarQube JSON (webhook or Issues API)
+//   { "key": "...", "severity": "CRITICAL", "type": "VULNERABILITY", "rule": "...", "component": "...", "project": "..." }
+function parseSonarQube(obj: any): NormalizedLog | null {
+  const issue = obj?.issue ?? obj;
+  if (!issue?.rule && !issue?.key) return null;
+  if (!issue?.severity && !issue?.impacts) return null;
+  if (!issue?.type && !issue?.component) return null;
+  const severity = String(issue.severity ?? "MAJOR").toUpperCase();
+  const type = String(issue.type ?? "BUG").toUpperCase();
+  const rule = String(issue.rule ?? "");
+  const component = String(issue.component ?? issue.filePath ?? "");
+  const project = String(issue.project ?? obj.project?.key ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    BLOCKER: "error", CRITICAL: "error", MAJOR: "warn", MINOR: "info", INFO: "info",
+  };
+  return {
+    timestamp: new Date(issue.creationDate ?? obj.analysiDate ?? Date.now()),
+    source: "sonarqube",
+    level: sevMap[severity] ?? "info",
+    category: "application_security",
+    message: `SonarQube: [${severity}] ${type} — ${rule}${component ? ` in ${component}` : ""}${project ? ` (${project})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "sonarqube-json",
+  };
+}
+
+// Fortify SSC JSON (Software Security Center REST finding)
+//   { "friority": "Critical", "kingdom": "...", "issueType": "...", "analyzer": "...", "fullFileName": "..." }
+function parseFortifySSC(obj: any): NormalizedLog | null {
+  if (!obj?.kingdom && !obj?.issueType) return null;
+  if (!obj?.friority && !obj?.severity) return null;
+  if (!obj?.analyzer && !obj?.fullFileName) return null;
+  const priority = String(obj.friority ?? obj.severity ?? "").toUpperCase();
+  const kingdom = String(obj.kingdom ?? "");
+  const issueType = String(obj.issueType ?? obj.subtype ?? "");
+  const analyzer = String(obj.analyzer ?? "");
+  const fileName = String(obj.fullFileName ?? obj.file ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(obj.foundDate ?? obj.lastScanDate ?? Date.now()),
+    source: "fortify-ssc",
+    level: sevMap[priority] ?? "info",
+    category: "application_security",
+    message: `Fortify: [${priority}] ${issueType}${kingdom ? ` [${kingdom}]` : ""}${fileName ? ` in ${fileName}` : ""}${analyzer ? ` (${analyzer})` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "fortify-ssc-json",
+  };
+}
+
+// Contrast Security IAST/RASP JSON
+//   { "severity": "CRITICAL", "rule_name": "...", "application": { "name": "..." }, "status": "REPORTED" }
+function parseContrastSecurity(obj: any): NormalizedLog | null {
+  if (!obj?.rule_name && !obj?.ruleName) return null;
+  if (!obj?.severity && !obj?.Severity) return null;
+  if (!obj?.application?.name && !obj?.app_name && !obj?.status) return null;
+  const rule = String(obj.rule_name ?? obj.ruleName ?? "");
+  const severity = String(obj.severity ?? obj.Severity ?? "").toUpperCase();
+  const appName = String(obj.application?.name ?? obj.app_name ?? "");
+  const status = String(obj.status ?? "");
+  const cwe = String(obj.cwe ?? obj.cweId ?? "");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", NOTE: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.created ?? Date.now()),
+    source: "contrast-security",
+    level: sevMap[severity] ?? "info",
+    category: "application_security",
+    message: `Contrast Security: [${severity}] ${rule}${appName ? ` in ${appName}` : ""}${cwe ? ` (CWE-${cwe})` : ""} — ${status}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "contrast-security-json",
+  };
+}
+
+// GitHub Advanced Security / Code Scanning (GHAS) JSON webhook
+//   { "alert": { "number": 1, "rule": { "id": "...", "severity": "..." }, "state": "open", "tool": { "name": "CodeQL" } },
+//     "repository": { "name": "...", "full_name": "..." } }
+function parseGitHubAdvancedSecurity(obj: any): NormalizedLog | null {
+  const alert = obj?.alert ?? obj;
+  if (!alert?.rule?.id && !alert?.number) return null;
+  if (!alert?.state && !alert?.tool) return null;
+  if (!obj?.repository && !alert?.html_url) return null;
+  const ruleId = String(alert.rule?.id ?? "");
+  const ruleSeverity = String(alert.rule?.severity ?? alert.rule?.security_severity_level ?? "").toUpperCase();
+  const state = String(alert.state ?? "");
+  const tool = String(alert.tool?.name ?? "CodeQL");
+  const repo = String(obj.repository?.full_name ?? obj.repository?.name ?? "");
+  const alertType = String(obj.action ?? "scanning_alert");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", WARNING: "warn", NOTE: "info",
+  };
+  return {
+    timestamp: new Date(alert.created_at ?? alert.updated_at ?? Date.now()),
+    source: "github-advanced-security",
+    level: sevMap[ruleSeverity] ?? (state === "open" ? "warn" : "info"),
+    category: "application_security",
+    message: `GitHub Advanced Security: ${tool} [${ruleSeverity || state}] ${ruleId}${repo ? ` in ${repo}` : ""} — ${state}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "github-advanced-security-json",
+  };
+}
+
+// GitGuardian secrets detection JSON webhook
+//   { "type": "policy_break_created", "status": "TRIGGERED", "detector_name": "...", "repository": { "name": "..." } }
+function parseGitGuardian(obj: any): NormalizedLog | null {
+  if (!obj?.detector_name && !obj?.policy_break_count) return null;
+  if (!obj?.type && !obj?.status) return null;
+  if (!obj?.repository && !obj?.secret_hash) return null;
+  const detector = String(obj.detector_name ?? obj.incident_type ?? "");
+  const status = String(obj.status ?? "");
+  const repo = String(obj.repository?.name ?? obj.repository ?? "");
+  const author = String(obj.author?.login ?? obj.author_name ?? "");
+  const eventType = String(obj.type ?? "");
+  return {
+    timestamp: new Date(obj.created_at ?? obj.date ?? Date.now()),
+    source: "gitguardian",
+    level: "warn",
+    category: "secrets_detection",
+    message: `GitGuardian: ${eventType || "policy_break"} — ${detector}${repo ? ` in ${repo}` : ""}${author ? ` by ${author}` : ""} [${status}]`,
+    user: author || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gitguardian-json",
+  };
+}
+
+// Trivy container/filesystem vulnerability scan JSON
+//   { "Results": [{ "Target": "...", "Vulnerabilities": [{ "VulnerabilityID": "CVE-...", "Severity": "CRITICAL", "PkgName": "..." }] }] }
+function parseTrivyJson(obj: any): NormalizedLog | null {
+  if (!obj?.Results || !Array.isArray(obj.Results)) return null;
+  if (!obj?.ArtifactName && !obj?.artifact_name && !obj?.Results?.[0]?.Target) return null;
+  const artifactName = String(obj.ArtifactName ?? obj.artifact_name ?? obj.Results[0]?.Target ?? "");
+  const allVulns = obj.Results.flatMap((r: any) => r.Vulnerabilities ?? []);
+  if (allVulns.length === 0) return null;
+  const criticalCount = allVulns.filter((v: any) => /critical/i.test(v.Severity ?? "")).length;
+  const highCount = allVulns.filter((v: any) => /high/i.test(v.Severity ?? "")).length;
+  const topVuln = allVulns.find((v: any) => /critical/i.test(v.Severity ?? "")) ?? allVulns[0];
+  const level: "error" | "warn" | "info" = criticalCount > 0 ? "error" : highCount > 0 ? "warn" : "info";
+  return {
+    timestamp: new Date(obj.CreatedAt ?? obj.created_at ?? Date.now()),
+    source: "trivy",
+    level,
+    category: "vulnerability_management",
+    message: `Trivy scan: ${artifactName} — ${criticalCount} critical, ${highCount} high (${allVulns.length} total)${topVuln?.VulnerabilityID ? `; top: ${topVuln.VulnerabilityID} in ${topVuln.PkgName ?? "?"}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "trivy-json",
+  };
+}
+
+// Dynatrace problem JSON (webhook / Events API)
+//   { "problemId": "...", "severity": "AVAILABILITY", "title": "...", "status": "OPEN", "affectedEntities": [...] }
+function parseDynatrace(obj: any): NormalizedLog | null {
+  if (!obj?.problemId && !obj?.ProblemID && !obj?.eventType) return null;
+  if (!obj?.severity && !obj?.Severity && !obj?.status) return null;
+  if (!obj?.title && !obj?.Title && !obj?.impactLevel) return null;
+  const problemId = String(obj.problemId ?? obj.ProblemID ?? "");
+  const severity = String(obj.severity ?? obj.Severity ?? "").toUpperCase();
+  const title = String(obj.title ?? obj.Title ?? obj.displayName ?? "");
+  const status = String(obj.status ?? obj.State ?? "");
+  const affectedCount = Array.isArray(obj.affectedEntities) ? obj.affectedEntities.length : 0;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    AVAILABILITY: "error", ERROR: "error", PERFORMANCE: "warn", RESOURCE_CONTENTION: "warn",
+    CUSTOM_ALERT: "info", INFO: "info",
+  };
+  return {
+    timestamp: new Date(obj.startTime ?? obj.timestamp ?? obj.ProblemOpenTime ?? Date.now()),
+    source: "dynatrace",
+    level: sevMap[severity] ?? "warn",
+    category: "observability",
+    message: `Dynatrace: [${severity}] ${title}${problemId ? ` (${problemId})` : ""} — ${status}${affectedCount ? ` (${affectedCount} affected)` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "dynatrace-json",
+  };
+}
+
+// Jira webhook JSON (issue create/update — security-relevant)
+//   { "issue": { "key": "SEC-123", "fields": { "priority": { "name": "High" }, "issuetype": { "name": "Bug" }, "summary": "..." } } }
+function parseJiraWebhook(obj: any): NormalizedLog | null {
+  if (!obj?.issue?.key && !obj?.issue?.id) return null;
+  if (!obj?.issue?.fields?.summary && !obj?.issue?.fields?.issuetype) return null;
+  const issueKey = String(obj.issue.key ?? "");
+  const summary = String(obj.issue.fields?.summary ?? "");
+  const priority = String(obj.issue.fields?.priority?.name ?? "Medium").toUpperCase();
+  const issueType = String(obj.issue.fields?.issuetype?.name ?? "");
+  const status = String(obj.issue.fields?.status?.name ?? "");
+  const reporter = String(obj.issue.fields?.reporter?.displayName ?? obj.user?.displayName ?? "");
+  const eventType = String(obj.webhookEvent ?? "issue_event");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGHEST: "error", HIGH: "error", CRITICAL: "error", MEDIUM: "warn", LOW: "info", LOWEST: "info",
+  };
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.issue?.fields?.created ?? Date.now()),
+    source: "jira",
+    level: sevMap[priority] ?? "info",
+    category: "incident_management",
+    message: `Jira ${eventType}: [${priority}] ${issueKey} — ${summary}${issueType ? ` (${issueType})` : ""}${status ? ` [${status}]` : ""}`,
+    user: reporter || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "jira-webhook-json",
+  };
+}
+
+// Mend / WhiteSource SCA JSON vulnerability finding
+//   { "policy": { "name": "..." }, "vulnerability": { "name": "CVE-...", "severity": "high", "cvss3_score": 9.8 },
+//     "product": { "name": "..." }, "library": { "artifactId": "..." } }
+function parseMend(obj: any): NormalizedLog | null {
+  if (!obj?.vulnerability?.name && !obj?.cve && !obj?.policy?.name) return null;
+  if (!obj?.product?.name && !obj?.project?.name && !obj?.library) return null;
+  const vulnName = String(obj.vulnerability?.name ?? obj.cve ?? "");
+  const severity = String(obj.vulnerability?.severity ?? obj.severity ?? "").toUpperCase();
+  const cvss = Number(obj.vulnerability?.cvss3_score ?? obj.vulnerability?.cvssScore ?? 0);
+  const product = String(obj.product?.name ?? obj.project?.name ?? "");
+  const library = String(obj.library?.artifactId ?? obj.library?.name ?? "");
+  const policy = String(obj.policy?.name ?? "");
+  const level: "error" | "warn" | "info" = cvss >= 9 || severity === "CRITICAL" ? "error"
+    : cvss >= 7 || severity === "HIGH" ? "error"
+    : cvss >= 4 || severity === "MEDIUM" ? "warn" : "info";
+  return {
+    timestamp: new Date(obj.date ?? obj.creationTime ?? Date.now()),
+    source: "mend",
+    level,
+    category: "vulnerability_management",
+    message: `Mend/WhiteSource: [${severity}] ${vulnName}${cvss ? ` (CVSS ${cvss})` : ""}${library ? ` in ${library}` : ""}${product ? ` — ${product}` : ""}${policy ? ` [policy: ${policy}]` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mend-json",
   };
 }
 
@@ -15161,6 +15536,52 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 34 JSON parsers — SAST/DAST, DevSecOps, Observability ─────────────
+
+    // Checkmarx SAST JSON — needs query.name + severity + status
+    const checkmarx = parseCheckmarxJson(obj);
+    if (checkmarx) return checkmarx;
+
+    // Veracode JSON — needs issue_summary + severity (numeric)
+    const veracode = parseVeracode(obj);
+    if (veracode) return veracode;
+
+    // SonarQube JSON — needs rule + severity + type + component
+    const sonarqube = parseSonarQube(obj);
+    if (sonarqube) return sonarqube;
+
+    // Fortify SSC JSON — needs kingdom + issueType + friority + analyzer
+    const fortify = parseFortifySSC(obj);
+    if (fortify) return fortify;
+
+    // Contrast Security JSON — needs rule_name + severity + application.name
+    const contrast = parseContrastSecurity(obj);
+    if (contrast) return contrast;
+
+    // GitHub Advanced Security JSON — needs alert.rule.id + alert.state + repository
+    const ghas = parseGitHubAdvancedSecurity(obj);
+    if (ghas) return ghas;
+
+    // GitGuardian JSON — needs detector_name + type + repository
+    const gitguardian = parseGitGuardian(obj);
+    if (gitguardian) return gitguardian;
+
+    // Trivy scan JSON — needs Results[].Vulnerabilities[]
+    const trivy = parseTrivyJson(obj);
+    if (trivy) return trivy;
+
+    // Dynatrace JSON — needs problemId + severity + title + status
+    const dynatrace = parseDynatrace(obj);
+    if (dynatrace) return dynatrace;
+
+    // Jira webhook JSON — needs issue.key + issue.fields.summary
+    const jira = parseJiraWebhook(obj);
+    if (jira) return jira;
+
+    // Mend/WhiteSource SCA JSON — needs vulnerability.name + product.name + library
+    const mend = parseMend(obj);
+    if (mend) return mend;
+
     // ── Batch 33 JSON parsers — Email Security, PAM, Identity, Cloud Security ──
 
     // Proofpoint TAP JSON — needs threatType/classification + sender or messagesDelivered
@@ -17446,6 +17867,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 34 — Application Security, DevSecOps, SAST/DAST, Observability ─────
+
+  // 327. Checkmarx SAST syslog
+  if (/\bcheckmarx\b/i.test(trimmed) && /\b(?:project|query|severity|language|status)=/i.test(trimmed)) {
+    const parsed = parseCheckmarxSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 328. Gitleaks secrets detection syslog
+  if (/\bgitleaks\b/i.test(trimmed) && /\b(?:rule|file|commit|author)=/i.test(trimmed)) {
+    const parsed = parseGitLeaks(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 329. Fortify SSC syslog
+  if (/\b(?:fortify|ssc\.microfocus)\b/i.test(trimmed) && /\b(?:kingdom|issue_type|severity|analyzer)=/i.test(trimmed)) {
+    const parsed = parseFortifySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 330. Dynatrace syslog problem event
+  if (/\bdynatrace\b/i.test(trimmed) && /\b(?:problem_id|severity|title|status)=/i.test(trimmed)) {
+    const parsed = parseDynatraceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 33 — Email Security, PAM, Identity Providers, Cloud Security ──────
 
   // 318. Proofpoint TAP syslog
@@ -18386,6 +18833,23 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 34: Application Security, DevSecOps, SAST/DAST, Observability ─────
+  { name: "Checkmarx SAST (syslog)", format: "Syslog/Text", vendors: "Checkmarx Static Application Security Testing", detector: "checkmarx keyword with project=|query=|severity=|language=|status= fields" },
+  { name: "Gitleaks Secrets Detection (syslog)", format: "Syslog/Text", vendors: "Gitleaks open-source secrets scanner for git repos", detector: "gitleaks keyword with rule=|file=|commit=|author= fields" },
+  { name: "Fortify SSC (syslog)", format: "Syslog/Text", vendors: "Micro Focus / OpenText Fortify Software Security Center SAST", detector: "fortify|ssc.microfocus keyword with kingdom=|issue_type=|severity=|analyzer= fields" },
+  { name: "Dynatrace (syslog)", format: "Syslog/Text", vendors: "Dynatrace full-stack observability and APM", detector: "dynatrace keyword with problem_id=|severity=|title=|status= fields" },
+  { name: "Checkmarx SAST (JSON)", format: "JSON", vendors: "Checkmarx SAST REST API scan result", detector: "query.name + severity + status in JSON" },
+  { name: "Veracode (JSON)", format: "JSON", vendors: "Veracode Application Security SAST/DAST findings", detector: "issue_summary + severity(number) + cwe_id + module_name in JSON" },
+  { name: "SonarQube (JSON)", format: "JSON", vendors: "SonarQube / SonarCloud static analysis issues webhook", detector: "rule + severity + type + component in JSON" },
+  { name: "Fortify SSC (JSON)", format: "JSON", vendors: "Fortify Software Security Center REST API finding", detector: "kingdom + issueType + friority + analyzer + fullFileName in JSON" },
+  { name: "Contrast Security (JSON)", format: "JSON", vendors: "Contrast Security IAST/RASP vulnerability finding", detector: "rule_name + severity + application.name + status in JSON" },
+  { name: "GitHub Advanced Security (JSON)", format: "JSON", vendors: "GitHub Advanced Security code scanning alert webhook", detector: "alert.rule.id + alert.state + alert.tool + repository in JSON" },
+  { name: "GitGuardian (JSON)", format: "JSON", vendors: "GitGuardian secrets detection webhook event", detector: "detector_name + type + status + repository in JSON" },
+  { name: "Trivy (JSON)", format: "JSON", vendors: "Aqua Security Trivy container/filesystem vulnerability scanner", detector: "Results[].Vulnerabilities[].VulnerabilityID + ArtifactName in JSON" },
+  { name: "Dynatrace (JSON)", format: "JSON", vendors: "Dynatrace problem webhook / Dynatrace Events API", detector: "problemId + severity + title + status + affectedEntities in JSON" },
+  { name: "Jira (JSON webhook)", format: "JSON", vendors: "Atlassian Jira issue webhook for security ticketing", detector: "issue.key + issue.fields.summary + issue.fields.priority in JSON" },
+  { name: "Mend / WhiteSource SCA (JSON)", format: "JSON", vendors: "Mend (formerly WhiteSource) Software Composition Analysis", detector: "vulnerability.name + vulnerability.severity + product.name + library in JSON" },
 
   // ── Batch 33: Email Security, PAM, Identity Providers, Cloud Security ────────
   { name: "Proofpoint TAP (syslog/KV)", format: "Syslog/Text", vendors: "Proofpoint Targeted Attack Protection — syslog KV format", detector: "proofpoint_tap|proofpointTAP keyword (non-JSON) with threat_type=|disposition=|sender= fields" },
