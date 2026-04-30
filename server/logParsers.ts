@@ -5379,6 +5379,174 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 39 — DAST/Secrets Scanners, Backup Platforms, Network DDoS ─────────
+
+// Invicti (formerly Netsparker) DAST scanner syslog
+//   invicti: vulnerability_type=... severity=... url=... cvss_score=...
+function parseInvictiNetsparker(line: string): NormalizedLog | null {
+  if (!/\b(?:invicti|netsparker)\b/i.test(line)) return null;
+  const vulnType = line.match(/\bvulnerability_type=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const url = line.match(/\burl=([^\s,;]+)/i)?.[1];
+  const cvss = line.match(/\bcvss(?:_score)?=([^\s,;]+)/i)?.[1];
+  if (!vulnType && !url) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "invicti",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "vulnerability",
+    message: `Invicti: ${vulnType ?? "finding"} at ${url ?? "unknown"} (CVSS: ${cvss ?? "N/A"})`,
+    rawLine: line,
+    parserUsed: "parseInvictiNetsparker",
+  };
+}
+
+// Nuclei vulnerability scanner syslog
+//   nuclei: [template-id] [type] [severity] matched [url] [host]
+function parseNucleiSyslog(line: string): NormalizedLog | null {
+  if (!/\bnuclei\b/i.test(line)) return null;
+  const templateId = line.match(/\[([a-z0-9_-]+(?::[a-z0-9_-]+)?)\]/i)?.[1];
+  const severity = line.match(/\b(?:critical|high|medium|low|info|unknown)\b/i)?.[0];
+  const matched = line.match(/matched[:\s]+([^\s]+)/i)?.[1];
+  const host = line.match(/\bhost=([^\s,;]+)/i)?.[1] ?? line.match(/\bat\s+([^\s]+)/i)?.[1];
+  if (!templateId && !matched) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info", unknown: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "nuclei",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "vulnerability",
+    message: `Nuclei: ${templateId ?? "template"} matched ${matched ?? host ?? "target"}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "parseNucleiSyslog",
+  };
+}
+
+// Bandit Python SAST syslog
+//   bandit: test_id=B105 severity=HIGH confidence=MEDIUM filename=... line_number=... issue_text=...
+function parseBanditSyslog(line: string): NormalizedLog | null {
+  if (!/\bbandit\b/i.test(line)) return null;
+  const testId = line.match(/\btest_id=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const filename = line.match(/\bfilename=([^\s,;]+)/i)?.[1];
+  const lineNo = line.match(/\bline_number=([^\s,;]+)/i)?.[1];
+  const issue = line.match(/\bissue_text=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  if (!testId && !issue) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    high: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "bandit",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "vulnerability",
+    message: `Bandit ${testId ?? ""}: ${issue ?? "finding"} in ${filename ?? "unknown"}:${lineNo ?? "?"}`,
+    rawLine: line,
+    parserUsed: "parseBanditSyslog",
+  };
+}
+
+// TruffleHog secrets scanner syslog
+//   trufflehog: detector=... verified=true|false source_metadata=... raw_v2=...
+function parseTruffleHogSyslog(line: string): NormalizedLog | null {
+  if (!/\btrufflehog\b/i.test(line)) return null;
+  const detector = line.match(/\bdetector(?:_name)?=([^\s,;]+)/i)?.[1];
+  const verified = line.match(/\bverified=([^\s,;]+)/i)?.[1];
+  const branch = line.match(/\bbranch=([^\s,;]+)/i)?.[1];
+  const repo = line.match(/\brepo(?:sitory)?=([^\s,;]+)/i)?.[1];
+  if (!detector) return null;
+  return {
+    timestamp: new Date(),
+    source: "trufflehog",
+    level: verified?.toLowerCase() === "true" ? "error" : "warn",
+    category: "vulnerability",
+    message: `TruffleHog: ${detector} secret found${verified === "true" ? " (verified)" : ""} in ${repo ?? "repo"}${branch ? " branch=" + branch : ""}`,
+    rawLine: line,
+    parserUsed: "parseTruffleHogSyslog",
+  };
+}
+
+// NetScout / Arbor DDoS protection syslog
+//   netscout: alert_id=... type=... source_ip=... dest_ip=... bandwidth=... pps=... action=...
+function parseNetScoutArbor(line: string): NormalizedLog | null {
+  if (!/\b(?:netscout|arbor(?:networks)?|sightline|peakflow)\b/i.test(line)) return null;
+  const alertId = line.match(/\balert(?:_id)?=([^\s,;]+)/i)?.[1];
+  const type = line.match(/\btype=([^\s,;]+)/i)?.[1];
+  const srcIp = line.match(/\bsource_ip=([^\s,;]+)/i)?.[1] ?? line.match(/\bsrc(?:_ip)?=([^\s,;]+)/i)?.[1];
+  const destIp = line.match(/\bdest(?:ination)?_ip=([^\s,;]+)/i)?.[1];
+  const bw = line.match(/\bbandwidth=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
+  if (!alertId && !type) return null;
+  return {
+    timestamp: new Date(),
+    source: "netscout-arbor",
+    level: "warn",
+    category: "network",
+    message: `NetScout: ${type ?? "alert"} ${alertId ?? ""} src=${srcIp ?? "?"} dst=${destIp ?? "?"} bw=${bw ?? "?"}`,
+    sourceIp: srcIp,
+    destinationIp: destIp,
+    action: action,
+    rawLine: line,
+    parserUsed: "parseNetScoutArbor",
+  };
+}
+
+// Acronis Cyber Protect / Backup syslog
+//   acronis: event_type=... task_type=... status=... machine_name=... plan_name=...
+function parseAcronisSyslog(line: string): NormalizedLog | null {
+  if (!/\bacronis\b/i.test(line)) return null;
+  const eventType = line.match(/\bevent(?:_type)?=([^\s,;]+)/i)?.[1];
+  const taskType = line.match(/\btask(?:_type)?=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const machine = line.match(/\bmachine(?:_name)?=([^\s,;]+)/i)?.[1];
+  const plan = line.match(/\bplan(?:_name)?=([^\s,;]+)/i)?.[1];
+  if (!eventType && !status) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    error: "error", failed: "error", warning: "warn", succeeded: "info", success: "info", info: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "acronis",
+    level: sevMap[(status ?? "").toLowerCase()] ?? "info",
+    category: "system",
+    message: `Acronis: ${taskType ?? eventType ?? "event"} status=${status ?? "?"} machine=${machine ?? "?"} plan=${plan ?? "?"}`,
+    hostname: machine,
+    rawLine: line,
+    parserUsed: "parseAcronisSyslog",
+  };
+}
+
+// Datto RMM / BCDR syslog
+//   datto: alert_type=... device_name=... site_name=... severity=... description=...
+function parseDattoSyslog(line: string): NormalizedLog | null {
+  if (!/\bdatto\b/i.test(line)) return null;
+  const alertType = line.match(/\balert(?:_type)?=([^\s,;]+)/i)?.[1];
+  const device = line.match(/\bdevice(?:_name)?=([^\s,;]+)/i)?.[1];
+  const site = line.match(/\bsite(?:_name)?=([^\s,;]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,;]+)/i)?.[1];
+  const desc = line.match(/\bdescription=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  if (!alertType && !device) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "datto",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "system",
+    message: `Datto: ${alertType ?? "alert"} device=${device ?? "?"} site=${site ?? "?"}${desc ? " — " + desc : ""}`,
+    hostname: device,
+    rawLine: line,
+    parserUsed: "parseDattoSyslog",
+  };
+}
+
 // ── Batch 37 — Incident Mgmt, AIOps, Network Traffic, More SAST ──────────────
 
 // OpsGenie alert syslog
@@ -8674,6 +8842,232 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 39 JSON parsers — DAST/Secrets Scanners, Backup Platforms, DDoS ───────
+
+// Invicti (formerly Netsparker) JSON report
+//   { "Vulnerabilities": [{ "Name": "...", "Severity": "High", "Url": "...", "CvssScore": 8.5 }] }
+function parseInvictiJson(obj: any): NormalizedLog | null {
+  const vulns = obj?.Vulnerabilities ?? obj?.vulnerabilities;
+  if (!Array.isArray(vulns) || !obj?.ScanProfile && !obj?.scanProfile && !obj?.Target && !obj?.target) return null;
+  const vuln = vulns[0] ?? {};
+  const name = vuln.Name ?? vuln.name;
+  const severity = vuln.Severity ?? vuln.severity;
+  const url = vuln.Url ?? vuln.url;
+  const cvss = vuln.CvssScore ?? vuln.cvssScore;
+  const target = obj.Target ?? obj.target ?? obj.ScanProfile?.TargetUri ?? url;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", informational: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "invicti",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "vulnerability",
+    message: `Invicti: ${name ?? "finding"} at ${url ?? target ?? "unknown"} (CVSS: ${cvss ?? "N/A"}) — ${vulns.length} total`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseInvictiJson",
+  };
+}
+
+// Nuclei JSON output
+//   { "template-id": "...", "type": "...", "severity": "high", "matched-at": "https://...", "info": { "name": "..." } }
+function parseNucleiJson(obj: any): NormalizedLog | null {
+  const templateId = obj?.["template-id"] ?? obj?.templateId;
+  const severity = obj?.info?.severity ?? obj?.severity;
+  const matched = obj?.["matched-at"] ?? obj?.matchedAt;
+  const host = obj?.host ?? obj?.ip;
+  if (!templateId) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info", unknown: "info",
+  };
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "nuclei",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "vulnerability",
+    message: `Nuclei: ${obj?.info?.name ?? templateId} [${severity ?? "?"}] matched ${matched ?? host ?? "target"}`,
+    hostname: host,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseNucleiJson",
+  };
+}
+
+// Bandit Python SAST JSON
+//   { "results": [{ "test_id": "B105", "test_name": "...", "issue_severity": "HIGH", "filename": "...", "line_number": 42 }] }
+function parseBanditJson(obj: any): NormalizedLog | null {
+  const results = obj?.results;
+  if (!Array.isArray(results) || !obj?.metrics) return null;
+  const issue = results[0] ?? {};
+  const testId = issue.test_id;
+  const severity = issue.issue_severity ?? issue.severity;
+  const filename = issue.filename;
+  const lineNo = issue.line_number;
+  const testName = issue.test_name;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "bandit",
+    level: sevMap[severity ?? "LOW"] ?? "info",
+    category: "vulnerability",
+    message: `Bandit: ${testId ?? ""} ${testName ?? "finding"} in ${filename ?? "?"}:${lineNo ?? "?"} — ${results.length} total issues`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseBanditJson",
+  };
+}
+
+// Brakeman Ruby/Rails SAST JSON
+//   { "scan_info": { "app_path": "..." }, "warnings": [{ "warning_type": "...", "confidence": "High", "file": "...", "line": 10 }] }
+function parseBrakemanJson(obj: any): NormalizedLog | null {
+  const warnings = obj?.warnings;
+  const scanInfo = obj?.scan_info;
+  if (!Array.isArray(warnings) || !scanInfo) return null;
+  const warn = warnings[0] ?? {};
+  const warnType = warn.warning_type;
+  const confidence = warn.confidence;
+  const file = warn.file;
+  const line = warn.line;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    High: "error", Medium: "warn", Low: "info", Weak: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "brakeman",
+    level: sevMap[confidence ?? "Medium"] ?? "warn",
+    category: "vulnerability",
+    message: `Brakeman: ${warnType ?? "warning"} in ${file ?? "?"}:${line ?? "?"} — ${warnings.length} total warnings`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseBrakemanJson",
+  };
+}
+
+// TruffleHog secrets scanner JSON
+//   { "SourceMetadata": { "Data": { "Git": { "repository": "...", "branch": "..." } } }, "DetectorName": "...", "Verified": true }
+function parseTruffleHogJson(obj: any): NormalizedLog | null {
+  const detector = obj?.DetectorName ?? obj?.detectorName ?? obj?.detector_name;
+  const verified = obj?.Verified ?? obj?.verified;
+  const raw = obj?.RawV2 ?? obj?.Raw ?? obj?.raw;
+  if (!detector) return null;
+  const gitData = obj?.SourceMetadata?.Data?.Git ?? obj?.sourceMetadata?.data?.git;
+  const repo = gitData?.repository ?? obj?.repository;
+  const branch = gitData?.branch ?? obj?.branch;
+  const commit = gitData?.commit ?? obj?.commit;
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "trufflehog",
+    level: verified ? "error" : "warn",
+    category: "vulnerability",
+    message: `TruffleHog: ${detector} secret found${verified ? " (verified)" : " (unverified)"} in ${repo ?? "repo"}${branch ? " branch=" + branch : ""}${commit ? " commit=" + commit.slice(0, 8) : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTruffleHogJson",
+  };
+}
+
+// NetScout / Arbor Sightline DDoS JSON
+//   { "alert": { "id": "...", "type": "dos_host_detection", "importance": 5, "severity": "high", "start": "...", "source_ip": "..." } }
+function parseNetScoutArborJson(obj: any): NormalizedLog | null {
+  const alert = obj?.alert ?? obj?.Alert ?? obj;
+  const alertId = alert?.id ?? alert?.alertId;
+  const alertType = alert?.type ?? alert?.alert_type;
+  if (!alertId && !alertType) return null;
+  if (!alert?.importance && !alert?.severity && !alert?.bandwidth) return null;
+  const srcIp = alert?.source_ip ?? alert?.sourceIp ?? alert?.attacker;
+  const dstIp = alert?.target_ip ?? alert?.targetIp ?? alert?.target;
+  const bw = alert?.bandwidth ?? alert?.bandwidth_bps;
+  const severity = alert?.severity ?? (alert?.importance >= 4 ? "high" : "medium");
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info",
+  };
+  return {
+    timestamp: alert?.start ? new Date(alert.start) : new Date(),
+    source: "netscout-arbor",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "network",
+    message: `NetScout: ${alertType ?? "DDoS alert"} id=${alertId} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}${bw ? " bw=" + bw : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseNetScoutArborJson",
+  };
+}
+
+// Acronis Cyber Protect JSON event
+//   { "event_type": "backup_completed", "machine_name": "...", "status": "succeeded", "plan_name": "...", "backup_size": 1234567 }
+function parseAcronisJson(obj: any): NormalizedLog | null {
+  const eventType = obj?.event_type ?? obj?.eventType ?? obj?.type;
+  const machine = obj?.machine_name ?? obj?.machineName ?? obj?.host;
+  const status = obj?.status ?? obj?.result;
+  if (!eventType || !(machine || status)) return null;
+  if (!obj?.plan_name && !obj?.planName && !obj?.backup_size && !obj?.task_id) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    failed: "error", error: "error", warning: "warn", succeeded: "info", success: "info", completed: "info",
+  };
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "acronis",
+    level: sevMap[(status ?? "").toLowerCase()] ?? "info",
+    category: "system",
+    message: `Acronis: ${eventType} status=${status ?? "?"} machine=${machine ?? "?"} plan=${obj?.plan_name ?? obj?.planName ?? "?"}`,
+    hostname: machine,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseAcronisJson",
+  };
+}
+
+// Datto RMM / BCDR JSON alert
+//   { "alertType": "backup_failure", "deviceName": "...", "siteName": "...", "severity": "critical", "description": "...", "timestamp": "..." }
+function parseDattoJson(obj: any): NormalizedLog | null {
+  const alertType = obj?.alertType ?? obj?.alert_type ?? obj?.type;
+  const device = obj?.deviceName ?? obj?.device_name ?? obj?.hostname;
+  const site = obj?.siteName ?? obj?.site_name;
+  const severity = obj?.severity ?? obj?.priority;
+  const desc = obj?.description ?? obj?.message;
+  if (!alertType && !device) return null;
+  if (!site && !desc) return null;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    critical: "error", high: "error", medium: "warn", low: "info", info: "info",
+  };
+  return {
+    timestamp: obj?.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "datto",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "warn",
+    category: "system",
+    message: `Datto: ${alertType ?? "alert"} device=${device ?? "?"} site=${site ?? "?"}${desc ? " — " + desc : ""}`,
+    hostname: device,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseDattoJson",
+  };
+}
+
+// GoSec Go SAST JSON
+//   { "Issues": [{ "rule_id": "G101", "details": "...", "severity": "HIGH", "confidence": "LOW", "file": "...", "line": "42" }] }
+function parseGoSecJson(obj: any): NormalizedLog | null {
+  const issues = obj?.Issues ?? obj?.issues;
+  if (!Array.isArray(issues)) return null;
+  const stats = obj?.Stats ?? obj?.stats;
+  if (!stats && issues.length === 0) return null;
+  const issue = issues[0] ?? {};
+  const ruleId = issue.rule_id ?? issue.ruleId;
+  const details = issue.details;
+  const severity = issue.severity;
+  const file = issue.file;
+  const line = issue.line;
+  const sevMap: Record<string, "error" | "warn" | "info"> = {
+    HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(),
+    source: "gosec",
+    level: sevMap[severity ?? "MEDIUM"] ?? "warn",
+    category: "vulnerability",
+    message: `GoSec: ${ruleId ?? "issue"} — ${details ?? "finding"} in ${file ?? "?"}:${line ?? "?"} (${issues.length} total)`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseGoSecJson",
   };
 }
 
@@ -16917,6 +17311,44 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 39 JSON parsers — DAST/Secrets Scanners, Backup Platforms, DDoS ────────
+
+    // Invicti (Netsparker) JSON — needs Vulnerabilities[] + Target/ScanProfile
+    const invictiB39 = parseInvictiJson(obj);
+    if (invictiB39) return invictiB39;
+
+    // Nuclei JSON — needs template-id + info.severity
+    const nucleiB39 = parseNucleiJson(obj);
+    if (nucleiB39) return nucleiB39;
+
+    // Bandit Python SAST JSON — needs results[] + metrics
+    const banditB39 = parseBanditJson(obj);
+    if (banditB39) return banditB39;
+
+    // Brakeman Ruby SAST JSON — needs warnings[] + scan_info
+    const brakemanB39 = parseBrakemanJson(obj);
+    if (brakemanB39) return brakemanB39;
+
+    // TruffleHog secrets scanner JSON — needs DetectorName
+    const trufflehogB39 = parseTruffleHogJson(obj);
+    if (trufflehogB39) return trufflehogB39;
+
+    // NetScout / Arbor DDoS JSON — needs alert.id + alert.type + alert.importance/severity
+    const netscoutB39 = parseNetScoutArborJson(obj);
+    if (netscoutB39) return netscoutB39;
+
+    // Acronis Cyber Protect JSON — needs event_type + status + machine_name/plan_name
+    const acronisB39 = parseAcronisJson(obj);
+    if (acronisB39) return acronisB39;
+
+    // Datto RMM/BCDR JSON — needs alertType + deviceName + siteName
+    const dattoB39 = parseDattoJson(obj);
+    if (dattoB39) return dattoB39;
+
+    // GoSec Go SAST JSON — needs Issues[] + Stats
+    const gosecB39 = parseGoSecJson(obj);
+    if (gosecB39) return gosecB39;
+
     // ── Batch 38 JSON parsers — Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ───────
 
     // Cisco Stealthwatch JSON — needs alarm_type_name + severity + source_ip
@@ -19392,6 +19824,50 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 39 — DAST/Secrets Scanners, Backup Platforms, Network DDoS ───────────
+
+  // 350. Invicti (Netsparker) DAST scanner syslog
+  if (/\b(?:invicti|netsparker)\b/i.test(trimmed) && /\b(?:vulnerability_type|severity|url|cvss)=/i.test(trimmed)) {
+    const parsed = parseInvictiNetsparker(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 351. Nuclei vulnerability scanner syslog
+  if (/\bnuclei\b/i.test(trimmed) && /\b(?:matched|template|severity|host)=?/i.test(trimmed)) {
+    const parsed = parseNucleiSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 352. Bandit Python SAST syslog
+  if (/\bbandit\b/i.test(trimmed) && /\b(?:test_id|severity|filename|issue_text)=/i.test(trimmed)) {
+    const parsed = parseBanditSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 353. TruffleHog secrets scanner syslog
+  if (/\btrufflehog\b/i.test(trimmed) && /\b(?:detector|verified|branch|repo)=/i.test(trimmed)) {
+    const parsed = parseTruffleHogSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 354. NetScout / Arbor DDoS protection syslog
+  if (/\b(?:netscout|arbor(?:networks)?|sightline|peakflow)\b/i.test(trimmed) && /\b(?:alert|type|source_ip|bandwidth)=/i.test(trimmed)) {
+    const parsed = parseNetScoutArbor(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 355. Acronis Cyber Protect syslog
+  if (/\bacronis\b/i.test(trimmed) && /\b(?:event_type|task_type|status|machine)=/i.test(trimmed)) {
+    const parsed = parseAcronisSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 356. Datto RMM / BCDR syslog
+  if (/\bdatto\b/i.test(trimmed) && /\b(?:alert_type|device|site|severity)=/i.test(trimmed)) {
+    const parsed = parseDattoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 38 — Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ───────────────────
 
   // 345. Cisco Stealthwatch / Secure Network Analytics syslog
@@ -20480,6 +20956,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 39: DAST/Secrets Scanners, Backup Platforms, Network DDoS ─────────────
+  { name: "Invicti / Netsparker DAST (syslog)", format: "Syslog/Text", vendors: "Invicti (formerly Netsparker) dynamic application security testing", detector: "invicti|netsparker keyword with vulnerability_type=|severity=|url=|cvss= fields" },
+  { name: "Nuclei Vulnerability Scanner (syslog)", format: "Syslog/Text", vendors: "ProjectDiscovery Nuclei template-based vulnerability scanner", detector: "nuclei keyword with matched=|template=|severity=|host= fields" },
+  { name: "Bandit Python SAST (syslog)", format: "Syslog/Text", vendors: "Bandit static analysis security testing for Python code", detector: "bandit keyword with test_id=|severity=|filename=|issue_text= fields" },
+  { name: "TruffleHog Secrets Scanner (syslog)", format: "Syslog/Text", vendors: "TruffleHog git/file secrets scanner", detector: "trufflehog keyword with detector=|verified=|branch=|repo= fields" },
+  { name: "NetScout / Arbor DDoS Protection (syslog)", format: "Syslog/Text", vendors: "NetScout / Arbor Sightline / Peakflow DDoS protection", detector: "netscout|arbor|sightline|peakflow keyword with alert=|type=|source_ip=|bandwidth= fields" },
+  { name: "Acronis Cyber Protect (syslog)", format: "Syslog/Text", vendors: "Acronis Cyber Protect / Backup platform", detector: "acronis keyword with event_type=|task_type=|status=|machine= fields" },
+  { name: "Datto RMM / BCDR (syslog)", format: "Syslog/Text", vendors: "Datto RMM and Business Continuity & Disaster Recovery platform", detector: "datto keyword with alert_type=|device=|site=|severity= fields" },
+  { name: "Invicti / Netsparker DAST (JSON)", format: "JSON", vendors: "Invicti DAST scanner JSON vulnerability report", detector: "Vulnerabilities[] array + Target/ScanProfile keys in JSON" },
+  { name: "Nuclei Vulnerability Scanner (JSON)", format: "JSON", vendors: "Nuclei scanner JSON output (--json flag)", detector: "template-id + info.severity + matched-at in JSON" },
+  { name: "Bandit Python SAST (JSON)", format: "JSON", vendors: "Bandit Python SAST JSON output (--format json)", detector: "results[] + metrics keys in JSON (test_id/issue_severity in results[0])" },
+  { name: "Brakeman Ruby SAST (JSON)", format: "JSON", vendors: "Brakeman Ruby on Rails static analysis security scanner JSON", detector: "warnings[] + scan_info keys in JSON (warning_type/confidence in warnings[0])" },
+  { name: "TruffleHog Secrets Scanner (JSON)", format: "JSON", vendors: "TruffleHog JSON output secrets finding", detector: "DetectorName + Verified + SourceMetadata.Data.Git in JSON" },
+  { name: "NetScout / Arbor DDoS Protection (JSON)", format: "JSON", vendors: "NetScout Arbor Sightline JSON DDoS alert", detector: "alert.id + alert.type + alert.importance/severity + bandwidth in JSON" },
+  { name: "Acronis Cyber Protect (JSON)", format: "JSON", vendors: "Acronis Cyber Protect JSON event payload", detector: "event_type + status + machine_name/machineName + plan_name/backup_size in JSON" },
+  { name: "Datto RMM / BCDR (JSON)", format: "JSON", vendors: "Datto RMM and BCDR JSON alert payload", detector: "alertType + deviceName + siteName + severity in JSON" },
+  { name: "GoSec Go SAST (JSON)", format: "JSON", vendors: "GoSec (gosec) Go security scanner JSON output", detector: "Issues[] + Stats keys in JSON (rule_id/severity in Issues[0])" },
 
   // ── Batch 38: Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ─────────────────────
   { name: "Cisco Stealthwatch / Secure Network Analytics (syslog)", format: "Syslog/Text", vendors: "Cisco Stealthwatch / Cisco Secure Network Analytics (SNA)", detector: "stealthwatch|secure.network.analytics|SNA keyword with alarm_type=|severity=|source_ip= fields" },
