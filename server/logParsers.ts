@@ -5379,6 +5379,130 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 90 — RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue Cloud ──────
+
+// RSA Archer GRC syslog
+//   rsa-archer: record_id=ARC-88123 module=Incidents risk_rating=Critical owner=security_team status=Open finding=Unauthorized_Access archer_alert=true
+function parseRSAArcherSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rsa[.\-]archer|archer[.\-]grc|rsa[.\-]grc)\b/i.test(line)) return null;
+  if (!/\b(?:record_id=ARC-|module=|archer_alert=|risk_rating=|finding=|archer_action=|archer_policy=)\b/i.test(line)) return null;
+  const recordId = line.match(/\brecord_id=([^\s,]+)/i)?.[1];
+  const module = line.match(/\bmodule=([^\s,]+)/i)?.[1];
+  const riskRating = line.match(/\brisk_rating=([^\s,]+)/i)?.[1];
+  const finding = line.match(/\bfinding=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const owner = line.match(/\bowner=([^\s,]+)/i)?.[1];
+  const level = /Critical|High/i.test(riskRating || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "rsa-archer",
+    level,
+    category: "grc",
+    message: `RSA Archer ${module || "GRC"} ${finding || "finding"} ${status || "status"}${riskRating ? " risk=" + riskRating : ""}${owner ? " owner=" + owner : ""}${recordId ? " id=" + recordId : ""}`,
+    user: owner,
+    action: level === "warn" ? "alert" : "monitor",
+    rawLine: line,
+    parserUsed: "rsa-archer-syslog",
+  };
+}
+
+// MetricStream GRC syslog
+//   metricstream-grc: issue_id=MS-5592 framework=SOC2 control=CC6.1 status=Deficient risk_score=High owner=compliance_team audit_period=Q1-2024 metricstream_alert=true
+function parseMetricStreamSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:metricstream[.\-]grc|metricstream[.\-]platform|metricstream[.\-]esg)\b/i.test(line)) return null;
+  if (!/\b(?:issue_id=MS-|framework=|control=|metricstream_alert=|risk_score=High|status=Deficient|metricstream_action=)\b/i.test(line)) return null;
+  const issueId = line.match(/\bissue_id=([^\s,]+)/i)?.[1];
+  const framework = line.match(/\bframework=([^\s,]+)/i)?.[1];
+  const control = line.match(/\bcontrol=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const riskScore = line.match(/\brisk_score=([^\s,]+)/i)?.[1];
+  const owner = line.match(/\bowner=([^\s,]+)/i)?.[1];
+  const level = /High|Critical|Deficient/i.test(riskScore || status || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "metricstream",
+    level,
+    category: "grc",
+    message: `MetricStream ${framework || "GRC"} ${control || "control"} ${status || "status"}${riskScore ? " risk=" + riskScore : ""}${owner ? " owner=" + owner : ""}${issueId ? " id=" + issueId : ""}`,
+    user: owner,
+    action: level === "warn" ? "alert" : "monitor",
+    rawLine: line,
+    parserUsed: "metricstream-syslog",
+  };
+}
+
+// Styra DAS (Open Policy Agent / OPA) syslog
+//   styra-das: decision_id=SDA-7741 policy=rbac/allow system=payment-api input_user=alice result=deny reason=missing_role styra_alert=true
+function parseStyraDASSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:styra[.\-]das|styra[.\-]opa|open[.\-]policy[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:decision_id=SDA-|result=deny|result=allow|styra_alert=|opa_policy=|opa_decision=|reason=missing_role)\b/i.test(line)) return null;
+  const decisionId = line.match(/\bdecision_id=([^\s,]+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const system = line.match(/\bsystem=([^\s,]+)/i)?.[1];
+  const user = line.match(/\binput_user=([^\s,]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,]+)/i)?.[1];
+  const reason = line.match(/\breason=([^\s,]+)/i)?.[1];
+  const level = /deny/i.test(result || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "styra-das",
+    level,
+    category: "policy-engine",
+    message: `Styra DAS/OPA ${result || "decision"} for ${user || "unknown"} on ${system || "?"}${policy ? " policy=" + policy : ""}${reason ? " reason=" + reason : ""}${decisionId ? " id=" + decisionId : ""}`,
+    user,
+    action: result?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "styra-das-syslog",
+  };
+}
+
+// Cloud Custodian policy violation syslog
+//   cloud-custodian: policy=s3-public-access-block resource=arn:aws:s3:::my-bucket violation=public_acl action=notify account=123456789 region=us-east-1
+function parseCloudCustodianSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cloud[.\-]custodian|c7n[.\-]policy|custodian[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:violation=|c7n_action=|policy=s3|policy=ec2|policy=iam|policy=vpc|resource=arn:|custodian_alert=)\b/i.test(line)) return null;
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const resource = line.match(/\bresource=([^\s,]+)/i)?.[1];
+  const violation = line.match(/\bviolation=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const account = line.match(/\baccount=([^\s,]+)/i)?.[1];
+  const level = violation ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "cloud-custodian",
+    level,
+    category: "cloud-compliance",
+    message: `Cloud Custodian ${action || "event"}: ${violation || "policy check"} for ${resource || "resource"}${policy ? " policy=" + policy : ""}${account ? " account=" + account : ""}`,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "cloud-custodian-syslog",
+  };
+}
+
+// Fugue Cloud Security Posture syslog
+//   fugue: rule_id=FBP-1234 resource_type=aws_s3_bucket resource_id=my-public-bucket status=FAIL severity=Critical family=FBP environment=prod fugue_alert=true
+function parseFugueCloudSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fugue[.\-]io|fugue[.\-]cloud|fugue[.\-]security|fugue[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:rule_id=FBP-|status=FAIL|status=PASS|fugue_alert=|family=FBP|fugue_action=|severity=Critical)\b/i.test(line)) return null;
+  const ruleId = line.match(/\brule_id=([^\s,]+)/i)?.[1];
+  const resourceType = line.match(/\bresource_type=([^\s,]+)/i)?.[1];
+  const resourceId = line.match(/\bresource_id=([^\s,]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const environment = line.match(/\benvironment=([^\s,]+)/i)?.[1];
+  const level = /FAIL|Critical|High/i.test(status || severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "fugue",
+    level,
+    category: "cloud-compliance",
+    message: `Fugue ${status || "check"} ${resourceType || "resource"} ${resourceId || "?"}${severity ? " sev=" + severity : ""}${environment ? " env=" + environment : ""}${ruleId ? " rule=" + ruleId : ""}`,
+    action: status?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "fugue-cloud-syslog",
+  };
+}
+
 // ── Batch 89 — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─────────────
 
 // D3 Security SOAR syslog
@@ -8526,6 +8650,126 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 90 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// RSA Archer GRC JSON event
+//   { "record_id": "ARC-88123", "module": "Incidents", "risk_rating": "Critical", "finding": "Unauthorized_Access", "status": "Open", "owner": "security_team" }
+function parseRSAArcherJson(obj: any): NormalizedLog | null {
+  if (!obj?.record_id && !obj?.archer_record) return null;
+  if (!String(obj.record_id || "").startsWith("ARC-") && !obj.archer_record) return null;
+  if (!obj?.module && !obj?.archer_module) return null;
+  const module: string = obj.module || obj.archer_module || "";
+  const riskRating: string = obj.risk_rating || obj.archer_risk || "";
+  const finding: string = obj.finding || obj.archer_finding || "";
+  const status: string = obj.status || obj.archer_status || "";
+  const owner: string = obj.owner || obj.archer_owner || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "rsa-archer",
+    level: /Critical|High/i.test(riskRating) ? "warn" : "info",
+    category: "grc",
+    message: `RSA Archer ${module} ${finding || "finding"} ${status}${riskRating ? " risk=" + riskRating : ""}${owner ? " owner=" + owner : ""}`,
+    user: owner || undefined,
+    action: /Critical|High/i.test(riskRating) ? "alert" : "monitor",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "rsa-archer-json",
+  };
+}
+
+// MetricStream GRC JSON event
+//   { "issue_id": "MS-5592", "framework": "SOC2", "control": "CC6.1", "status": "Deficient", "risk_score": "High", "owner": "compliance_team" }
+function parseMetricStreamJson(obj: any): NormalizedLog | null {
+  if (!obj?.issue_id && !obj?.metricstream_issue) return null;
+  if (!String(obj.issue_id || "").startsWith("MS-") && !obj.metricstream_issue) return null;
+  if (!obj?.framework && !obj?.metricstream_framework) return null;
+  const framework: string = obj.framework || obj.metricstream_framework || "";
+  const control: string = obj.control || obj.metricstream_control || "";
+  const status: string = obj.status || obj.metricstream_status || "";
+  const riskScore: string = obj.risk_score || obj.metricstream_risk || "";
+  const owner: string = obj.owner || obj.metricstream_owner || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "metricstream",
+    level: /High|Critical|Deficient/i.test(riskScore + status) ? "warn" : "info",
+    category: "grc",
+    message: `MetricStream ${framework} ${control} ${status}${riskScore ? " risk=" + riskScore : ""}${owner ? " owner=" + owner : ""}`,
+    user: owner || undefined,
+    action: /High|Critical|Deficient/i.test(riskScore + status) ? "alert" : "monitor",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "metricstream-json",
+  };
+}
+
+// Styra DAS / OPA JSON event
+//   { "decision_id": "SDA-7741", "policy": "rbac/allow", "system": "payment-api", "input": { "user": "alice" }, "result": "deny", "reason": "missing_role" }
+function parseStyradasJson(obj: any): NormalizedLog | null {
+  if (!obj?.decision_id && !obj?.styra_decision) return null;
+  if (!String(obj.decision_id || "").startsWith("SDA-") && !obj.styra_decision) return null;
+  if (!obj?.result && !obj?.opa_result) return null;
+  const policy: string = obj.policy || obj.opa_policy || "";
+  const system: string = obj.system || obj.styra_system || "";
+  const user: string = obj.input?.user || obj.input_user || obj.styra_user || "";
+  const result: string = obj.result || obj.opa_result || "";
+  const reason: string = obj.reason || obj.styra_reason || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "styra-das",
+    level: /deny/i.test(result) ? "warn" : "info",
+    category: "policy-engine",
+    message: `Styra DAS/OPA ${result} for ${user || "unknown"} on ${system || "?"}${policy ? " policy=" + policy : ""}${reason ? " reason=" + reason : ""}`,
+    user: user || undefined,
+    action: result.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "styra-das-json",
+  };
+}
+
+// Cloud Custodian JSON event
+//   { "policy": "s3-public-access-block", "resource": "arn:aws:s3:::my-bucket", "violation": "public_acl", "action": "notify", "account": "123456789", "region": "us-east-1" }
+function parseCloudCustodianJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy && !obj?.c7n_policy) return null;
+  if (!obj?.violation && !obj?.c7n_violation) return null;
+  if (!obj?.resource && !obj?.c7n_resource) return null;
+  const policy: string = obj.policy || obj.c7n_policy || "";
+  const resource: string = obj.resource || obj.c7n_resource || "";
+  const violation: string = obj.violation || obj.c7n_violation || "";
+  const action: string = obj.action || obj.c7n_action || "";
+  const account: string = obj.account || obj.c7n_account || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "cloud-custodian",
+    level: "warn",
+    category: "cloud-compliance",
+    message: `Cloud Custodian ${action}: ${violation} for ${resource}${policy ? " policy=" + policy : ""}${account ? " account=" + account : ""}`,
+    action: action.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cloud-custodian-json",
+  };
+}
+
+// Fugue Cloud Security JSON event
+//   { "rule_id": "FBP-1234", "resource_type": "aws_s3_bucket", "resource_id": "my-public-bucket", "status": "FAIL", "severity": "Critical", "environment": "prod" }
+function parseFugueCloudJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule_id && !obj?.fugue_rule) return null;
+  if (!String(obj.rule_id || "").startsWith("FBP-") && !obj.fugue_rule) return null;
+  if (!obj?.status && !obj?.fugue_status) return null;
+  const resourceType: string = obj.resource_type || obj.fugue_resource_type || "";
+  const resourceId: string = obj.resource_id || obj.fugue_resource || "";
+  const status: string = obj.status || obj.fugue_status || "";
+  const severity: string = obj.severity || obj.fugue_severity || "";
+  const environment: string = obj.environment || obj.fugue_env || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "fugue",
+    level: /FAIL|Critical|High/i.test(status + severity) ? "warn" : "info",
+    category: "cloud-compliance",
+    message: `Fugue ${status} ${resourceType} ${resourceId}${severity ? " sev=" + severity : ""}${environment ? " env=" + environment : ""}`,
+    action: status.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "fugue-cloud-json",
   };
 }
 
@@ -29488,6 +29732,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 90 JSON parsers — RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue
+
+    // RSA Archer GRC — needs record_id (ARC-*) + module + risk_rating
+    const rsaArcherJ = parseRSAArcherJson(obj);
+    if (rsaArcherJ) return rsaArcherJ;
+
+    // MetricStream GRC — needs issue_id (MS-*) + framework + control + status
+    const metricStreamJ = parseMetricStreamJson(obj);
+    if (metricStreamJ) return metricStreamJ;
+
+    // Styra DAS / OPA — needs decision_id (SDA-*) + result (deny|allow) + policy
+    const stryadasJ = parseStyradasJson(obj);
+    if (stryadasJ) return stryadasJ;
+
+    // Cloud Custodian — needs policy + violation + resource
+    const cloudCustodianJ = parseCloudCustodianJson(obj);
+    if (cloudCustodianJ) return cloudCustodianJ;
+
+    // Fugue Cloud — needs rule_id (FBP-*) + status (FAIL|PASS) + resource
+    const fugueCloudJ = parseFugueCloudJson(obj);
+    if (fugueCloudJ) return fugueCloudJ;
+
     // ── Batch 89 JSON parsers — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─
 
     // D3 Security SOAR — needs incident_id (D3-*) + playbook + action + status
@@ -33149,6 +33415,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 90 — RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue Cloud ──────
+
+  // 597. RSA Archer GRC
+  if (/\b(?:rsa[.\-]archer|archer[.\-]grc|rsa[.\-]grc)\b/i.test(trimmed) && /\b(?:record_id=ARC-|module=|archer_alert=|risk_rating=|finding=|archer_action=|archer_policy=)\b/i.test(trimmed)) {
+    const parsed = parseRSAArcherSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 598. MetricStream GRC
+  if (/\b(?:metricstream[.\-]grc|metricstream[.\-]platform|metricstream[.\-]esg)\b/i.test(trimmed) && /\b(?:issue_id=MS-|framework=|control=|metricstream_alert=|risk_score=High|status=Deficient|metricstream_action=)\b/i.test(trimmed)) {
+    const parsed = parseMetricStreamSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 599. Styra DAS / Open Policy Agent
+  if (/\b(?:styra[.\-]das|styra[.\-]opa|open[.\-]policy[.\-]agent)\b/i.test(trimmed) && /\b(?:decision_id=SDA-|result=deny|result=allow|styra_alert=|opa_policy=|opa_decision=|reason=missing_role)\b/i.test(trimmed)) {
+    const parsed = parseStyraDASSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 600. Cloud Custodian
+  if (/\b(?:cloud[.\-]custodian|c7n[.\-]policy|custodian[.\-]cloud)\b/i.test(trimmed) && /\b(?:violation=|c7n_action=|policy=s3|policy=ec2|policy=iam|policy=vpc|resource=arn:|custodian_alert=)\b/i.test(trimmed)) {
+    const parsed = parseCloudCustodianSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 601. Fugue Cloud Security Posture
+  if (/\b(?:fugue[.\-]io|fugue[.\-]cloud|fugue[.\-]security|fugue[.\-]platform)\b/i.test(trimmed) && /\b(?:rule_id=FBP-|status=FAIL|status=PASS|fugue_alert=|family=FBP|fugue_action=|severity=Critical)\b/i.test(trimmed)) {
+    const parsed = parseFugueCloudSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 89 — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─────────────
 
   // 592. D3 Security SOAR
@@ -35815,6 +36113,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 90: RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue Cloud ────────────
+  { name: "RSA Archer GRC (syslog)", format: "Syslog/Text", vendors: "RSA Archer Governance, Risk and Compliance Platform syslog", detector: "rsa-archer|archer-grc keyword with record_id=ARC-|module=|risk_rating=|finding=|archer_alert= fields" },
+  { name: "MetricStream GRC (syslog)", format: "Syslog/Text", vendors: "MetricStream GRC/ESG Platform syslog", detector: "metricstream-grc|metricstream-platform keyword with issue_id=MS-|framework=|control=|status=Deficient fields" },
+  { name: "Styra DAS / OPA (syslog)", format: "Syslog/Text", vendors: "Styra DAS / Open Policy Agent authorization syslog", detector: "styra-das|open-policy-agent keyword with decision_id=SDA-|result=deny|allow|opa_policy= fields" },
+  { name: "Cloud Custodian (syslog)", format: "Syslog/Text", vendors: "Cloud Custodian cloud policy engine syslog", detector: "cloud-custodian|c7n-policy keyword with violation=|policy=s3|ec2|iam|resource=arn: fields" },
+  { name: "Fugue Cloud Security (syslog)", format: "Syslog/Text", vendors: "Fugue Cloud Security Posture Management syslog", detector: "fugue-io|fugue-cloud keyword with rule_id=FBP-|status=FAIL|PASS|family=FBP|severity=Critical fields" },
+  { name: "RSA Archer GRC (JSON)", format: "JSON", vendors: "RSA Archer GRC Platform JSON event", detector: "record_id (ARC-*) + module + risk_rating + finding + status in JSON" },
+  { name: "MetricStream GRC (JSON)", format: "JSON", vendors: "MetricStream GRC/ESG Platform JSON event", detector: "issue_id (MS-*) + framework + control + status + risk_score in JSON" },
+  { name: "Styra DAS / OPA (JSON)", format: "JSON", vendors: "Styra DAS / Open Policy Agent JSON authorization decision", detector: "decision_id (SDA-*) + policy + result (deny|allow) + reason in JSON" },
+  { name: "Cloud Custodian (JSON)", format: "JSON", vendors: "Cloud Custodian cloud policy engine JSON event", detector: "policy + violation + resource (arn:*) + action + account in JSON" },
+  { name: "Fugue Cloud Security (JSON)", format: "JSON", vendors: "Fugue Cloud Security Posture Management JSON event", detector: "rule_id (FBP-*) + status (FAIL|PASS) + resource_type + severity in JSON" },
 
   // ── Batch 89: D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ──────────────────────
   { name: "D3 Security SOAR (syslog)", format: "Syslog/Text", vendors: "D3 Security Smart SOAR syslog", detector: "d3-soar|d3-security keyword with incident_id=D3-|playbook=|status=COMPLETED|IN_PROGRESS|resolution= fields" },
