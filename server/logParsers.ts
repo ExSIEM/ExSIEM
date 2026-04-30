@@ -5379,6 +5379,119 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 77 — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────
+
+// Fluentd log collector syslog (td-agent)
+//   fluentd: worker_id=0 plugin_id=out_elasticsearch type=elasticsearch level=warn message="Connection refused" host=es01:9200
+function parseFluentdSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fluentd|td[.\-]agent|fluent[.\-]package)\b/i.test(line)) return null;
+  if (!/\b(?:plugin_id=|worker_id=|fluentd_worker=|type=elasticsearch|type=kafka|type=s3|level=)\b/i.test(line)) return null;
+  const pluginId = line.match(/\bplugin_id=([^\s,]+)/i)?.[1];
+  const pluginType = line.match(/\btype=([^\s,]+)/i)?.[1];
+  const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
+  const workerId = line.match(/\bworker_id=(\d+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "fluentd",
+    level: lvl,
+    category: "pipeline",
+    message: `[Fluentd] worker=${workerId || "0"} plugin=${pluginId || ""} type=${pluginType || ""} ${message || ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "fluentd-syslog",
+  };
+}
+
+// Fluent Bit lightweight log processor syslog
+//   fluent-bit: level=error name=output_elasticsearch message="Failed to write records" attempts=3 workers=1
+function parseFluentBitSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fluent[.\-]bit|fluentbit[.\-]io)\b/i.test(line)) return null;
+  if (!/\b(?:name=output_|name=input_|name=filter_|fluent_bit_version=|attempts=\d)\b/i.test(line)) return null;
+  const name = line.match(/\bname=([^\s,]+)/i)?.[1];
+  const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const attempts = line.match(/\battempts=(\d+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "fluent-bit",
+    level: lvl,
+    category: "pipeline",
+    message: `[FluentBit] ${name || "component"} attempts=${attempts || "1"} ${message || ""}`,
+    rawLine: line,
+    parserUsed: "fluent-bit-syslog",
+  };
+}
+
+// Logstash ELK pipeline syslog
+//   logstash: pipeline.id=main plugin.id=elasticsearch plugin.type=output message="Connection error" retrying_in=3
+function parseLogstashSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:logstash[.\-]pipeline|logstash[.\-]agent|logstash\.io)\b/i.test(line)) return null;
+  if (!/\b(?:pipeline\.id=|plugin\.id=|plugin\.type=|logstash_version=|retrying_in=)\b/i.test(line)) return null;
+  const pipelineId = line.match(/\bpipeline\.id=([^\s,]+)/i)?.[1];
+  const pluginId = line.match(/\bplugin\.id=([^\s,]+)/i)?.[1];
+  const pluginType = line.match(/\bplugin\.type=([^\s,]+)/i)?.[1];
+  const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "logstash",
+    level: lvl,
+    category: "pipeline",
+    message: `[Logstash] pipeline=${pipelineId || ""} plugin=${pluginId || ""} type=${pluginType || ""} ${message || ""}`,
+    rawLine: line,
+    parserUsed: "logstash-syslog",
+  };
+}
+
+// Telegraf metrics agent syslog (with security plugin output)
+//   telegraf: input=nmap host=10.1.1.0/24 measurement=open_ports value=443 tags="host=server01"
+function parseTelegrafSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:telegraf[.\-]agent|telegraf[.\-]io|influxdata[.\-]telegraf)\b/i.test(line)) return null;
+  if (!/\b(?:input=|measurement=|telegraf_version=|plugin_name=|metric_name=)\b/i.test(line)) return null;
+  const input = line.match(/\binput=([^\s,]+)/i)?.[1];
+  const measurement = line.match(/\bmeasurement=([^\s,]+)/i)?.[1];
+  const level = line.match(/\blevel=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "telegraf",
+    level: lvl,
+    category: "pipeline",
+    message: `[Telegraf] input=${input || ""} measurement=${measurement || ""} ${message || ""}`,
+    hostname: host,
+    rawLine: line,
+    parserUsed: "telegraf-syslog",
+  };
+}
+
+// Apache NiFi data pipeline syslog
+//   nifi: component.id=proc-12345 component.type=PutElasticsearchRecord level=ERROR message="FlowFile processing failed" bulletinLevel=ERROR
+function parseApacheNiFiSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:apache[.\-]nifi|nifi[.\-]registry|nifi[.\-]stateless)\b/i.test(line)) return null;
+  if (!/\b(?:component\.id=|component\.type=|bulletinLevel=|nifi_version=|processor\.class=)\b/i.test(line)) return null;
+  const compId = line.match(/\bcomponent\.id=([^\s,]+)/i)?.[1];
+  const compType = line.match(/\bcomponent\.type=([^\s,]+)/i)?.[1];
+  const level = line.match(/\b(?:level|bulletinLevel)=([^\s,]+)/i)?.[1];
+  const message = line.match(/\bmessage="([^"]+)"/i)?.[1] || line.match(/\bmessage=([^\s,]+)/i)?.[1];
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level || "") ? "error" : /warn/i.test(level || "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "nifi",
+    level: lvl,
+    category: "pipeline",
+    message: `[NiFi] ${compType || "component"} id=${compId || ""} ${message || ""}`,
+    rawLine: line,
+    parserUsed: "nifi-syslog",
+  };
+}
+
 // ── Batch 76 — Cuckoo Sandbox, TheHive SOAR, ANY.RUN, Hybrid Analysis, Cortex XSOAR ─────────────
 
 // Cuckoo Sandbox malware analysis syslog
@@ -6890,6 +7003,104 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 77 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Fluentd log collector JSON
+//   { "worker_id": 0, "plugin_id": "out_elasticsearch", "type": "elasticsearch",
+//     "level": "warn", "message": "Connection refused", "host": "es01:9200" }
+function parseFluentdJson(obj: any): NormalizedLog | null {
+  if (!obj?.plugin_id && !obj?.fluentd_worker) return null;
+  if (!obj?.type && !obj?.level) return null;
+  if (!/elasticsearch|kafka|s3|stdout|forward|file/i.test(obj.type || "")) return null;
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(obj.level || "") ? "error" : /warn/i.test(obj.level || "") ? "warn" : "info";
+  return {
+    timestamp: obj.time ? new Date(obj.time * 1000) : new Date(),
+    source: "fluentd",
+    level: lvl,
+    category: "pipeline",
+    message: `[Fluentd] worker=${obj.worker_id ?? 0} plugin=${obj.plugin_id || ""} type=${obj.type || ""} ${obj.message || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "fluentd-json",
+  };
+}
+
+// Fluent Bit log processor JSON
+//   { "name": "output_elasticsearch", "level": "error", "message": "Failed to write records",
+//     "attempts": 3, "workers": 1, "fluent_bit_version": "2.1.0" }
+function parseFluentBitJson(obj: any): NormalizedLog | null {
+  if (!obj?.fluent_bit_version && !obj?.fluentbit_version) return null;
+  if (!obj?.name && !obj?.level) return null;
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(obj.level || "") ? "error" : /warn/i.test(obj.level || "") ? "warn" : "info";
+  return {
+    timestamp: obj.date ? new Date(obj.date * 1000) : new Date(),
+    source: "fluent-bit",
+    level: lvl,
+    category: "pipeline",
+    message: `[FluentBit] ${obj.name || "component"} attempts=${obj.attempts || 1} ${obj.message || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "fluent-bit-json",
+  };
+}
+
+// Logstash pipeline JSON event/error
+//   { "pipeline.id": "main", "plugin.id": "elasticsearch", "plugin.type": "output",
+//     "level": "ERROR", "message": "Connection error", "logstash.version": "8.5.0" }
+function parseLogstashJson(obj: any): NormalizedLog | null {
+  if (!obj?.["logstash.version"] && !obj?.logstash_version && !obj?.["pipeline.id"]) return null;
+  if (!obj?.["plugin.id"] && !obj?.["plugin.type"]) return null;
+  const level = obj.level || obj["log.level"] || "info";
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level) ? "error" : /warn/i.test(level) ? "warn" : "info";
+  return {
+    timestamp: obj["@timestamp"] ? new Date(obj["@timestamp"]) : new Date(),
+    source: "logstash",
+    level: lvl,
+    category: "pipeline",
+    message: `[Logstash] pipeline=${obj["pipeline.id"] || ""} plugin=${obj["plugin.id"] || ""} type=${obj["plugin.type"] || ""} ${obj.message || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "logstash-json",
+  };
+}
+
+// Telegraf metrics agent JSON (InfluxDB line protocol wrapped)
+//   { "metric": "nmap_ports", "tags": { "host": "server01" }, "fields": { "open": 443 },
+//     "timestamp": 1705000000, "telegraf_version": "1.28.0" }
+function parseTelegrafJson(obj: any): NormalizedLog | null {
+  if (!obj?.telegraf_version && !obj?.agent_version) return null;
+  if (!obj?.metric && !obj?.measurement) return null;
+  const level = obj.level || "info";
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level) ? "error" : /warn/i.test(level) ? "warn" : "info";
+  const host = obj.tags?.host || obj.host;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
+    source: "telegraf",
+    level: lvl,
+    category: "pipeline",
+    message: `[Telegraf] metric=${obj.metric || obj.measurement || ""} host=${host || ""} ${obj.message || ""}`,
+    hostname: host,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "telegraf-json",
+  };
+}
+
+// Apache NiFi data pipeline JSON bulletin/event
+//   { "bulletinId": 12345, "componentId": "proc-12345", "componentType": "PutElasticsearchRecord",
+//     "level": "ERROR", "message": "FlowFile processing failed", "nifiVersion": "1.23.0" }
+function parseApacheNiFiJson(obj: any): NormalizedLog | null {
+  if (!obj?.nifiVersion && !obj?.nifi_version && !obj?.bulletinId) return null;
+  if (!obj?.componentType && !obj?.componentId) return null;
+  const level = obj.level || obj.bulletinLevel || "info";
+  const lvl: "error" | "warn" | "info" = /error|fatal/i.test(level) ? "error" : /warn/i.test(level) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "nifi",
+    level: lvl,
+    category: "pipeline",
+    message: `[NiFi] ${obj.componentType || "component"} id=${obj.componentId || ""} ${obj.message || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "nifi-json",
   };
 }
 
@@ -26301,6 +26512,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 77 JSON parsers — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ─────────────
+
+    // Fluentd log collector — needs plugin_id + type (elasticsearch|kafka|s3) + level
+    const fluentdJ = parseFluentdJson(obj);
+    if (fluentdJ) return fluentdJ;
+
+    // Fluent Bit log processor — needs fluent_bit_version + name + level
+    const fluentBitJ = parseFluentBitJson(obj);
+    if (fluentBitJ) return fluentBitJ;
+
+    // Logstash pipeline — needs logstash.version|pipeline.id + plugin.id + plugin.type
+    const logstashJ = parseLogstashJson(obj);
+    if (logstashJ) return logstashJ;
+
+    // Telegraf metrics agent — needs telegraf_version + metric|measurement
+    const telegrafJ = parseTelegrafJson(obj);
+    if (telegrafJ) return telegrafJ;
+
+    // Apache NiFi — needs nifiVersion|bulletinId + componentType|componentId
+    const nifiJ = parseApacheNiFiJson(obj);
+    if (nifiJ) return nifiJ;
+
     // ── Batch 76 JSON parsers — Cuckoo, TheHive, ANY.RUN, Hybrid Analysis, Cortex XSOAR ───────────
 
     // Cuckoo Sandbox — needs task_id + malscore|info.score + malfamily|verdict
@@ -29676,6 +29909,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 77 — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────
+
+  // 532. Fluentd log collector
+  if (/\b(?:fluentd|td[.\-]agent|fluent[.\-]package)\b/i.test(trimmed) && /\b(?:plugin_id=|worker_id=|fluentd_worker=|type=elasticsearch|type=kafka|type=s3|level=)\b/i.test(trimmed)) {
+    const parsed = parseFluentdSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 533. Fluent Bit log processor
+  if (/\b(?:fluent[.\-]bit|fluentbit[.\-]io)\b/i.test(trimmed) && /\b(?:name=output_|name=input_|name=filter_|fluent_bit_version=|attempts=\d)\b/i.test(trimmed)) {
+    const parsed = parseFluentBitSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 534. Logstash pipeline
+  if (/\b(?:logstash[.\-]pipeline|logstash[.\-]agent|logstash\.io)\b/i.test(trimmed) && /\b(?:pipeline\.id=|plugin\.id=|plugin\.type=|logstash_version=|retrying_in=)\b/i.test(trimmed)) {
+    const parsed = parseLogstashSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 535. Telegraf metrics agent
+  if (/\b(?:telegraf[.\-]agent|telegraf[.\-]io|influxdata[.\-]telegraf)\b/i.test(trimmed) && /\b(?:input=|measurement=|telegraf_version=|plugin_name=|metric_name=)\b/i.test(trimmed)) {
+    const parsed = parseTelegrafSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 536. Apache NiFi data pipeline
+  if (/\b(?:apache[.\-]nifi|nifi[.\-]registry|nifi[.\-]stateless)\b/i.test(trimmed) && /\b(?:component\.id=|component\.type=|bulletinLevel=|nifi_version=|processor\.class=)\b/i.test(trimmed)) {
+    const parsed = parseApacheNiFiSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 76 — Cuckoo Sandbox, TheHive SOAR, ANY.RUN, Hybrid Analysis, Cortex XSOAR ─────────────
 
   // 527. Cuckoo Sandbox malware analysis
@@ -31926,6 +32191,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 77: Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────────
+  { name: "Fluentd Log Collector (syslog)", format: "Syslog/Text", vendors: "Fluentd/td-agent log collector component syslog", detector: "fluentd|td-agent keyword with plugin_id=|worker_id=|type=elasticsearch|kafka|s3 + level= fields" },
+  { name: "Fluent Bit Log Processor (syslog)", format: "Syslog/Text", vendors: "Fluent Bit lightweight log processor component syslog", detector: "fluent-bit keyword with name=output_|input_|filter_|fluent_bit_version=|attempts=N fields" },
+  { name: "Logstash Pipeline (syslog)", format: "Syslog/Text", vendors: "Logstash ELK pipeline component syslog", detector: "logstash-pipeline|logstash-agent keyword with pipeline.id=|plugin.id=|plugin.type=|retrying_in= fields" },
+  { name: "Telegraf Metrics Agent (syslog)", format: "Syslog/Text", vendors: "Telegraf InfluxData metrics collection agent syslog", detector: "telegraf-agent|influxdata-telegraf keyword with input=|measurement=|telegraf_version= fields" },
+  { name: "Apache NiFi Pipeline (syslog)", format: "Syslog/Text", vendors: "Apache NiFi data pipeline bulletin syslog", detector: "apache-nifi|nifi-registry keyword with component.id=|component.type=|bulletinLevel=|nifi_version= fields" },
+  { name: "Fluentd Log Collector (JSON)", format: "JSON", vendors: "Fluentd/td-agent log collector JSON event", detector: "plugin_id + type (elasticsearch|kafka|s3) + worker_id in JSON" },
+  { name: "Fluent Bit Log Processor (JSON)", format: "JSON", vendors: "Fluent Bit lightweight log processor JSON event", detector: "fluent_bit_version + name + level + attempts in JSON" },
+  { name: "Logstash Pipeline (JSON)", format: "JSON", vendors: "Logstash ELK pipeline JSON event", detector: "logstash.version|pipeline.id + plugin.id + plugin.type in JSON" },
+  { name: "Telegraf Metrics Agent (JSON)", format: "JSON", vendors: "Telegraf InfluxData metrics agent JSON event", detector: "telegraf_version + metric|measurement + tags.host in JSON" },
+  { name: "Apache NiFi Pipeline (JSON)", format: "JSON", vendors: "Apache NiFi data pipeline JSON bulletin", detector: "nifiVersion|bulletinId + componentType|componentId + level in JSON" },
 
   // ── Batch 76: Cuckoo Sandbox, TheHive SOAR, ANY.RUN, Hybrid Analysis, Cortex XSOAR ──────────────────
   { name: "Cuckoo Sandbox (syslog)", format: "Syslog/Text", vendors: "Cuckoo malware analysis sandbox event syslog", detector: "cuckoo-sandbox keyword with task_id=N|verdict=|cuckoo_score=|family= fields" },
