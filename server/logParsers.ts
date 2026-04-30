@@ -5379,6 +5379,112 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 65 — Tenable.ot, Nozomi Networks, ForeScout, PassiveTotal/RiskIQ, Shodan ─────────────
+
+// Tenable.ot OT security syslog
+//   tenable.ot: asset=PLC-01 ip=192.168.10.5 VulnerabilityDetected cve=CVE-2021-34527 severity=High vendor=Siemens model=S7-300 protocol=S7
+function parseTenableOTSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tenable[.\-]ot|tenableot)\b/i.test(line)) return null;
+  if (!/\b(?:asset=|VulnerabilityDetected|protocol=S7|protocol=Modbus|vendor=Siemens|function_code=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\b(VulnerabilityDetected|AssetDiscovered|PolicyViolation|FirmwareChange|AnomalyDetected)\b/i.exec(line)?.[1] ?? "OTEvent";
+  const asset = /\basset=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const cve = /\bcve=(CVE-[\d\-]+)/i.exec(line)?.[1] ?? "";
+  const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
+  const vendor = /\bvendor=(\w+)/i.exec(line)?.[1] ?? "";
+  const model = /\bmodel=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const protocol = /\bprotocol=(\w+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "tenable-ot",
+    level: sevMap[severity.toLowerCase()] ?? "info",
+    category: "ot_security",
+    message: `Tenable.ot: ${event}${asset ? ` asset=${asset}` : ""}${cve ? ` ${cve}` : ""}${vendor ? ` (${vendor} ${model})` : ""}${protocol ? ` proto=${protocol}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: line,
+    parserUsed: "parseTenableOTSyslog",
+  };
+}
+
+// Nozomi Networks OT/IoT security syslog
+//   nozomi: alert_type=Modbus_Anomaly src_zone=OT dst_zone=IT src=192.168.1.10 dst=10.0.0.1 function_code=0x01 severity=medium
+function parseNozomiSyslog(line: string): NormalizedLog | null {
+  if (!/\bnozomi\b/i.test(line)) return null;
+  if (!/\b(?:alert_type=|src_zone=|dst_zone=|function_code=|protocol=Modbus|VantageAlert)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const alertType = /\balert_type=([\w.\-]+)/i.exec(line)?.[1] ?? "OTAlert";
+  const srcZone = /\bsrc_zone=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const dstZone = /\bdst_zone=([\w.\-]+)/i.exec(line)?.[1] ?? "";
+  const srcIp = /\bsrc=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /\bdst=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const funcCode = /\bfunction_code=([\w]+)/i.exec(line)?.[1] ?? "";
+  const severity = /\bseverity=(\w+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "nozomi",
+    level: sevMap[severity.toLowerCase()] ?? "warn",
+    category: "ot_security",
+    message: `Nozomi: ${alertType}${srcZone ? ` zone=${srcZone}->${dstZone}` : ""}${funcCode ? ` func=${funcCode}` : ""}`,
+    sourceIp: srcIp || undefined,
+    destinationIp: dstIp || undefined,
+    rawLine: line,
+    parserUsed: "parseNozomiSyslog",
+  };
+}
+
+// ForeScout NAC syslog
+//   forescout: DeviceQuarantined mac=AA:BB:CC:DD:EE:FF ip=10.0.0.55 switch_ip=192.168.1.254 vlan=100 reason=NoAgent user=DOMAIN\jdoe
+function parseForeScoutSyslog(line: string): NormalizedLog | null {
+  if (!/\bforescout\b/i.test(line)) return null;
+  if (!/\b(?:DeviceQuarantined|DeviceCompliant|DeviceNonCompliant|mac=|switch_ip=|reason=NoAgent|CounterACT)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\b(DeviceQuarantined|DeviceCompliant|DeviceNonCompliant|PolicyAction|AgentInstalled)\b/i.exec(line)?.[1] ?? "NACEvent";
+  const mac = /\bmac=([\w:.\-]+)/i.exec(line)?.[1] ?? "";
+  const ip = /\bip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const switchIp = /\bswitch_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
+  const vlan = /\bvlan=(\d+)/i.exec(line)?.[1] ?? "";
+  const reason = /\breason=([\w]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
+  const isBlock = /\b(Quarantined|NonCompliant|Blocked)\b/i.test(event);
+  return {
+    timestamp: ts ?? new Date(),
+    source: "forescout",
+    level: isBlock ? "warn" : "info",
+    category: "network_access_control",
+    message: `ForeScout: ${event}${mac ? ` mac=${mac}` : ""}${reason ? ` reason=${reason}` : ""}${vlan ? ` vlan=${vlan}` : ""}`,
+    sourceIp: ip || undefined,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseForeScoutSyslog",
+  };
+}
+
+// PassiveTotal/RiskIQ threat intelligence syslog
+//   passivetotal: indicator=evil.example.com indicator_type=domain osint_tags=malware,c2 first_seen=2024-01-10 ProjectAlerted score=85
+function parsePassiveTotalSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:passivetotal|riskiq)\b/i.test(line)) return null;
+  if (!/\b(?:indicator=|osint_tags=|first_seen=|ProjectAlerted|indicator_type=|threat_score=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const indicator = /\bindicator=([\w.\-/:@]+)/i.exec(line)?.[1] ?? "";
+  const indicatorType = /\bindicator_type=(\w+)/i.exec(line)?.[1] ?? "";
+  const tags = /\bosint_tags=([\w,]+)/i.exec(line)?.[1] ?? "";
+  const score = /\b(?:threat_score|score)=(\d+)/i.exec(line)?.[1] ?? "";
+  const event = /\b(ProjectAlerted|IndicatorMatched|NewIndicator|MonitorAlert)\b/i.exec(line)?.[1] ?? "TIAlert";
+  const level = parseInt(score) >= 80 ? "error" : parseInt(score) >= 50 ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "passivetotal",
+    level,
+    category: "threat_intelligence",
+    message: `PassiveTotal: ${event}${indicator ? ` indicator=${indicator}` : ""}${indicatorType ? ` type=${indicatorType}` : ""}${tags ? ` tags=${tags}` : ""}${score ? ` score=${score}` : ""}`,
+    rawLine: line,
+    parserUsed: "parsePassiveTotalSyslog",
+  };
+}
+
 // ── Batch 64 — Suricata, Zeek, MISP, OpenCTI, RSA NetWitness ───────────────────────────────────
 
 // Suricata IDS/IPS alert syslog (fast.log format)
@@ -5492,6 +5598,86 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 65 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Tenable.ot OT vulnerability JSON
+//   { "asset": "PLC-01", "ip": "192.168.10.5", "cve": "CVE-2021-34527", "severity": "High", "vendor": "Siemens", "protocol": "S7" }
+function parseTenableOTJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const asset = obj.asset ?? "";
+  const ip = obj.ip ?? "";
+  const cve = obj.cve ?? "";
+  const severity = obj.severity ?? "";
+  const vendor = obj.vendor ?? "";
+  const model = obj.model ?? "";
+  const protocol = obj.protocol ?? "";
+  // Must have asset or ip plus at least one OT-specific field
+  if ((!asset && !ip) || (!cve && !protocol && !vendor)) return null;
+  // Distinguish from generic Tenable.sc — OT-specific protocols or vendor
+  if (!protocol && !vendor && !obj.protocol && !obj.vendor) return null;
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "tenable-ot",
+    level: sevMap[(severity ?? "").toLowerCase()] ?? "info",
+    category: "ot_security",
+    message: `Tenable.ot: ${obj.event ?? "Vulnerability"}${asset ? ` asset=${asset}` : ""}${cve ? ` ${cve}` : ""}${vendor ? ` vendor=${vendor}` : ""}${model ? ` model=${model}` : ""}${protocol ? ` proto=${protocol}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseTenableOTJson",
+  };
+}
+
+// ForeScout NAC JSON
+//   { "event": "DeviceQuarantined", "mac": "AA:BB:CC:DD:EE:FF", "ip": "10.0.0.55", "policy": "CompliancePolicy", "reason": "NoAgent" }
+function parseForeScoutJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const event = obj.event ?? "";
+  const mac = obj.mac ?? "";
+  const ip = obj.ip ?? obj.device_ip ?? "";
+  const policy = obj.policy ?? "";
+  const reason = obj.reason ?? "";
+  if (!mac || !event) return null;
+  if (!/\b(?:Device|NAC|Compliance|Policy|Quarantine|Forescout|CounterACT)\b/i.test(String(event) + String(obj.source ?? "") + String(obj.product ?? ""))) return null;
+  const isBlock = /\b(Quarantined|NonCompliant|Blocked)\b/i.test(event);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "forescout",
+    level: isBlock ? "warn" : "info",
+    category: "network_access_control",
+    message: `ForeScout: ${event}${mac ? ` mac=${mac}` : ""}${policy ? ` policy=${policy}` : ""}${reason ? ` reason=${reason}` : ""}`,
+    sourceIp: ip || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseForeScoutJson",
+  };
+}
+
+// Shodan Alert JSON
+//   { "alert_id": "abc123", "ip_str": "1.2.3.4", "port": 22, "vulns": { "CVE-2021-44228": {...} }, "tags": ["cloud"] }
+function parseShodanAlertJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const alertId = obj.alert_id ?? obj.id ?? "";
+  const ipStr = obj.ip_str ?? obj.ip ?? "";
+  const port = obj.port ?? 0;
+  const vulns = obj.vulns ?? {};
+  const tags = obj.tags ?? [];
+  if (!alertId || !ipStr) return null;
+  if (!Array.isArray(tags) && typeof vulns !== "object") return null;
+  const cveList = Object.keys(vulns).slice(0, 3).join(", ");
+  const hasVulns = cveList.length > 0;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "shodan",
+    level: hasVulns ? "warn" : "info",
+    category: "threat_intelligence",
+    message: `Shodan: Alert ${alertId} ip=${ipStr}${port ? ` port=${port}` : ""}${cveList ? ` vulns=${cveList}` : ""}${tags.length ? ` tags=${tags.join(",")}` : ""}`,
+    sourceIp: ipStr || undefined,
+    port: port || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseShodanAlertJson",
   };
 }
 
@@ -23914,6 +24100,20 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 65 JSON parsers — Tenable.ot, ForeScout, Shodan ────────────────────────────────────
+
+    // Tenable.ot OT — needs asset + ip + cve + severity + vendor + protocol
+    const tenableOTJ = parseTenableOTJson(obj);
+    if (tenableOTJ) return tenableOTJ;
+
+    // ForeScout NAC — needs event + mac + ip + policy + reason
+    const foreScoutJ = parseForeScoutJson(obj);
+    if (foreScoutJ) return foreScoutJ;
+
+    // Shodan Alerts — needs alert_id + ip_str + port + vulns
+    const shodanJ = parseShodanAlertJson(obj);
+    if (shodanJ) return shodanJ;
+
     // ── Batch 64 JSON parsers — Zeek, RSA NetWitness ─────────────────────────────────────────────
 
     // Zeek conn/http/dns log — needs uid + ts (unix float) + id.orig_h + id.resp_h
@@ -27073,6 +27273,32 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 65 — Tenable.ot, Nozomi, ForeScout, PassiveTotal, Shodan ──────────────────────────────
+
+  // 473. Tenable.ot OT security
+  if (/\b(?:tenable[.\-]ot|tenableot)\b/i.test(trimmed) && /\b(?:asset=|VulnerabilityDetected|protocol=S7|protocol=Modbus|vendor=Siemens|function_code=)\b/i.test(trimmed)) {
+    const parsed = parseTenableOTSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 474. Nozomi Networks OT/IoT security
+  if (/\bnozomi\b/i.test(trimmed) && /\b(?:alert_type=|src_zone=|dst_zone=|function_code=|protocol=Modbus|VantageAlert)\b/i.test(trimmed)) {
+    const parsed = parseNozomiSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 475. ForeScout NAC
+  if (/\bforescout\b/i.test(trimmed) && /\b(?:DeviceQuarantined|DeviceCompliant|DeviceNonCompliant|mac=|switch_ip=|reason=NoAgent|CounterACT)\b/i.test(trimmed)) {
+    const parsed = parseForeScoutSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 476. PassiveTotal/RiskIQ threat intelligence
+  if (/\b(?:passivetotal|riskiq)\b/i.test(trimmed) && /\b(?:indicator=|osint_tags=|first_seen=|ProjectAlerted|indicator_type=|threat_score=)\b/i.test(trimmed)) {
+    const parsed = parsePassiveTotalSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 64 — Suricata, Zeek, MISP, OpenCTI, RSA NetWitness ───────────────────────────────────
 
   // 469. Suricata IDS/IPS alert (fast.log)
@@ -28951,6 +29177,15 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 65: Tenable.ot, Nozomi, ForeScout, PassiveTotal, Shodan ───────────────────────────────
+  { name: "Tenable.ot (syslog)", format: "Syslog/Text", vendors: "Tenable.ot OT/ICS security platform syslog", detector: "tenable.ot keyword with asset=|VulnerabilityDetected|protocol=S7|vendor=Siemens fields" },
+  { name: "Nozomi Networks (syslog)", format: "Syslog/Text", vendors: "Nozomi Networks Vantage OT/IoT security syslog", detector: "nozomi keyword with alert_type=|src_zone=|dst_zone=|function_code=|protocol=Modbus fields" },
+  { name: "ForeScout (syslog)", format: "Syslog/Text", vendors: "ForeScout (CounterACT) NAC platform syslog", detector: "forescout keyword with DeviceQuarantined|mac=|switch_ip=|reason=NoAgent fields" },
+  { name: "PassiveTotal/RiskIQ (syslog)", format: "Syslog/Text", vendors: "PassiveTotal / RiskIQ threat intelligence syslog", detector: "passivetotal|riskiq keyword with indicator=|osint_tags=|indicator_type=|ProjectAlerted fields" },
+  { name: "Tenable.ot (JSON)", format: "JSON", vendors: "Tenable.ot OT/ICS security platform JSON event", detector: "asset + ip + cve + severity + vendor + protocol (OT-specific) in JSON" },
+  { name: "ForeScout (JSON)", format: "JSON", vendors: "ForeScout CounterACT NAC JSON event", detector: "event + mac + ip + policy + reason (NAC context) in JSON" },
+  { name: "Shodan Alerts (JSON)", format: "JSON", vendors: "Shodan internet scanner alert JSON (Monitor alert)", detector: "alert_id + ip_str + port + vulns + tags in JSON" },
 
   // ── Batch 64: Suricata, Zeek, MISP, OpenCTI, RSA NetWitness ─────────────────────────────────────
   { name: "Suricata IDS/IPS (syslog)", format: "Syslog/Text", vendors: "Suricata network IDS/IPS fast.log alert syslog", detector: "suricata keyword with [SID:GID:REV] + Classification: + Priority: fields" },
