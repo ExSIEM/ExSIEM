@@ -5257,6 +5257,152 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 33 — Email Security, PAM, Identity Providers, Cloud Security ────────
+
+// Proofpoint TAP syslog/KV (distinct from existing JSON parseProofpointTAP)
+//   proofpoint_tap: msg_id=... threat_type=... disposition=... sender=... recipient=...
+function parseProofpointTAPSyslog(line: string): NormalizedLog | null {
+  if (!/proofpoint.tap|proofpointTAP/i.test(line)) return null;
+  if (line.trimStart().startsWith("{")) return null;
+  const threatType = line.match(/\bthreat_type=([^\s,;]+)/i)?.[1];
+  const disposition = line.match(/\bdisposition=([^\s,;]+)/i)?.[1];
+  const sender = line.match(/\b(?:sender|from)=([^\s,;]+)/i)?.[1];
+  const recipient = line.match(/\b(?:recipient|to)=([^\s,;]+)/i)?.[1];
+  const subject = line.match(/\bsubject=([^;]+?)(?:;|$)/i)?.[1]?.trim();
+  const srcIp = extractIPs(line)[0];
+  return {
+    timestamp: new Date(),
+    source: "proofpoint-tap",
+    level: threatType ? "warn" : "info",
+    category: "email_security",
+    message: `Proofpoint TAP: ${disposition ?? "detected"} ${threatType ?? "email"} from ${sender ?? "unknown"}${subject ? ` — ${subject}` : ""}`,
+    sourceIp: srcIp,
+    user: recipient,
+    rawLine: line,
+    parserUsed: "proofpoint-tap-syslog",
+  };
+}
+
+
+// CyberArk PAS / EPV syslog
+//   CyberArk: Safe=... Activity=... Requester=... Target Account=... Address=...
+function parseCyberArkPAS(line: string): NormalizedLog | null {
+  if (!/\bcyberark\b/i.test(line)) return null;
+  const safe = line.match(/\bSafe=([^\s,;]+)/i)?.[1];
+  const activity = line.match(/\bActivity=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const requester = line.match(/\b(?:Requester|User)=([^\s,;]+)/i)?.[1];
+  const targetAcct = line.match(/\bTarget\s+Account=([^\s,;]+)/i)?.[1];
+  const address = line.match(/\bAddress=([^\s,;]+)/i)?.[1];
+  const srcIp = address ?? extractIPs(line)[0];
+  const isPrivileged = /retrieve|check.?out|connect|access|used/i.test(activity ?? "");
+  return {
+    timestamp: new Date(),
+    source: "cyberark-pas",
+    level: isPrivileged ? "warn" : "info",
+    category: "privileged_access",
+    message: `CyberArk: ${activity ?? "activity"} by ${requester ?? "unknown"}${safe ? ` in Safe ${safe}` : ""}${targetAcct ? ` → ${targetAcct}` : ""}`,
+    sourceIp: srcIp,
+    user: requester,
+    rawLine: line,
+    parserUsed: "cyberark-pas",
+  };
+}
+
+// BeyondTrust Privilege Management syslog
+//   BeyondTrust: program=... authority=... status=... user=...
+function parseBeyondTrustPM(line: string): NormalizedLog | null {
+  if (!/\bbeyondtrust\b/i.test(line)) return null;
+  const program = line.match(/\bprogram=([^\s,;]+)/i)?.[1];
+  const authority = line.match(/\bauthority=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,;]+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^,;]+?)(?:,|;|$)/i)?.[1]?.trim();
+  const srcIp = extractIPs(line)[0];
+  const isDenied = /deny|block|rejected/i.test(status ?? "");
+  return {
+    timestamp: new Date(),
+    source: "beyondtrust-pm",
+    level: isDenied ? "warn" : "info",
+    category: "privileged_access",
+    message: `BeyondTrust: ${status ?? "event"} for ${program ?? "program"} by ${user ?? "unknown"}${authority ? ` (authority: ${authority})` : ""}`,
+    sourceIp: srcIp,
+    user,
+    rawLine: line,
+    parserUsed: "beyondtrust-pm",
+  };
+}
+
+// Thycotic / Delinea Secret Server syslog
+//   thycotic: secretname=... action=... user=... result=...
+function parseThycotic(line: string): NormalizedLog | null {
+  if (!/\b(?:thycotic|delinea|secret.server)\b/i.test(line)) return null;
+  const secretName = line.match(/\bsecretname=([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,;]+)/i)?.[1];
+  const user = line.match(/\buser(?:name)?=([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,;]+)/i)?.[1];
+  const srcIp = extractIPs(line)[0];
+  const isSensitive = /view|check.?out|retrieve|download/i.test(action ?? "");
+  return {
+    timestamp: new Date(),
+    source: "thycotic",
+    level: isSensitive ? "warn" : "info",
+    category: "privileged_access",
+    message: `Thycotic Secret Server: ${action ?? "action"} on ${secretName ?? "secret"} by ${user ?? "unknown"}${result ? ` — ${result}` : ""}`,
+    sourceIp: srcIp,
+    user,
+    rawLine: line,
+    parserUsed: "thycotic",
+  };
+}
+
+// Ping Identity / PingFederate syslog
+//   PingFederate: trackingId=... event=... status=... subject=... clientId=...
+function parsePingIdentity(line: string): NormalizedLog | null {
+  if (!/\b(?:pingfederate|pingidentity|ping.identity)\b/i.test(line)) return null;
+  const trackingId = line.match(/\btrackingId=([^\s,;]+)/i)?.[1];
+  const event = line.match(/\bevent=([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus=([^\s,;]+)/i)?.[1];
+  const subject = line.match(/\bsubject=([^\s,;]+)/i)?.[1];
+  const clientId = line.match(/\bclient(?:Id|_id)=([^\s,;]+)/i)?.[1];
+  const srcIp = extractIPs(line)[0];
+  const isFail = /fail|error|denied/i.test(status ?? "");
+  return {
+    timestamp: new Date(),
+    source: "ping-identity",
+    level: isFail ? "warn" : "info",
+    category: "authentication",
+    message: `PingFederate: ${event ?? "auth event"} — ${status ?? "unknown"} for ${subject ?? clientId ?? "unknown"}`,
+    sourceIp: srcIp,
+    user: subject,
+    rawLine: line,
+    parserUsed: "ping-identity",
+  };
+}
+
+// OneLogin syslog/KV (distinct from existing JSON parseOneLogin)
+//   onelogin: event_type=... user_name=... ipaddr=... app_name=...
+function parseOneLoginSyslog(line: string): NormalizedLog | null {
+  if (!/\bonelogin\b/i.test(line)) return null;
+  if (line.trimStart().startsWith("{")) return null;
+  const eventType = line.match(/\bevent_type=([^\s,;]+)/i)?.[1];
+  const userName = line.match(/\buser_name=([^\s,;]+)/i)?.[1];
+  const ipAddr = line.match(/\bipaddr=([^\s,;]+)/i)?.[1] ?? extractIPs(line)[0];
+  const appName = line.match(/\bapp_name=([^\s,;]+)/i)?.[1];
+  const result = line.match(/\bresult=([^\s,;]+)/i)?.[1];
+  const isFail = /fail|error|mfa.denied|throttled/i.test(eventType ?? "");
+  return {
+    timestamp: new Date(),
+    source: "onelogin",
+    level: isFail ? "warn" : "info",
+    category: "authentication",
+    message: `OneLogin: ${eventType ?? "event"} for ${userName ?? "unknown"}${appName ? ` on ${appName}` : ""}${result ? ` — ${result}` : ""}`,
+    sourceIp: ipAddr,
+    user: userName,
+    rawLine: line,
+    parserUsed: "onelogin-syslog",
+  };
+}
+
 // ── Batch 32 — SOAR Platforms, Threat Intelligence, Dark Web Monitoring ──────
 
 // Siemplify / Chronicle SOAR case creation syslog
@@ -7760,6 +7906,142 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 33 JSON parsers — Email Security, PAM, Identity, Cloud Security ────
+
+// Proofpoint TAP SIEM API JSON
+//   { "messagesDelivered": [...] } or single event:
+//   { "GUID": "...", "threatType": "...", "classification": "...", "sender": "...", "recipient": [...] }
+function parseProofpointTAPJson(obj: any): NormalizedLog | null {
+  if (!obj?.threatType && !obj?.classification && !obj?.messagesDelivered && !obj?.messagesBlocked) return null;
+  if (obj?.messagesDelivered || obj?.messagesBlocked) {
+    const arr = obj.messagesDelivered ?? obj.messagesBlocked ?? [];
+    const first = Array.isArray(arr) ? arr[0] : arr;
+    if (!first) return null;
+    return parseProofpointTAPJson(first);
+  }
+  if (!obj?.sender && !obj?.threatType) return null;
+  const threatType = String(obj.threatType ?? obj.classification ?? "email");
+  const sender = String(obj.sender ?? "unknown");
+  const recipients = Array.isArray(obj.recipients ?? obj.recipient)
+    ? (obj.recipients ?? obj.recipient).join(", ")
+    : String(obj.recipients ?? obj.recipient ?? "");
+  const disposition = String(obj.disposition ?? obj.spamScore ?? "");
+  const subject = String(obj.subject ?? "");
+  return {
+    timestamp: new Date(obj.messageTime ?? obj.eventTime ?? Date.now()),
+    source: "proofpoint-tap",
+    level: "warn",
+    category: "email_security",
+    message: `Proofpoint TAP: ${threatType} from ${sender}${subject ? ` — ${subject}` : ""}${disposition ? ` [${disposition}]` : ""}`,
+    user: recipients || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "proofpoint-tap-json",
+  };
+}
+
+
+// BeyondTrust Password Safe / Privilege Management JSON
+//   { "session_id": "...", "policy_name": "...", "status": "...", "user": "...", "application": "..." }
+function parseBeyondTrustJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy_name && !obj?.PolicyName) return null;
+  if (!obj?.session_id && !obj?.SessionId && !obj?.status && !obj?.Status) return null;
+  const policy = String(obj.policy_name ?? obj.PolicyName ?? "");
+  const status = String(obj.status ?? obj.Status ?? "");
+  const user = String(obj.user ?? obj.User ?? obj.username ?? "unknown");
+  const app = String(obj.application ?? obj.Application ?? obj.program ?? "");
+  const srcIp = String(obj.source_ip ?? obj.SourceIp ?? obj.ClientIp ?? "");
+  const isDenied = /deny|block|rejected|failed/i.test(status);
+  return {
+    timestamp: new Date(obj.timestamp ?? obj.EventTime ?? Date.now()),
+    source: "beyondtrust-pm",
+    level: isDenied ? "warn" : "info",
+    category: "privileged_access",
+    message: `BeyondTrust: ${status || "event"} — policy "${policy}"${app ? ` for ${app}` : ""} by ${user}`,
+    sourceIp: srcIp || undefined,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "beyondtrust-pm-json",
+  };
+}
+
+// GCP Security Command Center (SCC) JSON
+//   { "finding": { "name": "...", "category": "...", "severity": "...", "state": "...", "resourceName": "..." } }
+function parseGCPSecurityCommandCenter(obj: any): NormalizedLog | null {
+  const finding = obj?.finding ?? obj;
+  if (!finding?.category || !finding?.severity) return null;
+  if (!finding?.resourceName && !finding?.name) return null;
+  const category = String(finding.category ?? "");
+  const severity = String(finding.severity ?? "LOW").toUpperCase();
+  const state = String(finding.state ?? "ACTIVE");
+  const resource = String(finding.resourceName ?? finding.name ?? "");
+  const projectId = resource.match(/projects\/([^/]+)/)?.[1] ?? "";
+  const levelMap: Record<string, "error" | "warn" | "info"> = {
+    CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info",
+  };
+  return {
+    timestamp: new Date(finding.createTime ?? finding.eventTime ?? obj.eventTime ?? Date.now()),
+    source: "gcp-scc",
+    level: levelMap[severity] ?? "info",
+    category: "cloud_security",
+    message: `GCP SCC: ${category} — ${severity} ${state}${projectId ? ` in project ${projectId}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gcp-scc-json",
+  };
+}
+
+// Ping Identity / PingFederate JSON audit log
+//   { "event": { "type": "...", "result": "...", "subject": "...", "client": "..." } }
+function parsePingIdentityJson(obj: any): NormalizedLog | null {
+  const event = obj?.event ?? obj;
+  if (!event?.type && !event?.eventType) return null;
+  if (!event?.result && !event?.status) return null;
+  if (!event?.subject && !event?.client && !event?.trackingId) return null;
+  const type = String(event.type ?? event.eventType ?? "");
+  const result = String(event.result ?? event.status ?? "");
+  const subject = String(event.subject ?? event.userId ?? "");
+  const client = String(event.client?.clientId ?? event.client ?? event.clientId ?? "");
+  const srcIp = String(event.ipAddress ?? event.ip ?? "");
+  const isFail = /fail|error|denied|rejected/i.test(result);
+  return {
+    timestamp: new Date(event.timestamp ?? event.time ?? obj.timestamp ?? Date.now()),
+    source: "ping-identity",
+    level: isFail ? "warn" : "info",
+    category: "authentication",
+    message: `PingFederate: ${type} — ${result} for ${subject || client || "unknown"}`,
+    sourceIp: srcIp || undefined,
+    user: subject || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ping-identity-json",
+  };
+}
+
+// OneLogin JSON event
+//   { "event_type_id": 5, "user_name": "...", "ipaddr": "...", "app_name": "...", "policy_name": "..." }
+function parseOneLoginJson(obj: any): NormalizedLog | null {
+  if (obj?.event_type_id === undefined && !obj?.event_type) return null;
+  if (!obj?.user_name && !obj?.actor_user_name) return null;
+  const typeId = Number(obj.event_type_id ?? 0);
+  const typeName = String(obj.event_type ?? obj.type ?? `event_${typeId}`);
+  const user = String(obj.user_name ?? obj.actor_user_name ?? "unknown");
+  const ipAddr = String(obj.ipaddr ?? obj.ip_addr ?? "");
+  const appName = String(obj.app_name ?? obj.service_directory_id ?? "");
+  const policyName = String(obj.policy_name ?? "");
+  // type IDs 5=login_fail, 6=login, 8=mfa_denied
+  const isFail = typeId === 5 || typeId === 8 || /fail|denied|error/i.test(typeName);
+  return {
+    timestamp: new Date(obj.created_at ?? obj.timestamp ?? Date.now()),
+    source: "onelogin",
+    level: isFail ? "warn" : "info",
+    category: "authentication",
+    message: `OneLogin: ${typeName} by ${user}${appName ? ` on ${appName}` : ""}${policyName ? ` [${policyName}]` : ""}`,
+    sourceIp: ipAddr || undefined,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "onelogin-json",
   };
 }
 
@@ -14879,6 +15161,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 33 JSON parsers — Email Security, PAM, Identity, Cloud Security ──
+
+    // Proofpoint TAP JSON — needs threatType/classification + sender or messagesDelivered
+    const ppTap = parseProofpointTAPJson(obj);
+    if (ppTap) return ppTap;
+
+    // BeyondTrust PM JSON — needs policy_name + session_id/status
+    const beyondtrust = parseBeyondTrustJson(obj);
+    if (beyondtrust) return beyondtrust;
+
+    // GCP Security Command Center JSON — needs finding.category + finding.severity
+    const gcpSccB33 = parseGCPSecurityCommandCenter(obj);
+    if (gcpSccB33) return gcpSccB33;
+
+    // Ping Identity JSON — needs event.type + event.result + event.subject
+    const pingId = parsePingIdentityJson(obj);
+    if (pingId) return pingId;
+
+    // OneLogin detailed JSON — needs event_type_id + user_name
+    const oneloginJson = parseOneLoginJson(obj);
+    if (oneloginJson) return oneloginJson;
+
     // ── Batch 32 JSON parsers — SOAR, Threat Intelligence, Dark Web ────────
 
     // Siemplify / Chronicle SOAR JSON — needs caseId + severity + status + ruleName
@@ -17142,6 +17446,44 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 33 — Email Security, PAM, Identity Providers, Cloud Security ──────
+
+  // 318. Proofpoint TAP syslog
+  if (/proofpoint.tap|proofpointTAP/i.test(trimmed) && !trimmed.trimStart().startsWith("{")) {
+    const parsed = parseProofpointTAPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 319. CyberArk PAS / EPV syslog
+  if (/\bcyberark\b/i.test(trimmed) && /\b(?:Safe|Activity|Requester)=/i.test(trimmed)) {
+    const parsed = parseCyberArkPAS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 320. BeyondTrust Privilege Management syslog
+  if (/\bbeyondtrust\b/i.test(trimmed) && /\b(?:program|authority|policy|status)=/i.test(trimmed)) {
+    const parsed = parseBeyondTrustPM(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 321. Thycotic / Delinea Secret Server syslog
+  if (/\b(?:thycotic|delinea|secret.server)\b/i.test(trimmed) && /\b(?:secretname|action|user)=/i.test(trimmed)) {
+    const parsed = parseThycotic(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 322. Ping Identity / PingFederate syslog
+  if (/\b(?:pingfederate|pingidentity|ping.identity)\b/i.test(trimmed) && /\b(?:trackingId|event|status|subject)=/i.test(trimmed)) {
+    const parsed = parsePingIdentity(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 323. OneLogin syslog (KV variant)
+  if (/\bonelogin\b/i.test(trimmed) && /\b(?:event_type|user_name|ipaddr)=/i.test(trimmed) && !trimmed.trimStart().startsWith("{")) {
+    const parsed = parseOneLoginSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 32 — SOAR Platforms, Threat Intelligence, Dark Web Monitoring ────
 
   // 310. Siemplify / Chronicle SOAR syslog
@@ -18044,6 +18386,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 33: Email Security, PAM, Identity Providers, Cloud Security ────────
+  { name: "Proofpoint TAP (syslog/KV)", format: "Syslog/Text", vendors: "Proofpoint Targeted Attack Protection — syslog KV format", detector: "proofpoint_tap|proofpointTAP keyword (non-JSON) with threat_type=|disposition=|sender= fields" },
+  { name: "CyberArk PAS / EPV (syslog)", format: "Syslog/Text", vendors: "CyberArk Privileged Access Security / Enterprise Password Vault", detector: "cyberark keyword with Safe=|Activity=|Requester= fields" },
+  { name: "BeyondTrust Privilege Management (syslog)", format: "Syslog/Text", vendors: "BeyondTrust Privilege Management for Workstations/Servers", detector: "beyondtrust keyword with program=|authority=|policy=|status= fields" },
+  { name: "Thycotic / Delinea Secret Server (syslog)", format: "Syslog/Text", vendors: "Thycotic Secret Server / Delinea Secret Server PAM", detector: "thycotic|delinea|secret.server keyword with secretname=|action=|user= fields" },
+  { name: "Ping Identity / PingFederate (syslog)", format: "Syslog/Text", vendors: "Ping Identity PingFederate SSO and federation", detector: "pingfederate|pingidentity keyword with trackingId=|event=|status=|subject= fields" },
+  { name: "OneLogin Identity Platform (syslog/KV)", format: "Syslog/Text", vendors: "OneLogin cloud-based identity and access management — syslog KV format", detector: "onelogin keyword (non-JSON) with event_type=|user_name=|ipaddr= fields" },
+  { name: "Proofpoint TAP (JSON)", format: "JSON", vendors: "Proofpoint TAP SIEM API — messagesDelivered/Blocked events", detector: "threatType/classification + sender or messagesDelivered/messagesBlocked array in JSON" },
+  { name: "BeyondTrust Privilege Management (JSON)", format: "JSON", vendors: "BeyondTrust Password Safe / Privilege Management REST API", detector: "policy_name + session_id/status in JSON" },
+  { name: "GCP Security Command Center (JSON)", format: "JSON", vendors: "Google Cloud Security Command Center (SCC) finding events", detector: "finding.category + finding.severity + finding.resourceName in JSON" },
+  { name: "Ping Identity / PingFederate (JSON)", format: "JSON", vendors: "PingFederate audit log JSON export", detector: "event.type + event.result + event.subject/trackingId in JSON" },
+  { name: "OneLogin (JSON detailed)", format: "JSON", vendors: "OneLogin event JSON via Webhooks API — detailed event_type_id form", detector: "event_type_id(number) + user_name + ipaddr in JSON" },
 
   // ── Batch 32: SOAR Platforms, Threat Intelligence, Dark Web Monitoring ──
   { name: "Siemplify / Chronicle SOAR (syslog)", format: "Syslog/Text", vendors: "Siemplify SOAR / Google Chronicle SOAR", detector: "siemplify|Chronicle SOAR keyword with case_id=|rule_name=|siemplify_id= fields" },
