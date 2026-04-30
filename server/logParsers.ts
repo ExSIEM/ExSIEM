@@ -5379,6 +5379,66 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 52 — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ───────────────────
+
+// Juniper SRX / EX firewall syslog (JunOS)
+//   juniper: FIREWALL_DENY src_ip=1.2.3.4 dst_ip=5.6.7.8 src_port=54321 dst_port=443 proto=TCP zone=untrust policy=deny-all
+function parseJuniperSRXSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:juniper|JunOS|juniper.*srx|juniper.*ex|juniper.*qfx)\b/i.test(line)) return null;
+  if (!/\b(?:FIREWALL_|RT_FLOW|zone=|policy=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const srcIp = /src_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dstIp = /dst_ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const dstPort = /dst_port=(\d+)/i.exec(line)?.[1] ?? "";
+  const proto = /proto=(\w+)/i.exec(line)?.[1] ?? "";
+  const zone = /zone=(\S+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /FIREWALL_(\w+)/i.exec(line)?.[1] ?? /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const lvl = /DENY|DROP|REJECT/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "juniper-srx",
+    level: lvl,
+    category: "network",
+    message: `Juniper ${action} ${proto} ${srcIp}→${dstIp}:${dstPort} zone=${zone} policy=${policy}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort, 10) : undefined,
+    protocol: proto,
+    action,
+    rawLine: line,
+    parserUsed: "parseJuniperSRXSyslog",
+  };
+}
+
+// Fortinet FortiNAC syslog
+//   fortinac: user=alice mac=aa:bb:cc:dd:ee:ff ip=10.1.2.3 vlan=100 policy=Corp action=PERMIT event=UserAuth
+function parseFortiNACSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fortinac|fortiNAC|FortiNAC)\b/i.test(line)) return null;
+  if (!/\b(?:mac=|vlan=|policy=|event=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
+  const mac = /mac=([\da-f:]+)/i.exec(line)?.[1] ?? "";
+  const ip = /ip=([\d.a-f:]+)/i.exec(line)?.[1] ?? "";
+  const vlan = /vlan=(\d+)/i.exec(line)?.[1] ?? "";
+  const policy = /policy=([^\s,]+)/i.exec(line)?.[1] ?? "";
+  const action = /action=(\w+)/i.exec(line)?.[1] ?? "";
+  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
+  const lvl = /DENY|QUARANTINE|ISOLATE/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: ts ?? new Date(),
+    source: "fortinet-nac",
+    level: lvl,
+    category: "authentication",
+    message: `FortiNAC ${event} ${action} user=${user} mac=${mac} ip=${ip} vlan=${vlan} policy=${policy}`,
+    user,
+    sourceIp: ip,
+    action,
+    rawLine: line,
+    parserUsed: "parseFortiNACSyslog",
+  };
+}
+
 // ── Batch 51 — Okta Identity, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────────
 
 // Okta Workforce Identity syslog (system log)
@@ -10288,6 +10348,88 @@ function parseAWSSecurityLakeJson(obj: any): NormalizedLog | null {
     sourceIp: srcIp || undefined,
     rawLine: JSON.stringify(obj),
     parserUsed: "aws-security-lake-json",
+  };
+}
+
+// ── Batch 52 JSON parsers — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ──────
+
+function parseJuniperSRXJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Juniper SRX JSON (Security Events): event-tag + source-address + destination-address
+  const eventTag = obj["event-tag"] ?? obj.eventTag ?? obj.category ?? "";
+  if (!eventTag) return null;
+  if (!/juniper|srx|junos|RT_FLOW|FIREWALL/i.test(eventTag + (obj.product ?? "") + (obj.vendor ?? ""))) return null;
+  const srcIp = obj["source-address"] ?? obj.sourceAddress ?? obj.src_ip ?? "";
+  const dstIp = obj["destination-address"] ?? obj.destinationAddress ?? obj.dst_ip ?? "";
+  const dstPort = obj["destination-port"] ?? obj.destinationPort ?? "";
+  const proto = obj.protocol ?? obj.proto ?? "";
+  const zone = obj["source-zone-name"] ?? obj.sourceZone ?? "";
+  const action = /DENY|BLOCK|DROP/i.test(eventTag) ? "Deny" : "Allow";
+  const lvl = /DENY|BLOCK|DROP/i.test(eventTag) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "juniper-srx",
+    level: lvl,
+    category: "network",
+    message: `Juniper ${eventTag} ${proto} ${srcIp}→${dstIp}:${dstPort} zone=${zone}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(String(dstPort), 10) : undefined,
+    protocol: proto,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseJuniperSRXJson",
+  };
+}
+
+function parseFortiNACJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Fortinet FortiNAC: deviceID + macAddress + vlanId + authResult
+  const mac = obj.macAddress ?? obj.mac ?? "";
+  const authResult = obj.authResult ?? obj.action ?? obj.status ?? "";
+  if (!mac && !authResult) return null;
+  if (!/fortinac|forti.*nac/i.test(obj.product ?? obj.vendor ?? obj.source ?? "")) return null;
+  const user = obj.username ?? obj.user ?? "";
+  const ip = obj.ipAddress ?? obj.ip ?? "";
+  const vlan = obj.vlanId ?? obj.vlan ?? "";
+  const policy = obj.policy ?? obj.profileName ?? "";
+  const event = obj.eventType ?? obj.event ?? "";
+  const lvl = /DENY|QUARANTINE|ISOLATE/i.test(authResult) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "fortinet-nac",
+    level: lvl,
+    category: "authentication",
+    message: `FortiNAC ${event} ${authResult} user=${user} mac=${mac} ip=${ip} vlan=${vlan} policy=${policy}`,
+    user,
+    sourceIp: ip,
+    action: authResult,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseFortiNACJson",
+  };
+}
+
+function parseExabeamJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  // Exabeam SIEM / Advanced Analytics: riskScore + ruleId + userName + session
+  const riskScore = obj.riskScore ?? obj.risk_score ?? obj.score ?? -1;
+  if (riskScore < 0) return null;
+  const ruleId = obj.ruleId ?? obj.rule_id ?? obj.ruleType ?? "";
+  const userName = obj.userName ?? obj.user_name ?? obj.entity ?? "";
+  if (!ruleId && !userName) return null;
+  const session = obj.sessionId ?? obj.session_id ?? "";
+  const reason = obj.reason ?? obj.reasonIds?.join(",") ?? "";
+  const lvl = riskScore >= 90 ? "error" : riskScore >= 60 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "exabeam-siem",
+    level: lvl,
+    category: "threat",
+    message: `Exabeam risk=${riskScore} rule=${ruleId} user=${userName} session=${session} reason=${String(reason).slice(0, 80)}`,
+    user: userName,
+    action: ruleId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseExabeamJson",
   };
 }
 
@@ -21065,6 +21207,32 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 52 JSON parsers — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ─────
+
+    // Juniper SRX/EX/QFX — needs event-tag + source-address + destination-address + product=juniper
+    const juniperB52 = parseJuniperSRXJson(obj);
+    if (juniperB52) return juniperB52;
+
+    // Fortinet FortiNAC — needs macAddress + authResult + product=fortinac
+    const fortiNacB52 = parseFortiNACJson(obj);
+    if (fortiNacB52) return fortiNacB52;
+
+    // Varonis DatAdvantage — needs alertName + userName + resourcePath + accessType
+    const varonisB52 = parseVaronisJson(obj);
+    if (varonisB52) return varonisB52;
+
+    // Proofpoint TAP — needs type + threatsInfoMap[] + senderAddress + recipientAddress
+    const ppTapB52 = parseProofpointTAPJson(obj);
+    if (ppTapB52) return ppTapB52;
+
+    // Mimecast email security — needs action + senderAddress + recipientAddress + threatType
+    const mimecastB52 = parseMimecastJson(obj);
+    if (mimecastB52) return mimecastB52;
+
+    // Exabeam Advanced Analytics — needs riskScore + ruleId + userName + sessionId
+    const exabeamB52 = parseExabeamJson(obj);
+    if (exabeamB52) return exabeamB52;
+
     // ── Batch 51 JSON parsers — Okta, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ────────
 
     // Okta System Log — needs eventType + actor.login + outcome.result + client.ipAddress
@@ -23962,6 +24130,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 52 — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ───────────────────
+
+  // 413. Juniper SRX / JunOS firewall syslog
+  if (/\b(?:juniper|JunOS|juniper.*srx)\b/i.test(trimmed) && /\b(?:FIREWALL_|RT_FLOW|zone=|policy=)\b/i.test(trimmed)) {
+    const parsed = parseJuniperSRXSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 414. Fortinet FortiNAC syslog
+  if (/\b(?:fortinac|FortiNAC)\b/i.test(trimmed) && /\b(?:mac=|vlan=|event=)\b/i.test(trimmed)) {
+    const parsed = parseFortiNACSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 415. Varonis DatAdvantage syslog
+  if (/\bvaronis\b/i.test(trimmed) && /\b(?:resource=|access_type=|alert_name=)\b/i.test(trimmed)) {
+    const parsed = parseVaronisSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 416. Proofpoint TAP syslog
+  if (/\b(?:proofpoint|ProofpointTAP)\b/i.test(trimmed) && /\b(?:event_type=|threat=|url=)\b/i.test(trimmed)) {
+    const parsed = parseProofpointTAPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 417. Mimecast email security syslog
+  if (/\bmimecast\b/i.test(trimmed) && /\b(?:sender=|recipient=|threat_type=)\b/i.test(trimmed)) {
+    const parsed = parseMimecastSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 51 — Okta Identity, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────────
 
   // 408. Okta Workforce Identity syslog
@@ -25454,6 +25654,19 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 52: Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ────────────────────
+  { name: "Juniper SRX / JunOS Firewall (syslog)", format: "Syslog/Text", vendors: "Juniper Networks SRX / EX / QFX JunOS firewall syslog", detector: "juniper|JunOS keyword with FIREWALL_|RT_FLOW|zone=|policy= fields" },
+  { name: "Fortinet FortiNAC (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiNAC Network Access Control syslog", detector: "fortinac|FortiNAC keyword with mac=|vlan=|event= fields" },
+  { name: "Varonis DatAdvantage (syslog)", format: "Syslog/Text", vendors: "Varonis DatAdvantage data access governance syslog", detector: "varonis keyword with resource=|access_type=|alert_name= fields" },
+  { name: "Proofpoint TAP (syslog)", format: "Syslog/Text", vendors: "Proofpoint Targeted Attack Protection email threat syslog", detector: "proofpoint|ProofpointTAP keyword with event_type=|threat=|url= fields" },
+  { name: "Mimecast Email Security (syslog)", format: "Syslog/Text", vendors: "Mimecast email security gateway syslog", detector: "mimecast keyword with sender=|recipient=|threat_type= fields" },
+  { name: "Juniper SRX / JunOS Firewall (JSON)", format: "JSON", vendors: "Juniper Networks SRX security event JSON", detector: "event-tag + source-address + destination-address + product=juniper in JSON" },
+  { name: "Fortinet FortiNAC (JSON)", format: "JSON", vendors: "Fortinet FortiNAC Network Access Control event JSON", detector: "macAddress + authResult + vlanId + policy + product=fortinac in JSON" },
+  { name: "Varonis DatAdvantage (JSON)", format: "JSON", vendors: "Varonis DatAdvantage data access alert JSON", detector: "alertName + userName + resourcePath + accessType + sensitivity in JSON" },
+  { name: "Proofpoint TAP (JSON)", format: "JSON", vendors: "Proofpoint TAP SIEM API JSON event (messages/clicks)", detector: "type + threatsInfoMap[].classification + senderAddress + recipientAddress in JSON" },
+  { name: "Mimecast Email Security (JSON)", format: "JSON", vendors: "Mimecast SIEM API email security event JSON", detector: "action + senderAddress + recipientAddress + threatType + messageId in JSON" },
+  { name: "Exabeam SIEM / Advanced Analytics (JSON)", format: "JSON", vendors: "Exabeam Advanced Analytics UEBA risk session JSON", detector: "riskScore + ruleId + userName + sessionId + reasonIds[] in JSON" },
 
   // ── Batch 51: Okta Identity, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────────
   { name: "Okta Workforce Identity (syslog)", format: "Syslog/Text", vendors: "Okta Workforce Identity Cloud system log syslog", detector: "okta keyword with event_type=|outcome=|actor= fields" },
