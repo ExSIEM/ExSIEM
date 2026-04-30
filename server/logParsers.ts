@@ -5379,6 +5379,136 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 85 — DataSunrise DB Security, Imperva SecureSphere DB, Oracle Audit Vault, McAfee DAM, SolarWinds DAM ──
+
+// DataSunrise Database Security syslog
+//   datasunrise: db_type=Oracle db_host=db01.corp session_id=DS-44321 user=app_user query_type=SELECT blocked=true rule=Sensitive_Data_Access
+function parseDataSunriseSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:datasunrise[.\-]db|datasunrise[.\-]security|datasunrise[.\-]audit)\b/i.test(line)) return null;
+  if (!/\b(?:session_id=DS-|query_type=|blocked=true|rule=|datasunrise_action=|db_host=)\b/i.test(line)) return null;
+  const dbHost = line.match(/\bdb_host=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const queryType = line.match(/\bquery_type=([^\s,]+)/i)?.[1];
+  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
+  const blocked = /blocked=true/i.test(line);
+  const dbType = line.match(/\bdb_type=([^\s,]+)/i)?.[1];
+  const level = blocked ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "datasunrise",
+    level,
+    category: "database-activity",
+    message: `DataSunrise DB ${blocked ? "BLOCKED" : "ALLOWED"} ${queryType || "query"} by ${user || "unknown"} on ${dbHost || "unknown"}${rule ? " rule=" + rule : ""}${dbType ? " db=" + dbType : ""}`,
+    user,
+    hostname: dbHost,
+    action: blocked ? "block" : "allow",
+    rawLine: line,
+    parserUsed: "datasunrise-syslog",
+  };
+}
+
+// Imperva SecureSphere DB syslog
+//   imperva-securesphere: site=Prod service=Oracle_DB client_ip=10.1.0.5 db_user=SYS sql_verb=DROP policy=DDL_Block action=BLOCK severity=High
+function parseImpervaSecureSphereSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:imperva[.\-]securesphere|securesphere[.\-]db|imperva[.\-]dam)\b/i.test(line)) return null;
+  if (!/\b(?:sql_verb=|db_user=|securesphere_action=|policy=|action=BLOCK|action=ALLOW|severity=High|severity=Critical)\b/i.test(line)) return null;
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dbUser = line.match(/\bdb_user=([^\s,]+)/i)?.[1];
+  const sqlVerb = line.match(/\bsql_verb=([^\s,]+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const level = /BLOCK|High|Critical/i.test(action || severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "imperva-securesphere",
+    level,
+    category: "database-activity",
+    message: `SecureSphere DB ${action || "event"}: ${sqlVerb || "query"} by ${dbUser || "unknown"} from ${clientIp || "unknown"}${policy ? " policy=" + policy : ""}${severity ? " sev=" + severity : ""}`,
+    sourceIp: clientIp,
+    user: dbUser,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "imperva-securesphere-syslog",
+  };
+}
+
+// Oracle Audit Vault and Database Firewall syslog
+//   oracle-avdf: db_user=SYSTEM client_ip=192.168.1.100 sql_text="ALTER USER admin IDENTIFIED BY" alert_name=DDL_Priv_Grant policy=Priv_DDL_Block
+function parseOracleAVDFSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:oracle[.\-]avdf|oracle[.\-]audit[.\-]vault|oracle[.\-]dbfw|oracle[.\-]database[.\-]firewall)\b/i.test(line)) return null;
+  if (!/\b(?:alert_name=|db_user=|sql_text=|avdf_action=|avdf_policy=|oracle_avdf=|db_firewall=)\b/i.test(line)) return null;
+  const alertName = line.match(/\balert_name=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const dbUser = line.match(/\bdb_user=([^\s,]+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const level = alertName ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "oracle-avdf",
+    level,
+    category: "database-activity",
+    message: `Oracle AVDF ${alertName || "audit"} by ${dbUser || "unknown"} from ${clientIp || "unknown"}${policy ? " policy=" + policy : ""}`,
+    sourceIp: clientIp,
+    user: dbUser,
+    action: alertName ? "alert" : "allow",
+    rawLine: line,
+    parserUsed: "oracle-avdf-syslog",
+  };
+}
+
+// McAfee (Trellix) DAM syslog
+//   mcafee-dam: db_type=MSSQL db_host=sqlsrv01 user=sa client_ip=172.16.0.55 sql_verb=EXEC statement_risk=High policy=High_Risk_SQL action=Terminate
+function parseMcAfeeDamSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:mcafee[.\-]dam|trellix[.\-]dam|mcafee[.\-]database[.\-]security)\b/i.test(line)) return null;
+  if (!/\b(?:statement_risk=|db_host=|sql_verb=|mcafee_dam=|action=Terminate|action=Alert|db_policy=)\b/i.test(line)) return null;
+  const dbHost = line.match(/\bdb_host=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const sqlVerb = line.match(/\bsql_verb=([^\s,]+)/i)?.[1];
+  const clientIp = line.match(/\bclient_ip=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
+  const risk = line.match(/\bstatement_risk=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
+  const level = /High|Critical|Terminate/i.test(risk || action || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "mcafee-dam",
+    level,
+    category: "database-activity",
+    message: `McAfee DAM ${action || "event"}: ${sqlVerb || "query"} by ${user || "unknown"} on ${dbHost || "unknown"}${risk ? " risk=" + risk : ""}`,
+    sourceIp: clientIp,
+    user,
+    hostname: dbHost,
+    action: action?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "mcafee-dam-syslog",
+  };
+}
+
+// SolarWinds Database Performance Analyzer / Security syslog
+//   solarwinds-dam: instance=PROD-SQL01 db_type=MSSQL user=dbo event=Permission_Change severity=Warning policy=Sensitive_Object_Access
+function parseSolarWindsDAMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:solarwinds[.\-]dam|solarwinds[.\-]db|solarwinds[.\-]dpa|swdam[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:instance=|event=Permission|event=Login_Fail|solarwinds_dam=|swdam_policy=|swdam_action=)\b/i.test(line)) return null;
+  const instance = line.match(/\binstance=([^\s,]+)/i)?.[1];
+  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
+  const event = line.match(/\bevent=([^\s,]+)/i)?.[1];
+  const severity = line.match(/\bseverity=([^\s,]+)/i)?.[1];
+  const policy = line.match(/\bpolicy=([^\s,]+)/i)?.[1];
+  const level = /Warning|Critical|Error/i.test(severity || "") ? "warn" : "info";
+  return {
+    timestamp: new Date().toISOString(),
+    source: "solarwinds-dam",
+    level,
+    category: "database-activity",
+    message: `SolarWinds DAM ${event || "event"} by ${user || "unknown"} on ${instance || "unknown"}${severity ? " sev=" + severity : ""}${policy ? " policy=" + policy : ""}`,
+    user,
+    hostname: instance,
+    action: event?.toLowerCase(),
+    rawLine: line,
+    parserUsed: "solarwinds-dam-syslog",
+  };
+}
+
 // ── Batch 84 — Apigee API GW, Tyk API GW, MuleSoft API GW, AWS API Gateway, Azure API Management ──
 
 // Apigee API Gateway syslog
@@ -7894,6 +8024,139 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 85 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// DataSunrise Database Security JSON event
+//   { "db_type": "Oracle", "db_host": "db01.corp", "session_id": "DS-44321", "user": "app_user", "query_type": "SELECT", "blocked": true, "rule": "Sensitive_Data_Access" }
+function parseDataSunriseJson(obj: any): NormalizedLog | null {
+  if (!obj?.session_id && !obj?.datasunrise_session) return null;
+  if (!String(obj.session_id || "").startsWith("DS-") && !obj.datasunrise_session) return null;
+  if (!obj?.query_type && !obj?.datasunrise_query) return null;
+  const dbHost: string = obj.db_host || obj.datasunrise_host || "";
+  const user: string = obj.user || obj.db_user || "";
+  const queryType: string = obj.query_type || obj.datasunrise_query || "unknown";
+  const rule: string = obj.rule || obj.datasunrise_rule || "";
+  const blocked: boolean = obj.blocked === true || obj.blocked === "true";
+  const level = blocked ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "datasunrise",
+    level,
+    category: "database-activity",
+    message: `DataSunrise DB ${blocked ? "BLOCKED" : "ALLOWED"} ${queryType} by ${user || "unknown"} on ${dbHost || "unknown"}${rule ? " rule=" + rule : ""}`,
+    user: user || undefined,
+    hostname: dbHost || undefined,
+    action: blocked ? "block" : "allow",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "datasunrise-json",
+  };
+}
+
+// Imperva SecureSphere DB JSON event
+//   { "site": "Prod", "service": "Oracle_DB", "client_ip": "10.1.0.5", "db_user": "SYS", "sql_verb": "DROP", "policy": "DDL_Block", "action": "BLOCK", "severity": "High" }
+function parseImpervaSecureSphereJson(obj: any): NormalizedLog | null {
+  if (!obj?.db_user && !obj?.securesphere_user) return null;
+  if (!obj?.sql_verb && !obj?.securesphere_verb) return null;
+  if (!obj?.action && !obj?.securesphere_action) return null;
+  if (!/BLOCK|ALLOW|ALERT/i.test(obj.action || obj.securesphere_action || "")) return null;
+  const clientIp: string = obj.client_ip || obj.clientIp || "";
+  const dbUser: string = obj.db_user || obj.securesphere_user || "";
+  const sqlVerb: string = obj.sql_verb || obj.securesphere_verb || "unknown";
+  const policy: string = obj.policy || obj.securesphere_policy || "";
+  const action: string = obj.action || obj.securesphere_action || "";
+  const severity: string = obj.severity || "";
+  const level = /BLOCK|High|Critical/i.test(action + severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "imperva-securesphere",
+    level,
+    category: "database-activity",
+    message: `SecureSphere DB ${action}: ${sqlVerb} by ${dbUser || "unknown"} from ${clientIp || "unknown"}${policy ? " policy=" + policy : ""}`,
+    sourceIp: clientIp || undefined,
+    user: dbUser || undefined,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "imperva-securesphere-json",
+  };
+}
+
+// Oracle Audit Vault and Database Firewall JSON event
+//   { "db_user": "SYSTEM", "client_ip": "192.168.1.100", "alert_name": "DDL_Priv_Grant", "policy": "Priv_DDL_Block", "sql_text": "ALTER USER..." }
+function parseOracleAVDFJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_name && !obj?.avdf_alert) return null;
+  if (!obj?.db_user && !obj?.avdf_user) return null;
+  const alertName: string = obj.alert_name || obj.avdf_alert || "unknown";
+  const clientIp: string = obj.client_ip || obj.clientIp || "";
+  const dbUser: string = obj.db_user || obj.avdf_user || "";
+  const policy: string = obj.policy || obj.avdf_policy || "";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "oracle-avdf",
+    level: "warn",
+    category: "database-activity",
+    message: `Oracle AVDF ${alertName} by ${dbUser || "unknown"} from ${clientIp || "unknown"}${policy ? " policy=" + policy : ""}`,
+    sourceIp: clientIp || undefined,
+    user: dbUser || undefined,
+    action: "alert",
+    rawLine: JSON.stringify(obj),
+    parserUsed: "oracle-avdf-json",
+  };
+}
+
+// McAfee (Trellix) DAM JSON event
+//   { "db_type": "MSSQL", "db_host": "sqlsrv01", "user": "sa", "client_ip": "172.16.0.55", "sql_verb": "EXEC", "statement_risk": "High", "action": "Terminate" }
+function parseMcAfeeDamJson(obj: any): NormalizedLog | null {
+  if (!obj?.statement_risk && !obj?.mcafee_dam_risk) return null;
+  if (!obj?.db_host && !obj?.mcafee_dam_host) return null;
+  if (!obj?.sql_verb && !obj?.mcafee_dam_verb) return null;
+  const dbHost: string = obj.db_host || obj.mcafee_dam_host || "";
+  const user: string = obj.user || obj.db_user || "";
+  const sqlVerb: string = obj.sql_verb || obj.mcafee_dam_verb || "unknown";
+  const clientIp: string = obj.client_ip || obj.clientIp || "";
+  const risk: string = obj.statement_risk || obj.mcafee_dam_risk || "";
+  const action: string = obj.action || obj.mcafee_dam_action || "";
+  const level = /High|Critical|Terminate/i.test(risk + action) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "mcafee-dam",
+    level,
+    category: "database-activity",
+    message: `McAfee DAM ${action || "event"}: ${sqlVerb} by ${user || "unknown"} on ${dbHost || "unknown"}${risk ? " risk=" + risk : ""}`,
+    sourceIp: clientIp || undefined,
+    user: user || undefined,
+    hostname: dbHost || undefined,
+    action: action.toLowerCase() || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mcafee-dam-json",
+  };
+}
+
+// SolarWinds DAM JSON event
+//   { "instance": "PROD-SQL01", "db_type": "MSSQL", "user": "dbo", "event": "Permission_Change", "severity": "Warning", "policy": "Sensitive_Object_Access" }
+function parseSolarWindsDAMJson(obj: any): NormalizedLog | null {
+  if (!obj?.instance && !obj?.swdam_instance) return null;
+  if (!obj?.event && !obj?.swdam_event) return null;
+  if (!/Permission|Login_Fail|DDL|Sensitive|Privilege/i.test(obj.event || obj.swdam_event || "")) return null;
+  const instance: string = obj.instance || obj.swdam_instance || "";
+  const user: string = obj.user || obj.db_user || "";
+  const event: string = obj.event || obj.swdam_event || "unknown";
+  const severity: string = obj.severity || obj.swdam_severity || "";
+  const policy: string = obj.policy || obj.swdam_policy || "";
+  const level = /Warning|Critical|Error/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
+    source: "solarwinds-dam",
+    level,
+    category: "database-activity",
+    message: `SolarWinds DAM ${event} by ${user || "unknown"} on ${instance || "unknown"}${severity ? " sev=" + severity : ""}${policy ? " policy=" + policy : ""}`,
+    user: user || undefined,
+    hostname: instance || undefined,
+    action: event.toLowerCase(),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "solarwinds-dam-json",
   };
 }
 
@@ -28219,6 +28482,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 85 JSON parsers — DataSunrise, Imperva SecureSphere DB, Oracle AVDF, McAfee DAM, SolarWinds DAM
+
+    // DataSunrise — needs session_id (DS-*) + query_type + blocked
+    const dataSunriseJ = parseDataSunriseJson(obj);
+    if (dataSunriseJ) return dataSunriseJ;
+
+    // Imperva SecureSphere DB — needs db_user + sql_verb + action (BLOCK|ALLOW|ALERT)
+    const impervaSecureSphereJ = parseImpervaSecureSphereJson(obj);
+    if (impervaSecureSphereJ) return impervaSecureSphereJ;
+
+    // Oracle AVDF — needs alert_name + db_user + policy
+    const oracleAVDFJ = parseOracleAVDFJson(obj);
+    if (oracleAVDFJ) return oracleAVDFJ;
+
+    // McAfee DAM — needs statement_risk + db_host + sql_verb
+    const mcAfeeDamJ = parseMcAfeeDamJson(obj);
+    if (mcAfeeDamJ) return mcAfeeDamJ;
+
+    // SolarWinds DAM — needs instance + event (Permission|Login_Fail|DDL)
+    const solarWindsDAMJ = parseSolarWindsDAMJson(obj);
+    if (solarWindsDAMJ) return solarWindsDAMJ;
+
     // ── Batch 84 JSON parsers — Apigee, Tyk, MuleSoft, AWS API GW, Azure APIM ──────────────────────
 
     // Apigee — needs apiproxy + organization + status
@@ -31770,6 +32055,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 85 — DataSunrise DB Security, Imperva SecureSphere DB, Oracle AVDF, McAfee DAM, SolarWinds DAM ──
+
+  // 572. DataSunrise Database Security
+  if (/\b(?:datasunrise[.\-]db|datasunrise[.\-]security|datasunrise[.\-]audit)\b/i.test(trimmed) && /\b(?:session_id=DS-|query_type=|blocked=true|rule=|datasunrise_action=|db_host=)\b/i.test(trimmed)) {
+    const parsed = parseDataSunriseSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 573. Imperva SecureSphere DB
+  if (/\b(?:imperva[.\-]securesphere|securesphere[.\-]db|imperva[.\-]dam)\b/i.test(trimmed) && /\b(?:sql_verb=|db_user=|securesphere_action=|policy=|action=BLOCK|action=ALLOW|severity=High|severity=Critical)\b/i.test(trimmed)) {
+    const parsed = parseImpervaSecureSphereSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 574. Oracle Audit Vault and Database Firewall
+  if (/\b(?:oracle[.\-]avdf|oracle[.\-]audit[.\-]vault|oracle[.\-]dbfw|oracle[.\-]database[.\-]firewall)\b/i.test(trimmed) && /\b(?:alert_name=|db_user=|sql_text=|avdf_action=|avdf_policy=|oracle_avdf=|db_firewall=)\b/i.test(trimmed)) {
+    const parsed = parseOracleAVDFSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 575. McAfee (Trellix) Database Activity Monitoring
+  if (/\b(?:mcafee[.\-]dam|trellix[.\-]dam|mcafee[.\-]database[.\-]security)\b/i.test(trimmed) && /\b(?:statement_risk=|db_host=|sql_verb=|mcafee_dam=|action=Terminate|action=Alert|db_policy=)\b/i.test(trimmed)) {
+    const parsed = parseMcAfeeDamSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 576. SolarWinds Database Activity Monitoring
+  if (/\b(?:solarwinds[.\-]dam|solarwinds[.\-]db|solarwinds[.\-]dpa|swdam[.\-]agent)\b/i.test(trimmed) && /\b(?:instance=|event=Permission|event=Login_Fail|solarwinds_dam=|swdam_policy=|swdam_action=)\b/i.test(trimmed)) {
+    const parsed = parseSolarWindsDAMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 84 — Apigee API GW, Tyk API GW, MuleSoft API GW, AWS API Gateway, Azure APIM ───────────
 
   // 567. Apigee API Gateway
@@ -34276,6 +34593,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 85: DataSunrise DB Security, Imperva SecureSphere DB, Oracle AVDF, McAfee DAM, SolarWinds DAM ──
+  { name: "DataSunrise DB Security (syslog)", format: "Syslog/Text", vendors: "DataSunrise Database Security syslog", detector: "datasunrise-db|datasunrise-security keyword with session_id=DS-|query_type=|blocked=true|rule= fields" },
+  { name: "Imperva SecureSphere DB (syslog)", format: "Syslog/Text", vendors: "Imperva SecureSphere Database Activity Monitor syslog", detector: "imperva-securesphere|securesphere-db keyword with sql_verb=|db_user=|action=BLOCK|ALLOW fields" },
+  { name: "Oracle AVDF (syslog)", format: "Syslog/Text", vendors: "Oracle Audit Vault and Database Firewall syslog", detector: "oracle-avdf|oracle-audit-vault|oracle-dbfw keyword with alert_name=|db_user=|avdf_policy= fields" },
+  { name: "McAfee DAM (syslog)", format: "Syslog/Text", vendors: "McAfee (Trellix) Database Activity Monitoring syslog", detector: "mcafee-dam|trellix-dam keyword with statement_risk=|db_host=|sql_verb=|action=Terminate fields" },
+  { name: "SolarWinds DAM (syslog)", format: "Syslog/Text", vendors: "SolarWinds Database Performance Analyzer / DAM syslog", detector: "solarwinds-dam|solarwinds-dpa keyword with instance=|event=Permission|event=Login_Fail fields" },
+  { name: "DataSunrise DB Security (JSON)", format: "JSON", vendors: "DataSunrise Database Security JSON event", detector: "session_id (DS-*) + query_type + blocked + rule in JSON" },
+  { name: "Imperva SecureSphere DB (JSON)", format: "JSON", vendors: "Imperva SecureSphere Database Activity Monitor JSON", detector: "db_user + sql_verb + action (BLOCK|ALLOW|ALERT) + policy in JSON" },
+  { name: "Oracle AVDF (JSON)", format: "JSON", vendors: "Oracle Audit Vault and Database Firewall JSON event", detector: "alert_name + db_user + client_ip + policy in JSON" },
+  { name: "McAfee DAM (JSON)", format: "JSON", vendors: "McAfee (Trellix) Database Activity Monitoring JSON", detector: "statement_risk + db_host + sql_verb + action in JSON" },
+  { name: "SolarWinds DAM (JSON)", format: "JSON", vendors: "SolarWinds DAM JSON event", detector: "instance + event (Permission|Login_Fail|DDL) + severity + policy in JSON" },
 
   // ── Batch 84: Apigee API GW, Tyk API GW, MuleSoft API GW, AWS API Gateway, Azure APIM ──────────────────
   { name: "Apigee API Gateway (syslog)", format: "Syslog/Text", vendors: "Google Apigee Edge/X API Gateway syslog", detector: "apigee-edge|apigee-x|apigee-hybrid keyword with apiproxy=|fault=|spike_arrest=|oauth_error= fields" },
