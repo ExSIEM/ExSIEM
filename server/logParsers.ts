@@ -3002,6 +3002,178 @@ function parseManageEngine(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// ForgeRock Access Management / Identity Management
+//   Java log: HH:MM:SS.ms thread amInfo  ... "ipAddress":"..." "userId":"..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseForgeRock(line: string): NormalizedLog | null {
+  if (!/forgerock|ForgeRock|openam|openidm|opendj|am\.audit|idm\.audit/i.test(line)) return null;
+  const ts = line.match(/(\d{2}:\d{2}:\d{2}\.\d+)/)?.[1];
+  const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b/i)?.[1] || "info";
+  const userId = line.match(/"userId"\s*:\s*"([^"]+)"/)?.[1] || line.match(/userId=(\S+)/)?.[1];
+  const ip = line.match(/"ipAddress"\s*:\s*"([^"]+)"/)?.[1] || line.match(/ipAddress=([0-9a-fA-F.:]+)/)?.[1];
+  const result = line.match(/"result"\s*:\s*"([^"]+)"/)?.[1] || line.match(/result=(\S+)/)?.[1];
+  const isFailure = /fail|FAIL|denied|DENIED|reject/i.test(result || line);
+  return {
+    timestamp: ts ? new Date(`1970-01-01T${ts}Z`) : new Date(),
+    source: "forgerock",
+    level: isFailure ? "warn" : normalizeLevel(level),
+    category: "authentication",
+    message: `${result || "event"} user=${userId || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: userId,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "forgerock",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Shibboleth Identity Provider (university/enterprise SAML IdP)
+//   Java log: HH:MM:SS,ms - edu.internet2.middleware.shibboleth.idp... message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseShibboleth(line: string): NormalizedLog | null {
+  if (!/shibboleth|edu\.internet2\.middleware|Shibboleth/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+-\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+/i);
+  const principal = line.match(/principal[=:\s]+'?([^',\s]+)/i)?.[1];
+  const relyingParty = line.match(/relyingParty[=:\s]+'?([^',\s]+)/i)?.[1];
+  const ip = line.match(/remoteAddress[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const isFailure = /Authentication failure|error|failed|denied/i.test(line);
+  return {
+    timestamp: m ? new Date(m[1].replace(",", ".")) : new Date(),
+    source: "shibboleth",
+    level: isFailure ? "warn" : normalizeLevel(m?.[2] || "info"),
+    category: "authentication",
+    message: `${isFailure ? "auth_failure" : "auth_success"} principal=${principal || ""} rp=${relyingParty || ""}`,
+    sourceIp: ip,
+    user: principal,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "shibboleth",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MikroTik RouterOS (CHR / hAP / CCR)
+//   RouterOS log: date time interface,info/error message
+//   Syslog from RouterOS: <PRI>hostname firewall,info forward: in:eth0 out:eth1 src-mac=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMikrotik(line: string): NormalizedLog | null {
+  if (!/mikrotik|RouterOS|/i.test(line) && !/\b(forward|input|output):.*in:\S+.*out:\S+/i.test(line)) return null;
+  if (!/\b(firewall|ipsec|l2tp|pppoe|dhcp|radius|hotspot|vpn|bridge|interface)\b/i.test(line)) return null;
+  const srcIp = line.match(/src-address=([0-9a-fA-F.:]+)/)?.[1] || line.match(/src=([0-9a-fA-F.:]+)/)?.[1];
+  const dstIp = line.match(/dst-address=([0-9a-fA-F.:]+)/)?.[1] || line.match(/dst=([0-9a-fA-F.:]+)/)?.[1];
+  const proto = line.match(/protocol=(\S+)/)?.[1];
+  const action = /dropped|blocked|reject/i.test(line) ? "deny" : "allow";
+  return {
+    timestamp: new Date(),
+    source: "mikrotik",
+    level: /dropped|blocked|denied|error/i.test(line) ? "warn" : "info",
+    category: "firewall",
+    message: line.replace(/^[<\d>]*/, "").trim().substring(0, 300),
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    protocol: proto,
+    action,
+    rawLine: line,
+    parserUsed: "mikrotik",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HPE Aruba OS / ProCurve switches and wireless controllers
+//   Syslog: hostname Aruba-WC: [module] severity message
+//   Or ProCurve: "W <date> <time> chassis: port x changed state to..."
+// ══════════════════════════════════════════════════════════════════════════════
+function parseArubaOS(line: string): NormalizedLog | null {
+  if (!/aruba|ArubaOS|ProCurve|HP\s*ProCurve|Aruba-WC|AOS-CX/i.test(line)) return null;
+  if (/clearpass/i.test(line)) return null; // handled by parseArubaClearPass
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+  const src = line.match(/(?:src[_\s]?ip|SRC)[=:\s]+([0-9.]+)/i)?.[1];
+  const mac = line.match(/([0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2})/i)?.[1];
+  const isError = /error|fail|deauth|disassoc|blocked|denied/i.test(line);
+  return {
+    timestamp: m ? new Date(m[1]) : new Date(),
+    source: "aruba-os",
+    level: isError ? "warn" : "info",
+    category: "network",
+    message: line.replace(/^[<\d>]+/, "").trim().substring(0, 300),
+    sourceIp: src,
+    rawLine: line,
+    parserUsed: "aruba-os",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Falco (runtime security for containers/Linux)
+//   Text: HH:MM:SS.xxxxxxxxx: Priority EVT_TYPE ... (proc.name=... k8s.pod.name=...)
+// ══════════════════════════════════════════════════════════════════════════════
+function parseFalcoText(line: string): NormalizedLog | null {
+  if (!/\b(Emergency|Alert|Critical|Error|Warning|Notice|Informational|Debug)\b/.test(line)) return null;
+  if (!/proc\.name=|container\.name=|k8s\.pod\.name=|falco/i.test(line)) return null;
+  const m = line.match(/(\d{2}:\d{2}:\d{2}\.\d+):\s+(Emergency|Alert|Critical|Error|Warning|Notice|Informational|Debug)\s+(.*)/);
+  if (!m) return null;
+  const proc = line.match(/proc\.name=(\S+)/)?.[1];
+  const container = line.match(/container\.name=(\S+)/)?.[1] || line.match(/k8s\.pod\.name=(\S+)/)?.[1];
+  const ip = line.match(/fd\.cip=([0-9.]+)/)?.[1] || line.match(/fd\.rip=([0-9.]+)/)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "falco",
+    level: normalizeLevel(m[2]),
+    category: "container_security",
+    message: `${m[3].substring(0, 250)} proc=${proc || ""} container=${container || ""}`,
+    sourceIp: ip,
+    rawLine: line,
+    parserUsed: "falco",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LibreNMS / Observium (open-source network monitoring)
+//   Syslog: date time host librenms: alert triggered/recovered for device ...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseLibreNMS(line: string): NormalizedLog | null {
+  if (!/librenms|observium|LibreNMS|Observium/i.test(line)) return null;
+  const device = line.match(/device[=:\s]+"?([^"',\s]+)"?/i)?.[1];
+  const rule = line.match(/rule[=:\s]+"?([^"]+)"?/i)?.[1];
+  const state = line.match(/\b(triggered|recovered|alert|cleared|ok)\b/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "librenms",
+    level: /triggered|alert/i.test(state || "") ? "warn" : "info",
+    category: "monitoring",
+    message: `${state || "event"}: ${rule || "alert"} device=${device || ""}`,
+    hostname: device,
+    rawLine: line,
+    parserUsed: "librenms",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SAP Security Audit Log
+//   Syslog/text: SAP/R3 with AUW|AUF prefix, user=, tcode=, client=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSAP(line: string): NormalizedLog | null {
+  if (!/\bSAP\b|R\/3|ABAP|BASIS|SapIDS/i.test(line)) return null;
+  if (!/\b(AU[A-Z]|Logon|Logoff|Failed|RFC|transaction|tcode|SU01)\b/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"',\s]+)"?/i)?.[1];
+  const tcode = line.match(/tcode[=:\s]+"?([^"',\s]+)"?/i)?.[1];
+  const client = line.match(/client[=:\s]+"?([^"',\s]+)"?/i)?.[1];
+  const ip = line.match(/(?:terminal|workstation|ip)[=:\s]+"?([0-9.]+)"?/i)?.[1];
+  const isFailure = /fail|denied|locked|invalid|unauthorized/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "sap",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `SAP event user=${user || ""} tcode=${tcode || ""} client=${client || ""}`,
+    sourceIp: ip,
+    user: user,
+    rawLine: line,
+    parserUsed: "sap",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3938,6 +4110,205 @@ function parseStamus(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Falco (JSON format — commonly used with Falcosidekick or k8s output)
+//    { "rule": "...", "priority": "Critical|Error|Warning|...", "output": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseFalcoJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule || !obj?.priority || !obj?.output) return null;
+  if (!obj?.output_fields && !obj?.time) return null;
+  const fields = obj.output_fields || {};
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "falco",
+    level: normalizeLevel(obj.priority),
+    category: "container_security",
+    message: `[${obj.rule}] ${(obj.output || "").substring(0, 250)}`,
+    sourceIp: fields["fd.cip"] || fields["fd.rip"],
+    user: fields["user.name"] || fields["proc.loginname"],
+    hostname: fields["k8s.node.name"] || fields["container.name"],
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "falco",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Sysdig Secure (container security / cloud detection)
+//    { "type": "policy_event", "policyName": "...", "severity": N, "containerId": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSysdig(obj: any): NormalizedLog | null {
+  if (!obj?.policyName || obj?.severity === undefined) return null;
+  if (!obj?.containerId && !obj?.hostName) return null;
+  const sev = parseInt(obj.severity) || 5;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "sysdig",
+    level: sev <= 2 ? "error" : sev <= 4 ? "warn" : "info",
+    category: "container_security",
+    message: `[${obj.policyName}] ${obj.output || obj.ruleName || ""} container=${obj.containerId || ""} host=${obj.hostName || ""}`,
+    hostname: obj.hostName,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sysdig",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Twistlock / Prisma Cloud Compute (container workload protection)
+//    { "type": "incident", "category": "runtime", "severity": "...", "attackTechniques": [...] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTwistlock(obj: any): NormalizedLog | null {
+  if (!obj?.category || !obj?.attackTechniques) return null;
+  if (!Array.isArray(obj.attackTechniques)) return null;
+  const sev = String(obj.severity || "medium").toLowerCase();
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "twistlock",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "container_security",
+    message: `[${sev}] ${obj.category}: ${obj.type || ""} ${obj.msg || ""} techniques=${obj.attackTechniques.join(",")}`,
+    hostname: obj.hostname,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "twistlock",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// OPA / Gatekeeper policy violations
+//    { "decision_id": "...", "input": {...}, "result": {...}, "msg": "..." }
+//    Gatekeeper audit: { "apiVersion": "...", "violatingResource": { "kind": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOPAGatekeeper(obj: any): NormalizedLog | null {
+  if (obj?.decision_id && obj?.input && obj?.result !== undefined) {
+    const allowed = obj.result === true || obj.result?.allow === true;
+    return {
+      timestamp: new Date(),
+      source: "opa",
+      level: allowed ? "info" : "warn",
+      category: "policy",
+      message: `OPA decision=${allowed ? "allow" : "deny"} id=${obj.decision_id}`,
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "opa",
+    };
+  }
+  if (obj?.violatingResource?.kind && obj?.constraint) {
+    return {
+      timestamp: new Date(),
+      source: "gatekeeper",
+      level: "warn",
+      category: "policy",
+      message: `Gatekeeper violation: ${obj.constraint} resource=${obj.violatingResource.kind}/${obj.violatingResource.name || ""}`,
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "opa",
+    };
+  }
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Salesforce Event Monitoring
+//    { "EVENT_TYPE": "Login|ApiUsage|Report|...", "USER_ID": "...", "CLIENT_IP": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSalesforce(obj: any): NormalizedLog | null {
+  if (!obj?.EVENT_TYPE || !obj?.USER_ID) return null;
+  if (!obj?.CLIENT_IP && !obj?.SESSION_KEY) return null;
+  const isFailure = /fail|error|denied/i.test(obj.LOGIN_STATUS || obj.STATUS || "");
+  return {
+    timestamp: obj.TIMESTAMP_DERIVED ? new Date(obj.TIMESTAMP_DERIVED) : new Date(),
+    source: "salesforce",
+    level: isFailure ? "warn" : "info",
+    category: "application",
+    message: `${obj.EVENT_TYPE} user=${obj.USER_NAME || obj.USER_ID} status=${obj.LOGIN_STATUS || obj.STATUS || "ok"}`,
+    sourceIp: obj.CLIENT_IP,
+    user: obj.USER_NAME || obj.USER_ID,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "salesforce",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// IBM QRadar SIEM offense / event (JSON export)
+//    { "offense_id": N, "description": "...", "severity": N, "magnitude": N }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseQRadar(obj: any): NormalizedLog | null {
+  if (obj?.offense_id === undefined || !obj?.description) return null;
+  if (obj?.magnitude === undefined && obj?.severity === undefined) return null;
+  const sev = parseInt(obj.severity || obj.magnitude) || 0;
+  return {
+    timestamp: obj.start_time ? new Date(parseInt(obj.start_time)) : new Date(),
+    source: "qradar",
+    level: sev >= 8 ? "error" : sev >= 5 ? "warn" : "info",
+    category: "threat_detection",
+    message: `[sev:${sev}] Offense #${obj.offense_id}: ${(obj.description || "").substring(0, 200)}`,
+    sourceIp: obj.source_address_ids?.[0] || obj.remote_destination_ip,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "qradar",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Securonix UEBA / SIEM
+//    { "policyname": "...", "resourceusername": "...", "ipaddress": "...", "riskscore": N }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSecuronix(obj: any): NormalizedLog | null {
+  if (!obj?.policyname || obj?.riskscore === undefined) return null;
+  if (!obj?.resourceusername && !obj?.userid) return null;
+  const risk = parseFloat(String(obj.riskscore)) || 0;
+  return {
+    timestamp: obj.datetime ? new Date(obj.datetime) : new Date(),
+    source: "securonix",
+    level: risk >= 70 ? "error" : risk >= 40 ? "warn" : "info",
+    category: "ueba",
+    message: `[risk:${risk}] ${obj.policyname} user=${obj.resourceusername || obj.userid || ""}`,
+    sourceIp: obj.ipaddress,
+    user: obj.resourceusername || obj.userid,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "securonix",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Snowflake Security (access_history / login_history / query_history)
+//    { "USER_NAME": "...", "EVENT_TYPE": "LOGIN|QUERY|...", "IS_SUCCESS": "YES|NO" }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSnowflake(obj: any): NormalizedLog | null {
+  if (!obj?.USER_NAME || !obj?.EVENT_TYPE) return null;
+  if (!obj?.IS_SUCCESS && !obj?.DIRECT_OBJECTS_ACCESSED) return null;
+  const isFailure = obj.IS_SUCCESS === "NO" || obj.IS_SUCCESS === false;
+  return {
+    timestamp: obj.QUERY_START_TIME ? new Date(obj.QUERY_START_TIME) : obj.LOGIN_TIME ? new Date(obj.LOGIN_TIME) : new Date(),
+    source: "snowflake",
+    level: isFailure ? "warn" : "info",
+    category: "database",
+    message: `${obj.EVENT_TYPE} user=${obj.USER_NAME} success=${obj.IS_SUCCESS || "YES"} role=${obj.ROLE_NAME || ""}`,
+    sourceIp: obj.CLIENT_IP,
+    user: obj.USER_NAME,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "snowflake",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MISP (Malware Information Sharing Platform) — threat intelligence events
+//    { "Event": { "id": "...", "info": "...", "threat_level_id": "1|2|3|4" } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseMISP(obj: any): NormalizedLog | null {
+  const ev = obj?.Event;
+  if (!ev?.id || !ev?.info || !ev?.threat_level_id) return null;
+  const threatLevelMap: Record<string, string> = { "1": "error", "2": "warn", "3": "info", "4": "info" };
+  const sev = threatLevelMap[String(ev.threat_level_id)] || "info";
+  return {
+    timestamp: ev.date ? new Date(ev.date) : new Date(),
+    source: "misp",
+    level: sev,
+    category: "threat_intelligence",
+    message: `[threat_level:${ev.threat_level_id}] Event #${ev.id}: ${ev.info}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "misp",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -4202,6 +4573,42 @@ function parseJSON(line: string): NormalizedLog | null {
     // Stamus Networks IDS — needs alert.signature + event_type=alert + src_ip
     const stamus = parseStamus(obj);
     if (stamus) return stamus;
+
+    // Falco JSON — needs rule + priority + output + (output_fields or time)
+    const falcoJson = parseFalcoJson(obj);
+    if (falcoJson) return falcoJson;
+
+    // Sysdig Secure — needs policyName + severity + (containerId or hostName)
+    const sysdig = parseSysdig(obj);
+    if (sysdig) return sysdig;
+
+    // Twistlock / Prisma Cloud Compute — needs category + attackTechniques[]
+    const twistlock = parseTwistlock(obj);
+    if (twistlock) return twistlock;
+
+    // OPA / Gatekeeper policy — needs decision_id+input+result OR violatingResource+constraint
+    const opa = parseOPAGatekeeper(obj);
+    if (opa) return opa;
+
+    // Salesforce Event Monitoring — needs EVENT_TYPE + USER_ID + CLIENT_IP
+    const salesforce = parseSalesforce(obj);
+    if (salesforce) return salesforce;
+
+    // IBM QRadar offense — needs offense_id + description + severity
+    const qradar = parseQRadar(obj);
+    if (qradar) return qradar;
+
+    // Securonix UEBA — needs policyname + riskscore + resourceusername
+    const securonix = parseSecuronix(obj);
+    if (securonix) return securonix;
+
+    // Snowflake security logs — needs USER_NAME + EVENT_TYPE + IS_SUCCESS
+    const snowflake = parseSnowflake(obj);
+    if (snowflake) return snowflake;
+
+    // MISP threat intel — needs Event.id + Event.info + Event.threat_level_id
+    const misp = parseMISP(obj);
+    if (misp) return misp;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -4800,6 +5207,48 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 89. ForgeRock / Red Hat SSO
+  if (/forgerock|ForgeRock|openam|openidm|am\.audit|idm\.audit/i.test(trimmed)) {
+    const parsed = parseForgeRock(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 90. Shibboleth IdP
+  if (/shibboleth|edu\.internet2\.middleware|Shibboleth/i.test(trimmed)) {
+    const parsed = parseShibboleth(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 91. MikroTik RouterOS
+  if (/mikrotik|RouterOS/i.test(trimmed) || (/\b(forward|input|output):.*in:\S+.*out:\S+/i.test(trimmed) && /\b(firewall|ipsec|pppoe|dhcp|hotspot)\b/i.test(trimmed))) {
+    const parsed = parseMikrotik(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 92. HPE Aruba OS switches / wireless (not ClearPass)
+  if (/aruba|ArubaOS|ProCurve|AOS-CX/i.test(trimmed) && !/clearpass/i.test(trimmed)) {
+    const parsed = parseArubaOS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 93. Falco text (container runtime security)
+  if (/proc\.name=|container\.name=|k8s\.pod\.name=/i.test(trimmed)) {
+    const parsed = parseFalcoText(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 94. LibreNMS / Observium
+  if (/librenms|observium|LibreNMS/i.test(trimmed)) {
+    const parsed = parseLibreNMS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 95. SAP security audit
+  if (/\bSAP\b|R\/3|ABAP|BASIS/i.test(trimmed) && /\b(AU[A-Z]|Logon|Logoff|tcode|SU01)\b/i.test(trimmed)) {
+    const parsed = parseSAP(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -4992,4 +5441,21 @@ export const PARSER_REGISTRY = [
   { name: "Secureworks Taegis XDR", format: "JSON", vendors: "Secureworks Taegis XDR", detector: "alert_type + sensor_types[] + severity + entities[] in JSON" },
   { name: "Exabeam SIEM / Analytics", format: "JSON", vendors: "Exabeam Fusion SIEM, Advanced Analytics", detector: "eventType + riskScore + (sessionId or user) in JSON" },
   { name: "Stamus Networks", format: "JSON", vendors: "Stamus Networks Security Suite (IDS/NDR)", detector: "alert.signature + event_type=alert + src_ip + dest_ip in JSON" },
+  // ── Batch 5: SOAR/SIEM platforms, container security, identity, cloud DB ─────
+  { name: "ForgeRock AM / IDM", format: "Java logging", vendors: "ForgeRock Access Management, Identity Management, OpenAM", detector: "forgerock/openam/openidm/am.audit prefix with userId= ipAddress= result= fields" },
+  { name: "Shibboleth IdP", format: "Java logging", vendors: "Shibboleth Identity Provider (SAML/OIDC)", detector: "edu.internet2.middleware.shibboleth with principal= relyingParty= authentication events" },
+  { name: "MikroTik RouterOS", format: "Syslog", vendors: "MikroTik RouterOS (CHR, hAP, CCR, RB series)", detector: "mikrotik/RouterOS keyword or forward/input/output:..in:..out: with firewall/ipsec/pppoe/dhcp topics" },
+  { name: "HPE Aruba OS / ProCurve", format: "Syslog", vendors: "HPE Aruba (ArubaOS, AOS-CX), HP ProCurve switches", detector: "aruba/ArubaOS/ProCurve/AOS-CX keyword (not ClearPass) with interface/port/AAA events" },
+  { name: "Falco (text)", format: "Text", vendors: "Falco runtime security (CNCF)", detector: "proc.name= or container.name= or k8s.pod.name= with Emergency|Alert|Critical|Error|Warning priority level" },
+  { name: "LibreNMS / Observium", format: "Syslog/Text", vendors: "LibreNMS, Observium (open-source NMS)", detector: "librenms/observium keyword with device= rule= status=triggered/recovered" },
+  { name: "SAP Security Audit Log", format: "Syslog/Text", vendors: "SAP R/3, SAP S/4HANA, SAP Basis", detector: "SAP/R3/ABAP/BASIS keyword with AU* event codes, tcode=, Logon/Logoff authentication events" },
+  { name: "Falco (JSON)", format: "JSON", vendors: "Falco + Falcosidekick output", detector: "rule + priority + output + output_fields in JSON" },
+  { name: "Sysdig Secure", format: "JSON", vendors: "Sysdig Secure (container/cloud detection)", detector: "policyName + severity + (containerId or hostName) in JSON" },
+  { name: "Twistlock / Prisma Cloud Compute", format: "JSON", vendors: "Palo Alto Prisma Cloud Compute (CWPP), Twistlock", detector: "category + attackTechniques[] + type=incident in JSON" },
+  { name: "OPA / Gatekeeper", format: "JSON", vendors: "Open Policy Agent, Kubernetes Gatekeeper", detector: "decision_id+input+result (OPA) OR violatingResource+constraint (Gatekeeper) in JSON" },
+  { name: "Salesforce Event Monitoring", format: "JSON", vendors: "Salesforce Platform", detector: "EVENT_TYPE + USER_ID + CLIENT_IP + TIMESTAMP_DERIVED in JSON" },
+  { name: "IBM QRadar SIEM", format: "JSON", vendors: "IBM QRadar Security Intelligence Platform", detector: "offense_id + description + severity + magnitude in JSON (QRadar REST API export)" },
+  { name: "Securonix UEBA", format: "JSON", vendors: "Securonix Unified Defense SIEM", detector: "policyname + riskscore + resourceusername in JSON" },
+  { name: "Snowflake Security", format: "JSON", vendors: "Snowflake Data Cloud", detector: "USER_NAME + EVENT_TYPE + IS_SUCCESS (login/access/query history) in JSON" },
+  { name: "MISP Threat Intel", format: "JSON", vendors: "MISP Malware Information Sharing Platform", detector: "Event.id + Event.info + Event.threat_level_id in JSON" },
 ];
