@@ -5257,6 +5257,209 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 31 — IoT/OT Security, NAC, Trellix NX/ETP, Breach Simulation, Mandiant ──
+
+// Armis Asset Intelligence & Security Platform syslog
+//   armis: alert_title=... severity=... device_name=... ip=... category=...
+function parseArmisSyslog(line: string): NormalizedLog | null {
+  if (!/\barmis\b|Armis/i.test(line)) return null;
+  if (!/alert_title=|device_name=|armis_id=|device_type=/i.test(line)) return null;
+  const title = line.match(/\balert_title[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const deviceName = line.match(/\bdevice_name[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const deviceType = line.match(/\bdevice_type[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const ipAddr = line.match(/\b(?:ip|device_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const category = line.match(/\bcategory[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "armis",
+    level,
+    category: "asset_management",
+    message: `Armis: ${title ?? "alert"} [${severity ?? "?"}] device=${deviceName ?? "?"} type=${deviceType ?? "?"}${category ? ` category=${category}` : ""}`,
+    sourceIp: ipAddr,
+    hostname: deviceName,
+    rawLine: line,
+    parserUsed: "armis",
+  };
+}
+
+// Asimily Medical IoT Security syslog alert
+//   asimily: alert_type=... device=... department=... ip=... cve=... severity=...
+function parseAsimilySyslog(line: string): NormalizedLog | null {
+  if (!/asimily|Asimily/i.test(line)) return null;
+  if (!/alert_type=|device_category=|asimily_id=|device_class=/i.test(line)) return null;
+  const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const device = line.match(/\bdevice(?:_name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const department = line.match(/\b(?:department|location)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const ipAddr = line.match(/\b(?:ip|device_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const cve = line.match(/\bCVE-[\d-]+/i)?.[0];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "asimily",
+    level,
+    category: "asset_management",
+    message: `Asimily Medical IoT: ${alertType ?? "alert"} device=${device ?? "?"} [${severity ?? "?"}]${department ? ` dept=${department}` : ""}${cve ? ` ${cve}` : ""}`,
+    sourceIp: ipAddr,
+    hostname: device,
+    rawLine: line,
+    parserUsed: "asimily",
+  };
+}
+
+// FortiNAC Network Access Control syslog event
+//   fortinac: event_type=... host=... mac=... ip=... user=... action=...
+function parseFortinac(line: string): NormalizedLog | null {
+  if (!/fortinac|FortiNAC/i.test(line)) return null;
+  if (!/event_type=|mac=|host_name=|fortinac.*id=|nac.*event/i.test(line)) return null;
+  const eventType = line.match(/\bevent_type[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const host = line.match(/\bhost(?:_name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const mac = line.match(/\bmac[=:\s]+([0-9a-fA-F:.-]+)/i)?.[1];
+  const ipAddr = line.match(/\b(?:ip|src_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const user = line.match(/\buser[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const policy = line.match(/\bpolicy[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /quarantine|block|deny|isolate/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "fortinac",
+    level,
+    category: "authentication",
+    message: `FortiNAC: ${eventType ?? "event"} host=${host ?? mac ?? "?"} user=${user ?? "?"} action=${action ?? "?"}${policy ? ` policy=${policy}` : ""}`,
+    sourceIp: ipAddr,
+    user,
+    hostname: host,
+    action,
+    rawLine: line,
+    parserUsed: "fortinac",
+  };
+}
+
+// Trellix Network Security (formerly FireEye NX) IPS/malware syslog
+//   trellix-nx: alert_type=... severity=... src_ip=... dst_ip=... malware=... action=...
+function parseTrellixNX(line: string): NormalizedLog | null {
+  if (!/trellix.*nx|trellix.*network|FireEye.*NX|fireeye.*network/i.test(line)) return null;
+  if (!/alert_type=|malware=|cnc_host=|protocol=|signature=/i.test(line)) return null;
+  const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const malware = line.match(/\bmalware[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const srcIp = line.match(/\bsrc(?:_ip)?[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const dstIp = line.match(/\bdst(?:_ip)?[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const protocol = line.match(/\bprotocol[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "trellix-nx",
+    level,
+    category: "network",
+    message: `Trellix NX: ${alertType ?? "alert"} [${severity ?? "?"}] malware=${malware ?? "?"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"} action=${action ?? "?"}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    protocol,
+    action,
+    rawLine: line,
+    parserUsed: "trellix-nx",
+  };
+}
+
+// Trellix Email Threat Prevention (formerly FireEye ETP) syslog
+//   trellix-etp: from=... to=... subject=... url=... threat=... action=... sender_ip=...
+function parseTrellixETP(line: string): NormalizedLog | null {
+  if (!/trellix.*etp|trellix.*email|FireEye.*ETP|fireeye.*email/i.test(line)) return null;
+  if (!/from=|to=|threat=|smtp.*threat|mail.*threat|etp.*alert/i.test(line)) return null;
+  const from = line.match(/\bfrom[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const to = line.match(/\bto[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const threat = line.match(/\bthreat[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const senderIp = line.match(/\b(?:sender_ip|src_ip)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const url = line.match(/\burl[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /malware|phish/i.test(threat ?? "") ? "error" : "warn";
+  return {
+    timestamp: new Date(),
+    source: "trellix-etp",
+    level,
+    category: "email",
+    message: `Trellix ETP: ${threat ?? "threat"} from=${from ?? "?"} to=${to ?? "?"} action=${action ?? "?"}${url ? ` url=${url}` : ""}`,
+    sourceIp: senderIp,
+    user: to,
+    action,
+    rawLine: line,
+    parserUsed: "trellix-etp",
+  };
+}
+
+// AttackIQ Breach & Attack Simulation syslog result
+//   attackiq: scenario=... technique=... result=pass|fail test_id=... severity=...
+function parseAttackIQ(line: string): NormalizedLog | null {
+  if (!/attackiq|AttackIQ|attack.*simulation|breach.*attack/i.test(line)) return null;
+  if (!/scenario=|technique=|test_id=|attackiq_id=|result=/i.test(line)) return null;
+  const scenario = line.match(/\bscenario[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const technique = line.match(/\btechnique[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const result = line.match(/\bresult[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const testId = line.match(/\b(?:test_id|attackiq_id)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const isFail = /fail|blocked|detected/i.test(result ?? "");
+  return {
+    timestamp: new Date(),
+    source: "attackiq",
+    level: isFail ? "warn" : "info",
+    category: "security",
+    message: `AttackIQ BAS: ${scenario ?? "test"} technique=${technique ?? "?"} result=${result ?? "?"} [${severity ?? "?"}]${testId ? ` id=${testId}` : ""}`,
+    action: result,
+    rawLine: line,
+    parserUsed: "attackiq",
+  };
+}
+
+// SafeBreach Security Control Validation syslog result
+//   safebreach: test_name=... tactic=... attack_vector=... result=blocked|passed|not_blocked
+function parseSafeBreach(line: string): NormalizedLog | null {
+  if (!/safebreach|SafeBreach/i.test(line)) return null;
+  if (!/test_name=|attack_vector=|safebreach_id=|result=/i.test(line)) return null;
+  const testName = line.match(/\btest_name[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const tactic = line.match(/\btactic[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const attackVector = line.match(/\battack_vector[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const result = line.match(/\bresult[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const isNotBlocked = /not_blocked|passed.*through|undetected/i.test(result ?? "");
+  return {
+    timestamp: new Date(),
+    source: "safebreach",
+    level: isNotBlocked ? "error" : "info",
+    category: "security",
+    message: `SafeBreach: ${testName ?? "test"} tactic=${tactic ?? "?"} vector=${attackVector ?? "?"} result=${result ?? "?"}${isNotBlocked ? " [CONTROL GAP]" : ""}`,
+    action: result,
+    rawLine: line,
+    parserUsed: "safebreach",
+  };
+}
+
+// Mandiant Advantage / Google Threat Intelligence syslog alert
+//   mandiant: alert_type=... indicator=... confidence=... severity=... threat_actor=...
+function parseMandiantSyslog(line: string): NormalizedLog | null {
+  if (!/mandiant|Mandiant|google.*threat.*intel/i.test(line)) return null;
+  if (!/alert_type=|indicator=|threat_actor=|mandiant_id=|confidence=/i.test(line)) return null;
+  const alertType = line.match(/\balert_type[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const indicator = line.match(/\bindicator[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const confidence = line.match(/\bconfidence[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bseverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const threatActor = line.match(/\bthreat_actor[=:\s]+([^\s,;<>;"]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: "mandiant",
+    level,
+    category: "threat_intel",
+    message: `Mandiant: ${alertType ?? "alert"} indicator=${indicator ?? "?"} actor=${threatActor ?? "?"} confidence=${confidence ?? "?"} [${severity ?? "?"}]`,
+    action: alertType,
+    rawLine: line,
+    parserUsed: "mandiant",
+  };
+}
+
 // ── Batch 30 — Data Governance, IGA, SIEM Platforms, Asset Management ────────
 
 // Varonis DatAdvantage / DatAlert syslog alert
@@ -7372,6 +7575,230 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 31 JSON parsers — IoT/OT Security, NAC, Breach Simulation, Mandiant ─
+
+// Armis Asset Intelligence API alert JSON
+//   { "title": "...", "severity": "High", "device": { "name": "...", "type": "Camera", "ipAddress": "..." },
+//     "category": "...", "status": "Unresolved" }
+function parseArmisJson(obj: any): NormalizedLog | null {
+  if (!obj?.title || !obj?.severity) return null;
+  if (!obj?.device?.name && !obj?.device?.ipAddress) return null;
+  if (!obj?.category && !obj?.status) return null;
+  const title = obj.title;
+  const severity = obj.severity;
+  const deviceName = obj.device?.name ?? obj.device?.hostname;
+  const deviceType = obj.device?.type ?? obj.device?.deviceType;
+  const ipAddr = obj.device?.ipAddress ?? obj.device?.ip;
+  const category = obj.category;
+  const status = obj.status ?? obj.alertStatus;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "armis",
+    level,
+    category: "asset_management",
+    message: `Armis: ${title} [${severity}] device=${deviceName ?? "?"} type=${deviceType ?? "?"} category=${category ?? "?"} status=${status ?? "?"}`,
+    sourceIp: ipAddr,
+    hostname: deviceName,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "armis-json",
+  };
+}
+
+// Asimily Medical IoT Security API alert JSON
+//   { "alert_type": "Vulnerability", "device": "GE Vivid Ultrasound", "department": "Radiology",
+//     "ip_address": "...", "cve_id": "CVE-...", "severity": "HIGH", "risk_score": 8.5 }
+function parseAsimilyJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type && !obj?.device_class) return null;
+  if (!obj?.device && !obj?.device_name) return null;
+  if (!obj?.severity && !obj?.risk_score) return null;
+  const alertType = obj.alert_type ?? obj.category;
+  const device = obj.device ?? obj.device_name;
+  const department = obj.department ?? obj.location;
+  const ipAddr = obj.ip_address ?? obj.device_ip;
+  const cveId = obj.cve_id ?? obj.cve;
+  const severity = obj.severity ?? (obj.risk_score >= 9 ? "CRITICAL" : obj.risk_score >= 7 ? "HIGH" : "MEDIUM");
+  const level: "error" | "warn" | "info" = /high|critical/i.test(String(severity)) ? "error" : /medium/i.test(String(severity)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "asimily",
+    level,
+    category: "asset_management",
+    message: `Asimily Medical IoT: ${alertType ?? "alert"} device="${device}" [${severity}]${department ? ` dept=${department}` : ""}${cveId ? ` ${cveId}` : ""}`,
+    sourceIp: ipAddr,
+    hostname: device,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "asimily-json",
+  };
+}
+
+// FortiNAC Network Access Control event JSON
+//   { "event_type": "Isolation", "host_name": "...", "mac": "...", "ip": "...",
+//     "user": "...", "action": "Quarantine", "policy": "...", "status": "..." }
+function parseFortinacJson(obj: any): NormalizedLog | null {
+  if (!obj?.event_type && !obj?.nac_event) return null;
+  if (!obj?.mac && !obj?.host_name) return null;
+  if (!obj?.action && !obj?.policy) return null;
+  const eventType = obj.event_type ?? obj.nac_event;
+  const hostName = obj.host_name ?? obj.hostname;
+  const mac = obj.mac;
+  const ipAddr = obj.ip ?? obj.ip_address;
+  const user = obj.user ?? obj.username;
+  const action = obj.action ?? obj.enforcement;
+  const policy = obj.policy ?? obj.policy_name;
+  const level: "error" | "warn" | "info" = /quarantine|block|isolate|deny/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "fortinac",
+    level,
+    category: "authentication",
+    message: `FortiNAC: ${eventType ?? "event"} host=${hostName ?? mac ?? "?"} user=${user ?? "?"} action=${action ?? "?"}${policy ? ` policy=${policy}` : ""}`,
+    sourceIp: ipAddr,
+    user,
+    hostname: hostName,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "fortinac-json",
+  };
+}
+
+// Trellix Network Security (NX) API alert JSON
+//   { "alert_type": "malware-object", "severity": "majr", "src_ip": "...", "dst_ip": "...",
+//     "malware": { "name": "..." }, "action": "block", "protocol": "http" }
+function parseTrellixNXJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type || !obj?.severity) return null;
+  if (!obj?.src_ip && !obj?.srcIp) return null;
+  if (!obj?.malware && !obj?.signature && !obj?.cnc_host) return null;
+  const alertType = obj.alert_type;
+  const severity = obj.severity;
+  const srcIp = obj.src_ip ?? obj.srcIp;
+  const dstIp = obj.dst_ip ?? obj.dstIp;
+  const malwareName = obj.malware?.name ?? obj.signature ?? obj.threat;
+  const action = obj.action;
+  const protocol = obj.protocol;
+  const level: "error" | "warn" | "info" = /crit|majr|high/i.test(severity) ? "error" : /min|medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.occurred ? new Date(obj.occurred) : new Date(),
+    source: "trellix-nx",
+    level,
+    category: "network",
+    message: `Trellix NX: ${alertType} [${severity}] malware=${malwareName ?? "?"} src=${srcIp} dst=${dstIp ?? "?"}${action ? ` action=${action}` : ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    protocol,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "trellix-nx-json",
+  };
+}
+
+// Orca Security cloud security alert JSON
+//   { "type_string": "...", "state": { "severity": "critical", "status": "Open" },
+//     "asset_id": "...", "cloud_provider": "aws", "account_id": "...", "subject": { "name": "..." } }
+function parseOrcaSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.type_string || !obj?.state?.severity) return null;
+  if (!obj?.asset_id && !obj?.cloud_provider) return null;
+  const alertType = obj.type_string;
+  const severity = obj.state?.severity;
+  const status = obj.state?.status ?? obj.status;
+  const assetId = obj.asset_id ?? obj.subject?.name ?? obj.subject?.asset_name;
+  const cloudProvider = obj.cloud_provider ?? obj.cloud_vendor;
+  const accountId = obj.account_id ?? obj.cloud_account_id;
+  const level: "error" | "warn" | "info" = /critical|high/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.state?.alert_time ? new Date(obj.state.alert_time) : new Date(),
+    source: "orca-security",
+    level,
+    category: "cloud",
+    message: `Orca Security: ${alertType} [${severity}] asset=${assetId ?? "?"} cloud=${cloudProvider ?? "?"}${accountId ? ` account=${accountId}` : ""} status=${status ?? "?"}`,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "orca-security-json",
+  };
+}
+
+// AttackIQ Breach & Attack Simulation result JSON
+//   { "scenario_name": "...", "technique_id": "T1059", "result": "failed", "severity": "high",
+//     "asset": "...", "control": "...", "description": "..." }
+function parseAttackIQJson(obj: any): NormalizedLog | null {
+  if (!obj?.scenario_name && !obj?.test_name) return null;
+  if (!obj?.result || !obj?.technique_id) return null;
+  const scenarioName = obj.scenario_name ?? obj.test_name;
+  const techniqueId = obj.technique_id;
+  const result = obj.result;
+  const severity = obj.severity ?? obj.risk_level;
+  const asset = obj.asset ?? obj.asset_name ?? obj.target;
+  const control = obj.control ?? obj.control_name;
+  const isGap = /fail|not.blocked|not.detected|through/i.test(result);
+  const level: "error" | "warn" | "info" = isGap ? (severity && /high|critical/i.test(severity) ? "error" : "warn") : "info";
+  return {
+    timestamp: obj.run_time ? new Date(obj.run_time) : new Date(),
+    source: "attackiq",
+    level,
+    category: "security",
+    message: `AttackIQ BAS: ${scenarioName} [${techniqueId}] result=${result}${severity ? ` severity=${severity}` : ""}${asset ? ` asset=${asset}` : ""}${isGap ? " [CONTROL GAP]" : ""}`,
+    hostname: asset,
+    action: result,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "attackiq-json",
+  };
+}
+
+// SafeBreach Security Control Validation result JSON
+//   { "test_name": "...", "tactic": "Exfiltration", "technique": "T1048", "result": "not_blocked",
+//     "attack_surface": "Network", "asset": "...", "severity": "medium" }
+function parseSafeBreachJson(obj: any): NormalizedLog | null {
+  if (!obj?.test_name || !obj?.result) return null;
+  if (!obj?.tactic && !obj?.technique && !obj?.attack_surface) return null;
+  const testName = obj.test_name;
+  const tactic = obj.tactic;
+  const technique = obj.technique;
+  const result = obj.result;
+  const attackSurface = obj.attack_surface ?? obj.category;
+  const severity = obj.severity ?? obj.risk;
+  const asset = obj.asset ?? obj.target_host;
+  const isGap = /not_blocked|passed.*through|undetected|not_detected/i.test(result);
+  const level: "error" | "warn" | "info" = isGap ? "error" : "info";
+  return {
+    timestamp: obj.run_date ? new Date(obj.run_date) : new Date(),
+    source: "safebreach",
+    level,
+    category: "security",
+    message: `SafeBreach: ${testName} tactic=${tactic ?? "?"} technique=${technique ?? "?"} result=${result} surface=${attackSurface ?? "?"}${isGap ? " [CONTROL GAP]" : ""}`,
+    hostname: asset,
+    action: result,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "safebreach-json",
+  };
+}
+
+// Mandiant Advantage / Google Threat Intelligence API alert JSON
+//   { "id": "...", "type": "indicator", "indicator": "1.2.3.4", "confidence": "high",
+//     "threat_rating": { "severity": "critical" }, "actors": [{ "name": "APT29" }] }
+function parseMandiantJson(obj: any): NormalizedLog | null {
+  if (!obj?.indicator && !obj?.alert_type && !obj?.type) return null;
+  if (!obj?.confidence && !obj?.threat_rating && !obj?.severity) return null;
+  if (!obj?.id && !obj?.mandiant_id) return null;
+  const indicator = obj.indicator ?? obj.value ?? obj.id;
+  const confidence = obj.confidence ?? obj.threat_rating?.confidence;
+  const severity = obj.threat_rating?.severity ?? obj.severity ?? obj.threat_score;
+  const actors = Array.isArray(obj.actors) ? obj.actors.map((a: any) => a.name).join(",") : obj.threat_actor ?? "";
+  const indicatorType = obj.type ?? obj.indicator_type;
+  const level: "error" | "warn" | "info" = /critical|high/i.test(String(severity)) ? "error" : /medium/i.test(String(severity)) ? "warn" : "info";
+  return {
+    timestamp: obj.last_updated ? new Date(obj.last_updated) : new Date(),
+    source: "mandiant",
+    level,
+    category: "threat_intel",
+    message: `Mandiant: ${indicatorType ?? "indicator"} ${indicator} confidence=${confidence ?? "?"} severity=${severity ?? "?"}${actors ? ` actors=${actors}` : ""}`,
+    action: String(severity),
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mandiant-json",
   };
 }
 
@@ -14059,6 +14486,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 31 JSON parsers — IoT/OT Security, NAC, Breach Simulation ────
+
+    // Armis API alert JSON — needs title + severity + device.name/ipAddress + category
+    const armisJson = parseArmisJson(obj);
+    if (armisJson) return armisJson;
+
+    // Asimily medical IoT JSON — needs alert_type + device + severity/risk_score
+    const asimilyJson = parseAsimilyJson(obj);
+    if (asimilyJson) return asimilyJson;
+
+    // FortiNAC JSON — needs event_type/nac_event + mac/host_name + action/policy
+    const fortinacJson = parseFortinacJson(obj);
+    if (fortinacJson) return fortinacJson;
+
+    // Trellix NX JSON — needs alert_type + severity + src_ip + malware/signature
+    const trellixNXJson = parseTrellixNXJson(obj);
+    if (trellixNXJson) return trellixNXJson;
+
+    // Orca Security JSON — needs type_string + state.severity + asset_id/cloud_provider
+    const orcaSecurityJson = parseOrcaSecurityJson(obj);
+    if (orcaSecurityJson) return orcaSecurityJson;
+
+    // AttackIQ BAS JSON — needs scenario_name/test_name + result + technique_id
+    const attackIQJson = parseAttackIQJson(obj);
+    if (attackIQJson) return attackIQJson;
+
+    // SafeBreach JSON — needs test_name + result + tactic/technique/attack_surface
+    const safeBreachJson = parseSafeBreachJson(obj);
+    if (safeBreachJson) return safeBreachJson;
+
+    // Mandiant JSON — needs indicator/alert_type + confidence/threat_rating + id
+    const mandiantJson = parseMandiantJson(obj);
+    if (mandiantJson) return mandiantJson;
+
     // ── Batch 30 JSON parsers — Data Governance, IGA, Asset Management ────
 
     // Varonis DatAlert JSON — needs alert_name/rule_name + user_name/by_user + severity
@@ -16254,6 +16715,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 31 — IoT/OT Security, NAC, Trellix NX/ETP, Breach Simulation ────
+
+  // 302. Armis Asset Intelligence syslog
+  if (/\barmis\b|Armis/i.test(trimmed) && /alert_title=|device_name=|armis_id=|device_type=/i.test(trimmed)) {
+    const parsed = parseArmisSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 303. Asimily Medical IoT syslog
+  if (/asimily|Asimily/i.test(trimmed) && /alert_type=|device_category=|asimily_id=|device_class=/i.test(trimmed)) {
+    const parsed = parseAsimilySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 304. FortiNAC Network Access Control syslog
+  if (/fortinac|FortiNAC/i.test(trimmed) && /event_type=|mac=|host_name=|nac.*event/i.test(trimmed)) {
+    const parsed = parseFortinac(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 305. Trellix Network Security (NX) syslog
+  if (/trellix.*nx|trellix.*network|FireEye.*NX|fireeye.*network/i.test(trimmed) && /alert_type=|malware=|cnc_host=|signature=/i.test(trimmed)) {
+    const parsed = parseTrellixNX(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 306. Trellix Email Threat Prevention (ETP) syslog
+  if (/trellix.*etp|trellix.*email|FireEye.*ETP|fireeye.*email/i.test(trimmed) && /from=|threat=|smtp.*threat|etp.*alert/i.test(trimmed)) {
+    const parsed = parseTrellixETP(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 307. AttackIQ breach & attack simulation syslog
+  if (/attackiq|AttackIQ|attack.*simulation|breach.*attack/i.test(trimmed) && /scenario=|technique=|test_id=|result=/i.test(trimmed)) {
+    const parsed = parseAttackIQ(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 308. SafeBreach security control validation syslog
+  if (/safebreach|SafeBreach/i.test(trimmed) && /test_name=|attack_vector=|safebreach_id=|result=/i.test(trimmed)) {
+    const parsed = parseSafeBreach(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 309. Mandiant Advantage threat intelligence syslog
+  if (/mandiant|Mandiant|google.*threat.*intel/i.test(trimmed) && /alert_type=|indicator=|threat_actor=|mandiant_id=/i.test(trimmed)) {
+    const parsed = parseMandiantSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 30 — Data Governance, IGA, SIEM platforms, Asset Management ─────
 
   // 294. Varonis DatAdvantage / DatAlert syslog
@@ -17056,6 +17567,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 31: IoT/OT Security, NAC, Trellix NX/ETP, Breach Simulation, Mandiant ──
+  { name: "Armis Asset Intelligence (syslog)", format: "Syslog/Text", vendors: "Armis asset intelligence and IoT/OT security platform", detector: "armis keyword with alert_title=|device_name=|armis_id= fields" },
+  { name: "Asimily Medical IoT (syslog)", format: "Syslog/Text", vendors: "Asimily medical device and clinical IoT security", detector: "asimily keyword with alert_type=|device_category=|asimily_id= fields" },
+  { name: "FortiNAC (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiNAC Network Access Control", detector: "fortinac|FortiNAC keyword with event_type=|mac=|host_name= fields" },
+  { name: "Trellix Network Security NX (syslog)", format: "Syslog/Text", vendors: "Trellix Network Security (formerly FireEye NX) IPS/malware", detector: "trellix.*nx|FireEye.*NX keyword with alert_type=|malware=|signature= fields" },
+  { name: "Trellix Email Threat Prevention ETP (syslog)", format: "Syslog/Text", vendors: "Trellix Email Threat Prevention (formerly FireEye ETP)", detector: "trellix.*etp|FireEye.*ETP keyword with from=|threat=|etp.*alert fields" },
+  { name: "AttackIQ Breach & Attack Simulation (syslog)", format: "Syslog/Text", vendors: "AttackIQ Breach and Attack Simulation platform", detector: "attackiq|AttackIQ keyword with scenario=|technique=|test_id=|result= fields" },
+  { name: "SafeBreach Security Control Validation (syslog)", format: "Syslog/Text", vendors: "SafeBreach security control validation platform", detector: "safebreach keyword with test_name=|attack_vector=|result= fields" },
+  { name: "Mandiant Advantage / Google TI (syslog)", format: "Syslog/Text", vendors: "Mandiant Advantage / Google Threat Intelligence", detector: "mandiant keyword with alert_type=|indicator=|threat_actor=|mandiant_id= fields" },
+  { name: "Armis Asset Intelligence (JSON)", format: "JSON", vendors: "Armis asset intelligence and IoT/OT security API alert", detector: "title + severity + device.name/ipAddress + category in JSON" },
+  { name: "Asimily Medical IoT (JSON)", format: "JSON", vendors: "Asimily medical device security API alert", detector: "alert_type + device + severity/risk_score in JSON" },
+  { name: "FortiNAC (JSON)", format: "JSON", vendors: "Fortinet FortiNAC Network Access Control API event", detector: "event_type/nac_event + mac/host_name + action/policy in JSON" },
+  { name: "Trellix Network Security NX (JSON)", format: "JSON", vendors: "Trellix NX (formerly FireEye NX) API alert", detector: "alert_type + severity + src_ip + malware/signature/cnc_host in JSON" },
+  { name: "Orca Security (JSON)", format: "JSON", vendors: "Orca Security cloud security posture alert", detector: "type_string + state.severity + asset_id/cloud_provider in JSON" },
+  { name: "AttackIQ Breach & Attack Simulation (JSON)", format: "JSON", vendors: "AttackIQ BAS platform result", detector: "scenario_name/test_name + result + technique_id in JSON" },
+  { name: "SafeBreach Security Control Validation (JSON)", format: "JSON", vendors: "SafeBreach security validation test result", detector: "test_name + result + tactic/technique/attack_surface in JSON" },
+  { name: "Mandiant Advantage / Google TI (JSON)", format: "JSON", vendors: "Mandiant Advantage / Google Threat Intelligence API indicator", detector: "indicator/alert_type + confidence/threat_rating + id in JSON" },
 
   // ── Batch 30: Data Governance, IGA, SIEM Platforms, Asset Management — Varonis, Netwrix, IBM RACF/Guardium, ArcSight, Silverfort, Saviynt, Oracle ──
   { name: "Varonis DatAdvantage (syslog)", format: "Syslog/Text", vendors: "Varonis DatAdvantage / DatAlert data security platform", detector: "varonis|DatAlert keyword with alert_name=|alert_id= fields" },
