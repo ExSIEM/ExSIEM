@@ -5257,6 +5257,221 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 29 — Microsoft Products: PowerShell, AMSI, AppLocker, BitLocker, WMI, SCCM, WSUS, RDS ──
+
+// Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106) syslog text
+//   EventID=4104 Computer=HOST01 ScriptBlockText=<base64 or powershell code>
+function parseWindowsPowerShell(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
+  const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  if (![4103, 4104, 4105, 4106].includes(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const scriptBlock = line.match(/\bScriptBlockText[=:\s]+(.+?)(?:\s+ScriptBlockId=|$)/i)?.[1]?.trim();
+  const scriptId = line.match(/\bScriptBlockId[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const user = line.match(/\b(?:SubjectUserName|UserId)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const path = line.match(/\bPath[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const isSuspicious = scriptBlock && /invoke-expression|iex\s|download|net\.webclient|start-process.*bypass|encodedcommand|-enc\s|mimikatz|sekurlsa|invoke-mimikatz|get-credential|add-type.*dll|reflection\.assembly|bypass.*executionpolicy/i.test(scriptBlock);
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: isSuspicious ? "error" : "warn",
+    category: "process",
+    message: `[EventID ${eid}] PowerShell script block${path ? ` path=${path}` : ""}${scriptBlock ? ` script=${scriptBlock.substring(0, 100)}` : ""}${isSuspicious ? " [SUSPICIOUS]" : ""}`,
+    user,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-powershell",
+  };
+}
+
+// Windows AMSI (Antimalware Scan Interface) detection syslog (EventID 1116 in AMSI provider)
+//   EventID=1116 ContentName=Trojan:Script/... Content=<script> ScanResult=1 Computer=HOST01
+function parseWindowsAMSI(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
+  const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  if (![1116, 1117, 1118, 1119, 1120].includes(eid)) return null;
+  if (!/amsi|ContentName=|ScanResult=|antimalware.*scan/i.test(line)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const contentName = line.match(/\bContentName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const scanResult = line.match(/\bScanResult[=:\s]+(\d+)/i)?.[1];
+  const provider = line.match(/\bProviderName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const isBlocked = scanResult === "1";
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: isBlocked ? "error" : "warn",
+    category: "endpoint",
+    message: `[EventID ${eid}] AMSI detection: ${contentName ?? "unknown"} result=${scanResult ?? "?"} provider=${provider ?? "?"}`,
+    hostname: computer,
+    action: isBlocked ? "block" : "detect",
+    rawLine: line,
+    parserUsed: "win-amsi",
+  };
+}
+
+// Windows AppLocker application control syslog (EventID 8003/8004/8006/8007)
+//   EventID=8004 PolicyName=EXE Computer=HOST01 TargetUser=DOMAIN\user FilePath=C:\...
+function parseWindowsAppLocker(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
+  const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  if (![8003, 8004, 8006, 8007, 8022, 8025].includes(eid)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const filePath = line.match(/\b(?:FilePath|PackageName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const policyName = line.match(/\b(?:PolicyName|RuleCollection)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const user = line.match(/\b(?:TargetUser|SubjectUserName|UserName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const fqbn = line.match(/\bFqbn[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const isBlocked = [8004, 8007, 8025].includes(eid);
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: isBlocked ? "warn" : "info",
+    category: "process",
+    message: `[EventID ${eid}] AppLocker ${isBlocked ? "BLOCKED" : "audited"}: ${filePath ?? fqbn ?? "?"} policy=${policyName ?? "?"} user=${user ?? "?"}`,
+    user,
+    hostname: computer,
+    action: isBlocked ? "block" : "allow",
+    rawLine: line,
+    parserUsed: "win-applocker",
+  };
+}
+
+// Windows BitLocker Drive Encryption event syslog (EventID 768/769/770/784/785)
+//   EventID=784 VolumeMountPoint=C: KeyProtectorType=RecoveryPassword Computer=HOST01
+function parseWindowsBitLocker(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
+  const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const BL_EIDS = new Set([768,769,770,771,772,773,774,775,776,780,781,782,783,784,785,786,787,788,789,790,791,792,793]);
+  if (!BL_EIDS.has(eid)) return null;
+  if (!/bitlocker|BitLocker|VolumeMountPoint=|KeyProtector|FveVolume/i.test(line)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const volume = line.match(/\b(?:VolumeMountPoint|Volume)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const keyProtector = line.match(/\bKeyProtectorType[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const isAlert = [768, 769, 779, 780].includes(eid);
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: isAlert ? "warn" : "info",
+    category: "system",
+    message: `[EventID ${eid}] BitLocker event${volume ? ` volume=${volume}` : ""}${keyProtector ? ` protector=${keyProtector}` : ""}`,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-bitlocker",
+  };
+}
+
+// Windows WMI activity / subscription events (EventID 19/20/21 - persistence indicator)
+//   EventID=19 Namespace=root\subscription Operation=WMI ActivityId=... Consumer=CommandLineEvent
+function parseWindowsWMI(line: string): NormalizedLog | null {
+  if (!/\bEventID[=:\s]+\d+/i.test(line)) return null;
+  const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  if (!eidStr) return null;
+  const eid = Number(eidStr);
+  const WMI_EIDS = new Set([19, 20, 21, 5857, 5858, 5859, 5860, 5861]);
+  if (!WMI_EIDS.has(eid)) return null;
+  if (!/wmi|WMI|root.subscription|ConsumerName=|Consumer=/i.test(line)) return null;
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const consumer = line.match(/\b(?:ConsumerName|Consumer)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const namespace = line.match(/\bNamespace[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const query = line.match(/\bQuery[=:\s]+(.+?)(?:\s+\w+=|$)/i)?.[1]?.trim();
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const isPersist = [19, 20, 21, 5861].includes(eid);
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows",
+    level: isPersist ? "error" : "warn",
+    category: isPersist ? "persistence" : "system",
+    message: `[EventID ${eid}] WMI ${isPersist ? "subscription (PERSISTENCE)" : "activity"}${namespace ? ` ns=${namespace}` : ""}${consumer ? ` consumer=${consumer}` : ""}${query ? ` query=${query.substring(0, 80)}` : ""}`,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-wmi",
+  };
+}
+
+// Microsoft SCCM / Configuration Manager client log (syslog text)
+//   SCCM: CcmMessaging: Outgoing message ... PackageID=ABC00001 ProgramID=...
+function parseSCCM(line: string): NormalizedLog | null {
+  if (!/sccm|SCCM|configmgr|ConfigMgr|CcmExec|CcmMessaging|SMS_EXECUTIVE|SMSCM/i.test(line)) return null;
+  if (!/PackageID=|DeploymentID=|ContentID=|PolicyAgentID=|CcmMessaging|SMSCM/i.test(line)) return null;
+  const packageId = line.match(/\bPackageID[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const deploymentId = line.match(/\bDeploymentID[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const contentId = line.match(/\bContentID[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\b(?:Computer|ClientName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const severity = line.match(/\bSeverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /error|critical/i.test(severity ?? "") ? "error" : /warn/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: new Date(),
+    source: computer ?? "sccm",
+    level,
+    category: "system",
+    message: `SCCM: ${deploymentId ?? packageId ?? contentId ?? "event"} ${line.substring(0, 100)}`,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "sccm",
+  };
+}
+
+// Windows Server Update Services (WSUS) event syslog text
+//   WSUS: approved ApprovedUpdates=12 DeclinedUpdates=3 NotApprovedUpdates=5
+function parseWSUS(line: string): NormalizedLog | null {
+  if (!/wsus|WSUS|SoftwareDistribution|wuauserv|Windows Update|WindowsUpdate/i.test(line)) return null;
+  if (!/ApprovedUpdates=|UpdateID=|ClientId=|TargetGroupId=|superseded/i.test(line)) return null;
+  const updateId = line.match(/\bUpdateID[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const clientId = line.match(/\bClientId[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const approved = line.match(/\bApprovedUpdates[=:\s]+(\d+)/i)?.[1];
+  const severity = line.match(/\bSeverity[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const computer = line.match(/\b(?:Computer|ClientName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const level: "error" | "warn" | "info" = /error|fail/i.test(severity ?? "") ? "error" : "info";
+  return {
+    timestamp: new Date(),
+    source: computer ?? "wsus",
+    level,
+    category: "system",
+    message: `WSUS: ${updateId ? `update=${updateId}` : approved ? `approved=${approved}` : "event"} ${clientId ? `client=${clientId}` : ""}`,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "wsus",
+  };
+}
+
+// Windows Remote Desktop Services (RDS/Terminal Services) event log (syslog text)
+//   RDS: EventID=4778 Computer=RDSH01 SessionName=RDP-Tcp AccountName=user IpAddress=1.2.3.4
+function parseWindowsRDS(line: string): NormalizedLog | null {
+  if (!/\bRDS|TerminalServices|Remote Desktop Services|TSClient|TermServDevices/i.test(line)) return null;
+  if (!/SessionName=|ClientName=|RDP-Tcp|Remote Desktop|EventID=/i.test(line)) return null;
+  const eidStr = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  const sessionName = line.match(/\bSessionName[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const clientName = line.match(/\b(?:ClientName|ClientAddress)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const account = line.match(/\b(?:AccountName|TargetUserName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const ipAddr = line.match(/\b(?:IpAddress|ClientIP)[=:\s]+([\d.a-fA-F:]+)/i)?.[1];
+  const computer = line.match(/\bComputer(?:Name)?[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const time = line.match(/\bTimeCreated[=:\s]+(\S+)/i)?.[1];
+  const evt = eidStr ? WIN_EVENT_MAP[eidStr] : undefined;
+  return {
+    timestamp: time ? new Date(time) : new Date(),
+    source: computer ?? "windows-rds",
+    level: evt?.level ?? "info",
+    category: "authentication",
+    message: `RDS session${eidStr ? ` [EventID ${eidStr}]` : ""}${account ? ` user=${account}` : ""}${sessionName ? ` session=${sessionName}` : ""}${ipAddr ? ` src=${ipAddr}` : ""}`,
+    sourceIp: ipAddr ?? clientName,
+    user: account,
+    hostname: computer,
+    rawLine: line,
+    parserUsed: "win-rds",
+  };
+}
+
 // ── Batch 28 — Windows Security Event Log specialized parsers ────────────────
 
 // Windows Logon / Logoff security event (4624/4625/4648/4740 etc.) KV / XML text
@@ -6941,6 +7156,231 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 29 JSON parsers — Microsoft Cloud Security Products ────────────────
+
+// Microsoft Defender for Cloud Apps (MCAS) alert JSON
+//   { "activityId": "...", "severity": "High", "policyId": "...", "user": { "userName": "..." }, "IP": { "address": "..." } }
+function parseMCASAlert(obj: any): NormalizedLog | null {
+  if (!obj?.activityId && !obj?.alertId) return null;
+  if (!obj?.user?.userName && !obj?.resolveTime && !obj?.policyId) return null;
+  if (!obj?.severity && !obj?.status) return null;
+  const alertId = obj.alertId ?? obj.activityId;
+  const severity = obj.severity ?? obj.riskScore ?? "Medium";
+  const policy = obj.policyId ?? obj.policy?.name ?? obj.title;
+  const user = obj.user?.userName ?? obj.userId ?? obj.actor?.name;
+  const ipAddr = obj.IP?.address ?? obj.ipAddress ?? obj.clientIp;
+  const status = obj.status ?? obj.resolutionStatus ?? "active";
+  const level: "error" | "warn" | "info" = /high|critical/i.test(String(severity)) ? "error" : /medium/i.test(String(severity)) ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "mcas",
+    level,
+    category: "cloud",
+    message: `MCAS Alert: ${policy ?? "unknown policy"} [${severity}] user=${user ?? "?"} status=${status}`,
+    sourceIp: ipAddr,
+    user,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mcas-alert",
+  };
+}
+
+// Microsoft 365 Defender (unified XDR) incident/alert JSON
+//   { "incidentId": 12345, "displayName": "...", "severity": "High", "status": "Active",
+//     "assignedTo": "analyst@...", "entities": [{ "entityType": "User", "accountName": "..." }] }
+function parseM365DefenderIncident(obj: any): NormalizedLog | null {
+  if (typeof obj?.incidentId !== "number" && !obj?.alertId) return null;
+  if (!obj?.displayName || !obj?.severity) return null;
+  if (!obj?.status && !obj?.determination && !obj?.classification) return null;
+  const incidentId = obj.incidentId ?? obj.alertId;
+  const severity = obj.severity;
+  const status = obj.status ?? "active";
+  const name = obj.displayName ?? obj.title;
+  const classification = obj.classification ?? obj.determination;
+  const entities = obj.entities ?? obj.evidence ?? [];
+  const userEntity = Array.isArray(entities) ? entities.find((e: any) => /user/i.test(e.entityType ?? "")) : undefined;
+  const user = userEntity?.accountName ?? userEntity?.upn ?? obj.assignedTo;
+  const srcIp = (Array.isArray(entities) ? entities.find((e: any) => /ip/i.test(e.entityType ?? "")) : undefined)?.ipAddress;
+  const level: "error" | "warn" | "info" = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
+  return {
+    timestamp: obj.createdTime ? new Date(obj.createdTime) : new Date(),
+    source: "m365-defender",
+    level,
+    category: "endpoint",
+    message: `M365 Defender: ${name} [${severity}] status=${status}${classification ? ` classification=${classification}` : ""}${user ? ` assigned=${obj.assignedTo ?? user}` : ""}`,
+    sourceIp: srcIp,
+    user,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "m365-defender-incident",
+  };
+}
+
+// Microsoft Purview DLP alert/activity JSON
+//   { "Workload": "Exchange", "Operation": "DlpRuleMatch", "PolicyName": "...",
+//     "UserId": "user@...", "SensitiveInfoType": [{ "name": "Credit Card" }] }
+function parseMicrosoftPurview(obj: any): NormalizedLog | null {
+  if (!obj?.Operation || !obj?.PolicyName) return null;
+  if (!/DlpRuleMatch|DlpPolicyMatch|DlpIncident|DataSensitivity/i.test(obj.Operation)) return null;
+  const operation = obj.Operation;
+  const policy = obj.PolicyName ?? obj.DlpPolicy;
+  const workload = obj.Workload ?? obj.RecordType;
+  const userId = obj.UserId ?? obj.userPrincipalName;
+  const sensInfoTypes = Array.isArray(obj.SensitiveInfoType)
+    ? obj.SensitiveInfoType.map((s: any) => s.name ?? s.Name).join(", ")
+    : obj.SensitiveInfoTypeName ?? "";
+  const action = obj.RuleAction ?? obj.Action ?? "Detect";
+  const level: "error" | "warn" | "info" = /Block|Quarantine/i.test(action) ? "warn" : "info";
+  return {
+    timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
+    source: "purview-dlp",
+    level,
+    category: "data_loss_prevention",
+    message: `Purview DLP: ${policy} [${operation}] types="${sensInfoTypes}" workload=${workload ?? "?"} action=${action}`,
+    user: userId,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "purview-dlp",
+  };
+}
+
+// Microsoft Entra ID Protection risk detection JSON (formerly Azure AD Identity Protection)
+//   { "id": "...", "riskEventType": "unfamiliarFeatures", "riskLevel": "high",
+//     "userPrincipalName": "...", "ipAddress": "...", "detectionTimingType": "realtime" }
+function parseEntraIDProtection(obj: any): NormalizedLog | null {
+  if (!obj?.riskEventType || !obj?.riskLevel) return null;
+  if (!obj?.userPrincipalName && !obj?.userId) return null;
+  if (!/low|medium|high|none/i.test(obj.riskLevel)) return null;
+  const eventType = obj.riskEventType;
+  const riskLevel = obj.riskLevel;
+  const upn = obj.userPrincipalName ?? obj.userId;
+  const ipAddr = obj.ipAddress ?? obj.location?.ipAddress;
+  const city = obj.location?.city;
+  const country = obj.location?.countryOrRegion;
+  const status = obj.status ?? obj.riskState ?? "active";
+  const level: "error" | "warn" | "info" = /high/i.test(riskLevel) ? "error" : /medium/i.test(riskLevel) ? "warn" : "info";
+  return {
+    timestamp: obj.activityDateTime ? new Date(obj.activityDateTime) : new Date(),
+    source: "entra-id-protection",
+    level,
+    category: "authentication",
+    message: `Entra ID Protection: ${eventType} [${riskLevel}] user=${upn}${ipAddr ? ` src=${ipAddr}` : ""}${city ? ` ${city},${country ?? ""}` : ""} status=${status}`,
+    sourceIp: ipAddr,
+    user: upn,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "entra-id-protection",
+  };
+}
+
+// SharePoint Online audit log JSON (Office 365 Management API)
+//   { "Workload": "SharePoint", "Operation": "FileAccessedExtended", "UserId": "...",
+//     "ObjectId": "https://tenant.sharepoint.com/.../doc.docx", "SiteUrl": "..." }
+function parseSharePointAudit(obj: any): NormalizedLog | null {
+  if (obj?.Workload !== "SharePoint" && obj?.Workload !== "OneDrive") return null;
+  if (!obj?.Operation || !obj?.ObjectId) return null;
+  if (!obj?.UserId && !obj?.userPrincipalName) return null;
+  const operation = obj.Operation;
+  const userId = obj.UserId ?? obj.userPrincipalName;
+  const objectId = obj.ObjectId;
+  const siteUrl = obj.SiteUrl ?? obj.WebUrl;
+  const ipAddr = obj.ClientIP ?? obj.ActorIpAddress;
+  const isSensitive = /Delete|Move|AnonymousLink|ExternalShare|Download|AccessDenied|PermissionChange/i.test(operation);
+  const level: "error" | "warn" | "info" = isSensitive ? "warn" : "info";
+  return {
+    timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
+    source: "sharepoint-audit",
+    level,
+    category: "data_access",
+    message: `SharePoint: ${operation} by ${userId} object=${objectId.split("/").pop() ?? objectId}${siteUrl ? ` site=${siteUrl}` : ""}`,
+    sourceIp: ipAddr,
+    user: userId,
+    action: operation,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "sharepoint-audit",
+  };
+}
+
+// Exchange Online Protection (EOP) threat detection JSON
+//   { "MessageId": "<...>", "SenderAddress": "...", "RecipientAddress": ["..."],
+//     "ThreatName": "Phish", "DeliveryAction": "Quarantine", "NetworkMessageId": "..." }
+function parseEOPAlert(obj: any): NormalizedLog | null {
+  if (!obj?.MessageId && !obj?.NetworkMessageId) return null;
+  if (!obj?.SenderAddress || !obj?.ThreatName) return null;
+  if (!obj?.DeliveryAction && !obj?.LatestDeliveryLocation) return null;
+  const threatName = obj.ThreatName ?? obj.ThreatType;
+  const action = obj.DeliveryAction ?? obj.LatestDeliveryLocation ?? "Unknown";
+  const sender = obj.SenderAddress;
+  const recipients = Array.isArray(obj.RecipientAddress) ? obj.RecipientAddress.slice(0, 3).join(",") : obj.RecipientAddress;
+  const subject = obj.Subject ?? obj.EmailSubject;
+  const isBlocked = /quarantine|block|delete/i.test(action);
+  const level: "error" | "warn" | "info" = /phish|malware|ransomware/i.test(threatName) ? "error" : isBlocked ? "warn" : "info";
+  return {
+    timestamp: obj.DeliveryTime ? new Date(obj.DeliveryTime) : new Date(),
+    source: "exchange-eop",
+    level,
+    category: "email",
+    message: `EOP: ${threatName} from=${sender} to=${recipients ?? "?"} action=${action}${subject ? ` subject="${subject}"` : ""}`,
+    user: recipients,
+    action,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "exchange-eop",
+  };
+}
+
+// Azure Logic Apps workflow run audit JSON
+//   { "resourceId": "...WORKFLOWS/MYAPP/RUNS/08...", "operationName": "Microsoft.Logic/workflows/workflowRunStarted",
+//     "status": "Succeeded|Failed", "properties": { "actions": { ... } } }
+function parseAzureLogicApps(obj: any): NormalizedLog | null {
+  if (!obj?.resourceId || !obj?.operationName) return null;
+  if (!/logic.*workflow|workflows\/.*\/runs/i.test(obj.resourceId + obj.operationName)) return null;
+  if (!obj?.status && !obj?.level) return null;
+  const operationName = obj.operationName;
+  const status = obj.status ?? obj.properties?.status ?? "Unknown";
+  const workflowName = obj.resourceId?.split("/").find((_: string, i: number, a: string[]) => /WORKFLOWS/i.test(a[i - 1]));
+  const runId = obj.resourceId?.split("/").pop();
+  const caller = obj.properties?.createdBy ?? obj.caller ?? obj.identity?.principalId;
+  const isFailed = /failed|fault/i.test(status);
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "azure-logic-apps",
+    level: isFailed ? "warn" : "info",
+    category: "cloud",
+    message: `Azure Logic Apps: ${operationName} workflow=${workflowName ?? "?"} run=${runId ?? "?"} status=${status}${caller ? ` by=${caller}` : ""}`,
+    user: caller,
+    action: status,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "azure-logic-apps",
+  };
+}
+
+// Microsoft Power Platform (Power Automate / Power Apps) audit log JSON
+//   { "Workload": "MicrosoftFlow", "Operation": "CreateFlow", "UserId": "...",
+//     "FlowName": "...", "FlowConnectors": ["...", "..."] }
+function parsePowerPlatformAudit(obj: any): NormalizedLog | null {
+  if (!obj?.Workload || !obj?.Operation) return null;
+  if (!/MicrosoftFlow|PowerApps|PowerPlatform|CDS|Dataverse/i.test(obj.Workload)) return null;
+  if (!obj?.UserId && !obj?.userPrincipalName) return null;
+  const operation = obj.Operation;
+  const workload = obj.Workload;
+  const userId = obj.UserId ?? obj.userPrincipalName;
+  const flowName = obj.FlowName ?? obj.AppName ?? obj.EntityName ?? obj.ObjectId;
+  const connectors = Array.isArray(obj.FlowConnectors) ? obj.FlowConnectors.slice(0, 3).join(",") : "";
+  const isSensitive = /Delete|Export|Share|Permission|Grant/i.test(operation);
+  return {
+    timestamp: obj.CreationTime ? new Date(obj.CreationTime) : new Date(),
+    source: "power-platform",
+    level: isSensitive ? "warn" : "info",
+    category: "cloud",
+    message: `Power Platform [${workload}]: ${operation} by ${userId}${flowName ? ` item=${flowName}` : ""}${connectors ? ` connectors=${connectors}` : ""}`,
+    user: userId,
+    action: operation,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "power-platform-audit",
   };
 }
 
@@ -13177,6 +13617,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 29 JSON parsers — Microsoft Cloud Security Products ──────────
+
+    // MCAS alert JSON — needs activityId/alertId + severity + user.userName/policyId
+    const mcasAlert = parseMCASAlert(obj);
+    if (mcasAlert) return mcasAlert;
+
+    // M365 Defender incident JSON — needs incidentId(number) + displayName + severity
+    const m365DefenderIncident = parseM365DefenderIncident(obj);
+    if (m365DefenderIncident) return m365DefenderIncident;
+
+    // Microsoft Purview DLP JSON — needs Operation=DlpRuleMatch + PolicyName
+    const purviewDLP = parseMicrosoftPurview(obj);
+    if (purviewDLP) return purviewDLP;
+
+    // Entra ID Protection risk detection JSON — needs riskEventType + riskLevel + userPrincipalName
+    const entraIDProtection = parseEntraIDProtection(obj);
+    if (entraIDProtection) return entraIDProtection;
+
+    // SharePoint Online audit JSON — needs Workload=SharePoint/OneDrive + Operation + ObjectId
+    const sharePointAudit = parseSharePointAudit(obj);
+    if (sharePointAudit) return sharePointAudit;
+
+    // Exchange Online Protection alert JSON — needs MessageId/NetworkMessageId + SenderAddress + ThreatName
+    const eopAlert = parseEOPAlert(obj);
+    if (eopAlert) return eopAlert;
+
+    // Azure Logic Apps audit JSON — needs resourceId with WORKFLOWS + operationName
+    const azureLogicApps = parseAzureLogicApps(obj);
+    if (azureLogicApps) return azureLogicApps;
+
+    // Power Platform audit JSON — needs Workload=MicrosoftFlow/PowerApps + Operation + UserId
+    const powerPlatformAudit = parsePowerPlatformAudit(obj);
+    if (powerPlatformAudit) return powerPlatformAudit;
+
     // ── Batch 28 JSON parsers — Windows Security Event formats ──────────────
 
     // NXLog Windows Event JSON — needs EventID(number) + Channel/SourceName + EventData
@@ -15304,6 +15778,55 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 29 — More Windows/Microsoft product text parsers ──────────────────
+
+  // 286. Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106)
+  if (/\bEventID[=:\s]+\d+/i.test(trimmed)) {
+    const eid = Number(trimmed.match(/\bEventID[=:\s]+(\d+)/i)?.[1]);
+    if ([4103, 4104, 4105, 4106].includes(eid)) {
+      const parsed = parseWindowsPowerShell(trimmed);
+      if (parsed) return parsed;
+    }
+    // 287. Windows AMSI events (1116-1120 with amsi/ContentName keywords)
+    if ([1116, 1117, 1118, 1119, 1120].includes(eid) && /amsi|ContentName=|ScanResult=/i.test(trimmed)) {
+      const parsed = parseWindowsAMSI(trimmed);
+      if (parsed) return parsed;
+    }
+    // 288. Windows AppLocker events (8003/8004/8006/8007/8022/8025)
+    if ([8003, 8004, 8006, 8007, 8022, 8025].includes(eid)) {
+      const parsed = parseWindowsAppLocker(trimmed);
+      if (parsed) return parsed;
+    }
+    // 289. Windows BitLocker events (768-793 range)
+    if (eid >= 768 && eid <= 793 && /bitlocker|BitLocker|VolumeMountPoint=/i.test(trimmed)) {
+      const parsed = parseWindowsBitLocker(trimmed);
+      if (parsed) return parsed;
+    }
+    // 290. Windows WMI activity / subscription events
+    if ([19, 20, 21, 5857, 5858, 5859, 5860, 5861].includes(eid) && /wmi|WMI|root.*subscription|ConsumerName=/i.test(trimmed)) {
+      const parsed = parseWindowsWMI(trimmed);
+      if (parsed) return parsed;
+    }
+  }
+
+  // 291. SCCM / Configuration Manager log
+  if (/sccm|SCCM|configmgr|ConfigMgr|CcmExec|CcmMessaging/i.test(trimmed) && /PackageID=|DeploymentID=|ContentID=|PolicyAgentID=/i.test(trimmed)) {
+    const parsed = parseSCCM(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 292. WSUS / Windows Update log
+  if (/wsus|WSUS|SoftwareDistribution|wuauserv|Windows Update/i.test(trimmed) && /ApprovedUpdates=|UpdateID=|ClientId=|TargetGroupId=/i.test(trimmed)) {
+    const parsed = parseWSUS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 293. Windows Remote Desktop Services (RDS) log
+  if (/\bRDS\b|TerminalServices|Remote Desktop Services|RDP-Tcp/i.test(trimmed) && /SessionName=|ClientName=|Remote Desktop|EventID=/i.test(trimmed)) {
+    const parsed = parseWindowsRDS(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 28 — Windows Security Event Log specialized text parsers ──────────
 
   // 278. Windows Logon/Logoff security events (4624/4625/4648/4740 etc.)
@@ -16007,6 +16530,24 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 29: Microsoft Cloud Security — PowerShell, AppLocker, MCAS, M365 Defender, Purview, Entra ID Protection, SharePoint, EOP ──
+  { name: "Windows PowerShell Script Block (text)", format: "Syslog/KV", vendors: "Windows PowerShell Script Block Logging (EventID 4103/4104/4105/4106)", detector: "EventID= in {4103,4104,4105,4106} with ScriptBlockText= field" },
+  { name: "Windows AMSI Events (text)", format: "Syslog/KV", vendors: "Windows Antimalware Scan Interface (AMSI) detection events", detector: "EventID= in {1116-1120} with amsi|ContentName=|ScanResult= fields" },
+  { name: "Windows AppLocker (text)", format: "Syslog/KV", vendors: "Windows AppLocker application control events (EventID 8003/8004/8006/8007)", detector: "EventID= in AppLocker set with PolicyName=|FilePath= fields" },
+  { name: "Windows BitLocker (text)", format: "Syslog/KV", vendors: "Windows BitLocker Drive Encryption events (EventID 768-793)", detector: "EventID= in 768-793 range with bitlocker|VolumeMountPoint= keywords" },
+  { name: "Windows WMI Events (text)", format: "Syslog/KV", vendors: "Windows WMI activity and subscription events (EventID 19/20/21/5857-5861)", detector: "EventID= in WMI set with wmi|root.subscription|ConsumerName= keywords" },
+  { name: "SCCM/ConfigMgr (text)", format: "Syslog/Text", vendors: "Microsoft SCCM / Endpoint Configuration Manager client log", detector: "sccm|CcmExec|CcmMessaging keyword with PackageID=|DeploymentID= fields" },
+  { name: "WSUS/Windows Update (text)", format: "Syslog/Text", vendors: "Windows Server Update Services / wuauserv agent log", detector: "wsus|WSUS|wuauserv keyword with ApprovedUpdates=|UpdateID=|ClientId= fields" },
+  { name: "Windows RDS/Terminal Services (text)", format: "Syslog/Text", vendors: "Windows Remote Desktop Services session log", detector: "TerminalServices|RDP-Tcp|Remote Desktop Services keyword with SessionName=|ClientName= fields" },
+  { name: "MCAS Alert (JSON)", format: "JSON", vendors: "Microsoft Defender for Cloud Apps (formerly MCAS)", detector: "activityId/alertId + severity + user.userName/policyId in JSON" },
+  { name: "M365 Defender Incident (JSON)", format: "JSON", vendors: "Microsoft 365 Defender unified XDR incident/alert", detector: "incidentId(number) + displayName + severity + status in JSON" },
+  { name: "Microsoft Purview DLP (JSON)", format: "JSON", vendors: "Microsoft Purview Data Loss Prevention alert / activity", detector: "Operation=DlpRuleMatch + PolicyName + SensitiveInfoType in JSON" },
+  { name: "Entra ID Protection (JSON)", format: "JSON", vendors: "Microsoft Entra ID Protection risk detection (formerly Azure AD Identity Protection)", detector: "riskEventType + riskLevel + userPrincipalName in JSON" },
+  { name: "SharePoint Online Audit (JSON)", format: "JSON", vendors: "SharePoint Online / OneDrive audit log (Office 365 Management API)", detector: "Workload=SharePoint|OneDrive + Operation + ObjectId + UserId in JSON" },
+  { name: "Exchange Online Protection (JSON)", format: "JSON", vendors: "Exchange Online Protection (EOP) threat detection", detector: "MessageId/NetworkMessageId + SenderAddress + ThreatName + DeliveryAction in JSON" },
+  { name: "Azure Logic Apps (JSON)", format: "JSON", vendors: "Azure Logic Apps workflow run audit log", detector: "resourceId with WORKFLOWS path + operationName=Microsoft.Logic/workflows in JSON" },
+  { name: "Power Platform Audit (JSON)", format: "JSON", vendors: "Microsoft Power Automate / Power Apps audit log", detector: "Workload=MicrosoftFlow|PowerApps + Operation + UserId in JSON" },
 
   // ── Batch 28: Windows Security Event Log — comprehensive Windows event coverage ──
   { name: "Windows Logon/Logoff Events (text)", format: "Syslog/KV/XML", vendors: "Windows Security Event Log (EventIDs 4624/4625/4648/4740 etc.)", detector: "EventID= or <EventID> matching logon/logoff event set with TargetUserName/IpAddress fields" },
