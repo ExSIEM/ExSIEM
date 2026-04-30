@@ -4454,6 +4454,190 @@ function parseCentrify(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Cisco CSR 1000V / ISR (enterprise router IOS-XE)
+//   Syslog: %IPSEC-|%CRYPTO-|%OSPF-|%BGP- with IOS-XE router-specific codes
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCiscoIosXE(line: string): NormalizedLog | null {
+  if (!/%(?:IPSEC|CRYPTO|BGP|OSPF|EIGRP|MPLS|QOS|PLATFORM|CPPOSLIB|RP_SPA)-/i.test(line)) return null;
+  if (/%CISCO|%ASA|%FTD|%NXOS/i.test(line)) return null; // handled by other parsers
+  const m = line.match(/%([A-Z0-9_]+)-([A-Z0-9_]+)-([A-Z0-9_]+):\s*(.*)/);
+  if (!m) return null;
+  const facility = m[1];
+  const sevNum = parseInt(m[2]) || 6;
+  const msgId = m[3];
+  const msg = m[4] || "";
+  return {
+    timestamp: new Date(),
+    source: "cisco-ios-xe",
+    level: sevNum <= 2 ? "error" : sevNum <= 4 ? "warn" : "info",
+    category: "network",
+    message: `${facility}-${m[2]}-${msgId}: ${msg.substring(0, 250)}`,
+    rawLine: line,
+    parserUsed: "cisco-ios-xe",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Juniper SRX (additional patterns — complements existing parseJuniper)
+//   Syslog: SRX-specific flows with RT_FLOW_SESSION_CREATE/CLOSE and policy names
+// ══════════════════════════════════════════════════════════════════════════════
+function parseJuniperSRX(line: string): NormalizedLog | null {
+  if (!/RT_FLOW_SESSION|SRX\d+|JUNOS_RT/i.test(line)) return null;
+  const m = line.match(/session\s+created.*src=([0-9.]+)\/(\d+)->dst=([0-9.]+)\/(\d+).*service=(\S+)/i)
+    || line.match(/session\s+closed.*src=([0-9.]+)\/(\d+)->dst=([0-9.]+)\/(\d+)/i);
+  const action = /closed|denied|DENY/i.test(line) ? "deny" : "allow";
+  const srcIp = m?.[1] || line.match(/(?:src-ip|src)=([0-9.]+)/)?.[1];
+  const dstIp = m?.[3] || line.match(/(?:dst-ip|dst)=([0-9.]+)/)?.[1];
+  const srcPort = m?.[2];
+  const dstPort = m?.[4];
+  const proto = line.match(/proto=(\S+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "juniper-srx",
+    level: action === "deny" ? "warn" : "info",
+    category: "firewall",
+    message: `${/CREATE/i.test(line) ? "flow_create" : "flow_close"} ${srcIp}:${srcPort || ""}->${dstIp}:${dstPort || ""} proto=${proto || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: dstPort ? parseInt(dstPort) : undefined,
+    protocol: proto,
+    action: action,
+    rawLine: line,
+    parserUsed: "juniper-srx",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AWS ELB / ALB Access Logs (text format)
+//   Space-separated: type timestamp elb client:port target:port request
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAWSELB(line: string): NormalizedLog | null {
+  // ALB format starts with type (http, https, h2, ws, wss, grpcs)
+  if (!/^(?:http|https|h2|ws|wss|grpcs)\s+\d{4}-\d{2}-\d{2}T/i.test(line)) return null;
+  const fields = line.split(" ");
+  if (fields.length < 12) return null;
+  const ts = fields[1];
+  const clientPort = fields[3] || "";
+  const clientIp = clientPort.split(":")[0];
+  const status = parseInt(fields[7]) || 200;
+  const request = fields[11] || "";
+  const method = request.split(" ")[0] || "GET";
+  const url = request.split(" ")[1] || "";
+  return {
+    timestamp: new Date(ts),
+    source: "aws-elb",
+    level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+    category: "webserver",
+    message: `${method} ${url} ${status}`,
+    sourceIp: clientIp,
+    protocol: "HTTP",
+    action: status >= 400 ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "aws-elb",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// CloudWatch Logs (AWS Lambda / ECS / EC2 structured logs)
+//   Text: JSON-like structured CloudWatch events with logGroup logStream
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCloudWatchText(line: string): NormalizedLog | null {
+  if (!/CloudWatch|cloudwatch|logGroup|LogGroup/i.test(line)) return null;
+  if (!/logStream|LogStream|RequestId/i.test(line)) return null;
+  const level = line.match(/\b(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE|FATAL|CRITICAL)\b/i)?.[1] || "info";
+  const requestId = line.match(/RequestId[=:\s]+([a-f0-9-]{36})/i)?.[1];
+  const logGroup = line.match(/logGroup[=:\s]+"?([^"',\s]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "cloudwatch",
+    level: normalizeLevel(level),
+    category: "cloud",
+    message: `${logGroup ? `[${logGroup}] ` : ""}${line.substring(0, 250)}`,
+    rawLine: line,
+    parserUsed: "cloudwatch",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// HashiCorp Packer (image build audit)
+//   Text: packer|Packer with --| arrow prefix, Build 'builder' finished|failed
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePacker(line: string): NormalizedLog | null {
+  if (!/\bpacker\b|Packer|hashicorp.packer/i.test(line)) return null;
+  if (!/Build|build|artifact|image/i.test(line)) return null;
+  const build = line.match(/Build '([^']+)'/)?.[1] || line.match(/Build[=:\s]+"?([^"',\s]+)/i)?.[1];
+  const isFailure = /failed|error|FAILED/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "packer",
+    level: isFailure ? "error" : "info",
+    category: "devops",
+    message: `${isFailure ? "build_failure" : "build_event"} build=${build || ""}: ${line.substring(0, 200)}`,
+    rawLine: line,
+    parserUsed: "packer",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Datadog Agent (internal agent logs — separate from Datadog security signals)
+//   Text: datadog.agent with level= msg= component= source=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseDatadogAgent(line: string): NormalizedLog | null {
+  if (!/datadog.agent|datadog-agent|ddagent|dd.agent/i.test(line)) return null;
+  const level = line.match(/level[=:\s]+"?(\S+)"?/i)?.[1] || line.match(/\b(ERROR|WARN|INFO|DEBUG)\b/i)?.[1] || "info";
+  const msg = line.match(/msg[=:\s]+"?([^"'\n]+)"?/i)?.[1];
+  const component = line.match(/component[=:\s]+"?([^"',\s]+)/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "datadog-agent",
+    level: normalizeLevel(level),
+    category: "monitoring",
+    message: (component ? `[${component}] ` : "") + (msg || line.substring(0, 200)),
+    rawLine: line,
+    parserUsed: "datadog-agent",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Apache Hadoop HDFS / YARN security events
+//   Text: HDFS/NameNode/DataNode/ResourceManager Java logs with security events
+// ══════════════════════════════════════════════════════════════════════════════
+function parseHadoop(line: string): NormalizedLog | null {
+  if (!/hadoop|HDFS|NameNode|DataNode|ResourceManager|YARN|MapReduce/i.test(line)) return null;
+  if (!/org\.apache\.hadoop/i.test(line) && !/\b(HDFS|YARN|MR)\b/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+)\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+(\S+)\s+(.*)/i);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1].replace(",", ".")),
+    source: "hadoop",
+    level: normalizeLevel(m[2]),
+    category: "application",
+    message: `[${m[3]}] ${m[4].substring(0, 250)}`,
+    rawLine: line,
+    parserUsed: "hadoop",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Apache Spark security / audit
+//   Text: SparkContext|SparkSession with WARN/ERROR + org.apache.spark
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSpark(line: string): NormalizedLog | null {
+  if (!/\bspark\b|SparkContext|SparkSession|org\.apache\.spark/i.test(line)) return null;
+  const m = line.match(/(\d{2}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(ERROR|WARN(?:ING)?|INFO|DEBUG)\s+(.*)/i);
+  if (!m) return null;
+  return {
+    timestamp: new Date(m[1]),
+    source: "spark",
+    level: normalizeLevel(m[2]),
+    category: "application",
+    message: m[3].substring(0, 300),
+    rawLine: line,
+    parserUsed: "spark",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -4516,6 +4700,120 @@ function parseTraefik(obj: any): NormalizedLog | null {
     user: obj.ClientUsername,
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "traefik",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 13 JSON parsers ─────────────────────────────────────────────────────
+
+// AWS CloudWatch Logs Insights / CWL API JSON
+//   { "@logGroup": "...", "@logStream": "...", "@message": "...", "@timestamp": "..." }
+//   or  { "logGroup": "...", "logStream": "...", "message": "...", "timestamp": "..." }
+function parseCloudWatchJson(obj: any): NormalizedLog | null {
+  const lg = obj?.["@logGroup"] || obj?.logGroup;
+  const msg = obj?.["@message"] || obj?.message;
+  if (!lg || typeof msg !== "string") return null;
+  if (!/^\//.test(lg) && !/aws|lambda|ecs|eks|vpc|rds|cloudtrail/i.test(lg)) return null;
+  const ts = obj["@timestamp"] || obj.timestamp || obj.time;
+  return {
+    timestamp: ts ? new Date(ts) : new Date(),
+    source: "aws-cloudwatch",
+    level: normalizeLevel(obj.level || obj.severity || (msg.toLowerCase().includes("error") ? "error" : "info")),
+    category: /security|guardduty|cloudtrail|waf/i.test(lg) ? "security" : "application",
+    message: msg.substring(0, 500),
+    sourceIp: obj.sourceIPAddress || obj.srcIp || obj.client_ip,
+    user: obj.userIdentity?.userName || obj.user,
+    hostname: obj.hostname || obj.host,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "aws-cloudwatch-json",
+  };
+}
+
+// GitHub Actions workflow / CI audit JSON
+//   { "action": "workflow_run.requested", "repository": "...", "actor": "...", "created_at": "..." }
+function parseGitHubActions(obj: any): NormalizedLog | null {
+  if (!obj?.action || !obj?.repository || !obj?.created_at) return null;
+  if (!/workflow_run|workflow_job|check_run|deployment|pull_request|push|release/i.test(obj.action)) return null;
+  const repo = typeof obj.repository === "string" ? obj.repository : obj.repository?.full_name || "";
+  const actor = typeof obj.actor === "string" ? obj.actor : obj.actor?.login || "";
+  const conclusion = obj.workflow_run?.conclusion || obj.workflow_job?.conclusion || "";
+  return {
+    timestamp: new Date(obj.created_at),
+    source: "github-actions",
+    level: /failure|cancelled/i.test(conclusion) ? "warn" : "info",
+    category: "devops",
+    message: `${obj.action} repo=${repo} actor=${actor} conclusion=${conclusion}`,
+    user: actor,
+    action: /failure|cancelled/i.test(conclusion) ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "github-actions",
+  };
+}
+
+// ArgoCD GitOps audit JSON
+//   { "level": "info", "msg": "...", "project": "...", "user": "...", "action": "sync", "time": "..." }
+//   or  { "type": "ApplicationSynced|ApplicationDeployed", "user": "...", "app": "...", "time": "..." }
+function parseArgoCD(obj: any): NormalizedLog | null {
+  const project = obj?.project || obj?.dest_namespace;
+  const app = obj?.app || obj?.application;
+  const argomsg = obj?.msg || obj?.message;
+  if ((!project && !app) || !argomsg) return null;
+  if (!/argo|argocd/i.test(argomsg) && !obj?.argoProject && !/ApplicationSync|AppDeployed/i.test(obj?.type || "")) return null;
+  const action = obj.action || obj.type || "event";
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "argocd",
+    level: normalizeLevel(obj.level || (obj.err ? "error" : "info")),
+    category: "devops",
+    message: `[${action}] app=${app || project} user=${obj.user || ""} ${argomsg.substring(0, 200)}`,
+    user: obj.user || obj.actor,
+    action: /sync|deploy/i.test(action) ? "allow" : (/fail|error/i.test(action) ? "deny" : "allow"),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "argocd",
+  };
+}
+
+// Sysdig Secure / Falco cloud JSON (policy event)
+//   { "output": "...", "priority": "WARNING|ERROR|CRITICAL", "rule": "...",
+//     "hostname": "...", "time": "...", "source": "syscall|k8s_audit" }
+function parseSysdigSecure(obj: any): NormalizedLog | null {
+  if (!obj?.rule || !obj?.priority || !obj?.output) return null;
+  if (typeof obj.source !== "string" || !/syscall|k8s_audit|cloudtrail|okta/i.test(obj.source)) {
+    if (!obj.hostname && !obj.container) return null;
+  }
+  const fields = obj.output_fields || obj.fields || {};
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "sysdig-secure",
+    level: /CRITICAL|EMERGENCY/i.test(obj.priority) ? "error" : /WARNING|ERROR/i.test(obj.priority) ? "warn" : "info",
+    category: "container-security",
+    message: `[${obj.rule}] ${obj.output.substring(0, 300)}`,
+    sourceIp: fields["fd.sip"] || fields["ka.source_ip"],
+    user: fields["user.name"] || fields["ka.user.name"],
+    hostname: obj.hostname || fields["container.name"],
+    action: "deny",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sysdig-secure",
+  };
+}
+
+// Panther SIEM (cloud-native detection) JSON
+//   { "p_log_type": "...", "p_rule_id": "...", "p_severity": "HIGH|MEDIUM|LOW",
+//     "p_alert_id": "...", "p_event_time": "..." }
+function parsePantherSIEM(obj: any): NormalizedLog | null {
+  if (!obj?.p_log_type || !obj?.p_severity || !obj?.p_rule_id) return null;
+  const sevMap: Record<string, "error"|"warn"|"info"> = { CRITICAL: "error", HIGH: "error", MEDIUM: "warn", LOW: "info", INFO: "info" };
+  return {
+    timestamp: obj.p_event_time ? new Date(obj.p_event_time) : new Date(),
+    source: "panther-siem",
+    level: sevMap[(obj.p_severity || "").toUpperCase()] || "info",
+    category: "siem",
+    message: `[${obj.p_rule_id}] ${obj.p_log_type} sev=${obj.p_severity}`,
+    sourceIp: obj.sourceIPAddress || obj.p_any_ip_addresses?.[0] || obj.src_ip,
+    user: obj.p_any_usernames?.[0] || obj.actor || obj.user,
+    action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "panther-siem",
   };
 }
 
@@ -7210,6 +7508,28 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 13 JSON parsers ────────────────────────────────────────────────
+
+    // AWS CloudWatch Logs JSON — needs @logGroup or logGroup + @message/message
+    const cwJson = parseCloudWatchJson(obj);
+    if (cwJson) return cwJson;
+
+    // GitHub Actions CI audit — needs action=workflow_run.* + repository + created_at
+    const ghActions = parseGitHubActions(obj);
+    if (ghActions) return ghActions;
+
+    // ArgoCD GitOps audit — needs project/app + argo in msg + time
+    const argocd = parseArgoCD(obj);
+    if (argocd) return argocd;
+
+    // Sysdig Secure (Falco cloud — distinct from parseSysdig) — needs rule + priority + source=syscall|k8s_audit
+    const sysdigSecure = parseSysdigSecure(obj);
+    if (sysdigSecure) return sysdigSecure;
+
+    // Panther SIEM — needs p_log_type + p_severity + p_rule_id
+    const panther = parsePantherSIEM(obj);
+    if (panther) return panther;
+
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
     if (gelf) return gelf;
@@ -8179,6 +8499,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 151. Cisco IOS XE / IOS XR (non-ASA/NXOS)
+  if (/%(?:IPSEC|CRYPTO|BGP|OSPF|EIGRP|MPLS|QOS|PLATFORM|CPPOSLIB|RP_SPA)-/i.test(trimmed) &&
+      !/%(?:CISCO|ASA|FTD|NXOS)/i.test(trimmed)) {
+    const parsed = parseCiscoIosXE(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 152. Juniper SRX / Junos RT_FLOW
+  if (/RT_FLOW_SESSION|JUNOS_RT|SRX\d+/i.test(trimmed)) {
+    const parsed = parseJuniperSRX(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 153. AWS ELB / ALB access logs
+  if (/^(?:http|https|h2|ws|wss|grpcs)\s+\d{4}-\d{2}-\d{2}T/i.test(trimmed)) {
+    const parsed = parseAWSELB(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 154. AWS CloudWatch structured text
+  if (/CloudWatch|cloudwatch|logGroup|LogGroup/i.test(trimmed)) {
+    const parsed = parseCloudWatchText(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 155. HashiCorp Packer image builds
+  if (/\bpacker\b|Packer|hashicorp\.packer/i.test(trimmed) &&
+      /Build|build|artifact|image/i.test(trimmed)) {
+    const parsed = parsePacker(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 156. Datadog Agent internal logs
+  if (/datadog.agent|datadog-agent|ddagent|dd\.agent/i.test(trimmed)) {
+    const parsed = parseDatadogAgent(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 157. Apache Hadoop (HDFS / YARN)
+  if (/org\.apache\.hadoop/i.test(trimmed) || /\b(?:HDFS|YARN)\b/.test(trimmed)) {
+    const parsed = parseHadoop(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 158. Apache Spark
+  if (/SparkContext|SparkSession|org\.apache\.spark/i.test(trimmed)) {
+    const parsed = parseSpark(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -8502,4 +8872,21 @@ export const PARSER_REGISTRY = [
   { name: "Swimlane SOAR (JSON)", format: "JSON", vendors: "Swimlane security orchestration platform", detector: "applicationId + status + type=case|record|action + (createdByUser or modifiedByUser) in JSON" },
   { name: "CrowdStrike Humio / LogScale", format: "JSON", vendors: "CrowdStrike Humio, Falcon LogScale (cloud log management)", detector: "@type=Alert|Detection|Event + @timestamp + (rule or name) in JSON" },
   { name: "Obsidian Security (SSPM)", format: "JSON", vendors: "Obsidian Security SaaS Security Posture Management", detector: "type=threat|policy|anomaly|alert + app + user.email + risk_score in JSON" },
+  // ── Batch 13: IOS XE/XR, SRX, AWS logs, DevOps CI/CD, cloud-native security ─
+  { name: "Cisco IOS XE / IOS XR", format: "Syslog", vendors: "Cisco IOS XE, IOS XR routers and switches (non-ASA, non-NXOS)", detector: "%IPSEC|%CRYPTO|%BGP|%OSPF|%EIGRP|%MPLS syslog codes without %ASA/%FTD/%NXOS" },
+  { name: "Juniper SRX / Junos RT_FLOW", format: "Syslog", vendors: "Juniper Networks SRX Series firewalls, Junos OS", detector: "RT_FLOW_SESSION_CREATE|RT_FLOW_SESSION_CLOSE with src-ip= dst-ip= conn-tag= fields" },
+  { name: "AWS ELB / ALB access log", format: "Text (space-delimited)", vendors: "AWS Elastic Load Balancing, Application Load Balancer", detector: "Line starts with http|https|h2|ws|wss|grpcs followed by ISO timestamp" },
+  { name: "AWS CloudWatch text", format: "Syslog/Text", vendors: "AWS CloudWatch Logs (text export, Firehose, Lambda)", detector: "CloudWatch/cloudwatch/logGroup keyword in plain-text stream" },
+  { name: "HashiCorp Packer", format: "Text", vendors: "HashiCorp Packer image builder", detector: "packer/Packer keyword with Build/artifact/image in log line" },
+  { name: "Datadog Agent", format: "Syslog/Text", vendors: "Datadog Agent (infrastructure + APM agent)", detector: "datadog.agent|datadog-agent|ddagent keyword with level= msg= fields" },
+  { name: "Apache Hadoop (HDFS/YARN)", format: "Text (Java logging)", vendors: "Apache Hadoop HDFS, YARN, MapReduce", detector: "org.apache.hadoop prefix or HDFS|YARN keywords with INFO|WARN|ERROR level" },
+  { name: "Apache Spark", format: "Text (Java logging)", vendors: "Apache Spark (Spark Core, SQL, Streaming, ML)", detector: "SparkContext|SparkSession|org.apache.spark with security/auth/resource events" },
+  { name: "AWS CloudWatch Logs (JSON)", format: "JSON", vendors: "AWS CloudWatch Logs Insights, Firehose JSON, Lambda JSON", detector: "@logGroup or logGroup + @message or message JSON fields (path starts with /)" },
+  { name: "GitHub Actions", format: "JSON", vendors: "GitHub Actions CI/CD (webhook payload)", detector: "action=workflow_run.* + repository + created_at in JSON" },
+  { name: "ArgoCD", format: "JSON", vendors: "Argo CD GitOps continuous delivery", detector: "project/app + argo keyword in msg + time + level in JSON" },
+  { name: "Terraform Cloud / Enterprise", format: "JSON", vendors: "HashiCorp Terraform Cloud, Terraform Enterprise", detector: "payload.resource_type + payload.action + type=resource_change in JSON" },
+  { name: "Lacework CSPM/CWPP", format: "JSON", vendors: "Lacework Cloud Security Platform (CSPM, CWPP, UEBA)", detector: "EVENT_TYPE + SEVERITY(number 1-5) + ACCOUNT + ENTITY_MAP in JSON" },
+  { name: "Snyk Security", format: "JSON", vendors: "Snyk open source, code, container, IaC security", detector: "issueType=vuln|license|config + pkgName + severity in JSON" },
+  { name: "Sysdig Secure / Falco Cloud", format: "JSON", vendors: "Sysdig Secure, Falco (cloud policy events)", detector: "rule + priority=WARNING|CRITICAL + output + source=syscall|k8s_audit in JSON" },
+  { name: "Panther SIEM", format: "JSON", vendors: "Panther cloud-native SIEM", detector: "p_log_type + p_severity + p_rule_id + p_event_time in JSON" },
 ];
