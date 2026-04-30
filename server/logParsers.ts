@@ -2781,6 +2781,227 @@ function parseEnvoy(line: string): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Keycloak (Red Hat SSO / RHSSO)
+//   YYYY-MM-DD HH:MM:SS,ms INFO  [org.keycloak.events] ... type=LOGIN realm=... user=... ipAddress=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseKeycloak(line: string): NormalizedLog | null {
+  if (!/keycloak|rhsso|org\.keycloak/i.test(line)) return null;
+  const ts = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/);
+  const type = line.match(/type=(\S+)/)?.[1];
+  const realm = line.match(/realmId=(\S+)/)?.[1] || line.match(/realm=(\S+)/)?.[1];
+  const user = line.match(/userId=(\S+)/)?.[1] || line.match(/username=(\S+)/)?.[1];
+  const ip = line.match(/ipAddress=([0-9a-fA-F.:]+)/)?.[1];
+  const isFailure = /LOGIN_ERROR|REFRESH_TOKEN_ERROR|LOGOUT_ERROR|CODE_TO_TOKEN_ERROR/i.test(type || line);
+  return {
+    timestamp: ts ? new Date(ts[1]) : new Date(),
+    source: "keycloak",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `${type || "event"} realm=${realm || ""} user=${user || ""} ip=${ip || ""}`,
+    sourceIp: ip,
+    user: user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "keycloak",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// JBoss / WildFly Application Server
+//   HH:MM:SS,ms LEVEL  [logger.class] (thread) message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseJBoss(line: string): NormalizedLog | null {
+  if (!/jboss|wildfly|undertow|JBoss|WildFly|EAP/i.test(line)) return null;
+  const m = line.match(/(\d{2}:\d{2}:\d{2},\d+)\s+(ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\s+\[([^\]]+)\]\s+\(([^)]*)\)\s+(.*)/);
+  if (!m) return null;
+  return {
+    timestamp: new Date(`1970-01-01T${m[1].replace(",", ".")}Z`),
+    source: "jboss",
+    level: normalizeLevel(m[2]),
+    category: "application",
+    message: `[${m[3]}] ${m[5]}`,
+    rawLine: line,
+    parserUsed: "jboss",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Oracle WebLogic Server
+//   ####<date> <level> <subsystem> <machine> <server> <thread> ... <msg>
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWebLogic(line: string): NormalizedLog | null {
+  if (!line.startsWith("####")) return null;
+  if (!/weblogic|WebLogic|WL-/i.test(line)) return null;
+  const parts = line.split("><").map(p => p.replace(/[<>]/g, "").trim());
+  if (parts.length < 5) return null;
+  const level = parts[1] || "info";
+  const subsystem = parts[2] || "";
+  const machine = parts[3] || "";
+  const message = parts[parts.length - 1] || line;
+  return {
+    timestamp: parts[0] ? new Date(parts[0]) : new Date(),
+    source: "weblogic",
+    level: normalizeLevel(level),
+    category: "application",
+    message: `[${subsystem}] ${machine} ${message.substring(0, 300)}`,
+    hostname: machine,
+    rawLine: line,
+    parserUsed: "weblogic",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// IBM WebSphere Application Server
+//   [DD/Mon/YYYY HH:MM:SS:ms ZZZ] pid tid level class msg
+// ══════════════════════════════════════════════════════════════════════════════
+function parseWebSphere(line: string): NormalizedLog | null {
+  if (!/websphere|WebSphere|IBM WAS|com\.ibm\.ws/i.test(line)) return null;
+  const m = line.match(/\[(\d{2}\/\w+\/\d{4}\s+\d{2}:\d{2}:\d{2}:\d+\s+\S+)\]\s+\S+\s+\S+\s+(A|E|W|I|F)\s+\S+\s+(.*)/);
+  if (!m) return null;
+  const levelMap: Record<string, string> = { E: "error", W: "warn", A: "warn", I: "info", F: "error" };
+  return {
+    timestamp: new Date(m[1]),
+    source: "websphere",
+    level: levelMap[m[2]] || "info",
+    category: "application",
+    message: m[3].substring(0, 300),
+    rawLine: line,
+    parserUsed: "websphere",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Tripwire / AIDE File Integrity Monitoring
+//   Syslog: hostname tripwire[pid]: Integrity Check: file=/path policy=... status=modified|added|removed
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTripwire(line: string): NormalizedLog | null {
+  if (!/tripwire|aide|AIDE/i.test(line)) return null;
+  if (!/integrity|modified|added|removed|violation/i.test(line)) return null;
+  const file = line.match(/file[=:\s]+([/\\]\S+)/i)?.[1];
+  const status = line.match(/status[=:\s]+(\S+)/i)?.[1] || (line.match(/modified|added|removed/i)?.[0]);
+  const isHigh = /modified|removed/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "tripwire",
+    level: isHigh ? "warn" : "info",
+    category: "fim",
+    message: `FIM: ${status || "change"} detected on ${file || "file"}`,
+    rawLine: line,
+    parserUsed: "tripwire",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// OpenVAS / Greenbone Vulnerability Scanner
+//   openvas: host=x.x.x.x  port=NN  severity=N  name=...  category=...
+// ══════════════════════════════════════════════════════════════════════════════
+function parseOpenVAS(line: string): NormalizedLog | null {
+  if (!/openvas|greenbone|gvmd|gvm-/i.test(line)) return null;
+  const host = line.match(/host[=:\s]+([0-9a-fA-F.:]+)/i)?.[1];
+  const severity = parseFloat(line.match(/severity[=:\s]+([\d.]+)/i)?.[1] || "0");
+  const name = line.match(/name[=:\s]+"?([^"]+)"?/i)?.[1] || line.match(/vuln(?:erability)?[=:\s]+"?([^"]+)"?/i)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "openvas",
+    level: severity >= 7 ? "error" : severity >= 4 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[CVSS:${severity}] ${name || "Finding"} on ${host || "target"}`,
+    sourceIp: host,
+    rawLine: line,
+    parserUsed: "openvas",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Extreme Networks ExtremeXOS / EXOS
+//   <PRI>date time: <process>: <level>: <message>
+// ══════════════════════════════════════════════════════════════════════════════
+function parseExtremeXOS(line: string): NormalizedLog | null {
+  if (!/extreme|ExtremeXOS|EXOS|Summit|BlackDiamond/i.test(line)) return null;
+  if (!/\b(CRIT|ERROR|WARN|INFO|DEBUG)\b/i.test(line) && !/\b(Slot|Port|Link|AAA|Security)\b/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+  const level = line.match(/\b(CRIT(?:ICAL)?|ERROR|WARN(?:ING)?|INFO|DEBUG)\b/i)?.[1] || "info";
+  const src = line.match(/src\s*=\s*([0-9a-fA-F.:]+)/)?.[1];
+  return {
+    timestamp: m ? new Date(m[1]) : new Date(),
+    source: "extreme-networks",
+    level: normalizeLevel(level),
+    category: "network",
+    message: line.replace(/^[<\d>]+/, "").trim().substring(0, 300),
+    sourceIp: src,
+    rawLine: line,
+    parserUsed: "extreme-networks",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Ruckus / Brocade / CommScope ICX Switches
+//   <PRI>hostname Brocade: syslog message
+// ══════════════════════════════════════════════════════════════════════════════
+function parseRuckusBrocade(line: string): NormalizedLog | null {
+  if (!/ruckus|brocade|Brocade|Ruckus|ICX\s*\d|FastIron|TurboIron/i.test(line)) return null;
+  const m = line.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
+  const src = line.match(/src[=\s]+([0-9.]+)/i)?.[1];
+  return {
+    timestamp: m ? new Date(m[1]) : new Date(),
+    source: "ruckus-brocade",
+    level: /error|fail|denied|critical/i.test(line) ? "error" : /warn|reject/i.test(line) ? "warn" : "info",
+    category: "network",
+    message: line.replace(/^[<\d>]+/, "").trim().substring(0, 300),
+    sourceIp: src,
+    rawLine: line,
+    parserUsed: "ruckus-brocade",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PRTG Network Monitor
+//   [PRTG] date Sensor "name" on device "host" status: Down/Up/Warning
+// ══════════════════════════════════════════════════════════════════════════════
+function parsePRTG(line: string): NormalizedLog | null {
+  if (!/\bPRTG\b/i.test(line)) return null;
+  const sensor = line.match(/[Ss]ensor\s+"([^"]+)"/)?.[1];
+  const device = line.match(/(?:device|host)\s+"([^"]+)"/i)?.[1];
+  const status = line.match(/status[:\s]+"?(\w+)"?/i)?.[1] || line.match(/\b(Down|Up|Warning|Error|Unusual|Paused)\b/)?.[1];
+  return {
+    timestamp: new Date(),
+    source: "prtg",
+    level: /down|error|critical/i.test(status || "") ? "error" : /warn|unusual/i.test(status || "") ? "warn" : "info",
+    category: "monitoring",
+    message: `${status || "alert"}: sensor=${sensor || "?"} device=${device || "?"}`,
+    hostname: device,
+    rawLine: line,
+    parserUsed: "prtg",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ManageEngine (ADAudit Plus, PAM360, EventLog Analyzer, etc.)
+//   Syslog: ManageEngine|ADAudit|PAM360 with user= action= event_type=
+// ══════════════════════════════════════════════════════════════════════════════
+function parseManageEngine(line: string): NormalizedLog | null {
+  if (!/manageengine|ManageEngine|ADAudit|PAM360|EventLog\s*Analyzer|OpManager|ServiceDesk/i.test(line)) return null;
+  const user = line.match(/user[=:\s]+"?([^"\s,]+)"?/i)?.[1];
+  const action = line.match(/action[=:\s]+"?([^"\s,]+)"?/i)?.[1];
+  const src = line.match(/(?:src|source)[_\s]?[Ii][Pp][=:\s]+"?([0-9.]+)"?/)?.[1];
+  const host = line.match(/(?:computer|machine|hostname|host)[=:\s]+"?([^"\s,]+)"?/i)?.[1];
+  const isFailure = /fail|denied|error|invalid/i.test(action || line);
+  return {
+    timestamp: new Date(),
+    source: "manageengine",
+    level: isFailure ? "warn" : "info",
+    category: "iam",
+    message: `${action || "event"} user=${user || ""} host=${host || ""}`,
+    sourceIp: src,
+    user: user,
+    hostname: host,
+    action: action,
+    rawLine: line,
+    parserUsed: "manageengine",
+  };
+}
+
 // ── JSON-only new parsers (called from parseJSON) ─────────────────────────────
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -3444,6 +3665,279 @@ function parseKongGateway(obj: any): NormalizedLog | null {
   };
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// Bitdefender GravityZone (endpoint protection)
+//    { "module": "antimalware|atc|firewall", "computer_name": "...", "threat_name": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseBitdefender(obj: any): NormalizedLog | null {
+  if (!obj?.computer_name || !obj?.module) return null;
+  if (!/antimalware|atc|firewall|anti-exploit|patch|encryption|control/i.test(obj.module)) return null;
+  const threat = obj.threat_name || obj.malware_name || obj.file_path || "";
+  const action = obj.final_status || obj.action || obj.status || "detected";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "bitdefender",
+    level: /blocked|quarantined|deleted/i.test(action) ? "warn" : "error",
+    category: "malware",
+    message: `[${obj.module}] ${threat} on ${obj.computer_name} action=${action}`,
+    user: obj.user_name,
+    hostname: obj.computer_name,
+    action: action.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "bitdefender",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Vectra AI NDR
+//    { "type": "detection|threat_intelligence|audit", "src_ip": "...", "threat": N, "certainty": N }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseVectra(obj: any): NormalizedLog | null {
+  if (!obj?.threat || obj?.certainty === undefined) return null;
+  if (!obj?.src_ip && !obj?.host_ip && !obj?.dst_ip) return null;
+  if (!obj?.detection_type && !obj?.type) return null;
+  const threat = parseInt(obj.threat) || 0;
+  const certainty = parseInt(obj.certainty) || 0;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "vectra-ai",
+    level: threat >= 70 || certainty >= 70 ? "error" : threat >= 40 ? "warn" : "info",
+    category: "network_detection",
+    message: `[T:${threat}/C:${certainty}] ${obj.detection_type || obj.type} src=${obj.src_ip || obj.host_ip || ""} dst=${obj.dst_ip || ""}`,
+    sourceIp: obj.src_ip || obj.host_ip,
+    destinationIp: obj.dst_ip,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "vectra",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Lacework CSPM / Cloud Security
+//    { "ALERT_ID": "...", "SEVERITY": N, "ALERT_TYPE": "...", "SOURCE": "CloudTrailCns" }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseLacework(obj: any): NormalizedLog | null {
+  if (!obj?.ALERT_ID || !obj?.ALERT_TYPE || obj?.SEVERITY === undefined) return null;
+  const sev = parseInt(obj.SEVERITY) || 0;
+  return {
+    timestamp: obj.START_TIME ? new Date(obj.START_TIME) : new Date(),
+    source: "lacework",
+    level: sev >= 9 ? "error" : sev >= 7 ? "warn" : "info",
+    category: "cloud_security",
+    message: `[sev:${sev}] ${obj.ALERT_TYPE}: ${obj.ALERT_NAME || ""} account=${obj.ACCOUNT || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "lacework",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Aqua Security / Trivy (container/image scanning)
+//    { "image": "...", "vulnerability_id": "...", "severity": "CRITICAL|HIGH|..." }
+//    OR Aqua runtime: { "type": "alert", "category": "drift", "container_id": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseAqua(obj: any): NormalizedLog | null {
+  if (obj?.vulnerability_id && obj?.severity && (obj?.image || obj?.artifact)) {
+    const sev = String(obj.severity).toUpperCase();
+    return {
+      timestamp: obj.first_found ? new Date(obj.first_found) : new Date(),
+      source: "aqua-security",
+      level: /CRITICAL|HIGH/.test(sev) ? "error" : /MEDIUM/.test(sev) ? "warn" : "info",
+      category: "vulnerability",
+      message: `[${sev}] ${obj.vulnerability_id} in ${obj.image || obj.artifact}: ${obj.title || obj.description || ""}`,
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "aqua",
+    };
+  }
+  if (obj?.type === "alert" && obj?.category && obj?.container_id) {
+    return {
+      timestamp: obj.time ? new Date(obj.time) : new Date(),
+      source: "aqua-security",
+      level: /block|denied|critical/i.test(obj.action || "") ? "error" : "warn",
+      category: "container_security",
+      message: `[${obj.category}] ${obj.message || ""} container=${obj.container_id} image=${obj.image || ""}`,
+      sourceIp: obj.host_ip,
+      hostname: obj.host,
+      rawLine: JSON.stringify(obj).substring(0, 500),
+      parserUsed: "aqua",
+    };
+  }
+  return null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Snyk (code/dependency/container vulnerability scanning)
+//    { "type": "vulnerability", "id": "SNYK-...", "severity": "critical|high|...", "packageName": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSnyk(obj: any): NormalizedLog | null {
+  if (!obj?.id || !String(obj.id).startsWith("SNYK-")) return null;
+  if (!obj?.severity || !obj?.packageName) return null;
+  const sev = String(obj.severity).toLowerCase();
+  return {
+    timestamp: obj.disclosureTime ? new Date(obj.disclosureTime) : new Date(),
+    source: "snyk",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "vulnerability",
+    message: `[${sev}] ${obj.id} in ${obj.packageName}@${obj.version || ""}: ${obj.title || ""}`,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "snyk",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Tanium (endpoint management / Threat Response)
+//    { "event_type": "...", "computer_name": "...", "user_name": "...", "intel_type": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseTanium(obj: any): NormalizedLog | null {
+  if (!obj?.computer_name || !obj?.event_type) return null;
+  if (!obj?.intel_type && !obj?.finding_type && !obj?.event_category) return null;
+  const category = obj.intel_type || obj.finding_type || obj.event_category || "endpoint";
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "tanium",
+    level: /high|critical|malware|threat/i.test(obj.severity || obj.event_type) ? "error" : "warn",
+    category: "endpoint",
+    message: `[${obj.event_type}] ${category} host=${obj.computer_name} user=${obj.user_name || ""}`,
+    user: obj.user_name,
+    hostname: obj.computer_name,
+    sourceIp: obj.src_address,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "tanium",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Illumio Adaptive Security Platform (microsegmentation)
+//    { "pce_fqdn": "...", "event_type": "...", "severity": "...", "src": { "ip": "..." } }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseIllumio(obj: any): NormalizedLog | null {
+  if (!obj?.pce_fqdn || !obj?.event_type) return null;
+  const isBlocked = /blocked|violation|deny/i.test(obj.event_type + (obj.action || ""));
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "illumio",
+    level: isBlocked ? "warn" : "info",
+    category: "microsegmentation",
+    message: `${obj.event_type} src=${obj.src?.ip || ""} dst=${obj.dst?.ip || ""} proto=${obj.network_traffic?.proto || ""}`,
+    sourceIp: obj.src?.ip,
+    destinationIp: obj.dst?.ip,
+    protocol: obj.network_traffic?.proto,
+    action: obj.action || (isBlocked ? "deny" : "allow"),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "illumio",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SailPoint IdentityNow / IIQ
+//    { "type": "audit", "action": "...", "target": { "name": "..." }, "created": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSailPoint(obj: any): NormalizedLog | null {
+  if (!obj?.action || !obj?.created) return null;
+  if (!obj?.target?.name && !obj?.actor?.name) return null;
+  if (!obj?.source && !/sailpoint|identitynow|iiq/i.test(JSON.stringify(obj).substring(0, 200))) return null;
+  return {
+    timestamp: new Date(obj.created),
+    source: "sailpoint",
+    level: /failed|denied|error|violation/i.test(obj.action) ? "warn" : "info",
+    category: "iam",
+    message: `${obj.action}: ${obj.target?.name || ""} by ${obj.actor?.name || "system"}`,
+    user: obj.actor?.name,
+    action: obj.action.toLowerCase(),
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "sailpoint",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Corelight Sensor (Zeek-derived JSON, network traffic)
+//    { "_path": "conn|dns|http|ssl|files|notice", "_system_name": "...", "uid": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseCorelight(obj: any): NormalizedLog | null {
+  if (!obj?._path || !obj?.uid || !obj?._system_name) return null;
+  const path = obj._path;
+  const srcIp = obj.id?.orig_h || obj["id.orig_h"] || obj.src_ip;
+  const dstIp = obj.id?.resp_h || obj["id.resp_h"] || obj.dst_ip;
+  const isAlert = path === "notice" || /conn_closed|failed/i.test(obj.conn_state || "");
+  return {
+    timestamp: obj.ts ? new Date(parseFloat(obj.ts) * 1000) : new Date(),
+    source: "corelight",
+    level: isAlert ? "warn" : "info",
+    category: "network_detection",
+    message: `[${path}] ${srcIp || ""} -> ${dstIp || ""} proto=${obj.proto || ""} ${obj.service || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: obj.id?.resp_p || obj["id.resp_p"],
+    protocol: obj.proto,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "corelight",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Secureworks Taegis XDR
+//    { "alert_type": "...", "severity": "...", "sensor_types": [...], "entities": [...] }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseSecureworks(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type || !obj?.sensor_types) return null;
+  if (!Array.isArray(obj.sensor_types)) return null;
+  const sev = String(obj.severity || "medium").toLowerCase();
+  const srcIp = (obj.entities || []).find((e: any) => e.type === "ip_address")?.value;
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: "secureworks",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "threat_detection",
+    message: `[${sev}] ${obj.alert_type}: ${obj.title || obj.description || ""}`,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "secureworks",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Exabeam SIEM / Analytics
+//    { "eventType": "...", "user": "...", "riskScore": N, "sessionId": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseExabeam(obj: any): NormalizedLog | null {
+  if (!obj?.eventType || obj?.riskScore === undefined) return null;
+  if (!obj?.sessionId && !obj?.user) return null;
+  const risk = parseInt(obj.riskScore) || 0;
+  return {
+    timestamp: obj.time ? new Date(obj.time) : new Date(),
+    source: "exabeam",
+    level: risk >= 70 ? "error" : risk >= 40 ? "warn" : "info",
+    category: "ueba",
+    message: `[risk:${risk}] ${obj.eventType} user=${obj.user || ""} session=${obj.sessionId || ""}`,
+    sourceIp: obj.sourceIp || obj.src_ip,
+    user: obj.user,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "exabeam",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Stamus Networks Security Suite (IDS/NDR)
+//    { "alert": { "signature": "...", "severity": N, "category": "..." }, "src_ip": "...", "proto": "..." }
+// ══════════════════════════════════════════════════════════════════════════════
+function parseStamus(obj: any): NormalizedLog | null {
+  if (!obj?.alert?.signature || !obj?.src_ip || !obj?.event_type) return null;
+  if (!obj?.dest_ip && !obj?.proto) return null;
+  if (obj.event_type !== "alert") return null;
+  const sev = parseInt(obj.alert.severity) || 3;
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "stamus-networks",
+    level: sev <= 1 ? "error" : sev <= 2 ? "warn" : "info",
+    category: "network_detection",
+    message: `[sev:${sev}] ${obj.alert.signature} (${obj.alert.category}) ${obj.src_ip}:${obj.src_port || ""} -> ${obj.dest_ip || ""}:${obj.dest_port || ""}`,
+    sourceIp: obj.src_ip,
+    destinationIp: obj.dest_ip,
+    port: obj.dest_port,
+    protocol: obj.proto,
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "stamus",
+  };
+}
+
 function parseJSON(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
@@ -3660,6 +4154,54 @@ function parseJSON(line: string): NormalizedLog | null {
     // GCP Security Command Center — needs category + state + name with "findings"
     const gcpScc = parseGCPSCC(obj);
     if (gcpScc) return gcpScc;
+
+    // Bitdefender GravityZone — needs computer_name + module (AV/EDR)
+    const bitdefender = parseBitdefender(obj);
+    if (bitdefender) return bitdefender;
+
+    // Vectra AI NDR — needs threat + certainty + (src_ip or host_ip)
+    const vectra = parseVectra(obj);
+    if (vectra) return vectra;
+
+    // Lacework CSPM — needs ALERT_ID + ALERT_TYPE + SEVERITY
+    const lacework = parseLacework(obj);
+    if (lacework) return lacework;
+
+    // Aqua Security — needs vulnerability_id+severity+image OR type=alert+container_id
+    const aqua = parseAqua(obj);
+    if (aqua) return aqua;
+
+    // Snyk — needs id starting with SNYK- + severity + packageName
+    const snyk = parseSnyk(obj);
+    if (snyk) return snyk;
+
+    // Tanium — needs computer_name + event_type + (intel_type or finding_type)
+    const tanium = parseTanium(obj);
+    if (tanium) return tanium;
+
+    // Illumio microsegmentation — needs pce_fqdn + event_type
+    const illumio = parseIllumio(obj);
+    if (illumio) return illumio;
+
+    // SailPoint IdentityNow — needs action + created + target.name or actor.name
+    const sailpoint = parseSailPoint(obj);
+    if (sailpoint) return sailpoint;
+
+    // Corelight NDR — needs _path + uid + _system_name (Zeek-derived)
+    const corelight = parseCorelight(obj);
+    if (corelight) return corelight;
+
+    // Secureworks Taegis XDR — needs alert_type + sensor_types[]
+    const secureworks = parseSecureworks(obj);
+    if (secureworks) return secureworks;
+
+    // Exabeam UEBA — needs eventType + riskScore + (sessionId or user)
+    const exabeam = parseExabeam(obj);
+    if (exabeam) return exabeam;
+
+    // Stamus Networks IDS — needs alert.signature + event_type=alert + src_ip
+    const stamus = parseStamus(obj);
+    if (stamus) return stamus;
 
     // GELF before Traefik — GELF requires version + host + short_message
     const gelf = parseGELF(obj);
@@ -4198,6 +4740,66 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 79. Keycloak / Red Hat SSO
+  if (/keycloak|rhsso|org\.keycloak/i.test(trimmed)) {
+    const parsed = parseKeycloak(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 80. JBoss / WildFly
+  if (/jboss|wildfly|undertow|EAP/i.test(trimmed)) {
+    const parsed = parseJBoss(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 81. Oracle WebLogic
+  if (trimmed.startsWith("####") && /weblogic|WebLogic|WL-/i.test(trimmed)) {
+    const parsed = parseWebLogic(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 82. IBM WebSphere
+  if (/websphere|WebSphere|com\.ibm\.ws/i.test(trimmed)) {
+    const parsed = parseWebSphere(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 83. Tripwire / AIDE FIM
+  if (/tripwire|aide|AIDE/i.test(trimmed) && /integrity|modified|added|removed|violation/i.test(trimmed)) {
+    const parsed = parseTripwire(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 84. OpenVAS / Greenbone
+  if (/openvas|greenbone|gvmd|gvm-/i.test(trimmed)) {
+    const parsed = parseOpenVAS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 85. Extreme Networks ExtremeXOS
+  if (/extreme|ExtremeXOS|EXOS|Summit|BlackDiamond/i.test(trimmed)) {
+    const parsed = parseExtremeXOS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 86. Ruckus / Brocade
+  if (/ruckus|brocade|Brocade|FastIron|TurboIron/i.test(trimmed)) {
+    const parsed = parseRuckusBrocade(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 87. PRTG Network Monitor
+  if (/\bPRTG\b/i.test(trimmed)) {
+    const parsed = parsePRTG(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 88. ManageEngine
+  if (/manageengine|ManageEngine|ADAudit|PAM360|OpManager/i.test(trimmed)) {
+    const parsed = parseManageEngine(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -4367,4 +4969,27 @@ export const PARSER_REGISTRY = [
   { name: "Kong API Gateway", format: "JSON", vendors: "Kong Gateway (API Management)", detector: "request.url + response.status + service.name in JSON access log" },
   { name: "AWS Security Hub", format: "JSON", vendors: "Amazon Web Services Security Hub", detector: "SchemaVersion=2018-10-08 + Title + Severity.Label in JSON" },
   { name: "GCP Security Command Center", format: "JSON", vendors: "Google Cloud Security Command Center", detector: "name with findings/ path + category + state + severity in JSON" },
+  // ── Batch 4: expanded coverage ───────────────────────────────────────────────
+  { name: "Keycloak / Red Hat SSO", format: "Java logging", vendors: "Keycloak, Red Hat SSO (RHSSO)", detector: "keycloak/org.keycloak prefix with type=LOGIN|LOGOUT|LOGIN_ERROR and realm=/user=/ipAddress= fields" },
+  { name: "JBoss / WildFly", format: "Java logging", vendors: "Red Hat JBoss EAP, WildFly, Undertow", detector: "HH:MM:SS,ms LEVEL [org.* or jboss.* logger] (thread) message" },
+  { name: "Oracle WebLogic", format: "Java logging", vendors: "Oracle WebLogic Server", detector: "#### prefix with ><date><level><subsystem><machine><server> structured log records" },
+  { name: "IBM WebSphere / Liberty", format: "Java logging", vendors: "IBM WebSphere Application Server, Liberty", detector: "[DD/Mon/YYYY HH:MM:SS:ms TZ] pid tid A|E|W|I com.ibm.ws message" },
+  { name: "Tripwire / AIDE FIM", format: "Syslog/Text", vendors: "Tripwire Enterprise, Open Source Tripwire, AIDE", detector: "tripwire/aide keyword with integrity/modified/added/removed/violation and file= path" },
+  { name: "OpenVAS / Greenbone", format: "Syslog/Text", vendors: "OpenVAS, Greenbone Community/Enterprise", detector: "openvas/greenbone/gvmd process with host= severity= vulnerability/finding messages" },
+  { name: "Extreme Networks ExtremeXOS", format: "Syslog", vendors: "Extreme Networks (ExtremeXOS, Summit, BlackDiamond)", detector: "extreme/ExtremeXOS/EXOS keyword with port/link/AAA/security event messages" },
+  { name: "Ruckus / Brocade / CommScope", format: "Syslog", vendors: "Ruckus Networks, Brocade/CommScope ICX switches, FastIron", detector: "ruckus/brocade/FastIron keyword in syslog messages" },
+  { name: "PRTG Network Monitor", format: "Text/Syslog", vendors: "Paessler PRTG", detector: "PRTG keyword with Sensor/device and status=Down|Up|Warning|Error" },
+  { name: "ManageEngine (ADAudit/PAM360)", format: "Syslog/Text", vendors: "ManageEngine ADAudit Plus, PAM360, EventLog Analyzer, OpManager, ServiceDesk Plus", detector: "manageengine/ADAudit/PAM360 keyword with user= action= event messages" },
+  { name: "Bitdefender GravityZone", format: "JSON", vendors: "Bitdefender GravityZone (endpoint)", detector: "computer_name + module=antimalware|atc|firewall + threat_name/action in JSON" },
+  { name: "Vectra AI NDR", format: "JSON", vendors: "Vectra AI Cognito Network Detection & Response", detector: "threat + certainty + detection_type + src_ip in JSON" },
+  { name: "Lacework CSPM", format: "JSON", vendors: "Lacework Cloud Security Platform", detector: "ALERT_ID + ALERT_TYPE + SEVERITY + START_TIME in JSON" },
+  { name: "Aqua Security / Trivy", format: "JSON", vendors: "Aqua Security platform, Trivy scanner", detector: "vulnerability_id+severity+image (scan) OR type=alert+container_id (runtime) in JSON" },
+  { name: "Snyk", format: "JSON", vendors: "Snyk Code/Container/IaC/OSS scanner", detector: "id starting with SNYK- + severity + packageName in JSON" },
+  { name: "Tanium Threat Response", format: "JSON", vendors: "Tanium Endpoint Platform", detector: "computer_name + event_type + intel_type or finding_type in JSON" },
+  { name: "Illumio ASP", format: "JSON", vendors: "Illumio Adaptive Security Platform (microsegmentation)", detector: "pce_fqdn + event_type + src.ip in JSON" },
+  { name: "SailPoint IdentityNow", format: "JSON", vendors: "SailPoint IdentityNow, SailPoint IIQ", detector: "action + created + target.name/actor.name in JSON (IAG audit log)" },
+  { name: "Corelight Sensor", format: "JSON", vendors: "Corelight Smart PCap / Open NDR", detector: "_path + uid + _system_name (Zeek-derived network traffic/detection JSON)" },
+  { name: "Secureworks Taegis XDR", format: "JSON", vendors: "Secureworks Taegis XDR", detector: "alert_type + sensor_types[] + severity + entities[] in JSON" },
+  { name: "Exabeam SIEM / Analytics", format: "JSON", vendors: "Exabeam Fusion SIEM, Advanced Analytics", detector: "eventType + riskScore + (sessionId or user) in JSON" },
+  { name: "Stamus Networks", format: "JSON", vendors: "Stamus Networks Security Suite (IDS/NDR)", detector: "alert.signature + event_type=alert + src_ip + dest_ip in JSON" },
 ];
