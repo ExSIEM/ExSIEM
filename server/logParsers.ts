@@ -4704,6 +4704,173 @@ function parseTraefik(obj: any): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 16 JSON parsers ─────────────────────────────────────────────────────
+
+// AWS GuardDuty finding JSON
+//   { "type": "UnauthorizedAccess:IAMUser/...", "severity": 8.0, "accountId": "...",
+//     "region": "...", "resource": { "resourceType": "..." }, "service": {...} }
+function parseGuardDutyJson(obj: any): NormalizedLog | null {
+  if (!obj?.type || obj?.severity === undefined || !obj?.accountId) return null;
+  if (!/^[A-Za-z]+:[A-Za-z]+\//.test(obj.type) && !obj.service?.action) return null;
+  const sev = typeof obj.severity === "number" ? obj.severity : parseFloat(obj.severity);
+  const ip = obj.service?.action?.networkConnectionAction?.remoteIpDetails?.ipAddressV4 ||
+             obj.service?.action?.awsApiCallAction?.remoteIpDetails?.ipAddressV4;
+  return {
+    timestamp: obj.updatedAt || obj.createdAt ? new Date(obj.updatedAt || obj.createdAt) : new Date(),
+    source: "guardduty",
+    level: sev >= 7 ? "error" : sev >= 4 ? "warn" : "info",
+    category: "cloud-security",
+    message: `[GuardDuty] ${obj.type} sev=${sev} account=${obj.accountId} region=${obj.region || ""}`,
+    sourceIp: ip,
+    action: sev >= 4 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "guardduty",
+  };
+}
+
+// AWS Config compliance change JSON
+//   { "configRuleName": "...", "complianceType": "COMPLIANT|NON_COMPLIANT",
+//     "configurationItem": { "resourceType": "...", "resourceId": "...", "awsRegion": "..." } }
+function parseAWSConfigJson(obj: any): NormalizedLog | null {
+  if (!obj?.configRuleName || !obj?.complianceType) return null;
+  if (!/COMPLIANT|NON_COMPLIANT|NOT_APPLICABLE/i.test(obj.complianceType)) return null;
+  const ci = obj.configurationItem || {};
+  const isNonCompliant = /NON_COMPLIANT/i.test(obj.complianceType);
+  return {
+    timestamp: ci.configurationItemCaptureTime ? new Date(ci.configurationItemCaptureTime) : new Date(),
+    source: "aws-config",
+    level: isNonCompliant ? "warn" : "info",
+    category: "compliance",
+    message: `[AWS Config] rule=${obj.configRuleName} ${obj.complianceType} resource=${ci.resourceType || ""}/${ci.resourceId || ""}`,
+    action: isNonCompliant ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "aws-config",
+  };
+}
+
+// GCP Cloud Audit Log JSON (Cloud Logging)
+//   { "logName": "projects/.../logs/cloudaudit.googleapis.com%2Factivity",
+//     "protoPayload": { "methodName": "...", "authenticationInfo": { "principalEmail": "..." } } }
+function parseGCPAuditJson(obj: any): NormalizedLog | null {
+  const pp = obj?.protoPayload;
+  if (!pp?.methodName || !pp?.authenticationInfo) return null;
+  if (!obj?.logName || !/cloudaudit|data_access|system_event/i.test(obj.logName)) return null;
+  const email = pp.authenticationInfo.principalEmail;
+  const ip = pp.requestMetadata?.callerIp;
+  const isWrite = /create|delete|update|insert|patch|set|disable|enable/i.test(pp.methodName);
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "gcp-audit",
+    level: /delete|iam\.setIamPolicy|disable/i.test(pp.methodName) ? "warn" : "info",
+    category: "cloud-audit",
+    message: `[GCP Audit] ${pp.methodName} principal=${email || ""} status=${pp.status?.code || "OK"}`,
+    sourceIp: ip,
+    user: email,
+    action: isWrite ? "allow" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "gcp-audit",
+  };
+}
+
+// Cloudflare Logpush / Logs JSON
+//   { "Action": "block|allow|challenge", "ClientIP": "...", "RuleID": "...",
+//     "RayID": "...", "ClientRequestURI": "...", "EdgeColoCode": "..." }
+function parseCloudflareLogpush(obj: any): NormalizedLog | null {
+  if (!obj?.RayID && !obj?.ClientRayID) return null;
+  if (!obj?.Action && !obj?.Outcome) return null;
+  if (!obj?.ClientIP) return null;
+  const action = obj.Action || obj.Outcome;
+  const isBlock = /block|challenge|jschallenge/i.test(action);
+  return {
+    timestamp: obj.EdgeStartTimestamp ? new Date(Number(obj.EdgeStartTimestamp) / 1000000) : new Date(),
+    source: "cloudflare",
+    level: isBlock ? "warn" : "info",
+    category: /RuleID|WAF/i.test(String(obj.RuleID || "")) ? "waf" : "cdn",
+    message: `[Cloudflare] action=${action} rule=${obj.RuleID || ""} src=${obj.ClientIP} uri=${obj.ClientRequestURI || ""}`,
+    sourceIp: obj.ClientIP,
+    action: isBlock ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cloudflare",
+  };
+}
+
+// HackerOne / Bugcrowd bug bounty report JSON
+//   { "type": "report", "id": N, "severity": { "rating": "critical|high|..." }, "title": "...", "state": "..." }
+function parseBugBounty(obj: any): NormalizedLog | null {
+  if (!obj?.title || !obj?.severity?.rating) return null;
+  if (obj?.type !== "report" && !obj?.vulnerability_information) return null;
+  const rating = String(obj.severity.rating).toLowerCase();
+  return {
+    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
+    source: obj.program?.name ? `bugbounty-${obj.program.name}` : "bug-bounty",
+    level: /critical|high/.test(rating) ? "error" : /medium/.test(rating) ? "warn" : "info",
+    category: "vulnerability",
+    message: `[BugBounty] ${obj.title} sev=${rating} state=${obj.state || ""}`,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "bug-bounty",
+  };
+}
+
+// Semgrep SAST / SCA findings JSON
+//   { "check_id": "...", "path": "...", "start": { "line": N }, "extra": { "severity": "ERROR|WARNING|INFO" } }
+function parseSemgrep(obj: any): NormalizedLog | null {
+  if (!obj?.check_id || !obj?.path || !obj?.extra) return null;
+  if (!obj.extra?.severity && !obj.extra?.message) return null;
+  const sev = String(obj.extra?.severity || "").toUpperCase();
+  return {
+    timestamp: new Date(),
+    source: "semgrep",
+    level: sev === "ERROR" ? "error" : sev === "WARNING" ? "warn" : "info",
+    category: "sast",
+    message: `[Semgrep] ${obj.check_id} in ${obj.path}:${obj.start?.line || "?"} — ${(obj.extra?.message || "").substring(0, 200)}`,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "semgrep",
+  };
+}
+
+// Anchore / Grype container image scan JSON
+//   { "vulnerability": { "id": "CVE-...", "severity": "Critical|High|...", "fix": {...} },
+//     "artifact": { "name": "...", "version": "...", "type": "rpm|deb|..." } }
+function parseContainerScan(obj: any): NormalizedLog | null {
+  if (!obj?.vulnerability?.id || !obj?.artifact?.name) return null;
+  if (!/^CVE-|^GHSA-|^ALAS/i.test(obj.vulnerability.id)) return null;
+  const sev = String(obj.vulnerability.severity || "").toLowerCase();
+  const hasFix = obj.vulnerability.fix?.versions?.length > 0;
+  return {
+    timestamp: new Date(),
+    source: "container-scan",
+    level: /critical|high/.test(sev) ? "error" : /medium/.test(sev) ? "warn" : "info",
+    category: "vulnerability",
+    message: `[ContainerScan] ${obj.vulnerability.id} sev=${obj.vulnerability.severity} pkg=${obj.artifact.name}@${obj.artifact.version || "?"} fix=${hasFix ? "available" : "none"}`,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "container-scan",
+  };
+}
+
+// KICS / Checkov IaC security scan JSON
+//   { "check_id": "CKV_AWS_...", "check_result": { "result": "failed|passed" },
+//     "resource": "...", "file_path": "..." }
+function parseIaCScan(obj: any): NormalizedLog | null {
+  if (!obj?.check_id || !obj?.check_result || !obj?.file_path) return null;
+  if (!/^CKV_|^KICS_|^W\d{4}$/i.test(obj.check_id) && !obj?.guideline) return null;
+  const result = obj.check_result?.result || obj.check_result;
+  const isFail = /failed|FAILED/i.test(String(result));
+  return {
+    timestamp: new Date(),
+    source: "iac-scan",
+    level: isFail ? "warn" : "info",
+    category: "compliance",
+    message: `[IaCScan] ${obj.check_id} ${result} resource=${obj.resource || ""} file=${obj.file_path}:${obj.file_line_range?.[0] || "?"}`,
+    action: isFail ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "iac-scan",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // ── Batch 15 JSON parsers ─────────────────────────────────────────────────────
 
 // Trend Micro Vision One / XDR alert JSON
@@ -5088,6 +5255,185 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
     action: obj.p_severity === "CRITICAL" || obj.p_severity === "HIGH" ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "panther-siem",
+  };
+}
+
+// ── Batch 16 text parsers ─────────────────────────────────────────────────────
+
+// Cloudflare Access / Zero Trust syslog
+//   Cloudflare Access: timestamp=... user_email=... app_domain=... action=allow|deny ...
+function parseCloudflareAccess(line: string): NormalizedLog | null {
+  if (!/cloudflare.access|Cloudflare Access|cf-access|cf_access/i.test(line)) return null;
+  const user = line.match(/\buser_email=([^\s,]+)/i)?.[1] || line.match(/\bemail=([^\s,]+)/i)?.[1];
+  const app = line.match(/\bapp_domain=([^\s,]+)/i)?.[1] || line.match(/\bapp=([^\s,]+)/i)?.[1];
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const ip = line.match(/\bip=([0-9a-fA-F.:]+)/)?.[1];
+  const isDeny = /deny|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "cloudflare-access",
+    level: isDeny ? "warn" : "info",
+    category: "zero-trust",
+    message: `[CF Access] user=${user || ""} app=${app || ""} action=${action || ""}`,
+    sourceIp: ip,
+    user,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cloudflare-access",
+  };
+}
+
+// Cloudflare WAF / Firewall Events syslog
+//   cloudflare: RayID=... rule=... action=block|challenge src=... uri=...
+function parseCloudflareWAF(line: string): NormalizedLog | null {
+  if (!/cloudflare|Cloudflare/i.test(line)) return null;
+  if (!/rule=|RayID=|cf-ray|waf/i.test(line)) return null;
+  if (/cloudflare.access|cf-access/i.test(line)) return null;
+  const ray = line.match(/RayID=([^\s,]+)/)?.[1] || line.match(/\bcf.ray[=:]\s*([^\s,]+)/i)?.[1];
+  const rule = line.match(/\brule(?:ID)?=([^\s,]+)/i)?.[1];
+  const src = line.match(/\bsrc=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bip=([0-9a-fA-F.:]+)/)?.[1];
+  const action = line.match(/\baction=(\S+)/i)?.[1];
+  const uri = line.match(/\buri=([^\s,]+)/)?.[1];
+  const isBlock = /block|challenge|jschallenge/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "cloudflare-waf",
+    level: isBlock ? "warn" : "info",
+    category: "waf",
+    message: `[CF WAF] ray=${ray || ""} rule=${rule || ""} action=${action || ""} src=${src || ""} uri=${uri || ""}`,
+    sourceIp: src,
+    action: isBlock ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cloudflare-waf",
+  };
+}
+
+// HashiCorp Boundary (zero trust network access) syslog
+//   boundary: event_type=auth.token.lookup|session.connect addr=... user_id=... target_id=...
+function parseBoundary(line: string): NormalizedLog | null {
+  if (!/\bboundary\b|hashicorp.boundary/i.test(line)) return null;
+  if (!/event_type=|session|target/i.test(line)) return null;
+  const eventType = line.match(/\bevent_type=(\S+)/i)?.[1];
+  const user = line.match(/\buser_id=([^\s,]+)/i)?.[1] || line.match(/\buser[=:]\s*([^\s,]+)/i)?.[1];
+  const target = line.match(/\btarget_id=([^\s,]+)/i)?.[1];
+  const addr = line.match(/\baddr=([0-9a-fA-F.:]+)/)?.[1];
+  const isErr = /error|fail|denied/i.test(eventType || line);
+  return {
+    timestamp: new Date(),
+    source: "boundary",
+    level: isErr ? "warn" : "info",
+    category: "zero-trust",
+    message: `[Boundary] ${eventType || "event"} user=${user || ""} target=${target || ""} addr=${addr || ""}`,
+    sourceIp: addr,
+    user,
+    action: isErr ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "boundary",
+  };
+}
+
+// AWS GuardDuty syslog-style alert (text export)
+//   guardduty: Finding: type=... severity=... accountId=... region=... resource=...
+function parseGuardDutySyslog(line: string): NormalizedLog | null {
+  if (!/guardduty|GuardDuty|guard.duty/i.test(line)) return null;
+  const type = line.match(/\btype=([^\s,]+)/i)?.[1] || line.match(/Finding.*type:\s*([^\s,]+)/i)?.[1];
+  const sev = line.match(/\bseverity=([0-9.]+)/i)?.[1];
+  const account = line.match(/\baccountId=([^\s,]+)/i)?.[1] || line.match(/\baccount[=:]\s*([^\s,]+)/i)?.[1];
+  const region = line.match(/\bregion=([^\s,]+)/i)?.[1];
+  const sevNum = parseFloat(sev || "0");
+  return {
+    timestamp: new Date(),
+    source: "guardduty",
+    level: sevNum >= 7 ? "error" : sevNum >= 4 ? "warn" : "info",
+    category: "cloud-security",
+    message: `[GuardDuty] ${type || "finding"} sev=${sev || "?"} account=${account || ""} region=${region || ""}`,
+    action: "deny",
+    rawLine: line,
+    parserUsed: "guardduty-syslog",
+  };
+}
+
+// AWS Config compliance syslog
+//   aws-config: configurationItem rule=... complianceType=COMPLIANT|NON_COMPLIANT resource=...
+function parseAWSConfig(line: string): NormalizedLog | null {
+  if (!/aws.config|AWS Config|configurationItem/i.test(line)) return null;
+  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
+  const compliance = line.match(/\bcomplianceType=([^\s,]+)/i)?.[1] || line.match(/\bcompliance[=:]\s*([^\s,]+)/i)?.[1];
+  const resource = line.match(/\bresource(?:Id)?=([^\s,]+)/i)?.[1];
+  const isNonCompliant = /NON_COMPLIANT|noncompliant/i.test(compliance || "");
+  return {
+    timestamp: new Date(),
+    source: "aws-config",
+    level: isNonCompliant ? "warn" : "info",
+    category: "compliance",
+    message: `[AWS Config] rule=${rule || ""} compliance=${compliance || ""} resource=${resource || ""}`,
+    action: isNonCompliant ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "aws-config",
+  };
+}
+
+// GCP Cloud Audit Logs syslog/structured text
+//   protoPayload: methodName=... principalEmail=... resourceName=...
+function parseGCPAuditSyslog(line: string): NormalizedLog | null {
+  if (!/protoPayload|GCP|google.cloud|cloudaudit/i.test(line)) return null;
+  if (!/methodName=|principalEmail=|resourceName=/i.test(line)) return null;
+  const method = line.match(/methodName=([^\s,]+)/)?.[1];
+  const email = line.match(/principalEmail=([^\s,]+)/)?.[1];
+  const resource = line.match(/resourceName=([^\s,]+)/)?.[1];
+  const ip = line.match(/callerIp=([0-9a-fA-F.:]+)/)?.[1];
+  const isWrite = /create|delete|update|insert|patch/i.test(method || "");
+  return {
+    timestamp: new Date(),
+    source: "gcp-audit",
+    level: /delete|destroy|iam\.(grant|revoke)/i.test(method || "") ? "warn" : "info",
+    category: "cloud-audit",
+    message: `[GCP Audit] ${method || "event"} principal=${email || ""} resource=${resource || ""}`,
+    sourceIp: ip,
+    user: email,
+    action: isWrite ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "gcp-audit-syslog",
+  };
+}
+
+// Elastic Stack (Logstash / Beats) pipeline syslog
+//   logstash: [INFO] ... | elastic-agent: ... | filebeat: ...
+function parseElasticStack(line: string): NormalizedLog | null {
+  if (!/logstash|Logstash|filebeat|Filebeat|metricbeat|elastic.agent|elasticagent/i.test(line)) return null;
+  if (!/\[(INFO|WARN|ERROR|DEBUG|FATAL)\]|level=|msg=/i.test(line)) return null;
+  const levelStr = line.match(/\[(INFO|WARN|ERROR|DEBUG|FATAL)\]/i)?.[1] || line.match(/\blevel=(\w+)/i)?.[1];
+  const msg = line.match(/\bmsg="([^"]+)"/)?.[1] || line.replace(/^\S+\s+\S+\s+/, "").substring(0, 200);
+  const component = /logstash/i.test(line) ? "logstash" : /filebeat/i.test(line) ? "filebeat" : /metricbeat/i.test(line) ? "metricbeat" : "elastic-agent";
+  return {
+    timestamp: new Date(),
+    source: component,
+    level: normalizeLevel(levelStr || "info"),
+    category: "log-pipeline",
+    message: msg.substring(0, 300),
+    rawLine: line,
+    parserUsed: "elastic-stack",
+  };
+}
+
+// Graylog (GELF source identifier — text export)
+//   graylog: source=... message=... level=... facility=...
+function parseGraylogSyslog(line: string): NormalizedLog | null {
+  if (!/\bgraylog\b|Graylog/i.test(line)) return null;
+  if (!/message=|facility=|full_message=/i.test(line)) return null;
+  const msg = line.match(/\bmessage="([^"]+)"/)?.[1] || line.match(/\bfull_message="([^"]+)"/)?.[1];
+  const src = line.match(/\bsource=([^\s,]+)/)?.[1];
+  const lvl = line.match(/\blevel=(\d+)/)?.[1];
+  const lvlNum = parseInt(lvl || "6");
+  const levelMap: Record<number, "error"|"warn"|"info"|"debug"> = { 0:"error",1:"error",2:"error",3:"error",4:"warn",5:"warn",6:"info",7:"debug" };
+  return {
+    timestamp: new Date(),
+    source: src || "graylog",
+    level: levelMap[lvlNum] || "info",
+    category: "siem",
+    message: (msg || line).substring(0, 300),
+    rawLine: line,
+    parserUsed: "graylog-syslog",
   };
 }
 
@@ -8113,6 +8459,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 16 JSON parsers ────────────────────────────────────────────────
+
+    // AWS GuardDuty JSON — needs type=Category:Service/Sub + severity(number) + accountId
+    const guardDutyJson = parseGuardDutyJson(obj);
+    if (guardDutyJson) return guardDutyJson;
+
+    // AWS Config compliance JSON — needs configRuleName + complianceType
+    const awsConfigJson = parseAWSConfigJson(obj);
+    if (awsConfigJson) return awsConfigJson;
+
+    // GCP Cloud Audit Log JSON — needs protoPayload.methodName + logName=cloudaudit
+    const gcpAuditJson = parseGCPAuditJson(obj);
+    if (gcpAuditJson) return gcpAuditJson;
+
+    // Cloudflare Logpush JSON — needs RayID + Action + ClientIP
+    const cfLogpush = parseCloudflareLogpush(obj);
+    if (cfLogpush) return cfLogpush;
+
+    // Bug Bounty (HackerOne/Bugcrowd) — needs type=report + severity.rating + title
+    const bugBounty = parseBugBounty(obj);
+    if (bugBounty) return bugBounty;
+
+    // Semgrep SAST — needs check_id + path + extra.severity
+    const semgrep = parseSemgrep(obj);
+    if (semgrep) return semgrep;
+
+    // Container Scan (Anchore/Grype) — needs vulnerability.id=CVE-* + artifact.name
+    const containerScan = parseContainerScan(obj);
+    if (containerScan) return containerScan;
+
+    // IaC Scan (KICS/Checkov) — needs check_id=CKV_* + check_result + file_path
+    const iacScan = parseIaCScan(obj);
+    if (iacScan) return iacScan;
+
     // ── Batch 15 JSON parsers ────────────────────────────────────────────────
 
     // Trend Micro Vision One / XDR — needs alertProvider + severity + model
@@ -9307,6 +9687,55 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 175. Cloudflare Access (Zero Trust)
+  if (/cloudflare.access|Cloudflare Access|cf-access|cf_access/i.test(trimmed)) {
+    const parsed = parseCloudflareAccess(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 176. Cloudflare WAF / Firewall Events
+  if (/cloudflare|Cloudflare/i.test(trimmed) && /rule=|RayID=|waf/i.test(trimmed) &&
+      !(/cloudflare.access|cf-access/i.test(trimmed))) {
+    const parsed = parseCloudflareWAF(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 177. HashiCorp Boundary
+  if (/\bboundary\b|hashicorp\.boundary/i.test(trimmed) && /event_type=|session|target/i.test(trimmed)) {
+    const parsed = parseBoundary(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 178. AWS GuardDuty (text export)
+  if (/guardduty|GuardDuty|guard\.duty/i.test(trimmed)) {
+    const parsed = parseGuardDutySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 179. AWS Config compliance
+  if (/aws.config|AWS Config|configurationItem/i.test(trimmed)) {
+    const parsed = parseAWSConfig(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 180. GCP Cloud Audit Logs (text/structured)
+  if (/protoPayload|cloudaudit/i.test(trimmed) && /methodName=|principalEmail=/i.test(trimmed)) {
+    const parsed = parseGCPAuditSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 181. Elastic Stack (Logstash / Beats / Elastic Agent)
+  if (/logstash|filebeat|metricbeat|elastic.agent|elasticagent/i.test(trimmed)) {
+    const parsed = parseElasticStack(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 182. Graylog syslog text export
+  if (/\bgraylog\b|Graylog/i.test(trimmed) && /message=|facility=/i.test(trimmed)) {
+    const parsed = parseGraylogSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 31. Fallback — raw line with best-effort level detection
   return {
     timestamp: new Date(),
@@ -9681,4 +10110,21 @@ export const PARSER_REGISTRY = [
   { name: "IBM QRadar offense (JSON)", format: "JSON", vendors: "IBM QRadar SIEM REST API offense export", detector: "offense_type(number) + severity(number) + description + source_address_ids in JSON" },
   { name: "Nessus / Tenable.sc", format: "JSON", vendors: "Nessus, Tenable.sc, Tenable Security Center", detector: "plugin_id + severity(number 0-4) + plugin_name + host.ip in JSON" },
   { name: "WithSecure / F-Secure Elements", format: "JSON", vendors: "WithSecure Elements (F-Secure) endpoint protection", detector: "engine=epProtection|epDetection|epResponse + severity + device in JSON" },
+  // ── Batch 16: cloud infrastructure, DevSecOps, zero-trust, CDN ───────────────
+  { name: "Cloudflare Access (ZT)", format: "Syslog/Text", vendors: "Cloudflare Access, Cloudflare Zero Trust", detector: "cloudflare.access|Cloudflare Access keyword with user_email= app_domain= action= fields" },
+  { name: "Cloudflare WAF (text)", format: "Syslog/Text", vendors: "Cloudflare WAF, Firewall Rules", detector: "cloudflare keyword with rule= RayID= waf keywords (not Access)" },
+  { name: "HashiCorp Boundary", format: "Syslog/Text", vendors: "HashiCorp Boundary zero-trust network access", detector: "boundary/hashicorp.boundary keyword with event_type= session= target= fields" },
+  { name: "AWS GuardDuty (text)", format: "Syslog/Text", vendors: "AWS GuardDuty cloud threat detection", detector: "guardduty keyword with type= severity= accountId= region= fields" },
+  { name: "AWS Config (text)", format: "Syslog/Text", vendors: "AWS Config compliance and resource tracking", detector: "aws.config|configurationItem keyword with rule= complianceType= resource= fields" },
+  { name: "GCP Cloud Audit Logs (text)", format: "Syslog/Text", vendors: "Google Cloud Platform Cloud Audit Logging", detector: "protoPayload or cloudaudit keyword with methodName= principalEmail= fields" },
+  { name: "Elastic Stack (Logstash/Beats)", format: "Syslog/Text", vendors: "Elastic Stack (Logstash, Filebeat, Metricbeat, Elastic Agent)", detector: "logstash|filebeat|metricbeat|elastic.agent keyword with [INFO|WARN|ERROR] or level=/msg= fields" },
+  { name: "Graylog (syslog text)", format: "Syslog/Text", vendors: "Graylog SIEM / log management (text export)", detector: "graylog keyword with message= facility= full_message= level= fields" },
+  { name: "AWS GuardDuty (JSON)", format: "JSON", vendors: "AWS GuardDuty threat detection (API/SNS event)", detector: "type=Category:Service/Sub + severity(number) + accountId + region in JSON" },
+  { name: "AWS Config (JSON)", format: "JSON", vendors: "AWS Config compliance change notification", detector: "configRuleName + complianceType=COMPLIANT|NON_COMPLIANT + configurationItem in JSON" },
+  { name: "GCP Cloud Audit Log (JSON)", format: "JSON", vendors: "GCP Cloud Audit Logging (Cloud Logging JSON)", detector: "protoPayload.methodName + protoPayload.authenticationInfo + logName=cloudaudit in JSON" },
+  { name: "Cloudflare Logpush (JSON)", format: "JSON", vendors: "Cloudflare Logpush, Cloudflare WAF / Firewall JSON", detector: "RayID + Action + ClientIP in JSON (Cloudflare Logpush format)" },
+  { name: "Bug Bounty (HackerOne/Bugcrowd)", format: "JSON", vendors: "HackerOne, Bugcrowd bug bounty platform reports", detector: "type=report + severity.rating + title in JSON" },
+  { name: "Semgrep SAST", format: "JSON", vendors: "Semgrep static analysis, SCA", detector: "check_id + path + extra.severity in JSON" },
+  { name: "Container Scan (Anchore/Grype)", format: "JSON", vendors: "Anchore, Grype, Trivy container vulnerability scan", detector: "vulnerability.id=CVE-* + artifact.name in JSON" },
+  { name: "IaC Scan (KICS/Checkov)", format: "JSON", vendors: "KICS, Checkov, Terraform compliance scanners", detector: "check_id=CKV_*/KICS_* + check_result + file_path in JSON" },
 ];
