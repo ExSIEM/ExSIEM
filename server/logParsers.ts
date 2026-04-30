@@ -5379,6 +5379,107 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 70 — ServiceNow, Jira Service Mgmt, BMC Remedy, PagerDuty, Opsgenie ──────────────────
+
+// ServiceNow ITSM syslog
+//   servicenow: incident_id=INC0012345 event=IncidentCreated priority=1 category=Security assignment_group=SOC_Team user=jsmith
+function parseServiceNowSyslog(line: string): NormalizedLog | null {
+  if (!/\bservicenow\b/i.test(line)) return null;
+  if (!/\b(?:incident_id=INC|event=IncidentCreated|event=IncidentResolved|change_request=CHG|sys_id=|assignment_group=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=([\w]+)/i.exec(line)?.[1] ?? "SNOWEvent";
+  const incidentId = /\b(?:incident_id|change_request)=([\w]+)/i.exec(line)?.[1] ?? "";
+  const priority = /\bpriority=(\w+)/i.exec(line)?.[1] ?? "";
+  const category = /\bcategory=([\w_\-]+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
+  const assignmentGroup = /\bassignment_group=([\w_\-]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { "1": "critical", "2": "error", "3": "warn", "4": "info", "5": "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "servicenow",
+    level: sevMap[priority] ?? "info",
+    category: "itsm",
+    message: `ServiceNow: ${event}${incidentId ? ` id=${incidentId}` : ""}${priority ? ` priority=${priority}` : ""}${category ? ` category=${category}` : ""}${assignmentGroup ? ` group=${assignmentGroup}` : ""}`,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parseServiceNowSyslog",
+  };
+}
+
+// Jira Service Management (JSM) syslog
+//   jira-service-management: issue_key=ITSEC-1234 event=IssueCreated priority=Critical reporter=jdoe assignee=soc_team project=ITSEC
+function parseJiraSMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm|jiraservice)\b/i.test(line)) return null;
+  if (!/\b(?:issue_key=[A-Z]+-\d+|event=IssueCreated|event=Issue|project=[A-Z]+|reporter=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=([\w]+)/i.exec(line)?.[1] ?? "JSMEvent";
+  const issueKey = /\bissue_key=([\w\-]+)/i.exec(line)?.[1] ?? "";
+  const priority = /\bpriority=(\w+)/i.exec(line)?.[1] ?? "";
+  const reporter = /\breporter=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
+  const assignee = /\bassignee=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
+  const project = /\bproject=([A-Z]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "jira-service-management",
+    level: sevMap[priority.toLowerCase()] ?? "info",
+    category: "itsm",
+    message: `Jira SM: ${event}${issueKey ? ` issue=${issueKey}` : ""}${priority ? ` priority=${priority}` : ""}${project ? ` project=${project}` : ""}${reporter ? ` reporter=${reporter}` : ""}`,
+    user: reporter || undefined,
+    rawLine: line,
+    parserUsed: "parseJiraSMSyslog",
+  };
+}
+
+// BMC Remedy ITSM syslog
+//   bmc-remedy: ticket_id=INC000000001234 event=TicketCreated priority=High category=Security summary="Failed logins" assignee=jdoe
+function parseBMCRemedySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:bmc[.\-]remedy|remedy[.\-]itsm|bmc.*itsm)\b/i.test(line)) return null;
+  if (!/\b(?:ticket_id=INC|event=Ticket|category=Security|assignee=|bmc.*remedy)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=([\w]+)/i.exec(line)?.[1] ?? "RemedyEvent";
+  const ticketId = /\bticket_id=([\w]+)/i.exec(line)?.[1] ?? "";
+  const priority = /\bpriority=(\w+)/i.exec(line)?.[1] ?? "";
+  const category = /\bcategory=([\w_\-]+)/i.exec(line)?.[1] ?? "";
+  const assignee = /\bassignee=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { critical: "critical", high: "error", medium: "warn", low: "info" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "bmc-remedy",
+    level: sevMap[priority.toLowerCase()] ?? "info",
+    category: "itsm",
+    message: `BMC Remedy: ${event}${ticketId ? ` ticket=${ticketId}` : ""}${priority ? ` priority=${priority}` : ""}${category ? ` category=${category}` : ""}${assignee ? ` assignee=${assignee}` : ""}`,
+    user: assignee || undefined,
+    rawLine: line,
+    parserUsed: "parseBMCRemedySyslog",
+  };
+}
+
+// PagerDuty incident syslog
+//   pagerduty: incident_id=Q1234ABCD5678 event=trigger service=SecurityAlert urgency=high user=jdoe escalation_policy=SOC_OnCall
+function parsePagerDutySyslog(line: string): NormalizedLog | null {
+  if (!/\bpagerduty\b/i.test(line)) return null;
+  if (!/\b(?:incident_id=[A-Z0-9]{12}|event=trigger|event=resolve|service=|escalation_policy=|pagerduty)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const event = /\bevent=(\w+)/i.exec(line)?.[1] ?? "PDEvent";
+  const incidentId = /\bincident_id=([\w]+)/i.exec(line)?.[1] ?? "";
+  const service = /\bservice=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
+  const urgency = /\burgency=(\w+)/i.exec(line)?.[1] ?? "";
+  const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
+  const policy = /\bescalation_policy=([\w_\-]+)/i.exec(line)?.[1] ?? "";
+  const sevMap: Record<string, string> = { high: "error", low: "warn" };
+  return {
+    timestamp: ts ?? new Date(),
+    source: "pagerduty",
+    level: sevMap[urgency.toLowerCase()] ?? "warn",
+    category: "incident_management",
+    message: `PagerDuty: ${event}${service ? ` service=${service}` : ""}${urgency ? ` urgency=${urgency}` : ""}${policy ? ` policy=${policy}` : ""}${incidentId ? ` id=${incidentId}` : ""}`,
+    user: user || undefined,
+    rawLine: line,
+    parserUsed: "parsePagerDutySyslog",
+  };
+}
+
 // ── Batch 69 — HashiCorp Vault, CyberArk EPM, Thales Luna HSM, AWS Secrets Manager, Azure Key Vault ──
 
 // CyberArk EPM (Endpoint Privilege Manager) syslog
@@ -6043,6 +6144,58 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 70 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// ServiceNow ITSM JSON
+//   { "incident_id": "INC0012345", "event": "IncidentCreated", "priority": "1", "category": "Security", "assignment_group": "SOC_Team", "user": "jsmith" }
+function parseServiceNowJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const event = obj.event ?? obj.eventType ?? obj.type ?? "";
+  const incidentId = obj.incident_id ?? obj.number ?? obj.sys_id ?? "";
+  const priority = String(obj.priority ?? obj.urgency ?? "");
+  const category = obj.category ?? obj.subcategory ?? "";
+  const user = obj.user ?? obj.opened_by ?? obj.caller_id ?? "";
+  const assignmentGroup = obj.assignment_group ?? obj.assigned_to ?? "";
+  if (!event || (!incidentId && !assignmentGroup)) return null;
+  if (!/\b(?:IncidentCreated|IncidentResolved|ChangeRequest|Problem|ServiceNow|SNOW|INC|CHG)\b/i.test(String(event) + String(incidentId) + String(obj.source ?? ""))) return null;
+  const sevMap: Record<string, string> = { "1": "critical", "2": "error", "3": "warn", "4": "info", "5": "info" };
+  return {
+    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
+    source: "servicenow",
+    level: sevMap[priority] ?? "info",
+    category: "itsm",
+    message: `ServiceNow: ${event}${incidentId ? ` id=${incidentId}` : ""}${priority ? ` priority=${priority}` : ""}${category ? ` category=${category}` : ""}${assignmentGroup ? ` group=${assignmentGroup}` : ""}`,
+    user: String(user) || undefined,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parseServiceNowJson",
+  };
+}
+
+// PagerDuty JSON (webhook event)
+//   { "event": { "data": { "id": "Q1234ABCD5678", "title": "High CPU", "service": { "name": "SecurityAlert" }, "urgency": "high", "escalation_policy": { "name": "SOC_OnCall" } } } }
+function parsePagerDutyJson(obj: any): NormalizedLog | null {
+  if (!obj) return null;
+  const eventType = obj.event?.event_type ?? obj.event_type ?? obj.event ?? "";
+  const data = obj.event?.data ?? obj.data ?? obj;
+  const incidentId = data.id ?? obj.id ?? "";
+  const title = data.title ?? data.summary ?? "";
+  const service = data.service?.name ?? data.service ?? "";
+  const urgency = data.urgency ?? obj.urgency ?? "";
+  const policy = data.escalation_policy?.name ?? data.escalation_policy ?? "";
+  if (!incidentId || !title) return null;
+  if (!/\b(?:pagerduty|trigger|resolve|acknowledge|incident|escalate)\b/i.test(String(eventType) + String(obj.integration_key ?? "") + String(incidentId))) return null;
+  const sevMap: Record<string, string> = { high: "error", low: "warn" };
+  return {
+    timestamp: obj.event?.occurred_at ? new Date(obj.event.occurred_at) : new Date(),
+    source: "pagerduty",
+    level: sevMap[String(urgency).toLowerCase()] ?? "warn",
+    category: "incident_management",
+    message: `PagerDuty: ${eventType || "alert"}${service ? ` service=${service}` : ""}${urgency ? ` urgency=${urgency}` : ""}${policy ? ` policy=${policy}` : ""}${incidentId ? ` id=${incidentId}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "parsePagerDutyJson",
   };
 }
 
@@ -24838,6 +24991,20 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 70 JSON parsers — ServiceNow, PagerDuty, Opsgenie ─────────────────────────────────
+
+    // ServiceNow ITSM — needs event (IncidentCreated etc.) + incident_id (INC*) + priority
+    const snowJ = parseServiceNowJson(obj);
+    if (snowJ) return snowJ;
+
+    // PagerDuty — needs event.data.id + event_type (trigger/resolve etc.) + urgency
+    const pdJ = parsePagerDutyJson(obj);
+    if (pdJ) return pdJ;
+
+    // Opsgenie — needs action (Create/Acknowledge) + alert.alertId + priority (P1-P5)
+    const opsgenieJ = parseOpsGenieJson(obj);
+    if (opsgenieJ) return opsgenieJ;
+
     // ── Batch 69 JSON parsers — HashiCorp Vault, CyberArk EPM, AWS Secrets, Azure KV ────────────
 
     // HashiCorp Vault — needs request.operation|path + auth.display_name + time
@@ -28075,6 +28242,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 70 — ServiceNow, Jira SM, BMC Remedy, PagerDuty, Opsgenie ────────────────────────────
+
+  // 497. ServiceNow ITSM
+  if (/\bservicenow\b/i.test(trimmed) && /\b(?:incident_id=INC|event=IncidentCreated|event=IncidentResolved|change_request=CHG|sys_id=|assignment_group=)\b/i.test(trimmed)) {
+    const parsed = parseServiceNowSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 498. Jira Service Management (JSM)
+  if (/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm|jiraservice)\b/i.test(trimmed) && /\b(?:issue_key=[A-Z]+-\d+|event=IssueCreated|event=Issue|project=[A-Z]+|reporter=)\b/i.test(trimmed)) {
+    const parsed = parseJiraSMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 499. BMC Remedy ITSM
+  if (/\b(?:bmc[.\-]remedy|remedy[.\-]itsm|bmc.*itsm)\b/i.test(trimmed) && /\b(?:ticket_id=INC|event=Ticket|category=Security|assignee=|bmc.*remedy)\b/i.test(trimmed)) {
+    const parsed = parseBMCRemedySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 500. PagerDuty incident
+  if (/\bpagerduty\b/i.test(trimmed) && /\b(?:incident_id=[A-Z0-9]{12}|event=trigger|event=resolve|service=|escalation_policy=)\b/i.test(trimmed)) {
+    const parsed = parsePagerDutySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 501. Opsgenie alert
+  if (/\bopsgenie\b/i.test(trimmed) && /\b(?:alert_id=|event=Create|event=Acknowledge|priority=P[1-5]|team=)\b/i.test(trimmed)) {
+    const parsed = parseOpsGenieSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 69 — HashiCorp Vault, CyberArk EPM, Thales Luna HSM, AWS Secrets, Azure Key Vault ───
 
   // 492. HashiCorp Vault audit
@@ -30101,6 +30300,16 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 70: ServiceNow, Jira Service Management, BMC Remedy, PagerDuty, Opsgenie ──────────────
+  { name: "ServiceNow ITSM (syslog)", format: "Syslog/Text", vendors: "ServiceNow IT Service Management syslog", detector: "servicenow keyword with incident_id=INC|event=IncidentCreated|change_request=CHG fields" },
+  { name: "Jira Service Management (syslog)", format: "Syslog/Text", vendors: "Jira Service Management (JSM) ITSM syslog", detector: "jira-service-management|jira-sm keyword with issue_key=[A-Z]+-N|event=IssueCreated fields" },
+  { name: "BMC Remedy ITSM (syslog)", format: "Syslog/Text", vendors: "BMC Remedy IT Service Management syslog", detector: "bmc-remedy|remedy-itsm keyword with ticket_id=INC|event=Ticket|category=Security fields" },
+  { name: "PagerDuty (syslog)", format: "Syslog/Text", vendors: "PagerDuty incident management syslog", detector: "pagerduty keyword with incident_id (12-char) | event=trigger|resolve|escalation_policy= fields" },
+  { name: "Opsgenie (syslog)", format: "Syslog/Text", vendors: "Atlassian Opsgenie alert management syslog", detector: "opsgenie keyword with alert_id=|event=Create|priority=P[1-5]|team= fields" },
+  { name: "ServiceNow ITSM (JSON)", format: "JSON", vendors: "ServiceNow ITSM JSON webhook event", detector: "event (IncidentCreated etc.) + incident_id (INC*) + priority + assignment_group in JSON" },
+  { name: "PagerDuty (JSON)", format: "JSON", vendors: "PagerDuty incident webhook JSON event", detector: "event.data.id + event_type (trigger/resolve) + urgency + escalation_policy in JSON" },
+  { name: "Opsgenie (JSON)", format: "JSON", vendors: "Atlassian Opsgenie alert webhook JSON", detector: "action (Create/Acknowledge/Close) + alert.alertId + priority (P1-P5) in JSON" },
 
   // ── Batch 69: HashiCorp Vault, CyberArk EPM, Thales Luna HSM, AWS Secrets Manager, Azure Key Vault ─
   { name: "HashiCorp Vault (syslog)", format: "Syslog/Text", vendors: "HashiCorp Vault secrets management audit syslog", detector: "vault keyword with auth.type=|operation=login|client_token=|mount_type=kv fields" },
