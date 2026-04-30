@@ -5053,6 +5053,200 @@ function parseAlibabaCloud(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 23 text parsers ─────────────────────────────────────────────────────
+
+// OPNsense (FreeBSD-based open-source firewall/router) filterlog
+//   <priority>timestamp hostname filterlog[...]: rule,subrule,anchor,tracker,int,dir,proto,src,dst,sport,dport,flags
+function parseOPNsense(line: string): NormalizedLog | null {
+  if (!/opnsense|OPNsense|filterlog/i.test(line)) return null;
+  if (!/\bfilterlog\b|ruleset=|in\b.*\bout\b|\bpass\b|\bblock\b/i.test(line)) return null;
+  const parts = line.split(",");
+  const action = /block/i.test(parts[0] || line) ? "deny" : "allow";
+  const protocol = parts[7] || "";
+  const srcIp = parts[8] || "";
+  const dstIp = parts[9] || "";
+  const srcPort = parts[10] || "";
+  const dstPort = parts[11] || "";
+  const iface = parts[4] || "";
+  const isDeny = action === "deny";
+  return {
+    timestamp: new Date(),
+    source: "opnsense",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[OPNsense] action=${action} proto=${protocol} src=${srcIp}:${srcPort} dst=${dstIp}:${dstPort} iface=${iface}`,
+    sourceIp: /^\d+\.\d+\.\d+\.\d+$/.test(srcIp) ? srcIp : undefined,
+    destinationIp: /^\d+\.\d+\.\d+\.\d+$/.test(dstIp) ? dstIp : undefined,
+    port: /^\d+$/.test(dstPort) ? parseInt(dstPort) : undefined,
+    protocol: protocol || undefined,
+    action,
+    rawLine: line,
+    parserUsed: "opnsense",
+  };
+}
+
+// Stormshield Network Security (NETASQ) syslog
+//   id=... time=... fw=... pri=... src=... dst=... srcport=... dstport=... proto=... action=pass|block
+function parseStormshield(line: string): NormalizedLog | null {
+  if (!/stormshield|Stormshield|NETASQ|netasq/i.test(line)) return null;
+  const kv: Record<string, string> = {};
+  line.replace(/(\w+)="([^"]*?)"/g, (_, k, v) => { kv[k] = v; return ""; });
+  line.replace(/(\w+)=([^\s"]+)/g, (_, k, v) => { kv[k] = kv[k] || v; return ""; });
+  const srcIp = kv.src || kv.srcip;
+  const dstIp = kv.dst || kv.dstip;
+  const action = kv.action || kv.op || "";
+  const isDeny = /block|deny|drop/i.test(action);
+  return {
+    timestamp: kv.time ? new Date(kv.time) : new Date(),
+    source: "stormshield",
+    level: isDeny ? "warn" : "info",
+    category: "firewall",
+    message: `[Stormshield] action=${action} src=${srcIp || ""} dst=${dstIp || ""} proto=${kv.proto || ""} srcport=${kv.srcport || ""} dstport=${kv.dstport || ""}`,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: kv.dstport ? parseInt(kv.dstport) : undefined,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "stormshield",
+  };
+}
+
+// Tufin SecureTrack / SecureChange firewall policy management syslog
+//   Tufin: policy_name=... rule_change=... device=... user=... action=approve|deny|create|delete
+function parseTufin(line: string): NormalizedLog | null {
+  if (!/tufin|Tufin|SecureTrack|SecureChange/i.test(line)) return null;
+  if (!/policy|rule_change=|device=|change_request|ticket/i.test(line)) return null;
+  const user = line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const device = line.match(/\bdevice[=:\s]+([^\s,;]+)/i)?.[1];
+  const action = line.match(/\baction[=:\s]+([^\s,;]+)/i)?.[1];
+  const policy = line.match(/\bpolicy_?name[=:\s]+([^\s,;]+)/i)?.[1];
+  const ticket = line.match(/\bticket[=:\s]+([^\s,;]+)/i)?.[1];
+  const isDenied = /deny|reject|block/i.test(action || "");
+  return {
+    timestamp: new Date(),
+    source: "tufin",
+    level: isDenied ? "warn" : "info",
+    category: "application",
+    message: `[Tufin] action=${action || ""} policy="${policy || ""}" device=${device || ""} user=${user || ""} ticket=${ticket || ""}`,
+    user,
+    action: isDenied ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "tufin",
+  };
+}
+
+// OpenStack Keystone identity service auth log
+//   keystone: User <user> authenticated successfully from <ip>
+//   keystone.common.wsgi ERROR ... Unauthorized ...
+function parseOpenStackKeystone(line: string): NormalizedLog | null {
+  if (!/keystone|Keystone/i.test(line)) return null;
+  if (!/authenticated|Unauthorized|token|user_id|project_id|ERROR|WARNING|audit/i.test(line)) return null;
+  const user = line.match(/\buser(?:_id)?\s*[=:]\s*([^\s,;]+)/i)?.[1] || line.match(/User\s+([^\s]+)\s+authenticated/i)?.[1];
+  const srcIp = line.match(/from\s+([\d.]+)/i)?.[1] || line.match(/\bclient_ip[=:\s]+([\d.]+)/i)?.[1];
+  const isError = /Unauthorized|ERROR|CRITICAL|authentication fail/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "openstack-keystone",
+    level: isError ? "warn" : "info",
+    category: "authentication",
+    message: `[Keystone] ${line.replace(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*?\s+/, "").substring(0, 300)}`,
+    sourceIp: srcIp,
+    user,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "openstack-keystone",
+  };
+}
+
+// Proxmox VE (Virtual Environment) cluster syslog
+//   pve: cluster: corosync|pveproxy|pvedaemon|pvenetcommit log entries
+//   pvedaemon[pid]: user <user>@pve: authentication failure
+function parseProxmoxVE(line: string): NormalizedLog | null {
+  if (!/proxmox|Proxmox|pveproxy|pvedaemon|pvenetcommit|pve-manager|corosync.*proxmox/i.test(line)) return null;
+  if (!/authentication|task|backup|migration|create|delete|start|stop|shutdown|qemu|lxc/i.test(line)) return null;
+  const user = line.match(/user\s+([^\s@]+@\w+)/i)?.[1] || line.match(/\buser[=:\s]+([^\s,;]+)/i)?.[1];
+  const vmId = line.match(/\bvmid[=:\s]+(\d+)/i)?.[1] || line.match(/\bVM\s+(\d+)/i)?.[1];
+  const action = line.match(/\btask[=:\s]+([^\s,;]+)/i)?.[1] || line.match(/\boperation[=:\s]+([^\s,;]+)/i)?.[1];
+  const isError = /authentication failure|error|fail|denied/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "proxmox",
+    level: isError ? "warn" : "info",
+    category: "system",
+    message: `[Proxmox VE] ${line.substring(0, 300)}`,
+    user,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "proxmox",
+  };
+}
+
+// VMware ESXi / vSphere hostd/vpxa syslog
+//   hostd: Hostd: verbose ... or vpxa: VpxaHalVmPowerOpHandler ...
+//   esxi: <pid> <sev> <daemon>: <message>
+function parseVMwareESXi(line: string): NormalizedLog | null {
+  if (!/vmware|esxi|ESXi|hostd|vpxa|vmkernel|vobd|vpxd|vmx\[/i.test(line)) return null;
+  if (!/hostd|vpxa|vmkernel|vobd|vpxd|vmx\[|esxcfg|esxcli|esxi/i.test(line)) return null;
+  const vm = line.match(/\bvm[:\s]+"([^"]+)"/i)?.[1] || line.match(/\bvmx[=:\s]+([^\s,;]+)/i)?.[1];
+  const isError = /error|fail|critical|panic|warning/i.test(line);
+  return {
+    timestamp: new Date(),
+    source: "vmware-esxi",
+    level: /error|critical|panic/i.test(line) ? "error" : isError ? "warn" : "info",
+    category: "system",
+    message: `[VMware ESXi] ${line.substring(0, 300)}`,
+    hostname: vm,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "vmware-esxi",
+  };
+}
+
+// Microsoft Hyper-V / Windows Server virtualization event (from Windows Event Log text export)
+//   Hyper-V-Worker event id=... VirtualMachineName=... GuestOSType=... Result=...
+function parseHyperV(line: string): NormalizedLog | null {
+  if (!/hyper.?v|Hyper-V|VMMS|VirtualMachine/i.test(line)) return null;
+  if (!/VirtualMachineName=|EventID=|vmid=|GuestOS|checkpoint|snapshot|migration|start|stop|fail/i.test(line)) return null;
+  const vmName = line.match(/\bVirtualMachineName[=:\s]+([^\s,;]+)/i)?.[1];
+  const eventId = line.match(/\bEventID[=:\s]+(\d+)/i)?.[1];
+  const result = line.match(/\bResult[=:\s]+(\w+)/i)?.[1];
+  const isError = /fail|error|denied/i.test(result || line);
+  return {
+    timestamp: new Date(),
+    source: "hyper-v",
+    level: isError ? "error" : "info",
+    category: "system",
+    message: `[Hyper-V] eventId=${eventId || ""} vm="${vmName || ""}" result=${result || ""} ${line.substring(0, 200)}`,
+    hostname: vmName,
+    action: isError ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "hyper-v",
+  };
+}
+
+// Cohesity DataProtect backup/recovery platform syslog
+//   cohesity: cluster=... policy=... job_name=... status=Success|Failed|Canceled bytes_transferred=...
+function parseCohesity(line: string): NormalizedLog | null {
+  if (!/cohesity|Cohesity/i.test(line)) return null;
+  if (!/job_name=|policy=|backup|recovery|cluster=|status=|protection/i.test(line)) return null;
+  const cluster = line.match(/\bcluster[=:\s]+([^\s,;]+)/i)?.[1];
+  const job = line.match(/\bjob_?name[=:\s]+([^\s,;]+)/i)?.[1];
+  const status = line.match(/\bstatus[=:\s]+(\w+)/i)?.[1];
+  const policy = line.match(/\bpolicy[=:\s]+([^\s,;]+)/i)?.[1];
+  const bytes = line.match(/\bbytes_?transferred[=:\s]+(\d+)/i)?.[1];
+  const isFailure = /fail|error|cancel/i.test(status || "");
+  return {
+    timestamp: new Date(),
+    source: "cohesity",
+    level: isFailure ? "error" : "info",
+    category: "application",
+    message: `[Cohesity] job="${job || ""}" status=${status || ""} cluster=${cluster || ""} policy=${policy || ""} bytes=${bytes || ""}`,
+    action: isFailure ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "cohesity",
+  };
+}
+
 // ── Batch 22 text parsers ─────────────────────────────────────────────────────
 
 // SELinux AVC denial (audit.log / /var/log/audit/audit.log)
@@ -5490,6 +5684,192 @@ function parseSonatypeNexusJson(obj: any): NormalizedLog | null {
     action: obj.threatLevel >= 4 ? "deny" : "allow",
     rawLine: JSON.stringify(obj).substring(0, 500),
     parserUsed: "sonatype-nexus-json",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ── Batch 23 JSON parsers ─────────────────────────────────────────────────────
+
+// AlgoSec Firewall Analyzer policy/change JSON
+//   { "changeRequestId": "...", "deviceName": "...", "changeType": "...",
+//     "riskLevel": "Critical|High|Medium|Low", "status": "Approved|Pending|Rejected" }
+function parseAlgoSec(obj: any): NormalizedLog | null {
+  if (!obj?.changeRequestId && !obj?.requestId) return null;
+  if (!obj?.deviceName || !obj?.riskLevel) return null;
+  if (!/Critical|High|Medium|Low|None/i.test(obj.riskLevel)) return null;
+  const isHigh = /Critical|High/i.test(obj.riskLevel);
+  const isRejected = /Rejected|Denied/i.test(obj.status || "");
+  return {
+    timestamp: obj.createdAt ? new Date(obj.createdAt) : new Date(),
+    source: "algosec",
+    level: isHigh ? "error" : /Medium/i.test(obj.riskLevel) ? "warn" : "info",
+    category: "firewall",
+    message: `[AlgoSec] changeId=${obj.changeRequestId || obj.requestId} device=${obj.deviceName} risk=${obj.riskLevel} type=${obj.changeType || ""} status=${obj.status || ""}`,
+    action: isRejected ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "algosec",
+  };
+}
+
+// FireMon Security Intelligence / Policy Manager JSON
+//   { "ruleId": "...", "device": "...", "risk": {...}, "violations": [...],
+//     "lastUsed": "...", "hitCount": N, "unusedDays": N }
+function parseFireMon(obj: any): NormalizedLog | null {
+  if (!obj?.ruleId || !obj?.device) return null;
+  if (!obj?.risk && !obj?.violations && obj?.hitCount === undefined) return null;
+  if (obj?.rule && !obj?.ruleId) return null;
+  const riskLevel = obj.risk?.level || obj.riskLevel || (obj.violations?.length > 0 ? "High" : "Low");
+  const isHigh = /Critical|High/i.test(riskLevel);
+  return {
+    timestamp: obj.lastModified ? new Date(obj.lastModified) : new Date(),
+    source: "firemon",
+    level: isHigh ? "warn" : "info",
+    category: "firewall",
+    message: `[FireMon] ruleId=${obj.ruleId} device=${obj.device} risk=${riskLevel} violations=${obj.violations?.length || 0} hitCount=${obj.hitCount || 0}`,
+    action: "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "firemon",
+  };
+}
+
+// Rapid7 InsightVM / Nexpose vulnerability scan JSON (site scan result)
+//   { "id": "...", "type": "site-scan|asset-scan", "status": "...",
+//     "assets": N, "vulnerabilities": { "critical": N, "severe": N, "moderate": N } }
+function parseInsightVM(obj: any): NormalizedLog | null {
+  if (!obj?.vulnerabilities?.critical === undefined && !obj?.vulnerabilities?.severe === undefined) return null;
+  if (!obj?.type || !/site.scan|asset.scan|nexpose|insightvm/i.test(obj.type)) return null;
+  if (!obj?.status) return null;
+  const crit = Number(obj.vulnerabilities?.critical || 0);
+  const severe = Number(obj.vulnerabilities?.severe || 0);
+  const mod = Number(obj.vulnerabilities?.moderate || 0);
+  return {
+    timestamp: obj.startTime ? new Date(obj.startTime) : new Date(),
+    source: "insightvm",
+    level: crit > 0 ? "error" : severe > 0 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[InsightVM] type=${obj.type} assets=${obj.assets || 0} critical=${crit} severe=${severe} moderate=${mod} status=${obj.status}`,
+    action: crit > 0 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "insightvm",
+  };
+}
+
+// OpenStack Keystone audit event JSON (oslo.messaging / CADF format)
+//   { "typeURI": "http://schemas.dmtf.org/cloud/audit/1.0/event",
+//     "action": "authenticate|create|delete", "outcome": "success|failure",
+//     "initiator": { "id": "...", "host": { "address": "..." } },
+//     "target": { "id": "...", "typeURI": "service/security/account/user" } }
+function parseOpenStackKeystoneJson(obj: any): NormalizedLog | null {
+  if (!obj?.typeURI || !String(obj.typeURI).includes("cloud/audit")) return null;
+  if (!obj?.action || !obj?.outcome) return null;
+  if (!obj?.initiator?.id && !obj?.initiator?.host) return null;
+  const isFailure = /failure|fail|denied/i.test(obj.outcome);
+  return {
+    timestamp: obj.eventTime ? new Date(obj.eventTime) : new Date(),
+    source: "openstack-keystone",
+    level: isFailure ? "warn" : "info",
+    category: "authentication",
+    message: `[Keystone CADF] action=${obj.action} outcome=${obj.outcome} initiator=${obj.initiator?.id || ""} target=${obj.target?.typeURI || ""}`,
+    sourceIp: obj.initiator?.host?.address,
+    user: obj.initiator?.id || obj.initiator?.name,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "openstack-keystone-json",
+  };
+}
+
+// Proxmox VE API / task log JSON
+//   { "upid": "UPID:node:pid:start:type:id:user@realm:",
+//     "status": "OK|FAILED|stopped", "exitstatus": "OK|error: ...",
+//     "type": "qmcreate|qmstart|vzdump|...", "node": "...", "user": "..." }
+function parseProxmoxJson(obj: any): NormalizedLog | null {
+  if (!obj?.upid || !String(obj.upid).startsWith("UPID:")) return null;
+  if (!obj?.type && !obj?.status) return null;
+  const upidParts = String(obj.upid).split(":");
+  const node = upidParts[1] || obj.node || "";
+  const user = upidParts[7] || obj.user || "";
+  const type = upidParts[5] || obj.type || "";
+  const isFailure = /FAILED|error/i.test(obj.exitstatus || obj.status || "");
+  return {
+    timestamp: obj.starttime ? new Date(Number(obj.starttime) * 1000) : new Date(),
+    source: "proxmox",
+    level: isFailure ? "error" : "info",
+    category: "system",
+    message: `[Proxmox VE] type=${type} node=${node} user=${user} status=${obj.exitstatus || obj.status || ""}`,
+    hostname: node,
+    user,
+    action: isFailure ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "proxmox-json",
+  };
+}
+
+// VMware vSphere / vCenter event JSON (REST API / EventManager)
+//   { "event_type": "VmPoweredOnEvent|VmMigratedEvent|...",
+//     "datacenter": {"name": "..."}, "computeResource": {"name": "..."},
+//     "vm": {"name": "..."}, "userName": "...", "createdTime": "..." }
+function parseVMwarevCenter(obj: any): NormalizedLog | null {
+  if (!obj?.event_type || !obj?.userName) return null;
+  if (!obj?.vm?.name && !obj?.datacenter?.name) return null;
+  if (!/Event$/i.test(obj.event_type)) return null;
+  const isError = /Error|Fail|Unauthorized|Denied/i.test(obj.event_type || "");
+  return {
+    timestamp: obj.createdTime ? new Date(obj.createdTime) : new Date(),
+    source: "vmware-vcenter",
+    level: isError ? "error" : "info",
+    category: "system",
+    message: `[vCenter] event=${obj.event_type} vm="${obj.vm?.name || ""}" user=${obj.userName} datacenter=${obj.datacenter?.name || ""} host=${obj.host?.name || ""}`,
+    user: obj.userName,
+    hostname: obj.vm?.name || obj.host?.name,
+    action: isError ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "vmware-vcenter",
+  };
+}
+
+// Cohesity DataProtect backup/recovery alert JSON (REST API alert)
+//   { "id": 12345, "alertType": "kProtectionJobFailed|kSoftwareUpgrade...",
+//     "severity": "kCritical|kWarning|kInfo", "alertState": "kOpen|kResolved",
+//     "propertyList": [{"key": "jobName", "value": "..."}] }
+function parseCohesityJson(obj: any): NormalizedLog | null {
+  if (!obj?.alertType || !obj?.severity) return null;
+  if (!/kCritical|kWarning|kInfo|kMedium|kHigh/i.test(obj.severity)) return null;
+  if (!obj?.alertState || !/kOpen|kResolved|kSuppressed/i.test(obj.alertState)) return null;
+  const jobName = (obj.propertyList || []).find((p: any) => p.key === "jobName")?.value || "";
+  const cluster = (obj.propertyList || []).find((p: any) => p.key === "clusterName")?.value || "";
+  const isCritical = /kCritical|kWarning/i.test(obj.severity);
+  return {
+    timestamp: obj.latestTimestampUsecs ? new Date(obj.latestTimestampUsecs / 1000) : new Date(),
+    source: "cohesity",
+    level: /kCritical/i.test(obj.severity) ? "error" : /kWarning/i.test(obj.severity) ? "warn" : "info",
+    category: "application",
+    message: `[Cohesity] alert=${obj.alertType} severity=${obj.severity} state=${obj.alertState} job="${jobName}" cluster=${cluster}`,
+    action: isCritical ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "cohesity-json",
+  };
+}
+
+// Nessus / Tenable.io vulnerability scan result JSON
+//   { "scan_id": "...", "scan_end": timestamp, "hosts": [{"hostname":"...","critical":N,"high":N}],
+//     "hosts_total": N, "critical": N, "high": N }
+function parseNessusScanJson(obj: any): NormalizedLog | null {
+  if (!obj?.scan_id || !obj?.hosts_total === undefined) return null;
+  if (!obj?.hosts || !Array.isArray(obj.hosts)) return null;
+  if (obj?.critical === undefined && obj?.high === undefined) return null;
+  const crit = Number(obj.critical || 0);
+  const high = Number(obj.high || 0);
+  const medium = Number(obj.medium || 0);
+  const hostCount = Number(obj.hosts_total || obj.hosts.length);
+  return {
+    timestamp: obj.scan_end ? new Date(Number(obj.scan_end) * 1000) : new Date(),
+    source: "nessus",
+    level: crit > 0 ? "error" : high > 0 ? "warn" : "info",
+    category: "vulnerability",
+    message: `[Nessus] scanId=${obj.scan_id} hosts=${hostCount} critical=${crit} high=${high} medium=${medium}`,
+    action: crit > 0 ? "deny" : "allow",
+    rawLine: JSON.stringify(obj).substring(0, 500),
+    parserUsed: "nessus-scan-json",
   };
 }
 
@@ -7657,7 +8037,7 @@ function parseClarotyDragosSyslog(line: string): NormalizedLog | null {
 
 // Rapid7 InsightVM / Nexpose vulnerability syslog
 //   r7-insight|nexpose: scan_start|scan_end|vulnerability_found asset=... vuln=...
-function parseInsightVM(line: string): NormalizedLog | null {
+function parseInsightVMSyslog(line: string): NormalizedLog | null {
   if (!/insightvm|InsightVM|nexpose|Nexpose|rapid7.*scan/i.test(line)) return null;
   const asset = line.match(/\basset[=:]\s*([^\s,]+)/i)?.[1] || line.match(/\bhost[=:]\s*([^\s,]+)/i)?.[1];
   const vuln = line.match(/\bvuln(?:erability)?[=:]\s*"?([^"\s,]+)"?/i)?.[1];
@@ -10517,6 +10897,40 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 23 JSON parsers ────────────────────────────────────────────────
+
+    // AlgoSec firewall change analysis — needs changeRequestId + deviceName + riskLevel
+    const algoSec = parseAlgoSec(obj);
+    if (algoSec) return algoSec;
+
+    // FireMon Security Intelligence rule analysis — needs ruleId + device + risk/violations
+    const fireMon = parseFireMon(obj);
+    if (fireMon) return fireMon;
+
+    // Rapid7 InsightVM / Nexpose scan result — needs type=site-scan + vulnerabilities.critical
+    const insightVM = parseInsightVM(obj);
+    if (insightVM) return insightVM;
+
+    // OpenStack Keystone CADF audit — needs typeURI containing cloud/audit + action + outcome
+    const osKeystoneJson = parseOpenStackKeystoneJson(obj);
+    if (osKeystoneJson) return osKeystoneJson;
+
+    // Proxmox VE task JSON — needs upid starting with UPID: + type + status
+    const proxmoxJson = parseProxmoxJson(obj);
+    if (proxmoxJson) return proxmoxJson;
+
+    // VMware vCenter event JSON — needs event_type ending in Event + userName + vm.name
+    const vCenterJson = parseVMwarevCenter(obj);
+    if (vCenterJson) return vCenterJson;
+
+    // Cohesity DataProtect alert JSON — needs alertType + severity=kCritical|kWarning + alertState
+    const cohesityJson = parseCohesityJson(obj);
+    if (cohesityJson) return cohesityJson;
+
+    // Nessus / Tenable.io scan summary JSON — needs scan_id + hosts[] + critical/high vuln counts
+    const nessusScanJson = parseNessusScanJson(obj);
+    if (nessusScanJson) return nessusScanJson;
+
     // ── Batch 22 JSON parsers ────────────────────────────────────────────────
 
     // Check Point CloudGuard/Harmony alert — needs blade + verdict=Malicious|Suspicious
@@ -11899,9 +12313,9 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 174. Rapid7 InsightVM / Nexpose
+  // 174. Rapid7 InsightVM / Nexpose (syslog)
   if (/insightvm|InsightVM|nexpose|Nexpose|rapid7.*scan/i.test(trimmed)) {
-    const parsed = parseInsightVM(trimmed);
+    const parsed = parseInsightVMSyslog(trimmed);
     if (parsed) return parsed;
   }
 
@@ -12287,6 +12701,56 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   // 237. Cisco Umbrella DNS Security syslog
   if (/umbrella|Umbrella/i.test(trimmed) && /verdict=|categories=|domain=|identity=/i.test(trimmed)) {
     const parsed = parseCiscoUmbrellaDNS(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // ── Batch 23 text parsers ────────────────────────────────────────────────
+
+  // 238. OPNsense filterlog syslog
+  if (/opnsense|OPNsense|filterlog/i.test(trimmed) && /\bfilterlog\b|pass\b.*block\b|\bblock\b/i.test(trimmed)) {
+    const parsed = parseOPNsense(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 239. Stormshield Network Security / NETASQ syslog
+  if (/stormshield|Stormshield|NETASQ|netasq/i.test(trimmed)) {
+    const parsed = parseStormshield(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 240. Tufin SecureTrack / SecureChange policy management syslog
+  if (/tufin|Tufin|SecureTrack|SecureChange/i.test(trimmed) && /policy|rule_change=|change_request|ticket/i.test(trimmed)) {
+    const parsed = parseTufin(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 241. OpenStack Keystone identity service auth syslog
+  if (/keystone|Keystone/i.test(trimmed) && /authenticated|Unauthorized|token|user_id|ERROR|audit/i.test(trimmed)) {
+    const parsed = parseOpenStackKeystone(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 242. Proxmox VE cluster syslog
+  if (/proxmox|Proxmox|pveproxy|pvedaemon|pvenetcommit|pve-manager/i.test(trimmed) && /authentication|task|backup|migration|qemu|lxc/i.test(trimmed)) {
+    const parsed = parseProxmoxVE(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 243. VMware ESXi / vSphere hostd/vpxa syslog
+  if (/vmware|ESXi|hostd\b|vpxa\b|vmkernel|vobd\b/i.test(trimmed)) {
+    const parsed = parseVMwareESXi(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 244. Microsoft Hyper-V virtualization event
+  if (/hyper.?v|Hyper-V|VMMS|VirtualMachine/i.test(trimmed) && /VirtualMachineName=|EventID=|migration|checkpoint|snapshot/i.test(trimmed)) {
+    const parsed = parseHyperV(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 245. Cohesity DataProtect backup syslog
+  if (/cohesity|Cohesity/i.test(trimmed) && /job_name=|policy=|backup|recovery|protection/i.test(trimmed)) {
+    const parsed = parseCohesity(trimmed);
     if (parsed) return parsed;
   }
 
@@ -12788,4 +13252,22 @@ export const PARSER_REGISTRY = [
   { name: "Pulsedive Threat Intel", format: "JSON", vendors: "Pulsedive threat intelligence feed / lookup API", detector: "indicator + type=ip|domain|url + risk=critical|high|medium|low + threats[] in JSON" },
   { name: "FortiSIEM (JSON)", format: "JSON", vendors: "Fortinet FortiSIEM REST API incident export", detector: "incidentId + ruleName + status=active|cleared + eventSeverity in JSON" },
   { name: "Microsoft Defender for Endpoint (JSON)", format: "JSON", vendors: "Microsoft Defender for Endpoint (MDE) SIEM connector alert", detector: "machineId + computerDnsName + alertType + severity=High|Medium|Low + status in JSON" },
+
+  // ── Batch 23: firewalls (OPNsense/Stormshield), policy mgmt, virtualization, backup ──
+  { name: "OPNsense", format: "Syslog/filterlog", vendors: "OPNsense open-source firewall (FreeBSD/pf)", detector: "opnsense|OPNsense|filterlog keyword with CSV filterlog fields (rule,subrule,proto,src,dst,port)" },
+  { name: "Stormshield Network Security", format: "Syslog/KV", vendors: "Stormshield Network Security (formerly NETASQ)", detector: "stormshield|Stormshield|NETASQ keyword with src=|dst=|proto=|action=pass|block fields" },
+  { name: "Tufin SecureTrack / SecureChange", format: "Syslog/Text", vendors: "Tufin Orchestration Suite firewall policy management", detector: "tufin|SecureTrack|SecureChange keyword with policy|rule_change=|device=|action= fields" },
+  { name: "OpenStack Keystone (syslog)", format: "Syslog/Text", vendors: "OpenStack Keystone identity service", detector: "keystone keyword with authenticated|Unauthorized|token|user_id|ERROR fields" },
+  { name: "Proxmox VE (syslog)", format: "Syslog/Text", vendors: "Proxmox Virtual Environment hypervisor", detector: "proxmox|pveproxy|pvedaemon keyword with authentication|task|backup|migration|qemu|lxc events" },
+  { name: "VMware ESXi (syslog)", format: "Syslog/Text", vendors: "VMware ESXi / vSphere (hostd, vpxa, vmkernel, vobd)", detector: "esxi|ESXi|hostd|vpxa|vmkernel|vobd keyword in syslog" },
+  { name: "Microsoft Hyper-V", format: "Syslog/Text", vendors: "Microsoft Hyper-V Windows Server virtualization (event log)", detector: "hyper-v|Hyper-V|VMMS|VirtualMachine keyword with VirtualMachineName=|EventID= fields" },
+  { name: "Cohesity DataProtect (syslog)", format: "Syslog/Text", vendors: "Cohesity DataProtect backup and recovery platform", detector: "cohesity keyword with job_name=|policy=|backup|recovery|protection|status= fields" },
+  { name: "AlgoSec (JSON)", format: "JSON", vendors: "AlgoSec Firewall Analyzer / FireFlow policy change", detector: "changeRequestId + deviceName + riskLevel=Critical|High|Medium|Low + status in JSON" },
+  { name: "FireMon Security Intelligence (JSON)", format: "JSON", vendors: "FireMon Security Intelligence / Policy Manager rule analysis", detector: "ruleId + device + risk.level + violations[] + hitCount in JSON" },
+  { name: "Rapid7 InsightVM / Nexpose (JSON)", format: "JSON", vendors: "Rapid7 InsightVM / Nexpose vulnerability scan result", detector: "type=site-scan|asset-scan + vulnerabilities.critical + hosts_total in JSON" },
+  { name: "OpenStack Keystone (CADF JSON)", format: "JSON", vendors: "OpenStack Keystone identity audit (oslo.messaging CADF format)", detector: "typeURI containing cloud/audit + action + outcome + initiator.id in JSON" },
+  { name: "Proxmox VE (JSON)", format: "JSON", vendors: "Proxmox VE REST API task log response", detector: "upid starting with UPID: + type + exitstatus in JSON" },
+  { name: "VMware vCenter (JSON)", format: "JSON", vendors: "VMware vCenter / vSphere EventManager REST API event", detector: "event_type ending in Event + userName + vm.name + datacenter.name in JSON" },
+  { name: "Cohesity DataProtect (JSON)", format: "JSON", vendors: "Cohesity DataProtect REST API alert", detector: "alertType + severity=kCritical|kWarning|kInfo + alertState=kOpen|kResolved in JSON" },
+  { name: "Nessus / Tenable.io Scan (JSON)", format: "JSON", vendors: "Nessus / Tenable.io vulnerability scan summary API", detector: "scan_id + hosts[] + critical + high + hosts_total in JSON" },
 ];
