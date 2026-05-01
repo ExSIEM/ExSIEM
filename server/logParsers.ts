@@ -5482,6 +5482,115 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 117 — Prisma Access, KubeArmor, Security Onion, Elastic Packetbeat, Rancher ────────────
+
+// Palo Alto Prisma Access (SASE) syslog
+//   prisma-access-gateway: src=10.0.5.12 dst=203.0.113.99 proto=TCP dport=443 action=allow tenant=corp-tenant app=ssl prisma_version=2024.1
+function parsePrismaAccessSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:prisma[.\-]access[.\-]gateway|prisma[.\-]access[.\-]service|gpcs[.\-]gw)\b/i.test(line)) return null;
+  if (!/\b(?:prisma_version=|tenant=|url_cat=|app=ssl|app=web-browsing|action=allow|action=deny)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const src = line.match(/src=([\d.]+)/i)?.[1];
+  const dst = line.match(/dst=([\d.]+)/i)?.[1];
+  const dport = line.match(/dport=(\d+)/i)?.[1];
+  const action = line.match(/action=(\w+)/i)?.[1];
+  const app = line.match(/app=(\S+)/i)?.[1];
+  const urlCat = line.match(/url_cat=(\S+)/i)?.[1];
+  const tenant = line.match(/tenant=(\S+)/i)?.[1];
+  const level = action === "deny" || action === "block" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "prisma-access", level, category: "firewall",
+    message: `Prisma Access: ${action ?? "?"} ${app ?? ""}${src ? ` src=${src}` : ""}${dst ? ` dst=${dst}` : ""}${dport ? `:${dport}` : ""}${urlCat ? ` url_cat=${urlCat}` : ""}${tenant ? ` tenant=${tenant}` : ""}`,
+    sourceIp: src, destinationIp: dst, port: dport ? Number(dport) : undefined,
+    hostname: host, rawLine: line, parserUsed: "parsePrismaAccessSyslog",
+  };
+}
+
+// KubeArmor Kubernetes runtime security syslog
+//   kubearmor-relay-server: namespace=production pod=api-server-xyz process=/bin/bash file=/etc/passwd action=Block severity=5 kubearmor_version=1.3.0
+function parseKubeArmorSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kubearmor[.\-]relay[.\-]server|kubearmor[.\-]agent|kubearmor[.\-]daemon)\b/i.test(line)) return null;
+  if (!/\b(?:kubearmor_version=|action=Block|action=Allow|action=Audit|severity=|namespace=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const ns = line.match(/namespace=(\S+)/i)?.[1];
+  const pod = line.match(/pod=(\S+)/i)?.[1];
+  const process = line.match(/process=(\S+)/i)?.[1];
+  const file = line.match(/file=(\S+)/i)?.[1];
+  const action = line.match(/action=(\w+)/i)?.[1];
+  const severity = line.match(/severity=(\d+)/i)?.[1];
+  const level = action === "Block" || Number(severity) >= 5 ? "error" : action === "Audit" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "kubearmor", level, category: "container-security",
+    message: `KubeArmor: ns=${ns ?? "?"} pod=${pod ?? "?"}${process ? ` process=${process}` : ""}${file ? ` file=${file}` : ""} action=${action ?? "?"}${severity ? ` sev=${severity}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseKubeArmorSyslog",
+  };
+}
+
+// Security Onion NSM syslog alert
+//   securityonion-server: alert=ET_MALWARE_CNC sensor=so-sensor-01 src=10.1.2.3 dst=203.0.113.45 proto=TCP dport=4444 severity=high so_version=2.4.60
+function parseSecurityOnionSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:securityonion[.\-]server|securityonion[.\-]agent|so[.\-]sensor|so[.\-]manager)\b/i.test(line)) return null;
+  if (!/\b(?:so_version=|alert=ET_|alert=GPL_|sensor=so-sensor|severity=high|severity=critical)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const alert = line.match(/alert=(\S+)/i)?.[1];
+  const sensor = line.match(/sensor=(\S+)/i)?.[1];
+  const src = line.match(/src=([\d.]+)/i)?.[1];
+  const dst = line.match(/dst=([\d.]+)/i)?.[1];
+  const dport = line.match(/dport=(\d+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = severity === "high" || severity === "critical" ? "error" : severity === "medium" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "security-onion", level, category: "ids",
+    message: `Security Onion: alert=${alert ?? "?"}${sensor ? ` sensor=${sensor}` : ""}${src ? ` src=${src}` : ""}${dst ? ` dst=${dst}` : ""}${dport ? `:${dport}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    sourceIp: src, destinationIp: dst, port: dport ? Number(dport) : undefined,
+    hostname: sensor ?? host, rawLine: line, parserUsed: "parseSecurityOnionSyslog",
+  };
+}
+
+// Elastic Packetbeat network flow syslog
+//   packetbeat-agent: type=flow src=10.1.2.3 dst=203.0.113.45 sport=55123 dport=443 proto=tcp status=Error beat_version=8.12.0
+function parsePacketbeatSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:packetbeat[.\-]agent|packetbeat[.\-]server|elastic[.\-]packetbeat)\b/i.test(line)) return null;
+  if (!/\b(?:beat_version=|type=flow|type=http|type=dns|status=Error|status=OK)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const type = line.match(/type=(\w+)/i)?.[1];
+  const src = line.match(/src=([\d.]+)/i)?.[1];
+  const dst = line.match(/dst=([\d.]+)/i)?.[1];
+  const dport = line.match(/dport=(\d+)/i)?.[1];
+  const proto = line.match(/proto=(\w+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const level = status === "Error" ? "error" : "info";
+  return {
+    timestamp: ts, source: "packetbeat", level, category: "network",
+    message: `Packetbeat: type=${type ?? "?"}${src ? ` src=${src}` : ""}${dst ? ` dst=${dst}` : ""}${dport ? `:${dport}` : ""} ${proto ?? ""} status=${status ?? "?"}`,
+    sourceIp: src, destinationIp: dst, port: dport ? Number(dport) : undefined,
+    protocol: proto, hostname: host, rawLine: line, parserUsed: "parsePacketbeatSyslog",
+  };
+}
+
+// Rancher cluster management syslog
+//   rancher-server: cluster=prod-eks-01 namespace=kube-system event=NodeNotReady reason=KubeletNotReady rancher_version=2.8.0
+function parseRancherSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rancher[.\-]server|rancher[.\-]agent|cattle[.\-]cluster[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:rancher_version=|cluster=|event=NodeNotReady|event=CrashLoop|reason=|namespace=kube-system)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const cluster = line.match(/cluster=(\S+)/i)?.[1];
+  const ns = line.match(/namespace=(\S+)/i)?.[1];
+  const event = line.match(/event=(\S+)/i)?.[1];
+  const reason = line.match(/reason=(\S+)/i)?.[1];
+  const level = event === "NodeNotReady" || event === "CrashLoop" ? "error" : "warn";
+  return {
+    timestamp: ts, source: "rancher", level, category: "container-security",
+    message: `Rancher: cluster=${cluster ?? "?"}${ns ? ` ns=${ns}` : ""} event=${event ?? "?"}${reason ? ` reason=${reason}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseRancherSyslog",
+  };
+}
+
 // ── Batch 116 — VMware NSX, HarfangLab EDR, Centreon, Cylance OPTICS, Cisco Secure Endpoint ─────
 
 // VMware NSX network security syslog
@@ -11532,6 +11641,87 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 117 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Prisma Access JSON traffic event
+//   { "src": "10.0.5.12", "dst": "203.0.113.99", "action": "deny", "app": "ssl", "tenant": "corp-tenant", "prisma_version": "2024.1" }
+function parsePrismaAccessJson(obj: any): NormalizedLog | null {
+  if (!obj?.prisma_version && !(obj?.tenant && obj?.app && obj?.action)) return null;
+  if (!obj?.action || !(obj?.src || obj?.dst)) return null;
+  const level = obj.action === "deny" || obj.action === "block" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.receive_time ?? new Date().toISOString(),
+    source: "prisma-access", level, category: "firewall",
+    message: `Prisma Access: ${obj.action}${obj.app ? ` app=${obj.app}` : ""}${obj.src ? ` src=${obj.src}` : ""}${obj.dst ? ` dst=${obj.dst}` : ""}${obj.url_cat ? ` url_cat=${obj.url_cat}` : ""}${obj.tenant ? ` tenant=${obj.tenant}` : ""}`,
+    sourceIp: obj.src, destinationIp: obj.dst, port: obj.dport ? Number(obj.dport) : undefined,
+    rawLine: JSON.stringify(obj), parserUsed: "parsePrismaAccessJson",
+  };
+}
+
+// KubeArmor JSON security event
+//   { "namespace": "production", "pod": "api-server-xyz", "process": "/bin/bash", "action": "Block", "severity": 5, "kubearmor_version": "1.3.0" }
+function parseKubeArmorJson(obj: any): NormalizedLog | null {
+  if (!obj?.kubearmor_version && !(obj?.namespace && obj?.pod && obj?.action)) return null;
+  if (!obj?.namespace || !obj?.action) return null;
+  const level = obj.action === "Block" || (obj.severity ?? 0) >= 5 ? "error" : obj.action === "Audit" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.UpdatedTime ?? new Date().toISOString(),
+    source: "kubearmor", level, category: "container-security",
+    message: `KubeArmor: ns=${obj.namespace} pod=${obj.pod ?? "?"}${obj.process ? ` process=${obj.process}` : ""}${obj.resource ? ` resource=${obj.resource}` : ""} action=${obj.action}`,
+    hostname: obj.node, rawLine: JSON.stringify(obj), parserUsed: "parseKubeArmorJson",
+  };
+}
+
+// Security Onion JSON alert event
+//   { "alert": { "signature": "ET MALWARE CNC" }, "src_ip": "10.1.2.3", "dest_ip": "203.0.113.45", "severity": "high", "so_version": "2.4.60" }
+function parseSecurityOnionJson(obj: any): NormalizedLog | null {
+  if (!obj?.so_version && !(obj?.alert?.signature && (obj?.src_ip || obj?.source_ip))) return null;
+  if (!(obj?.alert?.signature || obj?.rule?.name)) return null;
+  const sig = obj.alert?.signature ?? obj.rule?.name;
+  const level = obj.severity === "high" || obj.severity === "critical" ? "error" : obj.severity === "medium" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
+    source: "security-onion", level, category: "ids",
+    message: `Security Onion: alert=${sig}${obj.src_ip ? ` src=${obj.src_ip}` : ""}${obj.dest_ip ? ` dst=${obj.dest_ip}` : ""}${obj.severity ? ` severity=${obj.severity}` : ""}`,
+    sourceIp: obj.src_ip ?? obj.source_ip, destinationIp: obj.dest_ip ?? obj.destination_ip,
+    rawLine: JSON.stringify(obj), parserUsed: "parseSecurityOnionJson",
+  };
+}
+
+// Elastic Packetbeat JSON flow event
+//   { "type": "flow", "source": {"ip": "10.1.2.3"}, "destination": {"ip": "203.0.113.45", "port": 443}, "network": {"protocol": "tcp"}, "agent": {"version": "8.12.0"} }
+function parsePacketbeatJson(obj: any): NormalizedLog | null {
+  if (!(obj?.type === "flow" || obj?.type === "http" || obj?.type === "dns") || !obj?.source?.ip) return null;
+  if (!obj?.agent?.type?.includes?.("packetbeat") && obj?.type !== "flow") return null;
+  const srcIp = obj.source?.ip;
+  const dstIp = obj.destination?.ip;
+  const dport = obj.destination?.port;
+  const proto = obj.network?.protocol;
+  const status = obj.http?.response?.status_code;
+  const level = status && status >= 500 ? "error" : "info";
+  return {
+    timestamp: obj["@timestamp"] ?? obj.timestamp ?? new Date().toISOString(),
+    source: "packetbeat", level, category: "network",
+    message: `Packetbeat: type=${obj.type ?? "flow"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${dport ? `:${dport}` : ""} ${proto ?? ""}${status ? ` http=${status}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, port: dport ? Number(dport) : undefined,
+    protocol: proto, rawLine: JSON.stringify(obj), parserUsed: "parsePacketbeatJson",
+  };
+}
+
+// Rancher JSON cluster event
+//   { "cluster": "prod-eks-01", "namespace": "kube-system", "event": "NodeNotReady", "reason": "KubeletNotReady", "rancher_version": "2.8.0" }
+function parseRancherJson(obj: any): NormalizedLog | null {
+  if (!obj?.rancher_version && !(obj?.cluster && obj?.event)) return null;
+  if (!obj?.cluster || !obj?.event) return null;
+  const level = obj.event === "NodeNotReady" || obj.event === "CrashLoopBackOff" ? "error" : "warn";
+  return {
+    timestamp: obj.timestamp ?? obj.creationTimestamp ?? new Date().toISOString(),
+    source: "rancher", level, category: "container-security",
+    message: `Rancher: cluster=${obj.cluster}${obj.namespace ? ` ns=${obj.namespace}` : ""} event=${obj.event}${obj.reason ? ` reason=${obj.reason}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseRancherJson",
   };
 }
 
@@ -34894,6 +35084,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 117 JSON parsers — Prisma Access, KubeArmor, Security Onion, Packetbeat, Rancher
+    const prismaAccessJ = parsePrismaAccessJson(obj); if (prismaAccessJ) return prismaAccessJ;
+    const kubeArmorJ = parseKubeArmorJson(obj); if (kubeArmorJ) return kubeArmorJ;
+    const secOnionJ = parseSecurityOnionJson(obj); if (secOnionJ) return secOnionJ;
+    const packetbeatJ = parsePacketbeatJson(obj); if (packetbeatJ) return packetbeatJ;
+    const rancherJ = parseRancherJson(obj); if (rancherJ) return rancherJ;
+
     // ── Batch 116 JSON parsers — VMware NSX, HarfangLab, Centreon, Cylance OPTICS, Cisco Secure Endpoint
     const vmwareNSXJ = parseVMwareNSXJson(obj); if (vmwareNSXJ) return vmwareNSXJ;
     const harfangLabJ = parseHarfangLabJson(obj); if (harfangLabJ) return harfangLabJ;
@@ -38759,6 +38956,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 117 — Prisma Access, KubeArmor, Security Onion, Elastic Packetbeat, Rancher ─────────────
+
+  // 737. Palo Alto Prisma Access SASE event
+  if (/\b(?:prisma[.\-]access[.\-]gateway|prisma[.\-]access[.\-]service|gpcs[.\-]gw)\b/i.test(trimmed) && /\b(?:prisma_version=|tenant=|url_cat=|action=allow|action=deny)\b/i.test(trimmed)) {
+    const parsed = parsePrismaAccessSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 738. KubeArmor runtime security event
+  if (/\b(?:kubearmor[.\-]relay[.\-]server|kubearmor[.\-]agent|kubearmor[.\-]daemon)\b/i.test(trimmed) && /\b(?:kubearmor_version=|action=Block|action=Audit|namespace=)\b/i.test(trimmed)) {
+    const parsed = parseKubeArmorSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 739. Security Onion NSM alert
+  if (/\b(?:securityonion[.\-]server|so[.\-]sensor|so[.\-]manager)\b/i.test(trimmed) && /\b(?:so_version=|alert=ET_|alert=GPL_|sensor=so-sensor|severity=high)\b/i.test(trimmed)) {
+    const parsed = parseSecurityOnionSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 740. Elastic Packetbeat network event
+  if (/\b(?:packetbeat[.\-]agent|packetbeat[.\-]server|elastic[.\-]packetbeat)\b/i.test(trimmed) && /\b(?:beat_version=|type=flow|type=http|type=dns|status=Error)\b/i.test(trimmed)) {
+    const parsed = parsePacketbeatSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 741. Rancher cluster management event
+  if (/\b(?:rancher[.\-]server|rancher[.\-]agent|cattle[.\-]cluster[.\-]agent)\b/i.test(trimmed) && /\b(?:rancher_version=|cluster=|event=NodeNotReady|event=CrashLoop)\b/i.test(trimmed)) {
+    const parsed = parseRancherSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 116 — VMware NSX, HarfangLab EDR, Centreon, Cylance OPTICS, Cisco Secure Endpoint ──────
 
   // 732. VMware NSX distributed firewall event
@@ -42289,6 +42518,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 117: Prisma Access, KubeArmor, Security Onion, Elastic Packetbeat, Rancher ──────────────
+  { name: "Palo Alto Prisma Access (syslog)", format: "Syslog/Text", vendors: "Palo Alto Prisma Access SASE/SSE gateway traffic syslog", detector: "prisma-access-gateway|gpcs-gw keyword with prisma_version=|tenant=|action=deny fields" },
+  { name: "KubeArmor (syslog)", format: "Syslog/Text", vendors: "KubeArmor Kubernetes runtime security enforcement syslog", detector: "kubearmor-relay-server|kubearmor-agent keyword with kubearmor_version=|action=Block|namespace= fields" },
+  { name: "Security Onion (syslog)", format: "Syslog/Text", vendors: "Security Onion NSM/IDS alert syslog", detector: "securityonion-server|so-sensor keyword with so_version=|alert=ET_|alert=GPL_|severity=high fields" },
+  { name: "Elastic Packetbeat (syslog)", format: "Syslog/Text", vendors: "Elastic Packetbeat network traffic flow syslog", detector: "packetbeat-agent keyword with beat_version=|type=flow|type=http|status=Error fields" },
+  { name: "Rancher (syslog)", format: "Syslog/Text", vendors: "Rancher Kubernetes cluster management event syslog", detector: "rancher-server|cattle-cluster-agent keyword with rancher_version=|cluster=|event=NodeNotReady fields" },
+  { name: "Palo Alto Prisma Access (JSON)", format: "JSON", vendors: "Palo Alto Prisma Access JSON traffic event", detector: "action + app + src/dst + tenant + prisma_version in JSON" },
+  { name: "KubeArmor (JSON)", format: "JSON", vendors: "KubeArmor JSON runtime security event", detector: "namespace + pod + action + severity + kubearmor_version in JSON" },
+  { name: "Security Onion (JSON)", format: "JSON", vendors: "Security Onion JSON IDS alert event", detector: "alert.signature + src_ip + dest_ip + severity + so_version in JSON" },
+  { name: "Elastic Packetbeat (JSON)", format: "JSON", vendors: "Elastic Packetbeat JSON network flow event", detector: "type=flow|http|dns + source.ip + destination.ip/port fields in JSON" },
+  { name: "Rancher (JSON)", format: "JSON", vendors: "Rancher Kubernetes cluster JSON event", detector: "cluster + event + reason + rancher_version in JSON" },
 
   // ── Batch 116: VMware NSX, HarfangLab EDR, Centreon, Cylance OPTICS, Cisco Secure Endpoint ─────────
   { name: "VMware NSX (syslog)", format: "Syslog/Text", vendors: "VMware NSX distributed firewall / micro-segmentation syslog", detector: "vmware-nsx-manager|nsx-manager keyword with nsx_version=|action=DROP|dfw_rule= fields" },

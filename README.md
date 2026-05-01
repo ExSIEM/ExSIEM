@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,240+ Log Parsers (116 Batches)**
+**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,250+ Log Parsers (117 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 22 out-of-box correlation rules, 1,240+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 22 out-of-box correlation rules, 1,250+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,240+ parsers, all formats)   │
+  ──────────────────►  Log Parser (1,250+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,240+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,250+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,240+ log parsers** built across **116 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,250+ log parsers** built across **117 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -253,6 +253,7 @@ All formats produce the same normalized output:
 | 114 | Infrastructure monitoring (Icinga, LogicMonitor, OpManager, NetCrunch, Observium) |
 | 115 | Network performance (WhatsUp Gold, SevOne, Cisco Crosswork, ThousandEyes, Riverbed) |
 | 116 | EDR/Monitoring (VMware NSX, HarfangLab, Centreon, Cylance OPTICS, Cisco Secure Endpoint) |
+| 117 | SASE/Container/NSM (Prisma Access, KubeArmor, Security Onion, Packetbeat, Rancher) |
 
 ### Platform Coverage by Category
 
@@ -272,7 +273,7 @@ CrowdStrike Falcon, Microsoft Defender (Endpoint/Identity/Office), SentinelOne, 
 Okta, Duo Security, Azure AD / Entra ID, Ping Identity, OneLogin, JumpCloud, Auth0, SailPoint, CyberArk, BeyondTrust, Delinea (Thycotic), ForgeRock, SecureAuth, RSA SecurID, Imprivata
 
 **Email & Web Security**
-Proofpoint, Mimecast, Barracuda Email Security, Microsoft 365 (Exchange Online, Defender for Office), Google Workspace, Zscaler (ZIA/ZPA), Netskope, Symantec Web Security, Blue Coat / Broadcom, Cisco Email Security, IronPort, Abnormal Security
+Proofpoint, Mimecast, Barracuda Email Security, Microsoft 365 (Exchange Online, Defender for Office), Google Workspace, Zscaler (ZIA/ZPA), Netskope, Symantec Web Security, Blue Coat / Broadcom, Cisco Email Security, IronPort, Abnormal Security, Palo Alto Prisma Access (SASE/SSE)
 
 **SIEM / Logging / Observability**
 Splunk Enterprise, IBM QRadar, LogRhythm, Elastic SIEM, Graylog, Datadog, New Relic, Dynatrace, Grafana / Loki, Sumo Logic, Humio / Falcon LogScale, Securonix, LogPoint, Microsoft Sentinel
@@ -281,7 +282,7 @@ Splunk Enterprise, IBM QRadar, LogRhythm, Elastic SIEM, Graylog, Datadog, New Re
 Palo Alto XSOAR (Demisto), Splunk SOAR (Phantom), IBM Resilient, Siemplify (Google SecOps), Tines, Torq, SwimLane, Shuffle SOAR, D3 Security SecureOps, TheHive, Cortex XSOAR, PagerDuty, VictorOps
 
 **DevOps / CI/CD / Cloud-Native**
-Docker, Kubernetes (API Server, kubelet, audit), AWS ECS, GitLab, GitHub Actions, Jenkins, Terraform Cloud, HashiCorp Vault / Consul, ArgoCD, Ansible Tower, Chef, Puppet, CircleCI, Travis CI
+Docker, Kubernetes (API Server, kubelet, audit), AWS ECS, GitLab, GitHub Actions, Jenkins, Terraform Cloud, HashiCorp Vault / Consul, ArgoCD, Ansible Tower, Chef, Puppet, CircleCI, Travis CI, Rancher / Rancher Desktop, KubeArmor (runtime security), Security Onion (NSM), Elastic Packetbeat
 
 **Databases**
 PostgreSQL, MySQL, MongoDB, Redis, Elasticsearch, Apache Cassandra, Oracle DB, Microsoft SQL Server, Snowflake, BigQuery, ClickHouse, CockroachDB, Couchbase, Apache Druid
