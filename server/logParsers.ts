@@ -5482,6 +5482,479 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 130 — Stamus, Gatewatcher, Awake, Lastline, StellarCyber ───────────────────────────────
+
+// Stamus Networks NDR syslog
+function parseStamusNetworksSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:stamus[.\-]networks|stamus[.\-]ndr|stamus[.\-]probe)\b/i.test(line)) return null;
+  if (!/\b(?:stamus_version=|threat_signature=|kill_chain=|proto=|alert\.signature=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sig = line.match(/(?:threat_signature|alert\.signature)=(\S+)/i)?.[1];
+  const proto = line.match(/proto=(\S+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "stamus-networks", level, category: "network",
+    message: `StamusNDR: sig=${sig ?? "?"} proto=${proto ?? "?"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}`,
+    hostname: host, sourceIp: srcIp, rawLine: line, parserUsed: "parseStamusNetworksSyslog",
+  };
+}
+
+// Gatewatcher NDR syslog
+function parseGatewatcherSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gatewatcher[.\-]ndr|gcap[.\-]probe|gatewatcher[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:gatewatcher_version=|malcore_score=|retrohunt=|engine=malcore|engine=codebreaker)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const engine = line.match(/engine=(\S+)/i)?.[1];
+  const score = line.match(/malcore_score=(\S+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const filename = line.match(/filename=(\S+)/i)?.[1];
+  const level = /high|critical/i.test(line) ? "error" : /medium|warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "gatewatcher", level, category: "network",
+    message: `Gatewatcher: engine=${engine ?? "?"} score=${score ?? "?"} src=${srcIp ?? "?"}${filename ? ` file=${filename}` : ""}`,
+    hostname: host, sourceIp: srcIp, rawLine: line, parserUsed: "parseGatewatcherSyslog",
+  };
+}
+
+// Awake Security (Arista) NDR syslog
+function parseAwakeSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:awake[.\-]security|awake[.\-]ndr|arista[.\-]awake)\b/i.test(line)) return null;
+  if (!/\b(?:awake_version=|device_id=|threat_score=|activity_id=|model_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const deviceId = line.match(/device_id=(\S+)/i)?.[1];
+  const threatScore = line.match(/threat_score=(\S+)/i)?.[1];
+  const activityId = line.match(/activity_id=(\S+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const level = parseFloat(threatScore ?? "0") >= 7 ? "error" : parseFloat(threatScore ?? "0") >= 4 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "awake-security", level, category: "network",
+    message: `AwakeNDR: device=${deviceId ?? "?"} threat_score=${threatScore ?? "?"} activity=${activityId ?? "?"}`,
+    hostname: host, sourceIp: srcIp, rawLine: line, parserUsed: "parseAwakeSecuritySyslog",
+  };
+}
+
+// Lastline (VMware) NDR syslog
+function parseLastlineSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:lastline[.\-]ndr|lastline[.\-]analyst|vmware[.\-]lastline)\b/i.test(line)) return null;
+  if (!/\b(?:lastline_version=|analysis_score=|task_uuid=|threat_class=|malware_name=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const score = line.match(/analysis_score=(\S+)/i)?.[1];
+  const threatClass = line.match(/threat_class=(\S+)/i)?.[1];
+  const malwareName = line.match(/malware_name=(\S+)/i)?.[1];
+  const taskUuid = line.match(/task_uuid=(\S+)/i)?.[1];
+  const level = parseInt(score ?? "0") >= 70 ? "error" : parseInt(score ?? "0") >= 40 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "lastline", level, category: "network",
+    message: `Lastline: score=${score ?? "?"} class=${threatClass ?? "?"} malware=${malwareName ?? "?"} task=${taskUuid ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseLastlineSyslog",
+  };
+}
+
+// Stellar Cyber Open XDR syslog
+function parseStellarCyberSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:stellar[.\-]cyber|stellarcyber[.\-]xdr|stellar[.\-]xdr)\b/i.test(line)) return null;
+  if (!/\b(?:stellar_version=|xdr_event_type=|fidelity=|story_id=|kill_chain_stage=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const eventType = line.match(/xdr_event_type=(\S+)/i)?.[1];
+  const fidelity = line.match(/fidelity=(\S+)/i)?.[1];
+  const storyId = line.match(/story_id=(\S+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const level = /high|critical/i.test(fidelity ?? "") ? "error" : /medium/i.test(fidelity ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "stellar-cyber", level, category: "network",
+    message: `StellarCyber: event=${eventType ?? "?"} fidelity=${fidelity ?? "?"} story=${storyId ?? "?"}`,
+    hostname: host, sourceIp: srcIp, rawLine: line, parserUsed: "parseStellarCyberSyslog",
+  };
+}
+
+// ── Batch 129 — Abnormal, Area1, Agari, IRONSCALES, Vade ─────────────────────────────────────────
+
+// Abnormal Security AI email syslog
+function parseAbnormalSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:abnormal[.\-]security|abnormal[.\-]email|abnormalsecurity)\b/i.test(line)) return null;
+  if (!/\b(?:abnormal_version=|threat_id=|attack_type=|remediation_status=|sender_ip=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const attackType = line.match(/attack_type=(\S+)/i)?.[1];
+  const threatId = line.match(/threat_id=(\S+)/i)?.[1];
+  const sender = line.match(/sender_ip=([\d.]+)/i)?.[1];
+  const recipient = line.match(/recipient=(\S+)/i)?.[1];
+  const level = /malware|ransomware|account_takeover/i.test(attackType ?? "") ? "error" : "warn";
+  return {
+    timestamp: ts, source: "abnormal-security", level, category: "email",
+    message: `AbnormalSecurity: attack=${attackType ?? "?"} threat=${threatId ?? "?"} recipient=${recipient ?? "?"}`,
+    hostname: host, sourceIp: sender, rawLine: line, parserUsed: "parseAbnormalSecuritySyslog",
+  };
+}
+
+// Area 1 (Cloudflare Email Security) phishing detection syslog
+function parseArea1EmailSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:area1[.\-]security|area1[.\-]email|cloudflare[.\-]email)\b/i.test(line)) return null;
+  if (!/\b(?:area1_version=|disposition=|phish_score=|campaign_id=|final_disposition=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const disposition = line.match(/(?:final_)?disposition=(\S+)/i)?.[1];
+  const phishScore = line.match(/phish_score=(\S+)/i)?.[1];
+  const campaignId = line.match(/campaign_id=(\S+)/i)?.[1];
+  const sender = line.match(/sender=([\w@.\-]+)/i)?.[1];
+  const level = /malicious|phish/i.test(disposition ?? "") ? "error" : /suspicious/i.test(disposition ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "area1-email", level, category: "email",
+    message: `Area1Email: disposition=${disposition ?? "?"} score=${phishScore ?? "?"} campaign=${campaignId ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseArea1EmailSyslog",
+  };
+}
+
+// Agari email fraud protection syslog
+function parseAgariEmailSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:agari[.\-]email|agari[.\-]dfp|agari[.\-]dmarc)\b/i.test(line)) return null;
+  if (!/\b(?:agari_version=|policy_action=|auth_results=|dmarc_result=|policy_evaluated=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const policyAction = line.match(/policy_action=(\S+)/i)?.[1];
+  const dmarcResult = line.match(/dmarc_result=(\S+)/i)?.[1];
+  const sender = line.match(/sender=([\w@.\-]+)/i)?.[1];
+  const fromDomain = line.match(/from_domain=(\S+)/i)?.[1];
+  const level = /reject|quarantine/i.test(policyAction ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "agari-email", level, category: "email",
+    message: `AgariEmail: action=${policyAction ?? "?"} dmarc=${dmarcResult ?? "?"} domain=${fromDomain ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseAgariEmailSyslog",
+  };
+}
+
+// IRONSCALES email security syslog
+function parseIronscalesSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ironscales[.\-]email|ironscales[.\-]server|ironscales)\b/i.test(line)) return null;
+  if (!/\b(?:ironscales_version=|incident_id=|simulation_id=|threat_verdict=|mailbox=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const incidentId = line.match(/incident_id=(\S+)/i)?.[1];
+  const verdict = line.match(/threat_verdict=(\S+)/i)?.[1];
+  const mailbox = line.match(/mailbox=(\S+)/i)?.[1];
+  const attackType = line.match(/attack_type=(\S+)/i)?.[1];
+  const level = /malicious|attack/i.test(verdict ?? "") ? "error" : /suspicious/i.test(verdict ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "ironscales", level, category: "email",
+    message: `IRONSCALES: verdict=${verdict ?? "?"} incident=${incidentId ?? "?"} mailbox=${mailbox ?? "?"}${attackType ? ` type=${attackType}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseIronscalesSyslog",
+  };
+}
+
+// Vade Secure email AI security syslog
+function parseVadeSecureSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vade[.\-]secure|vadesecure[.\-]email|vade[.\-]email)\b/i.test(line)) return null;
+  if (!/\b(?:vade_version=|filter_verdict=|threat_category=|message_id=|spam_score=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const verdict = line.match(/filter_verdict=(\S+)/i)?.[1];
+  const category = line.match(/threat_category=(\S+)/i)?.[1];
+  const spamScore = line.match(/spam_score=(\S+)/i)?.[1];
+  const sender = line.match(/sender=([\w@.\-]+)/i)?.[1];
+  const level = /malware|phishing/i.test(category ?? "") ? "error" : /spam|spear/i.test(category ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "vade-secure", level, category: "email",
+    message: `VadeSecure: verdict=${verdict ?? "?"} category=${category ?? "?"} score=${spamScore ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseVadeSecureSyslog",
+  };
+}
+
+// ── Batch 128 — Netskope, ZscalerZIA, McAfeeMVISION, SymantecCloudSOC, MSDefenderCA ────────────
+
+// Netskope CASB/SSE syslog
+function parseNetskopeSSESyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:netskope[.\-]cloud|netskope[.\-]casb|netskope[.\-]sse)\b/i.test(line)) return null;
+  if (!/\b(?:netskope_version=|app_session_id=|traffic_type=|dlp_profile=|cloud_app=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const app = line.match(/cloud_app=(\S+)/i)?.[1];
+  const trafficType = line.match(/traffic_type=(\S+)/i)?.[1];
+  const dlpProfile = line.match(/dlp_profile=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const level = /block|alert/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "netskope", level, category: "cloud",
+    message: `Netskope: app=${app ?? "?"} traffic=${trafficType ?? "?"} action=${action ?? "?"}${dlpProfile ? ` dlp=${dlpProfile}` : ""}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseNetskopeSSESyslog",
+  };
+}
+
+// Zscaler ZIA internet access syslog
+function parseZscalerZIASyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(line)) return null;
+  if (!/\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const urlCat = line.match(/url_category=(\S+)/i)?.[1];
+  const threatName = line.match(/threat_name=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const level = /block|malware|botnet/i.test(action ?? "") || threatName ? "warn" : "info";
+  return {
+    timestamp: ts, source: "zscaler-zia", level, category: "network",
+    message: `ZscalerZIA: category=${urlCat ?? "?"} action=${action ?? "?"}${threatName ? ` threat=${threatName}` : ""}`,
+    hostname: host, user, sourceIp: srcIp, rawLine: line, parserUsed: "parseZscalerZIASyslog",
+  };
+}
+
+// McAfee MVISION Cloud CASB syslog
+function parseMcAfeeMVISIONCloudSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:mcafee[.\-]mvision|mvision[.\-]cloud|mvision[.\-]casb)\b/i.test(line)) return null;
+  if (!/\b(?:mvision_version=|policy_id=|dlp_incident_id=|cloud_service=|anomaly_type=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const service = line.match(/cloud_service=(\S+)/i)?.[1];
+  const policyId = line.match(/policy_id=(\S+)/i)?.[1];
+  const anomalyType = line.match(/anomaly_type=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium|warn/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "mcafee-mvision-cloud", level, category: "cloud",
+    message: `MVISIONCloud: service=${service ?? "?"} policy=${policyId ?? "?"}${anomalyType ? ` anomaly=${anomalyType}` : ""}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseMcAfeeMVISIONCloudSyslog",
+  };
+}
+
+// Symantec CloudSOC CASB syslog
+function parseSymantecCloudSOCSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:symantec[.\-]cloudsoc|cloudsoc[.\-]casb|symantec[.\-]casb)\b/i.test(line)) return null;
+  if (!/\b(?:cloudsoc_version=|gatelet=|application_id=|threat_id=|audit_event=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const appId = line.match(/application_id=(\S+)/i)?.[1];
+  const auditEvent = line.match(/audit_event=(\S+)/i)?.[1];
+  const threatId = line.match(/threat_id=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const level = threatId ? "error" : /block|deny/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "symantec-cloudsoc", level, category: "cloud",
+    message: `SymantecCloudSOC: app=${appId ?? "?"} event=${auditEvent ?? "?"} action=${action ?? "?"}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseSymantecCloudSOCSyslog",
+  };
+}
+
+// Microsoft Defender for Cloud Apps CASB syslog
+function parseMSDefenderCloudAppsSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:defender[.\-]cloud[.\-]apps|mdca[.\-]casb|mcas[.\-]casb)\b/i.test(line)) return null;
+  if (!/\b(?:mcas_version=|alert_id=|app_id=|investigation_priority=|policy_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const alertId = line.match(/alert_id=(\S+)/i)?.[1];
+  const appId = line.match(/app_id=(\S+)/i)?.[1];
+  const policyId = line.match(/policy_id=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "ms-defender-cloud-apps", level, category: "cloud",
+    message: `DefenderCloudApps: alert=${alertId ?? "?"} app=${appId ?? "?"} policy=${policyId ?? "?"}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseMSDefenderCloudAppsSyslog",
+  };
+}
+
+// ── Batch 127 — ServiceNowGRC, MetricStream, Archer, LogicGate, OneTrust ─────────────────────────
+
+// ServiceNow GRC risk & compliance syslog
+function parseServiceNowGRCSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:servicenow[.\-]grc|snow[.\-]grc|servicenow[.\-]risk)\b/i.test(line)) return null;
+  if (!/\b(?:snow_grc_version=|risk_id=|control_id=|assessment_id=|policy_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const riskId = line.match(/risk_id=(\S+)/i)?.[1];
+  const controlId = line.match(/control_id=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const riskLevel = line.match(/risk_level=(\S+)/i)?.[1];
+  const level = /high|critical/i.test(riskLevel ?? "") ? "error" : /medium/i.test(riskLevel ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "servicenow-grc", level, category: "compliance",
+    message: `ServiceNowGRC: risk=${riskId ?? "?"} control=${controlId ?? "?"} action=${action ?? "?"}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseServiceNowGRCSyslog",
+  };
+}
+
+// MetricStream GRC platform syslog
+function parseMetricStreamSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:metricstream[.\-]grc|metricstream[.\-]server|metricstream)\b/i.test(line)) return null;
+  if (!/\b(?:metricstream_version=|object_id=|workflow_id=|risk_score=|audit_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const objectId = line.match(/object_id=(\S+)/i)?.[1];
+  const workflowId = line.match(/workflow_id=(\S+)/i)?.[1];
+  const riskScore = line.match(/risk_score=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "metricstream", level, category: "compliance",
+    message: `MetricStream: object=${objectId ?? "?"} workflow=${workflowId ?? "?"} score=${riskScore ?? "?"} action=${action ?? "?"}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseMetricStreamSyslog",
+  };
+}
+
+// Archer (RSA) GRC platform syslog
+function parseArcherGRCSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rsa[.\-]archer|archer[.\-]grc|archer[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:archer_version=|record_id=|application_id=|workflow_stage=|content_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const recordId = line.match(/record_id=(\S+)/i)?.[1];
+  const appId = line.match(/application_id=(\S+)/i)?.[1];
+  const workflowStage = line.match(/workflow_stage=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(action ?? "") ? "error" : /escalat|critical/i.test(workflowStage ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "archer-grc", level, category: "compliance",
+    message: `ArcherGRC: record=${recordId ?? "?"} app=${appId ?? "?"} stage=${workflowStage ?? "?"}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseArcherGRCSyslog",
+  };
+}
+
+// LogicGate risk cloud platform syslog
+function parseLogicGateSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:logicgate[.\-]risk|logicgate[.\-]server|logicgate)\b/i.test(line)) return null;
+  if (!/\b(?:logicgate_version=|process_id=|step_id=|record_id=|workflow_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const processId = line.match(/process_id=(\S+)/i)?.[1];
+  const stepId = line.match(/step_id=(\S+)/i)?.[1];
+  const recordId = line.match(/record_id=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(action ?? "") ? "error" : "info";
+  return {
+    timestamp: ts, source: "logicgate", level, category: "compliance",
+    message: `LogicGate: process=${processId ?? "?"} step=${stepId ?? "?"} record=${recordId ?? "?"}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseLogicGateSyslog",
+  };
+}
+
+// OneTrust privacy & compliance platform syslog
+function parseOneTrustSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:onetrust[.\-]privacy|onetrust[.\-]server|onetrust)\b/i.test(line)) return null;
+  if (!/\b(?:onetrust_version=|assessment_id=|dsr_id=|consent_id=|incident_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const assessmentId = line.match(/assessment_id=(\S+)/i)?.[1];
+  const dsrId = line.match(/dsr_id=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const regulation = line.match(/regulation=(\S+)/i)?.[1];
+  const level = /breach|incident/i.test(action ?? "") ? "error" : /warning|escalat/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "onetrust", level, category: "compliance",
+    message: `OneTrust: assessment=${assessmentId ?? "?"} dsr=${dsrId ?? "?"} action=${action ?? "?"}${regulation ? ` reg=${regulation}` : ""}`,
+    hostname: host, user, rawLine: line, parserUsed: "parseOneTrustSyslog",
+  };
+}
+
+// ── Batch 126 — Dragos, Nozomi, Claroty, Armis, Medigate ─────────────────────────────────────────
+
+// Dragos Platform industrial cybersecurity syslog
+function parseDragosPlatformSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:dragos[.\-]platform|dragos[.\-]server|dragos[.\-]ot)\b/i.test(line)) return null;
+  if (!/\b(?:dragos_version=|indicator_id=|threat_group=|asset_id=|detection_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const indicatorId = line.match(/indicator_id=(\S+)/i)?.[1];
+  const threatGroup = line.match(/threat_group=(\S+)/i)?.[1];
+  const assetId = line.match(/asset_id=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "dragos", level, category: "ot-security",
+    message: `Dragos: indicator=${indicatorId ?? "?"} group=${threatGroup ?? "?"} asset=${assetId ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseDragosPlatformSyslog",
+  };
+}
+
+// Nozomi Networks OT/ICS syslog
+function parseNozomiNetworksSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:nozomi[.\-]networks|nozomi[.\-]guardian|nozomi[.\-]arc)\b/i.test(line)) return null;
+  if (!/\b(?:nozomi_version=|node_id=|protocol=(?:modbus|dnp3|s7|profinet)|alert_id=|ics_event=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const alertId = line.match(/alert_id=(\S+)/i)?.[1];
+  const protocol = line.match(/protocol=(\S+)/i)?.[1];
+  const nodeId = line.match(/node_id=(\S+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "nozomi-networks", level, category: "ot-security",
+    message: `NozomiNetworks: alert=${alertId ?? "?"} protocol=${protocol ?? "?"} node=${nodeId ?? "?"}`,
+    hostname: host, sourceIp: srcIp, rawLine: line, parserUsed: "parseNozomiNetworksSyslog",
+  };
+}
+
+// Claroty industrial security platform syslog
+function parseClarotyPlatformSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:claroty[.\-]platform|claroty[.\-]cti|claroty[.\-]edge)\b/i.test(line)) return null;
+  if (!/\b(?:claroty_version=|alert_id=|asset_type=(?:plc|hmi|scada|rtu)|network_id=|policy_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const alertId = line.match(/alert_id=(\S+)/i)?.[1];
+  const assetType = line.match(/asset_type=(\S+)/i)?.[1];
+  const networkId = line.match(/network_id=(\S+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "claroty", level, category: "ot-security",
+    message: `Claroty: alert=${alertId ?? "?"} asset_type=${assetType ?? "?"} network=${networkId ?? "?"}`,
+    hostname: host, sourceIp: srcIp, rawLine: line, parserUsed: "parseClarotyPlatformSyslog",
+  };
+}
+
+// Armis asset intelligence & IoT syslog
+function parseArmisPlatformSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:armis[.\-]platform|armis[.\-]centrix|armis[.\-]agentless)\b/i.test(line)) return null;
+  if (!/\b(?:armis_version=|device_id=|alert_id=|risk_score=|activity_uuid=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const deviceId = line.match(/device_id=(\S+)/i)?.[1];
+  const alertId = line.match(/alert_id=(\S+)/i)?.[1];
+  const riskScore = line.match(/risk_score=(\S+)/i)?.[1];
+  const deviceType = line.match(/device_type=(\S+)/i)?.[1];
+  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "armis", level, category: "ot-security",
+    message: `Armis: device=${deviceId ?? "?"} alert=${alertId ?? "?"} risk=${riskScore ?? "?"}${deviceType ? ` type=${deviceType}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseArmisPlatformSyslog",
+  };
+}
+
+// Medigate (Claroty Health) medical IoT syslog
+function parseMedigateHealthSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:medigate[.\-]health|medigate[.\-]platform|claroty[.\-]health)\b/i.test(line)) return null;
+  if (!/\b(?:medigate_version=|device_id=|alert_id=|phi_risk=|medical_device_type=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const deviceId = line.match(/device_id=(\S+)/i)?.[1];
+  const alertId = line.match(/alert_id=(\S+)/i)?.[1];
+  const phiRisk = line.match(/phi_risk=(\S+)/i)?.[1];
+  const deviceType = line.match(/medical_device_type=(\S+)/i)?.[1];
+  const level = /high|critical/i.test(phiRisk ?? "") ? "error" : /medium/i.test(phiRisk ?? "") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "medigate", level, category: "ot-security",
+    message: `Medigate: device=${deviceId ?? "?"} alert=${alertId ?? "?"} phi_risk=${phiRisk ?? "?"}${deviceType ? ` type=${deviceType}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseMedigateHealthSyslog",
+  };
+}
+
 // ── Batch 125 — Consul, Puppet, Chef, SysAid, HaloITSM ──────────────────────────────────────────
 
 // HashiCorp Consul service mesh security syslog
@@ -12427,6 +12900,428 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 130 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseStamusNetworksJson(obj: any): NormalizedLog | null {
+  if (!obj?.stamus_version && !obj?.threat_signature && !obj?.kill_chain) return null;
+  if (!(obj?.src_ip || obj?.srcIp) || !obj?.proto) return null;
+  const sig = obj.threat_signature ?? obj["alert.signature"] ?? obj.signature;
+  const proto = obj.proto ?? obj.protocol;
+  const srcIp = obj.src_ip ?? obj.srcIp;
+  const dstIp = obj.dst_ip ?? obj.dstIp;
+  const severity = obj.severity ?? obj.alert?.severity;
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "stamus-networks", level, category: "network",
+    message: `StamusNDR: sig=${sig ?? "?"} proto=${proto ?? "?"} src=${srcIp ?? "?"} dst=${dstIp ?? "?"}`,
+    sourceIp: srcIp, rawLine: JSON.stringify(obj), parserUsed: "parseStamusNetworksJson",
+  };
+}
+
+function parseGatewatcherJson(obj: any): NormalizedLog | null {
+  if (!obj?.gatewatcher_version && !obj?.malcore_score && !obj?.retrohunt) return null;
+  if (!obj?.engine && !(obj?.src_ip || obj?.srcIp)) return null;
+  const engine = obj.engine;
+  const score = obj.malcore_score;
+  const srcIp = obj.src_ip ?? obj.srcIp;
+  const filename = obj.filename ?? obj.file_name;
+  const level = /high|critical/i.test(obj.severity ?? "") ? "error" : /medium|warn/i.test(obj.severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "gatewatcher", level, category: "network",
+    message: `Gatewatcher: engine=${engine ?? "?"} score=${score ?? "?"} src=${srcIp ?? "?"}${filename ? ` file=${filename}` : ""}`,
+    sourceIp: srcIp, rawLine: JSON.stringify(obj), parserUsed: "parseGatewatcherJson",
+  };
+}
+
+function parseAwakeSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.awake_version && !obj?.threat_score && !obj?.activity_id) return null;
+  if (!obj?.device_id && !obj?.model_id) return null;
+  const deviceId = obj.device_id;
+  const threatScore = obj.threat_score;
+  const activityId = obj.activity_id;
+  const srcIp = obj.src_ip ?? obj.srcIp;
+  const level = parseFloat(threatScore ?? "0") >= 7 ? "error" : parseFloat(threatScore ?? "0") >= 4 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "awake-security", level, category: "network",
+    message: `AwakeNDR: device=${deviceId ?? "?"} threat_score=${threatScore ?? "?"} activity=${activityId ?? "?"}`,
+    sourceIp: srcIp, rawLine: JSON.stringify(obj), parserUsed: "parseAwakeSecurityJson",
+  };
+}
+
+function parseLastlineJson(obj: any): NormalizedLog | null {
+  if (!obj?.lastline_version && !obj?.analysis_score && !obj?.task_uuid) return null;
+  if (!obj?.threat_class && !obj?.malware_name) return null;
+  const score = obj.analysis_score;
+  const threatClass = obj.threat_class;
+  const malwareName = obj.malware_name;
+  const taskUuid = obj.task_uuid;
+  const level = parseInt(score ?? "0") >= 70 ? "error" : parseInt(score ?? "0") >= 40 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "lastline", level, category: "network",
+    message: `Lastline: score=${score ?? "?"} class=${threatClass ?? "?"} malware=${malwareName ?? "?"} task=${taskUuid ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseLastlineJson",
+  };
+}
+
+function parseStellarCyberJson(obj: any): NormalizedLog | null {
+  if (!obj?.stellar_version && !obj?.xdr_event_type && !obj?.story_id) return null;
+  if (!obj?.fidelity && !obj?.kill_chain_stage) return null;
+  const eventType = obj.xdr_event_type;
+  const fidelity = obj.fidelity;
+  const storyId = obj.story_id;
+  const srcIp = obj.src_ip ?? obj.srcIp;
+  const level = /high|critical/i.test(fidelity ?? "") ? "error" : /medium/i.test(fidelity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "stellar-cyber", level, category: "network",
+    message: `StellarCyber: event=${eventType ?? "?"} fidelity=${fidelity ?? "?"} story=${storyId ?? "?"}`,
+    sourceIp: srcIp, rawLine: JSON.stringify(obj), parserUsed: "parseStellarCyberJson",
+  };
+}
+
+// ── Batch 129 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseAbnormalSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.abnormal_version && !obj?.threat_id && !obj?.attack_type) return null;
+  if (!obj?.remediation_status && !obj?.sender_ip && !obj?.recipient) return null;
+  const attackType = obj.attack_type;
+  const threatId = obj.threat_id;
+  const recipient = obj.recipient ?? obj.recipient_email;
+  const senderIp = obj.sender_ip;
+  const level = /malware|ransomware|account_takeover/i.test(attackType ?? "") ? "error" : "warn";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "abnormal-security", level, category: "email",
+    message: `AbnormalSecurity: attack=${attackType ?? "?"} threat=${threatId ?? "?"} recipient=${recipient ?? "?"}`,
+    sourceIp: senderIp, rawLine: JSON.stringify(obj), parserUsed: "parseAbnormalSecurityJson",
+  };
+}
+
+function parseArea1EmailJson(obj: any): NormalizedLog | null {
+  if (!obj?.area1_version && !obj?.disposition && !obj?.phish_score) return null;
+  if (!obj?.campaign_id && !obj?.final_disposition) return null;
+  const disposition = obj.final_disposition ?? obj.disposition;
+  const phishScore = obj.phish_score;
+  const campaignId = obj.campaign_id;
+  const sender = obj.sender ?? obj.sender_email;
+  const level = /malicious|phish/i.test(disposition ?? "") ? "error" : /suspicious/i.test(disposition ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "area1-email", level, category: "email",
+    message: `Area1Email: disposition=${disposition ?? "?"} score=${phishScore ?? "?"} campaign=${campaignId ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseArea1EmailJson",
+  };
+}
+
+function parseAgariEmailJson(obj: any): NormalizedLog | null {
+  if (!obj?.agari_version && !obj?.policy_action && !obj?.dmarc_result) return null;
+  if (!obj?.auth_results && !obj?.policy_evaluated) return null;
+  const policyAction = obj.policy_action;
+  const dmarcResult = obj.dmarc_result;
+  const fromDomain = obj.from_domain ?? obj.header_from;
+  const level = /reject|quarantine/i.test(policyAction ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "agari-email", level, category: "email",
+    message: `AgariEmail: action=${policyAction ?? "?"} dmarc=${dmarcResult ?? "?"} domain=${fromDomain ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAgariEmailJson",
+  };
+}
+
+function parseIronscalesJson(obj: any): NormalizedLog | null {
+  if (!obj?.ironscales_version && !obj?.incident_id && !obj?.threat_verdict) return null;
+  if (!obj?.mailbox && !obj?.simulation_id) return null;
+  const incidentId = obj.incident_id;
+  const verdict = obj.threat_verdict;
+  const mailbox = obj.mailbox;
+  const attackType = obj.attack_type;
+  const level = /malicious|attack/i.test(verdict ?? "") ? "error" : /suspicious/i.test(verdict ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "ironscales", level, category: "email",
+    message: `IRONSCALES: verdict=${verdict ?? "?"} incident=${incidentId ?? "?"} mailbox=${mailbox ?? "?"}${attackType ? ` type=${attackType}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseIronscalesJson",
+  };
+}
+
+function parseVadeSecureJson(obj: any): NormalizedLog | null {
+  if (!obj?.vade_version && !obj?.filter_verdict && !obj?.threat_category) return null;
+  if (!obj?.message_id && !obj?.spam_score) return null;
+  const verdict = obj.filter_verdict;
+  const category = obj.threat_category;
+  const spamScore = obj.spam_score;
+  const sender = obj.sender ?? obj.from;
+  const level = /malware|phishing/i.test(category ?? "") ? "error" : /spam|spear/i.test(category ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "vade-secure", level, category: "email",
+    message: `VadeSecure: verdict=${verdict ?? "?"} category=${category ?? "?"} score=${spamScore ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseVadeSecureJson",
+  };
+}
+
+// ── Batch 128 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseNetskopeSSEJson(obj: any): NormalizedLog | null {
+  if (!obj?.netskope_version && !obj?.app_session_id && !obj?.cloud_app) return null;
+  if (!obj?.traffic_type && !obj?.dlp_profile) return null;
+  const app = obj.cloud_app;
+  const trafficType = obj.traffic_type;
+  const dlpProfile = obj.dlp_profile;
+  const user = obj.user ?? obj.user_name;
+  const action = obj.action;
+  const level = /block|alert/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "netskope", level, category: "cloud",
+    message: `Netskope: app=${app ?? "?"} traffic=${trafficType ?? "?"} action=${action ?? "?"}${dlpProfile ? ` dlp=${dlpProfile}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseNetskopeSSEJson",
+  };
+}
+
+function parseZscalerZIAJson(obj: any): NormalizedLog | null {
+  if (!obj?.zia_version && !obj?.url_category && !obj?.cloud_name) return null;
+  if (!obj?.policy_name && !obj?.tunneltype && !obj?.threat_name) return null;
+  const urlCat = obj.url_category;
+  const threatName = obj.threat_name;
+  const action = obj.action;
+  const user = obj.user ?? obj.login;
+  const srcIp = obj.src_ip ?? obj.clientip;
+  const level = /block|malware|botnet/i.test(action ?? "") || threatName ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "zscaler-zia", level, category: "network",
+    message: `ZscalerZIA: category=${urlCat ?? "?"} action=${action ?? "?"}${threatName ? ` threat=${threatName}` : ""}`,
+    sourceIp: srcIp, rawLine: JSON.stringify(obj), parserUsed: "parseZscalerZIAJson",
+  };
+}
+
+function parseMcAfeeMVISIONCloudJson(obj: any): NormalizedLog | null {
+  if (!obj?.mvision_version && !obj?.policy_id && !obj?.cloud_service) return null;
+  if (!obj?.dlp_incident_id && !obj?.anomaly_type) return null;
+  const service = obj.cloud_service;
+  const policyId = obj.policy_id;
+  const anomalyType = obj.anomaly_type;
+  const user = obj.user ?? obj.username;
+  const severity = obj.severity;
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium|warn/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "mcafee-mvision-cloud", level, category: "cloud",
+    message: `MVISIONCloud: service=${service ?? "?"} policy=${policyId ?? "?"}${anomalyType ? ` anomaly=${anomalyType}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseMcAfeeMVISIONCloudJson",
+  };
+}
+
+function parseSymantecCloudSOCJson(obj: any): NormalizedLog | null {
+  if (!obj?.cloudsoc_version && !obj?.gatelet && !obj?.application_id) return null;
+  if (!obj?.audit_event && !obj?.threat_id) return null;
+  const appId = obj.application_id;
+  const auditEvent = obj.audit_event;
+  const threatId = obj.threat_id;
+  const user = obj.user ?? obj.username;
+  const action = obj.action;
+  const level = threatId ? "error" : /block|deny/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "symantec-cloudsoc", level, category: "cloud",
+    message: `SymantecCloudSOC: app=${appId ?? "?"} event=${auditEvent ?? "?"} action=${action ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseSymantecCloudSOCJson",
+  };
+}
+
+function parseMSDefenderCloudAppsJson(obj: any): NormalizedLog | null {
+  if (!obj?.mcas_version && !obj?.alert_id && !obj?.app_id) return null;
+  if (!obj?.investigation_priority && !obj?.policy_id) return null;
+  const alertId = obj.alert_id;
+  const appId = obj.app_id;
+  const policyId = obj.policy_id;
+  const user = obj.user ?? obj.username;
+  const severity = obj.severity;
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "ms-defender-cloud-apps", level, category: "cloud",
+    message: `DefenderCloudApps: alert=${alertId ?? "?"} app=${appId ?? "?"} policy=${policyId ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseMSDefenderCloudAppsJson",
+  };
+}
+
+// ── Batch 127 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseServiceNowGRCJson(obj: any): NormalizedLog | null {
+  if (!obj?.snow_grc_version && !obj?.risk_id && !obj?.control_id) return null;
+  if (!obj?.assessment_id && !obj?.policy_id) return null;
+  const riskId = obj.risk_id;
+  const controlId = obj.control_id;
+  const action = obj.action ?? obj.activity;
+  const user = obj.user ?? obj.assigned_to;
+  const riskLevel = obj.risk_level;
+  const level = /high|critical/i.test(riskLevel ?? "") ? "error" : /medium/i.test(riskLevel ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.sys_created_on ?? new Date().toISOString(),
+    source: "servicenow-grc", level, category: "compliance",
+    message: `ServiceNowGRC: risk=${riskId ?? "?"} control=${controlId ?? "?"} action=${action ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseServiceNowGRCJson",
+  };
+}
+
+function parseMetricStreamJson(obj: any): NormalizedLog | null {
+  if (!obj?.metricstream_version && !obj?.object_id && !obj?.workflow_id) return null;
+  if (!obj?.risk_score && !obj?.audit_id) return null;
+  const objectId = obj.object_id;
+  const workflowId = obj.workflow_id;
+  const riskScore = obj.risk_score;
+  const action = obj.action ?? obj.activity;
+  const user = obj.user ?? obj.modified_by;
+  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "metricstream", level, category: "compliance",
+    message: `MetricStream: object=${objectId ?? "?"} workflow=${workflowId ?? "?"} score=${riskScore ?? "?"} action=${action ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseMetricStreamJson",
+  };
+}
+
+function parseArcherGRCJson(obj: any): NormalizedLog | null {
+  if (!obj?.archer_version && !obj?.record_id && !obj?.application_id) return null;
+  if (!obj?.workflow_stage && !obj?.content_id) return null;
+  const recordId = obj.record_id;
+  const appId = obj.application_id;
+  const workflowStage = obj.workflow_stage;
+  const user = obj.user ?? obj.modified_by;
+  const action = obj.action;
+  const level = /error|fail/i.test(action ?? "") ? "error" : /escalat|critical/i.test(workflowStage ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "archer-grc", level, category: "compliance",
+    message: `ArcherGRC: record=${recordId ?? "?"} app=${appId ?? "?"} stage=${workflowStage ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseArcherGRCJson",
+  };
+}
+
+function parseLogicGateJson(obj: any): NormalizedLog | null {
+  if (!obj?.logicgate_version && !obj?.process_id && !obj?.step_id) return null;
+  if (!obj?.record_id && !obj?.workflow_id) return null;
+  const processId = obj.process_id;
+  const stepId = obj.step_id;
+  const recordId = obj.record_id;
+  const user = obj.user ?? obj.modified_by;
+  const action = obj.action;
+  const level = /error|fail/i.test(action ?? "") ? "error" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "logicgate", level, category: "compliance",
+    message: `LogicGate: process=${processId ?? "?"} step=${stepId ?? "?"} record=${recordId ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseLogicGateJson",
+  };
+}
+
+function parseOneTrustJson(obj: any): NormalizedLog | null {
+  if (!obj?.onetrust_version && !obj?.assessment_id && !obj?.dsr_id) return null;
+  if (!obj?.consent_id && !obj?.incident_id) return null;
+  const assessmentId = obj.assessment_id;
+  const dsrId = obj.dsr_id;
+  const action = obj.action ?? obj.activity;
+  const user = obj.user ?? obj.modified_by;
+  const regulation = obj.regulation;
+  const level = /breach|incident/i.test(action ?? "") ? "error" : /warning|escalat/i.test(action ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "onetrust", level, category: "compliance",
+    message: `OneTrust: assessment=${assessmentId ?? "?"} dsr=${dsrId ?? "?"} action=${action ?? "?"}${regulation ? ` reg=${regulation}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseOneTrustJson",
+  };
+}
+
+// ── Batch 126 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseDragosPlatformJson(obj: any): NormalizedLog | null {
+  if (!obj?.dragos_version && !obj?.indicator_id && !obj?.threat_group) return null;
+  if (!obj?.asset_id && !obj?.detection_id) return null;
+  const indicatorId = obj.indicator_id;
+  const threatGroup = obj.threat_group;
+  const assetId = obj.asset_id;
+  const severity = obj.severity;
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "dragos", level, category: "ot-security",
+    message: `Dragos: indicator=${indicatorId ?? "?"} group=${threatGroup ?? "?"} asset=${assetId ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseDragosPlatformJson",
+  };
+}
+
+function parseNozomiNetworksJson(obj: any): NormalizedLog | null {
+  if (!obj?.nozomi_version && !obj?.node_id && !obj?.alert_id) return null;
+  if (!obj?.ics_event && !obj?.protocol) return null;
+  const alertId = obj.alert_id;
+  const protocol = obj.protocol;
+  const nodeId = obj.node_id;
+  const srcIp = obj.src_ip ?? obj.srcIp;
+  const severity = obj.severity;
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "nozomi-networks", level, category: "ot-security",
+    message: `NozomiNetworks: alert=${alertId ?? "?"} protocol=${protocol ?? "?"} node=${nodeId ?? "?"}`,
+    sourceIp: srcIp, rawLine: JSON.stringify(obj), parserUsed: "parseNozomiNetworksJson",
+  };
+}
+
+function parseClarotyPlatformJson(obj: any): NormalizedLog | null {
+  if (!obj?.claroty_version && !obj?.alert_id && !obj?.network_id) return null;
+  if (!obj?.asset_type && !obj?.policy_id) return null;
+  const alertId = obj.alert_id;
+  const assetType = obj.asset_type;
+  const networkId = obj.network_id;
+  const srcIp = obj.src_ip ?? obj.srcIp;
+  const severity = obj.severity;
+  const level = /high|critical/i.test(severity ?? "") ? "error" : /medium/i.test(severity ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "claroty", level, category: "ot-security",
+    message: `Claroty: alert=${alertId ?? "?"} asset_type=${assetType ?? "?"} network=${networkId ?? "?"}`,
+    sourceIp: srcIp, rawLine: JSON.stringify(obj), parserUsed: "parseClarotyPlatformJson",
+  };
+}
+
+function parseArmisPlatformJson(obj: any): NormalizedLog | null {
+  if (!obj?.armis_version && !obj?.device_id && !obj?.alert_id) return null;
+  if (!obj?.risk_score && !obj?.activity_uuid) return null;
+  const deviceId = obj.device_id;
+  const alertId = obj.alert_id;
+  const riskScore = obj.risk_score;
+  const deviceType = obj.device_type;
+  const level = parseInt(riskScore ?? "0") >= 70 ? "error" : parseInt(riskScore ?? "0") >= 40 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "armis", level, category: "ot-security",
+    message: `Armis: device=${deviceId ?? "?"} alert=${alertId ?? "?"} risk=${riskScore ?? "?"}${deviceType ? ` type=${deviceType}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseArmisPlatformJson",
+  };
+}
+
+function parseMedigateHealthJson(obj: any): NormalizedLog | null {
+  if (!obj?.medigate_version && !obj?.device_id && !obj?.alert_id) return null;
+  if (!obj?.phi_risk && !obj?.medical_device_type) return null;
+  const deviceId = obj.device_id;
+  const alertId = obj.alert_id;
+  const phiRisk = obj.phi_risk;
+  const deviceType = obj.medical_device_type;
+  const level = /high|critical/i.test(phiRisk ?? "") ? "error" : /medium/i.test(phiRisk ?? "") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "medigate", level, category: "ot-security",
+    message: `Medigate: device=${deviceId ?? "?"} alert=${alertId ?? "?"} phi_risk=${phiRisk ?? "?"}${deviceType ? ` type=${deviceType}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseMedigateHealthJson",
   };
 }
 
@@ -36465,6 +37360,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 130 JSON parsers — Stamus, Gatewatcher, Awake, Lastline, StellarCyber
+    const stamusNetworksJ = parseStamusNetworksJson(obj); if (stamusNetworksJ) return stamusNetworksJ;
+    const gatewatcherJ = parseGatewatcherJson(obj); if (gatewatcherJ) return gatewatcherJ;
+    const awakeSecurityJ = parseAwakeSecurityJson(obj); if (awakeSecurityJ) return awakeSecurityJ;
+    const lastlineJ = parseLastlineJson(obj); if (lastlineJ) return lastlineJ;
+    const stellarCyberJ = parseStellarCyberJson(obj); if (stellarCyberJ) return stellarCyberJ;
+
+    // ── Batch 129 JSON parsers — Abnormal, Area1, Agari, IRONSCALES, Vade
+    const abnormalSecurityJ = parseAbnormalSecurityJson(obj); if (abnormalSecurityJ) return abnormalSecurityJ;
+    const area1EmailJ = parseArea1EmailJson(obj); if (area1EmailJ) return area1EmailJ;
+    const agariEmailJ = parseAgariEmailJson(obj); if (agariEmailJ) return agariEmailJ;
+    const ironscalesJ = parseIronscalesJson(obj); if (ironscalesJ) return ironscalesJ;
+    const vadeSecureJ = parseVadeSecureJson(obj); if (vadeSecureJ) return vadeSecureJ;
+
+    // ── Batch 128 JSON parsers — Netskope, ZscalerZIA, McAfeeMVISION, SymantecCloudSOC, MSDefenderCA
+    const netskopeSSEJ = parseNetskopeSSEJson(obj); if (netskopeSSEJ) return netskopeSSEJ;
+    const zscalerZIAJ = parseZscalerZIAJson(obj); if (zscalerZIAJ) return zscalerZIAJ;
+    const mcafeeMVISIONJ = parseMcAfeeMVISIONCloudJson(obj); if (mcafeeMVISIONJ) return mcafeeMVISIONJ;
+    const symantecCloudSOCJ = parseSymantecCloudSOCJson(obj); if (symantecCloudSOCJ) return symantecCloudSOCJ;
+    const msDefenderCAJ = parseMSDefenderCloudAppsJson(obj); if (msDefenderCAJ) return msDefenderCAJ;
+
+    // ── Batch 127 JSON parsers — ServiceNowGRC, MetricStream, Archer, LogicGate, OneTrust
+    const serviceNowGRCJ = parseServiceNowGRCJson(obj); if (serviceNowGRCJ) return serviceNowGRCJ;
+    const metricStreamJ = parseMetricStreamJson(obj); if (metricStreamJ) return metricStreamJ;
+    const archerGRCJ = parseArcherGRCJson(obj); if (archerGRCJ) return archerGRCJ;
+    const logicGateJ = parseLogicGateJson(obj); if (logicGateJ) return logicGateJ;
+    const oneTrustJ = parseOneTrustJson(obj); if (oneTrustJ) return oneTrustJ;
+
+    // ── Batch 126 JSON parsers — Dragos, Nozomi, Claroty, Armis, Medigate
+    const dragosPlatformJ = parseDragosPlatformJson(obj); if (dragosPlatformJ) return dragosPlatformJ;
+    const nozomiNetworksJ = parseNozomiNetworksJson(obj); if (nozomiNetworksJ) return nozomiNetworksJ;
+    const clarotyPlatformJ = parseClarotyPlatformJson(obj); if (clarotyPlatformJ) return clarotyPlatformJ;
+    const armisPlatformJ = parseArmisPlatformJson(obj); if (armisPlatformJ) return armisPlatformJ;
+    const medigateHealthJ = parseMedigateHealthJson(obj); if (medigateHealthJ) return medigateHealthJ;
+
     // ── Batch 125 JSON parsers — Consul, Puppet, Chef, SysAid, HaloITSM
     const consulAuditJ = parseConsulAuditJson(obj); if (consulAuditJ) return consulAuditJ;
     const puppetAuditJ = parsePuppetAuditJson(obj); if (puppetAuditJ) return puppetAuditJ;
@@ -40392,6 +41322,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 130 — Stamus, Gatewatcher, Awake, Lastline, StellarCyber ───────────────────────────────
+
+  // 787. Stamus Networks NDR suricata-based event
+  if (/\b(?:stamus[.\-]networks|stamus[.\-]ndr|stamus[.\-]probe)\b/i.test(trimmed) && /\b(?:stamus_version=|threat_signature=|kill_chain=|alert\.signature=)\b/i.test(trimmed)) {
+    const parsed = parseStamusNetworksSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 788. Gatewatcher NDR platform event
+  if (/\b(?:gatewatcher[.\-]ndr|gcap[.\-]probe|gatewatcher[.\-]server)\b/i.test(trimmed) && /\b(?:gatewatcher_version=|malcore_score=|retrohunt=|engine=malcore|engine=codebreaker)\b/i.test(trimmed)) {
+    const parsed = parseGatewatcherSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 789. Awake Security (Arista) NDR event
+  if (/\b(?:awake[.\-]security|awake[.\-]ndr|arista[.\-]awake)\b/i.test(trimmed) && /\b(?:awake_version=|device_id=|threat_score=|activity_id=|model_id=)\b/i.test(trimmed)) {
+    const parsed = parseAwakeSecuritySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 790. Lastline (VMware) NDR/malware analysis event
+  if (/\b(?:lastline[.\-]ndr|lastline[.\-]analyst|vmware[.\-]lastline)\b/i.test(trimmed) && /\b(?:lastline_version=|analysis_score=|task_uuid=|threat_class=|malware_name=)\b/i.test(trimmed)) {
+    const parsed = parseLastlineSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 791. Stellar Cyber Open XDR event
+  if (/\b(?:stellar[.\-]cyber|stellarcyber[.\-]xdr|stellar[.\-]xdr)\b/i.test(trimmed) && /\b(?:stellar_version=|xdr_event_type=|fidelity=|story_id=|kill_chain_stage=)\b/i.test(trimmed)) {
+    const parsed = parseStellarCyberSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 129 — Abnormal, Area1, Agari, IRONSCALES, Vade ─────────────────────────────────────────
+
+  // 792. Abnormal Security AI email security event
+  if (/\b(?:abnormal[.\-]security|abnormal[.\-]email|abnormalsecurity)\b/i.test(trimmed) && /\b(?:abnormal_version=|threat_id=|attack_type=|remediation_status=|sender_ip=)\b/i.test(trimmed)) {
+    const parsed = parseAbnormalSecuritySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 793. Area 1 (Cloudflare Email) phishing detection event
+  if (/\b(?:area1[.\-]security|area1[.\-]email|cloudflare[.\-]email)\b/i.test(trimmed) && /\b(?:area1_version=|disposition=|phish_score=|campaign_id=|final_disposition=)\b/i.test(trimmed)) {
+    const parsed = parseArea1EmailSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 794. Agari email fraud protection event
+  if (/\b(?:agari[.\-]email|agari[.\-]dfp|agari[.\-]dmarc)\b/i.test(trimmed) && /\b(?:agari_version=|policy_action=|auth_results=|dmarc_result=|policy_evaluated=)\b/i.test(trimmed)) {
+    const parsed = parseAgariEmailSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 795. IRONSCALES email security event
+  if (/\b(?:ironscales[.\-]email|ironscales[.\-]server|ironscales)\b/i.test(trimmed) && /\b(?:ironscales_version=|incident_id=|simulation_id=|threat_verdict=|mailbox=)\b/i.test(trimmed)) {
+    const parsed = parseIronscalesSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 796. Vade Secure email AI security event
+  if (/\b(?:vade[.\-]secure|vadesecure[.\-]email|vade[.\-]email)\b/i.test(trimmed) && /\b(?:vade_version=|filter_verdict=|threat_category=|message_id=|spam_score=)\b/i.test(trimmed)) {
+    const parsed = parseVadeSecureSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 128 — Netskope, ZscalerZIA, McAfeeMVISION, SymantecCloudSOC, MSDefenderCA ─────────────
+
+  // 797. Netskope CASB/SSE event
+  if (/\b(?:netskope[.\-]cloud|netskope[.\-]casb|netskope[.\-]sse)\b/i.test(trimmed) && /\b(?:netskope_version=|app_session_id=|traffic_type=|dlp_profile=|cloud_app=)\b/i.test(trimmed)) {
+    const parsed = parseNetskopeSSESyslog(trimmed); if (parsed) return parsed;
+  }
+  // 798. Zscaler ZIA internet access event
+  if (/\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(trimmed) && /\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(trimmed)) {
+    const parsed = parseZscalerZIASyslog(trimmed); if (parsed) return parsed;
+  }
+  // 799. McAfee MVISION Cloud CASB event
+  if (/\b(?:mcafee[.\-]mvision|mvision[.\-]cloud|mvision[.\-]casb)\b/i.test(trimmed) && /\b(?:mvision_version=|policy_id=|dlp_incident_id=|cloud_service=|anomaly_type=)\b/i.test(trimmed)) {
+    const parsed = parseMcAfeeMVISIONCloudSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 800. Symantec CloudSOC CASB event
+  if (/\b(?:symantec[.\-]cloudsoc|cloudsoc[.\-]casb|symantec[.\-]casb)\b/i.test(trimmed) && /\b(?:cloudsoc_version=|gatelet=|application_id=|threat_id=|audit_event=)\b/i.test(trimmed)) {
+    const parsed = parseSymantecCloudSOCSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 801. Microsoft Defender for Cloud Apps CASB event
+  if (/\b(?:defender[.\-]cloud[.\-]apps|mdca[.\-]casb|mcas[.\-]casb)\b/i.test(trimmed) && /\b(?:mcas_version=|alert_id=|app_id=|investigation_priority=|policy_id=)\b/i.test(trimmed)) {
+    const parsed = parseMSDefenderCloudAppsSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 127 — ServiceNowGRC, MetricStream, Archer, LogicGate, OneTrust ─────────────────────────
+
+  // 802. ServiceNow GRC risk & compliance event
+  if (/\b(?:servicenow[.\-]grc|snow[.\-]grc|servicenow[.\-]risk)\b/i.test(trimmed) && /\b(?:snow_grc_version=|risk_id=|control_id=|assessment_id=|policy_id=)\b/i.test(trimmed)) {
+    const parsed = parseServiceNowGRCSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 803. MetricStream GRC platform event
+  if (/\b(?:metricstream[.\-]grc|metricstream[.\-]server|metricstream)\b/i.test(trimmed) && /\b(?:metricstream_version=|object_id=|workflow_id=|risk_score=|audit_id=)\b/i.test(trimmed)) {
+    const parsed = parseMetricStreamSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 804. Archer (RSA) GRC platform event
+  if (/\b(?:rsa[.\-]archer|archer[.\-]grc|archer[.\-]server)\b/i.test(trimmed) && /\b(?:archer_version=|record_id=|application_id=|workflow_stage=|content_id=)\b/i.test(trimmed)) {
+    const parsed = parseArcherGRCSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 805. LogicGate risk cloud platform event
+  if (/\b(?:logicgate[.\-]risk|logicgate[.\-]server|logicgate)\b/i.test(trimmed) && /\b(?:logicgate_version=|process_id=|step_id=|record_id=|workflow_id=)\b/i.test(trimmed)) {
+    const parsed = parseLogicGateSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 806. OneTrust privacy & compliance event
+  if (/\b(?:onetrust[.\-]privacy|onetrust[.\-]server|onetrust)\b/i.test(trimmed) && /\b(?:onetrust_version=|assessment_id=|dsr_id=|consent_id=|incident_id=)\b/i.test(trimmed)) {
+    const parsed = parseOneTrustSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 126 — Dragos, Nozomi, Claroty, Armis, Medigate ─────────────────────────────────────────
+
+  // 807. Dragos Platform industrial cybersecurity event
+  if (/\b(?:dragos[.\-]platform|dragos[.\-]server|dragos[.\-]ot)\b/i.test(trimmed) && /\b(?:dragos_version=|indicator_id=|threat_group=|asset_id=|detection_id=)\b/i.test(trimmed)) {
+    const parsed = parseDragosPlatformSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 808. Nozomi Networks OT/ICS network visibility event
+  if (/\b(?:nozomi[.\-]networks|nozomi[.\-]guardian|nozomi[.\-]arc)\b/i.test(trimmed) && /\b(?:nozomi_version=|node_id=|alert_id=|ics_event=)\b/i.test(trimmed)) {
+    const parsed = parseNozomiNetworksSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 809. Claroty industrial security platform event
+  if (/\b(?:claroty[.\-]platform|claroty[.\-]cti|claroty[.\-]edge)\b/i.test(trimmed) && /\b(?:claroty_version=|alert_id=|network_id=|policy_id=)\b/i.test(trimmed)) {
+    const parsed = parseClarotyPlatformSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 810. Armis asset intelligence & IoT event
+  if (/\b(?:armis[.\-]platform|armis[.\-]centrix|armis[.\-]agentless)\b/i.test(trimmed) && /\b(?:armis_version=|device_id=|alert_id=|risk_score=|activity_uuid=)\b/i.test(trimmed)) {
+    const parsed = parseArmisPlatformSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 811. Medigate (Claroty Health) medical IoT security event
+  if (/\b(?:medigate[.\-]health|medigate[.\-]platform|claroty[.\-]health)\b/i.test(trimmed) && /\b(?:medigate_version=|device_id=|alert_id=|phi_risk=|medical_device_type=)\b/i.test(trimmed)) {
+    const parsed = parseMedigateHealthSyslog(trimmed); if (parsed) return parsed;
+  }
+
   // ── Batch 125 — Consul, Puppet, Chef, SysAid, HaloITSM ─────────────────────────────────────────
 
   // 782. HashiCorp Consul ACL audit event
@@ -44152,6 +45197,66 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 130: Stamus, Gatewatcher, Awake, Lastline, StellarCyber ──────────────────────────────
+  { name: "Stamus Networks NDR (syslog)", format: "Syslog/Text", vendors: "Stamus Networks NDR suricata-based syslog", detector: "stamus-networks|stamus-ndr keyword with stamus_version=|threat_signature=|kill_chain= fields" },
+  { name: "Gatewatcher NDR (syslog)", format: "Syslog/Text", vendors: "Gatewatcher NDR platform syslog", detector: "gatewatcher-ndr|gcap-probe keyword with gatewatcher_version=|malcore_score=|engine=malcore fields" },
+  { name: "Awake Security NDR (syslog)", format: "Syslog/Text", vendors: "Awake Security (Arista) NDR syslog", detector: "awake-security|arista-awake keyword with awake_version=|threat_score=|activity_id= fields" },
+  { name: "Lastline NDR (syslog)", format: "Syslog/Text", vendors: "Lastline (VMware) NDR/malware analysis syslog", detector: "lastline-ndr|vmware-lastline keyword with lastline_version=|analysis_score=|task_uuid= fields" },
+  { name: "Stellar Cyber XDR (syslog)", format: "Syslog/Text", vendors: "Stellar Cyber Open XDR platform syslog", detector: "stellar-cyber|stellarcyber-xdr keyword with stellar_version=|xdr_event_type=|fidelity= fields" },
+  { name: "Stamus Networks NDR (JSON)", format: "JSON", vendors: "Stamus Networks NDR JSON alert event", detector: "stamus_version + threat_signature/alert.signature + src_ip + proto in JSON" },
+  { name: "Gatewatcher NDR (JSON)", format: "JSON", vendors: "Gatewatcher NDR JSON platform event", detector: "gatewatcher_version + engine + malcore_score + src_ip in JSON" },
+  { name: "Awake Security NDR (JSON)", format: "JSON", vendors: "Awake Security (Arista) NDR JSON event", detector: "awake_version + device_id + threat_score + activity_id in JSON" },
+  { name: "Lastline NDR (JSON)", format: "JSON", vendors: "Lastline (VMware) NDR JSON malware analysis event", detector: "lastline_version + analysis_score + task_uuid + threat_class in JSON" },
+  { name: "Stellar Cyber XDR (JSON)", format: "JSON", vendors: "Stellar Cyber Open XDR JSON event", detector: "stellar_version + xdr_event_type + fidelity + story_id in JSON" },
+
+  // ── Batch 129: Abnormal, Area1, Agari, IRONSCALES, Vade ─────────────────────────────────────────
+  { name: "Abnormal Security (syslog)", format: "Syslog/Text", vendors: "Abnormal Security AI email security syslog", detector: "abnormal-security|abnormalsecurity keyword with abnormal_version=|threat_id=|attack_type= fields" },
+  { name: "Area 1 Email (syslog)", format: "Syslog/Text", vendors: "Area 1 (Cloudflare Email Security) phishing detection syslog", detector: "area1-security|cloudflare-email keyword with area1_version=|disposition=|phish_score= fields" },
+  { name: "Agari Email (syslog)", format: "Syslog/Text", vendors: "Agari email fraud protection syslog", detector: "agari-email|agari-dmarc keyword with agari_version=|policy_action=|dmarc_result= fields" },
+  { name: "IRONSCALES (syslog)", format: "Syslog/Text", vendors: "IRONSCALES email security syslog", detector: "ironscales-email|ironscales keyword with ironscales_version=|incident_id=|threat_verdict= fields" },
+  { name: "Vade Secure (syslog)", format: "Syslog/Text", vendors: "Vade Secure email AI security syslog", detector: "vade-secure|vadesecure-email keyword with vade_version=|filter_verdict=|threat_category= fields" },
+  { name: "Abnormal Security (JSON)", format: "JSON", vendors: "Abnormal Security JSON email threat event", detector: "abnormal_version + threat_id + attack_type + remediation_status in JSON" },
+  { name: "Area 1 Email (JSON)", format: "JSON", vendors: "Area 1 (Cloudflare Email) JSON phishing detection event", detector: "area1_version + disposition/final_disposition + phish_score + campaign_id in JSON" },
+  { name: "Agari Email (JSON)", format: "JSON", vendors: "Agari JSON email fraud protection event", detector: "agari_version + policy_action + dmarc_result + auth_results in JSON" },
+  { name: "IRONSCALES (JSON)", format: "JSON", vendors: "IRONSCALES JSON email security event", detector: "ironscales_version + incident_id + threat_verdict + mailbox in JSON" },
+  { name: "Vade Secure (JSON)", format: "JSON", vendors: "Vade Secure JSON email AI security event", detector: "vade_version + filter_verdict + threat_category + message_id in JSON" },
+
+  // ── Batch 128: Netskope, ZscalerZIA, McAfeeMVISION, SymantecCloudSOC, MSDefenderCA ─────────────
+  { name: "Netskope CASB/SSE (syslog)", format: "Syslog/Text", vendors: "Netskope CASB/SSE syslog", detector: "netskope-cloud|netskope-casb keyword with netskope_version=|app_session_id=|cloud_app= fields" },
+  { name: "Zscaler ZIA (syslog)", format: "Syslog/Text", vendors: "Zscaler ZIA internet access syslog", detector: "zscaler-zia|zia-service keyword with zia_version=|url_category=|cloud_name= fields" },
+  { name: "McAfee MVISION Cloud (syslog)", format: "Syslog/Text", vendors: "McAfee MVISION Cloud CASB syslog", detector: "mcafee-mvision|mvision-cloud keyword with mvision_version=|policy_id=|cloud_service= fields" },
+  { name: "Symantec CloudSOC (syslog)", format: "Syslog/Text", vendors: "Symantec CloudSOC CASB syslog", detector: "symantec-cloudsoc|cloudsoc-casb keyword with cloudsoc_version=|gatelet=|application_id= fields" },
+  { name: "MS Defender Cloud Apps (syslog)", format: "Syslog/Text", vendors: "Microsoft Defender for Cloud Apps CASB syslog", detector: "defender-cloud-apps|mdca-casb keyword with mcas_version=|alert_id=|app_id= fields" },
+  { name: "Netskope CASB/SSE (JSON)", format: "JSON", vendors: "Netskope JSON CASB/SSE event", detector: "netskope_version + app_session_id + cloud_app + traffic_type in JSON" },
+  { name: "Zscaler ZIA (JSON)", format: "JSON", vendors: "Zscaler ZIA JSON internet access event", detector: "zia_version + url_category + cloud_name + policy_name in JSON" },
+  { name: "McAfee MVISION Cloud (JSON)", format: "JSON", vendors: "McAfee MVISION Cloud JSON CASB event", detector: "mvision_version + policy_id + cloud_service + dlp_incident_id in JSON" },
+  { name: "Symantec CloudSOC (JSON)", format: "JSON", vendors: "Symantec CloudSOC JSON CASB event", detector: "cloudsoc_version + gatelet + application_id + audit_event in JSON" },
+  { name: "MS Defender Cloud Apps (JSON)", format: "JSON", vendors: "Microsoft Defender for Cloud Apps JSON CASB event", detector: "mcas_version + alert_id + app_id + investigation_priority in JSON" },
+
+  // ── Batch 127: ServiceNowGRC, MetricStream, Archer, LogicGate, OneTrust ──────────────────────────
+  { name: "ServiceNow GRC (syslog)", format: "Syslog/Text", vendors: "ServiceNow GRC risk & compliance syslog", detector: "servicenow-grc|snow-grc keyword with snow_grc_version=|risk_id=|control_id= fields" },
+  { name: "MetricStream GRC (syslog)", format: "Syslog/Text", vendors: "MetricStream GRC platform syslog", detector: "metricstream-grc|metricstream keyword with metricstream_version=|object_id=|workflow_id= fields" },
+  { name: "Archer GRC (syslog)", format: "Syslog/Text", vendors: "Archer (RSA) GRC platform syslog", detector: "rsa-archer|archer-grc keyword with archer_version=|record_id=|application_id= fields" },
+  { name: "LogicGate (syslog)", format: "Syslog/Text", vendors: "LogicGate risk cloud platform syslog", detector: "logicgate-risk|logicgate keyword with logicgate_version=|process_id=|step_id= fields" },
+  { name: "OneTrust (syslog)", format: "Syslog/Text", vendors: "OneTrust privacy & compliance platform syslog", detector: "onetrust-privacy|onetrust keyword with onetrust_version=|assessment_id=|dsr_id= fields" },
+  { name: "ServiceNow GRC (JSON)", format: "JSON", vendors: "ServiceNow GRC JSON risk & compliance event", detector: "snow_grc_version + risk_id + control_id + assessment_id in JSON" },
+  { name: "MetricStream GRC (JSON)", format: "JSON", vendors: "MetricStream GRC JSON platform event", detector: "metricstream_version + object_id + workflow_id + risk_score in JSON" },
+  { name: "Archer GRC (JSON)", format: "JSON", vendors: "Archer (RSA) GRC JSON platform event", detector: "archer_version + record_id + application_id + workflow_stage in JSON" },
+  { name: "LogicGate (JSON)", format: "JSON", vendors: "LogicGate JSON risk cloud event", detector: "logicgate_version + process_id + step_id + record_id in JSON" },
+  { name: "OneTrust (JSON)", format: "JSON", vendors: "OneTrust JSON privacy & compliance event", detector: "onetrust_version + assessment_id + dsr_id + consent_id in JSON" },
+
+  // ── Batch 126: Dragos, Nozomi, Claroty, Armis, Medigate ──────────────────────────────────────────
+  { name: "Dragos Platform (syslog)", format: "Syslog/Text", vendors: "Dragos Platform industrial cybersecurity syslog", detector: "dragos-platform|dragos-ot keyword with dragos_version=|indicator_id=|threat_group= fields" },
+  { name: "Nozomi Networks (syslog)", format: "Syslog/Text", vendors: "Nozomi Networks OT/ICS network visibility syslog", detector: "nozomi-networks|nozomi-guardian keyword with nozomi_version=|node_id=|alert_id= fields" },
+  { name: "Claroty Platform (syslog)", format: "Syslog/Text", vendors: "Claroty industrial security platform syslog", detector: "claroty-platform|claroty-cti keyword with claroty_version=|alert_id=|asset_type= fields" },
+  { name: "Armis Platform (syslog)", format: "Syslog/Text", vendors: "Armis asset intelligence & IoT syslog", detector: "armis-platform|armis-centrix keyword with armis_version=|device_id=|risk_score= fields" },
+  { name: "Medigate Health (syslog)", format: "Syslog/Text", vendors: "Medigate (Claroty Health) medical IoT security syslog", detector: "medigate-health|claroty-health keyword with medigate_version=|device_id=|phi_risk= fields" },
+  { name: "Dragos Platform (JSON)", format: "JSON", vendors: "Dragos Platform JSON industrial cybersecurity event", detector: "dragos_version + indicator_id + threat_group + asset_id in JSON" },
+  { name: "Nozomi Networks (JSON)", format: "JSON", vendors: "Nozomi Networks JSON OT/ICS event", detector: "nozomi_version + node_id + alert_id + ics_event in JSON" },
+  { name: "Claroty Platform (JSON)", format: "JSON", vendors: "Claroty Platform JSON industrial security event", detector: "claroty_version + alert_id + asset_type + network_id in JSON" },
+  { name: "Armis Platform (JSON)", format: "JSON", vendors: "Armis Platform JSON asset intelligence event", detector: "armis_version + device_id + alert_id + risk_score in JSON" },
+  { name: "Medigate Health (JSON)", format: "JSON", vendors: "Medigate (Claroty Health) JSON medical IoT security event", detector: "medigate_version + device_id + alert_id + phi_risk in JSON" },
 
   // ── Batch 125: Consul, Puppet, Chef, SysAid, HaloITSM ──────────────────────────────────────────
   { name: "HashiCorp Consul (syslog)", format: "Syslog/Text", vendors: "HashiCorp Consul service mesh ACL audit syslog", detector: "consul-server|consul-agent keyword with consul_version=|event=acl.login|token=tok- fields" },
