@@ -7873,6 +7873,491 @@ function parseKyvernoB194Syslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 196 — Cloud Workload Protection (Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended) ──────────────────────────────────────────────
+function parseSysdigB196Syslog(line: string): NormalizedLog | null {
+  if (!(/sysdig/i.test(line) && /falco|runtime|workload|cwpp/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SysdigExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSysdigB196Syslog",
+  };
+}
+function parseLaceworkB196Syslog(line: string): NormalizedLog | null {
+  if (!(/lacework/i.test(line) && /workload|cwpp|agent|runtime/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "LaceworkExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLaceworkB196Syslog",
+  };
+}
+function parsePrismaComputeSyslog(line: string): NormalizedLog | null {
+  if (!(/prisma/i.test(line) && /compute|twistlock|container|defender/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "PrismaCloudCompute",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePrismaComputeSyslog",
+  };
+}
+function parseAquaWaveB196Syslog(line: string): NormalizedLog | null {
+  if (!(/aqua/i.test(line) && /wave|trivy|sbom|image/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AquaWaveExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAquaWaveB196Syslog",
+  };
+}
+function parseOrcaB196Syslog(line: string): NormalizedLog | null {
+  if (!(/orca/i.test(line) && /cwpp|workload|runtime|scan/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OrcaExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOrcaB196Syslog",
+  };
+}
+
+// ── Batch 197 — Backup / Disaster Recovery Extended (Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis) ──────────────────────────────────────────────
+function parseVeeamExtSyslog(line: string): NormalizedLog | null {
+  if (!(/veeam/i.test(line) && /restore|replica|job|agent/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "VeeamExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVeeamExtSyslog",
+  };
+}
+function parseCohesityExtSyslog(line: string): NormalizedLog | null {
+  if (!(/cohesity/i.test(line) && /protection|snapshot|restore|cluster/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CohesityExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCohesityExtSyslog",
+  };
+}
+function parseRubrikExtSyslog(line: string): NormalizedLog | null {
+  if (!(/rubrik/i.test(line) && /cluster|slm|protect|recover/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "RubrikExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRubrikExtSyslog",
+  };
+}
+function parseDruvaSyslog(line: string): NormalizedLog | null {
+  if (!(/druva/i.test(line) && /backup|cloud|endpoint|inSync/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Druva",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDruvaSyslog",
+  };
+}
+function parseAcronisB197Syslog(line: string): NormalizedLog | null {
+  if (!(/acronis/i.test(line) && /backup|protection|cyber|agent/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Acronis",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAcronisB197Syslog",
+  };
+}
+
+// ── Batch 198 — DNS Security (Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext) ──────────────────────────────────────────────
+function parseInfobloxExtSyslog(line: string): NormalizedLog | null {
+  if (!(/infoblox/i.test(line) && /dns|dhcp|ipam|threat|dossier/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "InfobloxExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseInfobloxExtSyslog",
+  };
+}
+function parseBlueCatSyslog(line: string): NormalizedLog | null {
+  if (!(/bluecat/i.test(line) && /dns|dhcp|ipam|gateway/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BlueCat",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBlueCatSyslog",
+  };
+}
+function parseMenAndMiceSyslog(line: string): NormalizedLog | null {
+  if (!(/menandmice|men-and-mice/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "MenAndMice",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMenAndMiceSyslog",
+  };
+}
+function parseEfficientIpSyslog(line: string): NormalizedLog | null {
+  if (!(/efficientip/i.test(line) && /dns|dhcp|ipam|smart/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "EfficientIP",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEfficientIpSyslog",
+  };
+}
+function parseUmbrellaExtSyslog(line: string): NormalizedLog | null {
+  if (!(/umbrella/i.test(line) && /dns|proxy|block|category/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CiscoUmbrellaExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseUmbrellaExtSyslog",
+  };
+}
+
+// ── Batch 199 — Vulnerability Intelligence (Vulners, VulnDB, NVD feeds, EPSS, AttackerKB) ──────────────────────────────────────────────
+function parseVulnersSyslog(line: string): NormalizedLog | null {
+  if (!(/vulners/i.test(line) && /cve|exploit|score|bulletin/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Vulners",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVulnersSyslog",
+  };
+}
+function parseVulnDbSyslog(line: string): NormalizedLog | null {
+  if (!(/vulndb/i.test(line) && /vulnerability|cve|cvss|patch/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "VulnDB",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVulnDbSyslog",
+  };
+}
+function parseNvdFeedSyslog(line: string): NormalizedLog | null {
+  if (!(/\bnvd\b/i.test(line) && /cve|cvss|cpe|vulnerability/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NVDFeed",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNvdFeedSyslog",
+  };
+}
+function parseEpssSyslog(line: string): NormalizedLog | null {
+  if (!(/\bepss\b/i.test(line) && /score|probability|exploit|cve/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "EPSS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEpssSyslog",
+  };
+}
+function parseAttackerKbSyslog(line: string): NormalizedLog | null {
+  if (!(/attackerkb/i.test(line) && /topic|weakness|exploit|score/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AttackerKB",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAttackerKbSyslog",
+  };
+}
+
+// ── Batch 200 — MILESTONE: Extended Cloud Native (AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext) ──────────────────────────────────────────────
+function parseAwsSecLakeSyslog(line: string): NormalizedLog | null {
+  if (!(/security-lake/i.test(line) || (/amazon/i.test(line) && /security-lake|ocsf|parquet/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWSSecurityLake",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAwsSecLakeSyslog",
+  };
+}
+function parseAzureSentinelExtSyslog(line: string): NormalizedLog | null {
+  if (!(/sentinel/i.test(line) && /analytics|workbook|hunting|playbook/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AzureSentinelExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureSentinelExtSyslog",
+  };
+}
+function parseGcpChronicleSyslog(line: string): NormalizedLog | null {
+  if (!(/chronicle/i.test(line) && /udm|rule|alert|detection|retrohunt/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GCPChronicle",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGcpChronicleSyslog",
+  };
+}
+function parseGoogleSecOpsSyslog(line: string): NormalizedLog | null {
+  if (!(/google-secops|GOOGLE-SECOPS/.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GoogleSecOps",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGoogleSecOpsSyslog",
+  };
+}
+function parseElasticSecExtSyslog(line: string): NormalizedLog | null {
+  if (!(/elastic/i.test(line) && /rule|alert|signal|endpoint|hunt/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ElasticSecurityExtended",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseElasticSecExtSyslog",
+  };
+}
+
 // ── Batch 195 — Cryptomining / Malware Detection (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) ──────────────────────────────────────────────
 function parseMinervaLabsSyslog(line: string): NormalizedLog | null {
   if (!(/minerva/i.test(line) && /threat|process|prevent|vaccinate/i.test(line))) return null;
@@ -21731,6 +22216,491 @@ function parseKyvernoB194Json(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseKyvernoB194Json",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 196 JSON parsers — Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended ──────────────────────────
+function parseSysdigB196Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/sysdig/i.test(obj.source || obj.vendor || "") || obj.sysdig) || !(/falco|runtime|workload|cwpp/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SysdigExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSysdigB196Json",
+    };
+  } catch { return null; }
+}
+function parseLaceworkB196Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/lacework/i.test(obj.source || obj.vendor || "") || obj.lacework) || !(/workload|cwpp|agent|runtime/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "LaceworkExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLaceworkB196Json",
+    };
+  } catch { return null; }
+}
+function parsePrismaComputeJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/prisma/i.test(obj.source || obj.vendor || "") || obj.prisma) || !(/compute|twistlock|container|defender/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "PrismaCloudCompute",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePrismaComputeJson",
+    };
+  } catch { return null; }
+}
+function parseAquaWaveB196Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/aqua/i.test(obj.source || obj.vendor || "") || obj.aqua) || !(/wave|trivy|sbom|image/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AquaWaveExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAquaWaveB196Json",
+    };
+  } catch { return null; }
+}
+function parseOrcaB196Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/orca/i.test(obj.source || obj.vendor || "") || obj.orca) || !(/cwpp|workload|runtime|scan/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OrcaExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOrcaB196Json",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 197 JSON parsers — Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis ──────────────────────────
+function parseVeeamExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/veeam/i.test(obj.source || obj.vendor || "") || obj.veeam) || !(/restore|replica|job|agent/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "VeeamExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVeeamExtJson",
+    };
+  } catch { return null; }
+}
+function parseCohesityExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/cohesity/i.test(obj.source || obj.vendor || "") || obj.cohesity) || !(/protection|snapshot|restore|cluster/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CohesityExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCohesityExtJson",
+    };
+  } catch { return null; }
+}
+function parseRubrikExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/rubrik/i.test(obj.source || obj.vendor || "") || obj.rubrik) || !(/cluster|slm|protect|recover/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "RubrikExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRubrikExtJson",
+    };
+  } catch { return null; }
+}
+function parseDruvaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/druva/i.test(obj.source || obj.vendor || "") || obj.druva) || !(/backup|cloud|endpoint|inSync/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Druva",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDruvaJson",
+    };
+  } catch { return null; }
+}
+function parseAcronisB197Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/acronis/i.test(obj.source || obj.vendor || "") || obj.acronis) || !(/backup|protection|cyber|agent/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Acronis",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAcronisB197Json",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 198 JSON parsers — Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext ──────────────────────────
+function parseInfobloxExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/infoblox/i.test(obj.source || obj.vendor || "") || obj.infoblox) || !(/dns|dhcp|ipam|threat|dossier/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "InfobloxExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseInfobloxExtJson",
+    };
+  } catch { return null; }
+}
+function parseBlueCatJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/bluecat/i.test(obj.source || obj.vendor || "") || obj.bluecat) || !(/dns|dhcp|ipam|gateway/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BlueCat",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBlueCatJson",
+    };
+  } catch { return null; }
+}
+function parseMenAndMiceJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/menandmice|men-and-mice/i.test(obj.source || obj.vendor || "") || obj.menandmice)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "MenAndMice",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMenAndMiceJson",
+    };
+  } catch { return null; }
+}
+function parseEfficientIpJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/efficientip/i.test(obj.source || obj.vendor || "") || obj.efficientip) || !(/dns|dhcp|ipam|smart/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "EfficientIP",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEfficientIpJson",
+    };
+  } catch { return null; }
+}
+function parseUmbrellaExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/umbrella/i.test(obj.source || obj.vendor || "") || obj.umbrella) || !(/dns|proxy|block|category/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CiscoUmbrellaExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseUmbrellaExtJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 199 JSON parsers — Vulners, VulnDB, NVD feeds, EPSS, AttackerKB ──────────────────────────
+function parseVulnersJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/vulners/i.test(obj.source || obj.vendor || "") || obj.vulners) || !(/cve|exploit|score|bulletin/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Vulners",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVulnersJson",
+    };
+  } catch { return null; }
+}
+function parseVulnDbJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/vulndb/i.test(obj.source || obj.vendor || "") || obj.vulndb) || !(/vulnerability|cve|cvss|patch/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "VulnDB",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVulnDbJson",
+    };
+  } catch { return null; }
+}
+function parseNvdFeedJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/\bnvd\b/i.test(obj.source || obj.vendor || "") || obj.nvd) || !(/cve|cvss|cpe|vulnerability/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NVDFeed",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNvdFeedJson",
+    };
+  } catch { return null; }
+}
+function parseEpssJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/\bepss\b/i.test(obj.source || obj.vendor || "") || obj.epss) || !(/score|probability|exploit|cve/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "EPSS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEpssJson",
+    };
+  } catch { return null; }
+}
+function parseAttackerKbJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/attackerkb/i.test(obj.source || obj.vendor || "") || obj.attackerkb) || !(/topic|weakness|exploit|score/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AttackerKB",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAttackerKbJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 200 JSON parsers — AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext ──────────────────────────
+function parseAwsSecLakeJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/security-lake/i.test(obj.source || obj.vendor || "") || (/amazon/i.test(obj.source || obj.vendor || "") && /security-lake|ocsf|parquet/i.test(JSON.stringify(obj))))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWSSecurityLake",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAwsSecLakeJson",
+    };
+  } catch { return null; }
+}
+function parseAzureSentinelExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/sentinel/i.test(obj.source || obj.vendor || "") || obj.sentinel) || !(/analytics|workbook|hunting|playbook/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AzureSentinelExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureSentinelExtJson",
+    };
+  } catch { return null; }
+}
+function parseGcpChronicleJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/chronicle/i.test(obj.source || obj.vendor || "") || obj.chronicle) || !(/udm|rule|alert|detection|retrohunt/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GCPChronicle",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGcpChronicleJson",
+    };
+  } catch { return null; }
+}
+function parseGoogleSecOpsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/google-secops|GOOGLE-SECOPS/.test(obj.source || obj.vendor || "") || obj["google-secops"] || obj.google_secops)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GoogleSecOps",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGoogleSecOpsJson",
+    };
+  } catch { return null; }
+}
+function parseElasticSecExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/elastic/i.test(obj.source || obj.vendor || "") || obj.elastic) || !(/rule|alert|signal|endpoint|hunt/i.test(JSON.stringify(obj)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ElasticSecurityExtended",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseElasticSecExtJson",
     };
   } catch { return null; }
 }
@@ -50206,6 +51176,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const b194opaGatekeeperJ = parseOpaGatekeeperJson(line); if (b194opaGatekeeperJ) return b194opaGatekeeperJ;
     const b194kyvernoJ = parseKyvernoB194Json(line); if (b194kyvernoJ) return b194kyvernoJ;
 
+    // ── Batch 196 JSON parsers — Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended
+    const b196sysdigJ = parseSysdigB196Json(line); if (b196sysdigJ) return b196sysdigJ;
+    const b196laceworkJ = parseLaceworkB196Json(line); if (b196laceworkJ) return b196laceworkJ;
+    const b196prismaComputeJ = parsePrismaComputeJson(line); if (b196prismaComputeJ) return b196prismaComputeJ;
+    const b196aquaWaveJ = parseAquaWaveB196Json(line); if (b196aquaWaveJ) return b196aquaWaveJ;
+    const b196orcaJ = parseOrcaB196Json(line); if (b196orcaJ) return b196orcaJ;
+
+    // ── Batch 197 JSON parsers — Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis
+    const b197veeamExtJ = parseVeeamExtJson(line); if (b197veeamExtJ) return b197veeamExtJ;
+    const b197cohesityExtJ = parseCohesityExtJson(line); if (b197cohesityExtJ) return b197cohesityExtJ;
+    const b197rubrikExtJ = parseRubrikExtJson(line); if (b197rubrikExtJ) return b197rubrikExtJ;
+    const b197druvaJ = parseDruvaJson(line); if (b197druvaJ) return b197druvaJ;
+    const b197acronisJ = parseAcronisB197Json(line); if (b197acronisJ) return b197acronisJ;
+
+    // ── Batch 198 JSON parsers — Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext
+    const b198infobloxExtJ = parseInfobloxExtJson(line); if (b198infobloxExtJ) return b198infobloxExtJ;
+    const b198blueCatJ = parseBlueCatJson(line); if (b198blueCatJ) return b198blueCatJ;
+    const b198menAndMiceJ = parseMenAndMiceJson(line); if (b198menAndMiceJ) return b198menAndMiceJ;
+    const b198efficientIpJ = parseEfficientIpJson(line); if (b198efficientIpJ) return b198efficientIpJ;
+    const b198umbrellaExtJ = parseUmbrellaExtJson(line); if (b198umbrellaExtJ) return b198umbrellaExtJ;
+
+    // ── Batch 199 JSON parsers — Vulners, VulnDB, NVD feeds, EPSS, AttackerKB
+    const b199vulnersJ = parseVulnersJson(line); if (b199vulnersJ) return b199vulnersJ;
+    const b199vulnDbJ = parseVulnDbJson(line); if (b199vulnDbJ) return b199vulnDbJ;
+    const b199nvdFeedJ = parseNvdFeedJson(line); if (b199nvdFeedJ) return b199nvdFeedJ;
+    const b199epssJ = parseEpssJson(line); if (b199epssJ) return b199epssJ;
+    const b199attackerKbJ = parseAttackerKbJson(line); if (b199attackerKbJ) return b199attackerKbJ;
+
+    // ── Batch 200 JSON parsers — AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext
+    const b200awsSecLakeJ = parseAwsSecLakeJson(line); if (b200awsSecLakeJ) return b200awsSecLakeJ;
+    const b200azureSentinelExtJ = parseAzureSentinelExtJson(line); if (b200azureSentinelExtJ) return b200azureSentinelExtJ;
+    const b200gcpChronicleJ = parseGcpChronicleJson(line); if (b200gcpChronicleJ) return b200gcpChronicleJ;
+    const b200googleSecOpsJ = parseGoogleSecOpsJson(line); if (b200googleSecOpsJ) return b200googleSecOpsJ;
+    const b200elasticSecExtJ = parseElasticSecExtJson(line); if (b200elasticSecExtJ) return b200elasticSecExtJ;
+
     // ── Batch 195 JSON parsers — Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft
     const b195minervaLabsJ = parseMinervaLabsJson(line); if (b195minervaLabsJ) return b195minervaLabsJ;
     const b195deepInstinctExtJ = parseDeepInstinctExtB195Json(line); if (b195deepInstinctExtJ) return b195deepInstinctExtJ;
@@ -54941,6 +55946,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   // 1150. Kyverno kyverno policy/validate/mutate/generate event
   if (/kyverno/i.test(trimmed) && /policy|validate|mutate|generate/i.test(trimmed)) {
     const parsed = parseKyvernoB194Syslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 196 — Cloud Workload Protection (Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended) ──
+
+  // 1151. Sysdig extended sysdig falco/runtime/workload/cwpp event
+  if (/sysdig/i.test(trimmed) && /falco|runtime|workload|cwpp/i.test(trimmed)) {
+    const parsed = parseSysdigB196Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1152. Lacework extended lacework workload/cwpp/agent/runtime event
+  if (/lacework/i.test(trimmed) && /workload|cwpp|agent|runtime/i.test(trimmed)) {
+    const parsed = parseLaceworkB196Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1153. Prisma Cloud Compute prisma compute/twistlock/container/defender event
+  if (/prisma/i.test(trimmed) && /compute|twistlock|container|defender/i.test(trimmed)) {
+    const parsed = parsePrismaComputeSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1154. Aqua Wave extended aqua wave/trivy/sbom/image event
+  if (/aqua/i.test(trimmed) && /wave|trivy|sbom|image/i.test(trimmed)) {
+    const parsed = parseAquaWaveB196Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1155. Orca extended orca cwpp/workload/runtime/scan event
+  if (/orca/i.test(trimmed) && /cwpp|workload|runtime|scan/i.test(trimmed)) {
+    const parsed = parseOrcaB196Syslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 197 — Backup / Disaster Recovery Extended (Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis) ──
+
+  // 1156. Veeam extended veeam restore/replica/job/agent event
+  if (/veeam/i.test(trimmed) && /restore|replica|job|agent/i.test(trimmed)) {
+    const parsed = parseVeeamExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1157. Cohesity extended cohesity protection/snapshot/restore/cluster event
+  if (/cohesity/i.test(trimmed) && /protection|snapshot|restore|cluster/i.test(trimmed)) {
+    const parsed = parseCohesityExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1158. Rubrik extended rubrik cluster/slm/protect/recover event
+  if (/rubrik/i.test(trimmed) && /cluster|slm|protect|recover/i.test(trimmed)) {
+    const parsed = parseRubrikExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1159. Druva druva backup/cloud/endpoint/inSync event
+  if (/druva/i.test(trimmed) && /backup|cloud|endpoint|inSync/i.test(trimmed)) {
+    const parsed = parseDruvaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1160. Acronis acronis backup/protection/cyber/agent event
+  if (/acronis/i.test(trimmed) && /backup|protection|cyber|agent/i.test(trimmed)) {
+    const parsed = parseAcronisB197Syslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 198 — DNS Security (Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext) ──
+
+  // 1161. Infoblox extended infoblox dns/dhcp/ipam/threat/dossier event
+  if (/infoblox/i.test(trimmed) && /dns|dhcp|ipam|threat|dossier/i.test(trimmed)) {
+    const parsed = parseInfobloxExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1162. BlueCat bluecat dns/dhcp/ipam/gateway event
+  if (/bluecat/i.test(trimmed) && /dns|dhcp|ipam|gateway/i.test(trimmed)) {
+    const parsed = parseBlueCatSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1163. Men&Mice menandmice or men-and-mice event
+  if (/menandmice|men-and-mice/i.test(trimmed)) {
+    const parsed = parseMenAndMiceSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1164. EfficientIP efficientip dns/dhcp/ipam/smart event
+  if (/efficientip/i.test(trimmed) && /dns|dhcp|ipam|smart/i.test(trimmed)) {
+    const parsed = parseEfficientIpSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1165. Cisco Umbrella extended umbrella dns/proxy/block/category event
+  if (/umbrella/i.test(trimmed) && /dns|proxy|block|category/i.test(trimmed)) {
+    const parsed = parseUmbrellaExtSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 199 — Vulnerability Intelligence (Vulners, VulnDB, NVD feeds, EPSS, AttackerKB) ──
+
+  // 1166. Vulners vulners cve/exploit/score/bulletin event
+  if (/vulners/i.test(trimmed) && /cve|exploit|score|bulletin/i.test(trimmed)) {
+    const parsed = parseVulnersSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1167. VulnDB vulndb vulnerability/cve/cvss/patch event
+  if (/vulndb/i.test(trimmed) && /vulnerability|cve|cvss|patch/i.test(trimmed)) {
+    const parsed = parseVulnDbSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1168. NVD Feed nvd cve/cvss/cpe/vulnerability event
+  if (/\bnvd\b/i.test(trimmed) && /cve|cvss|cpe|vulnerability/i.test(trimmed)) {
+    const parsed = parseNvdFeedSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1169. EPSS epss score/probability/exploit/cve event
+  if (/\bepss\b/i.test(trimmed) && /score|probability|exploit|cve/i.test(trimmed)) {
+    const parsed = parseEpssSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1170. AttackerKB attackerkb topic/weakness/exploit/score event
+  if (/attackerkb/i.test(trimmed) && /topic|weakness|exploit|score/i.test(trimmed)) {
+    const parsed = parseAttackerKbSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 200 — MILESTONE: Extended Cloud Native (AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext) ──
+
+  // 1171. AWS Security Lake security-lake or amazon security-lake/ocsf/parquet event
+  if (/security-lake/i.test(trimmed) || (/amazon/i.test(trimmed) && /security-lake|ocsf|parquet/i.test(trimmed))) {
+    const parsed = parseAwsSecLakeSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1172. Azure Sentinel extended sentinel analytics/workbook/hunting/playbook event
+  if (/sentinel/i.test(trimmed) && /analytics|workbook|hunting|playbook/i.test(trimmed)) {
+    const parsed = parseAzureSentinelExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1173. GCP Chronicle chronicle udm/rule/alert/detection/retrohunt event
+  if (/chronicle/i.test(trimmed) && /udm|rule|alert|detection|retrohunt/i.test(trimmed)) {
+    const parsed = parseGcpChronicleSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1174. Google SecOps google-secops or GOOGLE-SECOPS event
+  if (/google-secops|GOOGLE-SECOPS/.test(trimmed)) {
+    const parsed = parseGoogleSecOpsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1175. Elastic Security extended elastic rule/alert/signal/endpoint/hunt event
+  if (/elastic/i.test(trimmed) && /rule|alert|signal|endpoint|hunt/i.test(trimmed)) {
+    const parsed = parseElasticSecExtSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 195 — Cryptomining / Malware Detection (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) ──
