@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,210+ Log Parsers (113 Batches)**
+**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,220+ Log Parsers (114 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 22 out-of-box correlation rules, 1,210+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 22 out-of-box correlation rules, 1,220+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,210+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,220+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,210+ log parsers** built across **113 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,220+ log parsers** built across **114 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -250,6 +250,7 @@ All formats produce the same normalized output:
 | 91–100 | DLP, PAM, fraud detection, API security |
 | 101–110 | Risk analytics, identity fraud, behavioral security |
 | 111–113 | IoT/Medical device security, Network Access Control, SOAR platforms |
+| 114 | Infrastructure monitoring (Icinga, LogicMonitor, OpManager, NetCrunch, Observium) |
 
 ### Platform Coverage by Category
 
@@ -309,6 +310,9 @@ Cisco ISE, FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZo
 
 **Managed Detection & Response**
 Alert Logic MDR, Secureworks, eSentire, Arctic Wolf, Expel, Rapid7 MDR
+
+**Infrastructure Monitoring / NPM**
+Icinga 2, LogicMonitor, ManageEngine OpManager, AdRem NetCrunch, Observium, Nagios / Nagios XI, Zabbix, LibreNMS, PRTG Network Monitor, SolarWinds NPM, ntopng, Prometheus Alertmanager
 
 **Deception / Honeypot**
 OpenCanary (Thinkst), Attivo BotDefense, TrapX

@@ -5482,6 +5482,104 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 114 — Icinga, LogicMonitor, ManageEngine OpManager, NetCrunch, Observium ──────────────
+
+// Icinga 2 monitoring syslog
+//   icinga2: host.name=webserver01 service.name=HTTP check_result=CRITICAL output="HTTP CRITICAL - unable to connect" icinga_version=2.14.0
+function parseIcingaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:icinga2|icinga[.\-]server|icinga[.\-]master|icinga[.\-]satellite)\b/i.test(line)) return null;
+  if (!/\b(?:host\.name=|icinga_version=|check_result=|service\.name=|check_result=CRITICAL|check_result=WARNING|check_result=OK)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const hostName = line.match(/host\.name=(\S+)/i)?.[1];
+  const service = line.match(/service\.name=(\S+)/i)?.[1];
+  const result = line.match(/check_result=(\w+)/i)?.[1];
+  const output = line.match(/output="([^"]+)"/i)?.[1] ?? line.match(/output=(\S+)/i)?.[1];
+  const level = result === "CRITICAL" ? "error" : result === "WARNING" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "icinga2", level, category: "monitoring",
+    message: `Icinga2: host=${hostName ?? "?"}${service ? ` service=${service}` : ""} state=${result ?? "?"}${output ? ` output=${output}` : ""}`,
+    hostname: hostName ?? host, rawLine: line, parserUsed: "parseIcingaSyslog",
+  };
+}
+
+// LogicMonitor syslog alert
+//   logicmonitor-collector: datasource=HTTP device=webserver01.corp.com instance=Port_443 datapoint=ResponseTime alert_type=Warning threshold=5000 logicmonitor_version=5.8.0
+function parseLogicMonitorSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:logicmonitor[.\-]collector|logicmonitor[.\-]agent|logicmonitor[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:logicmonitor_version=|datasource=|datapoint=|alert_type=|device=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const device = line.match(/device=(\S+)/i)?.[1];
+  const datasource = line.match(/datasource=(\S+)/i)?.[1];
+  const datapoint = line.match(/datapoint=(\S+)/i)?.[1];
+  const alertType = line.match(/alert_type=(\w+)/i)?.[1];
+  const level = alertType === "Critical" ? "error" : alertType === "Warning" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "logicmonitor", level, category: "monitoring",
+    message: `LogicMonitor: device=${device ?? "?"}${datasource ? ` ds=${datasource}` : ""}${datapoint ? ` dp=${datapoint}` : ""}${alertType ? ` alert=${alertType}` : ""}`,
+    hostname: device ?? host, rawLine: line, parserUsed: "parseLogicMonitorSyslog",
+  };
+}
+
+// ManageEngine OpManager syslog
+//   opmanager-server: device=router-edge-01 ifIndex=2 alarm=LinkDown severity=Critical category=Availability opmanager_version=12.7.0
+function parseOpManagerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:opmanager[.\-]server|opmanager[.\-]agent|manage[.\-]engine[.\-]opm)\b/i.test(line)) return null;
+  if (!/\b(?:opmanager_version=|alarm=|ifIndex=|category=Availability|category=Performance|severity=Critical)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const device = line.match(/device=(\S+)/i)?.[1];
+  const alarm = line.match(/alarm=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const category = line.match(/category=(\S+)/i)?.[1];
+  const level = severity === "Critical" ? "error" : severity === "Warning" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "opmanager", level, category: "monitoring",
+    message: `OpManager: device=${device ?? "?"}${alarm ? ` alarm=${alarm}` : ""}${severity ? ` severity=${severity}` : ""}${category ? ` category=${category}` : ""}`,
+    hostname: device ?? host, rawLine: line, parserUsed: "parseOpManagerSyslog",
+  };
+}
+
+// NetCrunch syslog alert
+//   netcrunch-server: node=switch-core-01 condition="CPU Usage > 90%" state=Alarm severity=Major netcrunch_version=11.4.0
+function parseNetCrunchSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:netcrunch[.\-]server|netcrunch[.\-]agent|netcrunch[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:netcrunch_version=|node=|condition=|state=Alarm|state=Warning|state=OK|severity=Major|severity=Critical)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const node = line.match(/node=(\S+)/i)?.[1];
+  const condition = line.match(/condition="([^"]+)"/i)?.[1] ?? line.match(/condition=(\S+)/i)?.[1];
+  const state = line.match(/state=(\w+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = severity === "Critical" || severity === "Major" ? "error" : state === "Warning" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "netcrunch", level, category: "monitoring",
+    message: `NetCrunch: node=${node ?? "?"}${condition ? ` condition="${condition}"` : ""}${state ? ` state=${state}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    hostname: node ?? host, rawLine: line, parserUsed: "parseNetCrunchSyslog",
+  };
+}
+
+// Observium network monitoring syslog
+//   observium-poller: device=router01 entity_type=port entity_descr=GigabitEthernet0/0 alert_rule=High_Traffic state=FAIL observium_version=24.3.0
+function parseObserviumSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:observium[.\-]poller|observium[.\-]server|observium[.\-]alerter)\b/i.test(line)) return null;
+  if (!/\b(?:observium_version=|entity_type=|alert_rule=|state=FAIL|state=WARN|state=OK|entity_descr=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const device = line.match(/device=(\S+)/i)?.[1];
+  const entityType = line.match(/entity_type=(\S+)/i)?.[1];
+  const entityDescr = line.match(/entity_descr=(\S+)/i)?.[1];
+  const alertRule = line.match(/alert_rule=(\S+)/i)?.[1];
+  const state = line.match(/state=(\w+)/i)?.[1];
+  const level = state === "FAIL" ? "error" : state === "WARN" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "observium", level, category: "monitoring",
+    message: `Observium: device=${device ?? "?"}${entityType ? ` type=${entityType}` : ""}${entityDescr ? ` entity=${entityDescr}` : ""}${alertRule ? ` rule=${alertRule}` : ""} state=${state ?? "?"}`,
+    hostname: device ?? host, rawLine: line, parserUsed: "parseObserviumSyslog",
+  };
+}
+
 // ── Batch 113 — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ─────────────
 
 // SwimLane SOAR case/playbook syslog
@@ -11232,6 +11330,79 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 114 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Icinga 2 JSON check result event
+//   { "host": {"name": "webserver01"}, "service": {"name": "HTTP"}, "check_result": {"exit_status": 2, "output": "CRITICAL"}, "icinga_version": "2.14.0" }
+function parseIcingaJson(obj: any): NormalizedLog | null {
+  if (!obj?.icinga_version && !(obj?.host?.name && obj?.check_result)) return null;
+  if (!obj?.host?.name || obj.check_result === undefined) return null;
+  const exitStatus = obj.check_result?.exit_status ?? obj.check_result?.state;
+  const level = exitStatus === 2 || String(obj.check_result?.output ?? "").includes("CRITICAL") ? "error" : exitStatus === 1 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "icinga2", level, category: "monitoring",
+    message: `Icinga2: host=${obj.host.name}${obj.service?.name ? ` service=${obj.service.name}` : ""} exit=${exitStatus ?? "?"}${obj.check_result?.output ? ` output=${obj.check_result.output}` : ""}`,
+    hostname: obj.host.name, rawLine: JSON.stringify(obj), parserUsed: "parseIcingaJson",
+  };
+}
+
+// LogicMonitor JSON alert event
+//   { "device": "webserver01.corp.com", "datasource": "HTTP", "datapoint": "ResponseTime", "alert_type": "Warning", "logicmonitor_version": "5.8.0" }
+function parseLogicMonitorJson(obj: any): NormalizedLog | null {
+  if (!obj?.logicmonitor_version && !(obj?.datasource && obj?.device)) return null;
+  if (!obj?.device || !obj?.datasource) return null;
+  const level = obj.alert_type === "Critical" ? "error" : obj.alert_type === "Warning" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.startEpoch ?? new Date().toISOString(),
+    source: "logicmonitor", level, category: "monitoring",
+    message: `LogicMonitor: device=${obj.device}${obj.datasource ? ` ds=${obj.datasource}` : ""}${obj.datapoint ? ` dp=${obj.datapoint}` : ""}${obj.alert_type ? ` alert=${obj.alert_type}` : ""}`,
+    hostname: obj.device, rawLine: JSON.stringify(obj), parserUsed: "parseLogicMonitorJson",
+  };
+}
+
+// ManageEngine OpManager JSON alarm event
+//   { "device": "router-edge-01", "alarm": "LinkDown", "severity": "Critical", "category": "Availability", "opmanager_version": "12.7.0" }
+function parseOpManagerJson(obj: any): NormalizedLog | null {
+  if (!obj?.opmanager_version && !(obj?.alarm && obj?.device)) return null;
+  if (!obj?.device || !obj?.alarm) return null;
+  const level = obj.severity === "Critical" ? "error" : obj.severity === "Warning" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.alarmTime ?? new Date().toISOString(),
+    source: "opmanager", level, category: "monitoring",
+    message: `OpManager: device=${obj.device} alarm=${obj.alarm}${obj.severity ? ` severity=${obj.severity}` : ""}${obj.category ? ` category=${obj.category}` : ""}`,
+    hostname: obj.device, rawLine: JSON.stringify(obj), parserUsed: "parseOpManagerJson",
+  };
+}
+
+// NetCrunch JSON alert event
+//   { "node": "switch-core-01", "condition": "CPU Usage > 90%", "state": "Alarm", "severity": "Major", "netcrunch_version": "11.4.0" }
+function parseNetCrunchJson(obj: any): NormalizedLog | null {
+  if (!obj?.netcrunch_version && !(obj?.node && obj?.condition)) return null;
+  if (!obj?.node || !obj?.state) return null;
+  const level = obj.severity === "Critical" || obj.severity === "Major" ? "error" : obj.state === "Warning" || obj.state === "Alarm" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.openTime ?? new Date().toISOString(),
+    source: "netcrunch", level, category: "monitoring",
+    message: `NetCrunch: node=${obj.node}${obj.condition ? ` condition="${obj.condition}"` : ""} state=${obj.state}${obj.severity ? ` severity=${obj.severity}` : ""}`,
+    hostname: obj.node, rawLine: JSON.stringify(obj), parserUsed: "parseNetCrunchJson",
+  };
+}
+
+// Observium JSON alert event
+//   { "device": "router01", "entity_type": "port", "entity_descr": "GigabitEthernet0/0", "alert_rule": "High_Traffic", "state": "FAIL", "observium_version": "24.3.0" }
+function parseObserviumJson(obj: any): NormalizedLog | null {
+  if (!obj?.observium_version && !(obj?.device && obj?.alert_rule)) return null;
+  if (!obj?.device || !obj?.state) return null;
+  const level = obj.state === "FAIL" ? "error" : obj.state === "WARN" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.alert_timestamp ?? new Date().toISOString(),
+    source: "observium", level, category: "monitoring",
+    message: `Observium: device=${obj.device}${obj.entity_type ? ` type=${obj.entity_type}` : ""}${obj.entity_descr ? ` entity=${obj.entity_descr}` : ""}${obj.alert_rule ? ` rule=${obj.alert_rule}` : ""} state=${obj.state}`,
+    hostname: obj.device, rawLine: JSON.stringify(obj), parserUsed: "parseObserviumJson",
   };
 }
 
@@ -34376,6 +34547,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 114 JSON parsers — Icinga, LogicMonitor, OpManager, NetCrunch, Observium
+    const icingaJ = parseIcingaJson(obj); if (icingaJ) return icingaJ;
+    const logicMonitorJ = parseLogicMonitorJson(obj); if (logicMonitorJ) return logicMonitorJ;
+    const opManagerJ = parseOpManagerJson(obj); if (opManagerJ) return opManagerJ;
+    const netCrunchJ = parseNetCrunchJson(obj); if (netCrunchJ) return netCrunchJ;
+    const observiumJ = parseObserviumJson(obj); if (observiumJ) return observiumJ;
+
     // ── Batch 113 JSON parsers — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM
     const swimLaneJ = parseSwimLaneJson(obj); if (swimLaneJ) return swimLaneJ;
     const shuffleJ = parseShuffleSOARJson(obj); if (shuffleJ) return shuffleJ;
@@ -38220,6 +38398,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 114 — Icinga, LogicMonitor, ManageEngine OpManager, NetCrunch, Observium ──────────────
+
+  // 722. Icinga 2 check result
+  if (/\b(?:icinga2|icinga[.\-]server|icinga[.\-]master)\b/i.test(trimmed) && /\b(?:host\.name=|check_result=CRITICAL|check_result=WARNING|icinga_version=)\b/i.test(trimmed)) {
+    const parsed = parseIcingaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 723. LogicMonitor alert
+  if (/\b(?:logicmonitor[.\-]collector|logicmonitor[.\-]agent|logicmonitor[.\-]proxy)\b/i.test(trimmed) && /\b(?:logicmonitor_version=|datasource=|datapoint=|alert_type=)\b/i.test(trimmed)) {
+    const parsed = parseLogicMonitorSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 724. ManageEngine OpManager alarm
+  if (/\b(?:opmanager[.\-]server|opmanager[.\-]agent|manage[.\-]engine[.\-]opm)\b/i.test(trimmed) && /\b(?:opmanager_version=|alarm=|category=Availability|category=Performance)\b/i.test(trimmed)) {
+    const parsed = parseOpManagerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 725. NetCrunch alert
+  if (/\b(?:netcrunch[.\-]server|netcrunch[.\-]agent|netcrunch[.\-]proxy)\b/i.test(trimmed) && /\b(?:netcrunch_version=|state=Alarm|state=Warning|severity=Major|severity=Critical)\b/i.test(trimmed)) {
+    const parsed = parseNetCrunchSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 726. Observium network monitoring alert
+  if (/\b(?:observium[.\-]poller|observium[.\-]server|observium[.\-]alerter)\b/i.test(trimmed) && /\b(?:observium_version=|entity_type=|alert_rule=|state=FAIL|state=WARN)\b/i.test(trimmed)) {
+    const parsed = parseObserviumSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 113 — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ─────────────
 
   // 717. SwimLane SOAR case/playbook
@@ -41654,6 +41864,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 114: Icinga, LogicMonitor, ManageEngine OpManager, NetCrunch, Observium ─────────────────
+  { name: "Icinga2 (syslog)", format: "Syslog/Text", vendors: "Icinga 2 monitoring engine check result syslog", detector: "icinga2|icinga-server keyword with host.name=|check_result=CRITICAL|icinga_version= fields" },
+  { name: "LogicMonitor (syslog)", format: "Syslog/Text", vendors: "LogicMonitor SaaS monitoring collector alert syslog", detector: "logicmonitor-collector keyword with logicmonitor_version=|datasource=|alert_type= fields" },
+  { name: "ManageEngine OpManager (syslog)", format: "Syslog/Text", vendors: "ManageEngine OpManager network monitoring alarm syslog", detector: "opmanager-server keyword with opmanager_version=|alarm=|category=Availability fields" },
+  { name: "NetCrunch (syslog)", format: "Syslog/Text", vendors: "AdRem NetCrunch network monitoring alert syslog", detector: "netcrunch-server keyword with netcrunch_version=|state=Alarm|severity=Major fields" },
+  { name: "Observium (syslog)", format: "Syslog/Text", vendors: "Observium network discovery & monitoring alert syslog", detector: "observium-poller|observium-alerter keyword with observium_version=|entity_type=|state=FAIL fields" },
+  { name: "Icinga2 (JSON)", format: "JSON", vendors: "Icinga 2 JSON check result event", detector: "host.name + check_result.exit_status + icinga_version in JSON" },
+  { name: "LogicMonitor (JSON)", format: "JSON", vendors: "LogicMonitor JSON alert event", detector: "device + datasource + datapoint + logicmonitor_version in JSON" },
+  { name: "ManageEngine OpManager (JSON)", format: "JSON", vendors: "ManageEngine OpManager JSON alarm event", detector: "device + alarm + severity + opmanager_version in JSON" },
+  { name: "NetCrunch (JSON)", format: "JSON", vendors: "AdRem NetCrunch JSON alert event", detector: "node + condition + state + netcrunch_version in JSON" },
+  { name: "Observium (JSON)", format: "JSON", vendors: "Observium JSON alert event", detector: "device + entity_type + alert_rule + state + observium_version in JSON" },
 
   // ── Batch 113: SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ───────────────
   { name: "SwimLane SOAR (syslog)", format: "Syslog/Text", vendors: "SwimLane SOAR case management and playbook automation syslog", detector: "swimlane-server|swimlane-agent keyword with case=SWL-|swimlane_version=|playbook=|action=assign fields" },
