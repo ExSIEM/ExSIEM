@@ -5482,6 +5482,113 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 106 — Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API ───────────────────
+
+// Gloo Gateway syslog
+//   gloo-proxy: upstream=GLO-payment-svc src_ip=10.1.2.3 dst_ip=10.4.5.6 port=9080 method=POST status=200 latency_ms=30 gloo_version=1.17.0
+function parseGlooGatewaySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gloo[.\-]proxy|gloo[.\-]gateway|gloo[.\-]edge|gloo[.\-]mesh)\b/i.test(line)) return null;
+  if (!/\b(?:upstream=GLO-|gloo_alert=|virtual_host=|gloo_version=|route=|cluster=gloo)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const upstream = line.match(/upstream=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const port = line.match(/port=(\d+)/i)?.[1];
+  const method = line.match(/method=([\w]+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/i)?.[1];
+  const lvl = status && parseInt(status, 10) >= 500 ? "error" : "info";
+  return {
+    timestamp: ts, source: "gloo-gateway", level: lvl, category: "api-gateway",
+    message: `GlooGateway: upstream=${upstream ?? "?"}${method ? ` ${method}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${status ? ` status=${status}` : ""}${latency ? ` lat=${latency}ms` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, port: port ? parseInt(port, 10) : undefined, action: method,
+    rawLine: line, parserUsed: "gloo-gateway-syslog",
+  };
+}
+
+// Ambassador / Emissary-Ingress syslog
+//   ambassador-edge: mapping=AMB-api-v2 src_ip=10.2.3.4 dst_ip=10.5.6.7 method=GET path=/api/v2/orders status=200 latency_ms=18 ambassador_version=3.9.0
+function parseAmbassadorSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ambassador[.\-]edge|ambassador[.\-]proxy|emissary[.\-]ingress|emissary[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:mapping=AMB-|ambassador_alert=|service=|ambassador_version=|path=|host=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const mapping = line.match(/mapping=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const method = line.match(/method=([\w]+)/i)?.[1];
+  const path = line.match(/path=([\w.\-/]+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/i)?.[1];
+  const lvl = status && parseInt(status, 10) >= 500 ? "error" : "info";
+  return {
+    timestamp: ts, source: "ambassador", level: lvl, category: "api-gateway",
+    message: `Ambassador: mapping=${mapping ?? "?"}${method ? ` ${method}` : ""}${path ? ` ${path}` : ""}${srcIp ? ` src=${srcIp}` : ""}${status ? ` status=${status}` : ""}${latency ? ` lat=${latency}ms` : ""}`,
+    sourceIp: srcIp, action: method, rawLine: line, parserUsed: "ambassador-syslog",
+  };
+}
+
+// Kuma service mesh syslog
+//   kuma-dp: policy=KUM-allow-frontend src_ip=10.3.4.5 dst_ip=10.6.7.8 port=5000 proto=TCP action=ALLOW kuma_version=2.6.0
+function parseKumaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kuma[.\-]dp|kuma[.\-]cp|kuma[.\-]control[.\-]plane|kuma[.\-]ingress)\b/i.test(line)) return null;
+  if (!/\b(?:policy=KUM-|kuma_alert=|mesh=|kuma_version=|action=ALLOW|action=DENY|dataplane=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const mesh = line.match(/mesh=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const port = line.match(/port=(\d+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1];
+  const lvl = action === "DENY" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "kuma", level: lvl, category: "service-mesh",
+    message: `Kuma: policy=${policy ?? "?"}${mesh ? ` mesh=${mesh}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${port ? ` port=${port}` : ""}${action ? ` action=${action}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, port: port ? parseInt(port, 10) : undefined, action,
+    rawLine: line, parserUsed: "kuma-syslog",
+  };
+}
+
+// Consul Connect / Consul Service Mesh syslog
+//   consul-connect: service=CSL-payment-v2 src_ip=10.4.5.6 dst_ip=10.7.8.9 port=8080 intention=allow consul_version=1.18.0
+function parseConsulConnectSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:consul[.\-]connect|consul[.\-]agent|consul[.\-]proxy|consul[.\-]sidecar)\b/i.test(line)) return null;
+  if (!/\b(?:service=CSL-|consul_alert=|intention=|consul_version=|datacenter=|namespace=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const service = line.match(/service=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const port = line.match(/port=(\d+)/i)?.[1];
+  const intention = line.match(/intention=([\w]+)/i)?.[1];
+  const datacenter = line.match(/datacenter=([\w.\-]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = intention === "deny" || error ? "warn" : "info";
+  return {
+    timestamp: ts, source: "consul-connect", level: lvl, category: "service-mesh",
+    message: `ConsulConnect: service=${service ?? "?"}${datacenter ? ` dc=${datacenter}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${intention ? ` intention=${intention}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, port: port ? parseInt(port, 10) : undefined, action: intention,
+    rawLine: line, parserUsed: "consul-connect-syslog",
+  };
+}
+
+// NGINX Plus API Gateway syslog
+//   nginx-plus-api: upstream=NPL-orders-pool src_ip=10.5.6.7 method=POST path=/v1/orders status=201 bytes=1024 latency_ms=22 nginx_plus_version=R31
+function parseNGINXPlusAPISyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:nginx[.\-]plus[.\-]api|nginx[.\-]plus[.\-]proxy|nginx[.\-]plus[.\-]gateway)\b/i.test(line)) return null;
+  if (!/\b(?:upstream=NPL-|nginx_plus_alert=|zone=|nginx_plus_version=|active_connections=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const upstream = line.match(/upstream=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const method = line.match(/method=([\w]+)/i)?.[1];
+  const path = line.match(/path=([\w.\-/]+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/i)?.[1];
+  const lvl = status && parseInt(status, 10) >= 500 ? "error" : "info";
+  return {
+    timestamp: ts, source: "nginx-plus-api", level: lvl, category: "api-gateway",
+    message: `NGINXPlusAPI: upstream=${upstream ?? "?"}${method ? ` ${method}` : ""}${path ? ` ${path}` : ""}${srcIp ? ` src=${srcIp}` : ""}${status ? ` status=${status}` : ""}${latency ? ` lat=${latency}ms` : ""}`,
+    sourceIp: srcIp, action: method, rawLine: line, parserUsed: "nginx-plus-api-syslog",
+  };
+}
+
 // ── Batch 105 — Cilium, Hubble, Pixie, Falco syslog, Sysdig Enterprise syslog ───────────────────
 
 // Cilium CNI syslog
@@ -10431,6 +10538,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 106 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Gloo Gateway JSON event
+//   { "upstream": "GLO-payment-svc", "src_ip": "10.1.2.3", "method": "POST", "status": 200, "latency_ms": 30, "gloo_version": "1.17.0" }
+function parseGlooGatewayJson(obj: any): NormalizedLog | null {
+  if (!obj?.upstream || !/^GLO-/i.test(obj.upstream)) return null;
+  if (!obj?.gloo_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.status >= 500 ? "error" : "info");
+  const msg = obj.message ?? `GlooGateway upstream=${obj.upstream} ${obj.method ?? "?"} status=${obj.status ?? "?"}`;
+  return { timestamp: ts, source: "gloo-gateway", level: lvl, category: "api-gateway", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, port: obj.port, action: obj.method, rawLine: JSON.stringify(obj), parserUsed: "gloo-gateway-json" };
+}
+
+// Ambassador / Emissary-Ingress JSON event
+//   { "mapping": "AMB-api-v2", "src_ip": "10.2.3.4", "method": "GET", "path": "/api/v2/orders", "status": 200, "ambassador_version": "3.9.0" }
+function parseAmbassadorJson(obj: any): NormalizedLog | null {
+  if (!obj?.mapping || !/^AMB-/i.test(obj.mapping)) return null;
+  if (!obj?.ambassador_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.status >= 500 ? "error" : "info");
+  const msg = obj.message ?? `Ambassador mapping=${obj.mapping} ${obj.method ?? "?"} ${obj.path ?? "?"} status=${obj.status ?? "?"}`;
+  return { timestamp: ts, source: "ambassador", level: lvl, category: "api-gateway", message: msg, sourceIp: obj.src_ip, action: obj.method, rawLine: JSON.stringify(obj), parserUsed: "ambassador-json" };
+}
+
+// Kuma service mesh JSON event
+//   { "policy": "KUM-allow-frontend", "mesh": "default", "src_ip": "10.3.4.5", "dst_ip": "10.6.7.8", "action": "ALLOW", "kuma_version": "2.6.0" }
+function parseKumaJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy || !/^KUM-/i.test(obj.policy)) return null;
+  if (!obj?.kuma_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.action === "DENY" ? "warn" : "info");
+  const msg = obj.message ?? `Kuma policy=${obj.policy} mesh=${obj.mesh ?? "?"} src=${obj.src_ip ?? "?"} action=${obj.action ?? "?"}`;
+  return { timestamp: ts, source: "kuma", level: lvl, category: "service-mesh", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, port: obj.port, action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "kuma-json" };
+}
+
+// Consul Connect JSON event
+//   { "service": "CSL-payment-v2", "src_ip": "10.4.5.6", "intention": "allow", "datacenter": "dc1", "consul_version": "1.18.0" }
+function parseConsulConnectJson(obj: any): NormalizedLog | null {
+  if (!obj?.service || !/^CSL-/i.test(obj.service)) return null;
+  if (!obj?.consul_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.intention === "deny" || obj.error ? "warn" : "info");
+  const msg = obj.message ?? `ConsulConnect service=${obj.service} dc=${obj.datacenter ?? "?"} intention=${obj.intention ?? "?"}`;
+  return { timestamp: ts, source: "consul-connect", level: lvl, category: "service-mesh", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, action: obj.intention, rawLine: JSON.stringify(obj), parserUsed: "consul-connect-json" };
+}
+
+// NGINX Plus API Gateway JSON event
+//   { "upstream": "NPL-orders-pool", "src_ip": "10.5.6.7", "method": "POST", "path": "/v1/orders", "status": 201, "nginx_plus_version": "R31" }
+function parseNGINXPlusAPIJson(obj: any): NormalizedLog | null {
+  if (!obj?.upstream || !/^NPL-/i.test(obj.upstream)) return null;
+  if (!obj?.nginx_plus_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.status >= 500 ? "error" : "info");
+  const msg = obj.message ?? `NGINXPlusAPI upstream=${obj.upstream} ${obj.method ?? "?"} ${obj.path ?? "?"} status=${obj.status ?? "?"}`;
+  return { timestamp: ts, source: "nginx-plus-api", level: lvl, category: "api-gateway", message: msg, sourceIp: obj.src_ip, action: obj.method, rawLine: JSON.stringify(obj), parserUsed: "nginx-plus-api-json" };
 }
 
 // ── Batch 105 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -33103,6 +33267,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 106 JSON parsers — Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API
+    const glooJ = parseGlooGatewayJson(obj); if (glooJ) return glooJ;
+    const ambassadorJ = parseAmbassadorJson(obj); if (ambassadorJ) return ambassadorJ;
+    const kumaJ = parseKumaJson(obj); if (kumaJ) return kumaJ;
+    const consulConnectJ = parseConsulConnectJson(obj); if (consulConnectJ) return consulConnectJ;
+    const nginxPlusJ = parseNGINXPlusAPIJson(obj); if (nginxPlusJ) return nginxPlusJ;
+
     // ── Batch 105 JSON parsers — Cilium, Hubble, Pixie, Falco syslog JSON, Sysdig Enterprise
     const ciliumJ = parseCiliumJson(obj); if (ciliumJ) return ciliumJ;
     const hubbleJ = parseHubbleJson(obj); if (hubbleJ) return hubbleJ;
@@ -36891,6 +37062,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 106 — Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API ───────────────────
+
+  // 677. Gloo Gateway
+  if (/\b(?:gloo[.\-]proxy|gloo[.\-]gateway|gloo[.\-]edge|gloo[.\-]mesh)\b/i.test(trimmed) && /\b(?:upstream=GLO-|gloo_alert=|virtual_host=|gloo_version=|cluster=gloo)\b/i.test(trimmed)) {
+    const parsed = parseGlooGatewaySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 678. Ambassador / Emissary-Ingress
+  if (/\b(?:ambassador[.\-]edge|ambassador[.\-]proxy|emissary[.\-]ingress|emissary[.\-]proxy)\b/i.test(trimmed) && /\b(?:mapping=AMB-|ambassador_alert=|service=|ambassador_version=|path=|host=)\b/i.test(trimmed)) {
+    const parsed = parseAmbassadorSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 679. Kuma service mesh
+  if (/\b(?:kuma[.\-]dp|kuma[.\-]cp|kuma[.\-]control[.\-]plane|kuma[.\-]ingress)\b/i.test(trimmed) && /\b(?:policy=KUM-|kuma_alert=|mesh=|kuma_version=|action=ALLOW|action=DENY|dataplane=)\b/i.test(trimmed)) {
+    const parsed = parseKumaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 680. Consul Connect
+  if (/\b(?:consul[.\-]connect|consul[.\-]agent|consul[.\-]proxy|consul[.\-]sidecar)\b/i.test(trimmed) && /\b(?:service=CSL-|consul_alert=|intention=|consul_version=|datacenter=|namespace=)\b/i.test(trimmed)) {
+    const parsed = parseConsulConnectSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 681. NGINX Plus API Gateway
+  if (/\b(?:nginx[.\-]plus[.\-]api|nginx[.\-]plus[.\-]proxy|nginx[.\-]plus[.\-]gateway)\b/i.test(trimmed) && /\b(?:upstream=NPL-|nginx_plus_alert=|zone=|nginx_plus_version=|active_connections=)\b/i.test(trimmed)) {
+    const parsed = parseNGINXPlusAPISyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 105 — Cilium, Hubble, Pixie, Falco syslog, Sysdig Enterprise syslog ───────────────────
 
   // 672. Cilium CNI
@@ -40069,6 +40272,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 106: Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API ──────────────────────────────
+  { name: "Gloo Gateway (syslog)", format: "Syslog/Text", vendors: "Solo.io Gloo Edge/Mesh API gateway syslog", detector: "gloo-proxy|gloo-gateway keyword with upstream=GLO-|gloo_version=|virtual_host= fields" },
+  { name: "Ambassador / Emissary (syslog)", format: "Syslog/Text", vendors: "Ambassador/Emissary-Ingress API gateway syslog", detector: "ambassador-edge|emissary-ingress keyword with mapping=AMB-|ambassador_version=|path= fields" },
+  { name: "Kuma (syslog)", format: "Syslog/Text", vendors: "Kuma / Kong Mesh service mesh syslog", detector: "kuma-dp|kuma-cp keyword with policy=KUM-|kuma_version=|mesh=|action=ALLOW fields" },
+  { name: "Consul Connect (syslog)", format: "Syslog/Text", vendors: "HashiCorp Consul Connect service mesh syslog", detector: "consul-connect|consul-proxy keyword with service=CSL-|consul_version=|intention= fields" },
+  { name: "NGINX Plus API (syslog)", format: "Syslog/Text", vendors: "NGINX Plus API gateway syslog", detector: "nginx-plus-api|nginx-plus-gateway keyword with upstream=NPL-|nginx_plus_version=|zone= fields" },
+  { name: "Gloo Gateway (JSON)", format: "JSON", vendors: "Solo.io Gloo Edge/Mesh API gateway JSON event", detector: "upstream (GLO-*) + src_ip + method + status + gloo_version in JSON" },
+  { name: "Ambassador / Emissary (JSON)", format: "JSON", vendors: "Ambassador/Emissary-Ingress API gateway JSON event", detector: "mapping (AMB-*) + src_ip + method + path + ambassador_version in JSON" },
+  { name: "Kuma (JSON)", format: "JSON", vendors: "Kuma / Kong Mesh service mesh JSON event", detector: "policy (KUM-*) + mesh + src_ip + action + kuma_version in JSON" },
+  { name: "Consul Connect (JSON)", format: "JSON", vendors: "HashiCorp Consul Connect service mesh JSON event", detector: "service (CSL-*) + intention + datacenter + consul_version in JSON" },
+  { name: "NGINX Plus API (JSON)", format: "JSON", vendors: "NGINX Plus API gateway JSON event", detector: "upstream (NPL-*) + src_ip + method + status + nginx_plus_version in JSON" },
 
   // ── Batch 105: Cilium, Hubble, Pixie, Falco syslog, Sysdig Enterprise syslog ──────────────────────────────
   { name: "Cilium CNI (syslog)", format: "Syslog/Text", vendors: "Cilium Kubernetes CNI agent syslog", detector: "cilium-agent|cilium-operator keyword with policy=CIL-|cilium_version=|action=ALLOW|verdict= fields" },
