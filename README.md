@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.4** | Free & Open Source | Enterprise-Grade Security | **1,667+ Log Parsers (140 Batches)**
+**Version 0.8.5** | Free & Open Source | Enterprise-Grade Security | **1,717+ Log Parsers (145 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 1,667+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 1,717+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,667+ parsers, all formats)   │
+  ──────────────────►  Log Parser (1,717+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,667+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,717+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,667+ log parsers** built across **140 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,717+ log parsers** built across **145 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -277,6 +277,11 @@ All formats produce the same normalized output:
 | 138 | SAST/Code Security (Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST) |
 | 139 | Backup/DR (Veeam, Cohesity, Rubrik, Commvault extended, Zerto) |
 | 140 | API Security (Salt Security, Noname Security, Traceable AI, Apigee, Cequence) |
+| 141 | Bot/Fraud Detection (DataDome, HUMAN Security, PerimeterX, Kount, Riskified) |
+| 142 | DLP Extended (Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID) |
+| 143 | SD-WAN / SASE (Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks) |
+| 144 | PKI / Certificate Management (Venafi, DigiCert, Sectigo, AppViewX, cert-manager) |
+| 145 | Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) |
 
 ### Platform Coverage by Category
 
@@ -357,6 +362,18 @@ OpenCanary (Thinkst), Attivo BotDefense, TrapX, Illusive Networks, Cymmetria Maz
 
 **API Security**
 Salt Security, Noname Security, Traceable AI, Google Apigee, Cequence Security
+
+**Bot / Fraud Detection**
+DataDome, HUMAN Security, PerimeterX (HUMAN), Kount (Equifax), Riskified
+
+**SD-WAN / SASE**
+Cisco Viptela (SD-WAN), VMware VeloCloud, Palo Alto Prisma SD-WAN (CloudGenix), Fortinet Secure SD-WAN, Cato Networks SASE
+
+**PKI / Certificate Management**
+Venafi TLS Protect, DigiCert CertCentral, Sectigo Certificate Manager, AppViewX CERT+, cert-manager (Kubernetes)
+
+**Wireless / WiFi Security**
+Cisco WLC (Wireless LAN Controller), Aruba ClearPass Policy Manager, Ruckus SmartZone, Juniper Mist AI, Fortinet FortiAP
 
 ---
 

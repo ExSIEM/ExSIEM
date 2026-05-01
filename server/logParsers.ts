@@ -5482,6 +5482,531 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 141 — Bot/Fraud Detection (DataDome, HUMAN Security, PerimeterX, Kount, Riskified) ────
+
+function parseDataDomeSyslogB141(line: string): NormalizedLog | null {
+  if (!/datadome|DATADOME/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DataDome",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDataDomeSyslogB141",
+  };
+}
+
+function parseHumanSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/human-security|HUMAN-SECURITY|PerimeterX/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "HUMAN Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHumanSecuritySyslog",
+  };
+}
+
+function parsePerimeterXSyslog(line: string): NormalizedLog | null {
+  if (!/perimeterx/i.test(line)) return null;
+  if (!/bot|attack|block/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "PerimeterX",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePerimeterXSyslog",
+  };
+}
+
+function parseKountSyslog(line: string): NormalizedLog | null {
+  if (!/kount/i.test(line)) return null;
+  if (!/fraud|order|risk/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Kount",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKountSyslog",
+  };
+}
+
+function parseRiskifiedSyslog(line: string): NormalizedLog | null {
+  if (!/riskified/i.test(line)) return null;
+  if (!/order|fraud|chargeback/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Riskified",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRiskifiedSyslog",
+  };
+}
+
+// ── Batch 142 — DLP Extended (Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID) ──
+
+function parseForcepointDlpSyslog(line: string): NormalizedLog | null {
+  if (!/forcepoint/i.test(line)) return null;
+  if (!/dlp|policy|incident/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Forcepoint DLP",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseForcepointDlpSyslog",
+  };
+}
+
+function parseDigitalGuardianSyslogB142(line: string): NormalizedLog | null {
+  if (!/digital-guardian|DIGITAL-GUARDIAN/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Digital Guardian",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDigitalGuardianSyslogB142",
+  };
+}
+
+function parseNightfallSyslogB142(line: string): NormalizedLog | null {
+  if (!/nightfall/i.test(line)) return null;
+  if (!/detection|violation|sensitive/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Nightfall",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNightfallSyslogB142",
+  };
+}
+
+function parseCybehavenSyslog(line: string): NormalizedLog | null {
+  if (!/cyberhaven/i.test(line)) return null;
+  if (!/data|exfil|policy/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cyberhaven",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCybehavenSyslog",
+  };
+}
+
+function parseBigIdSyslog(line: string): NormalizedLog | null {
+  if (!/bigid/i.test(line)) return null;
+  if (!/data|privacy|risk/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BigID",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBigIdSyslog",
+  };
+}
+
+// ── Batch 143 — SD-WAN / SASE (Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks) ──
+
+function parseViptelaSyslog(line: string): NormalizedLog | null {
+  if (!/viptela/i.test(line) && !/sdwan.*cisco|cisco.*sdwan/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cisco Viptela",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseViptelaSyslog",
+  };
+}
+
+function parseVeloCloudSyslog(line: string): NormalizedLog | null {
+  if (!/velocloud|VELOCLOUD/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "VMware VeloCloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVeloCloudSyslog",
+  };
+}
+
+function parsePrismaSdwanSyslog(line: string): NormalizedLog | null {
+  if (!/prisma-sdwan|CloudGenix/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Palo Alto Prisma SD-WAN",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePrismaSdwanSyslog",
+  };
+}
+
+function parseFortisdwanSyslog(line: string): NormalizedLog | null {
+  if (!/fortiswan/i.test(line) && !/fortinet.*sdwan|sdwan.*fortinet/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Fortinet SD-WAN",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFortisdwanSyslog",
+  };
+}
+
+function parseCatoSyslog(line: string): NormalizedLog | null {
+  if (!/\bcato\b/i.test(line)) return null;
+  if (!/sase|network|event/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cato Networks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCatoSyslog",
+  };
+}
+
+// ── Batch 144 — PKI / Certificate Management (Venafi, DigiCert, Sectigo, AppViewX, cert-manager) ──
+
+function parseVenafiSyslogB144(line: string): NormalizedLog | null {
+  if (!/venafi/i.test(line)) return null;
+  if (!/cert|tls|ssl|expir/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Venafi",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVenafiSyslogB144",
+  };
+}
+
+function parseDigiCertSyslogB144(line: string): NormalizedLog | null {
+  if (!/digicert/i.test(line)) return null;
+  if (!/cert|issu|revok/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DigiCert",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDigiCertSyslogB144",
+  };
+}
+
+function parseSectigoSyslogB144(line: string): NormalizedLog | null {
+  if (!/sectigo/i.test(line)) return null;
+  if (!/cert|ssl|order/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Sectigo",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSectigoSyslogB144",
+  };
+}
+
+function parseAppViewXSyslogB144(line: string): NormalizedLog | null {
+  if (!/appviewx|APP-VIEWX/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AppViewX",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAppViewXSyslogB144",
+  };
+}
+
+function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
+  if (!/cert-manager/i.test(line)) return null;
+  if (!/certificate|renew|issuer/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "cert-manager",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCertManagerSyslogB144",
+  };
+}
+
+// ── Batch 145 — Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) ──
+
+function parseCiscoWlcExtSyslog(line: string): NormalizedLog | null {
+  if (!/\bwlc\b/i.test(line)) return null;
+  if (!/station|client|assoc|auth/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cisco WLC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCiscoWlcExtSyslog",
+  };
+}
+
+function parseArubaClpSyslog(line: string): NormalizedLog | null {
+  if (!/clearpass|CLEARPASS/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Aruba ClearPass",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseArubaClpSyslog",
+  };
+}
+
+function parseRuckusExtSyslog(line: string): NormalizedLog | null {
+  if (!/ruckus/i.test(line)) return null;
+  if (!/\bap\b|client|wlan|radius/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Ruckus",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRuckusExtSyslog",
+  };
+}
+
+function parseJuniperMistExtSyslog(line: string): NormalizedLog | null {
+  if (!/\bmist\b/i.test(line)) return null;
+  if (!/wifi|client|event|anomaly/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Juniper Mist",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseJuniperMistExtSyslog",
+  };
+}
+
+function parseFortiApSyslog(line: string): NormalizedLog | null {
+  if (!/fortiap/i.test(line) && !/fortinet.*(fortiap|wireless-controller)/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Fortinet FortiAP",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFortiApSyslog",
+  };
+}
+
 // ── Batch 140 — API Security (Salt Security, Noname, Traceable AI, Apigee, Cequence) ────────────
 
 function parseSaltSecuritySyslog(line: string): NormalizedLog | null {
@@ -13849,6 +14374,516 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 141 JSON parsers — DataDome, HUMAN Security, PerimeterX, Kount, Riskified ─────────────
+
+function parseDataDomeJsonB141(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.datadome && obj.vendor !== 'datadome') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DataDome",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDataDomeJsonB141",
+    };
+  } catch { return null; }
+}
+
+function parseHumanSecurityJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj['human-security'] && obj.vendor !== 'human-security' && obj.vendor !== 'perimeterx') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "HUMAN Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHumanSecurityJson",
+    };
+  } catch { return null; }
+}
+
+function parsePerimeterXJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.perimeterx && obj.vendor !== 'perimeterx') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "PerimeterX",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePerimeterXJson",
+    };
+  } catch { return null; }
+}
+
+function parseKountJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.kount && obj.vendor !== 'kount') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Kount",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKountJson",
+    };
+  } catch { return null; }
+}
+
+function parseRiskifiedJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.riskified && obj.vendor !== 'riskified') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Riskified",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRiskifiedJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 142 JSON parsers — Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID ─────
+
+function parseForcepointDlpJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.forcepoint && obj.vendor !== 'forcepoint-dlp' && obj.vendor !== 'forcepoint') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Forcepoint DLP",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseForcepointDlpJson",
+    };
+  } catch { return null; }
+}
+
+function parseDigitalGuardianJsonB142(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj['digital-guardian'] && obj.vendor !== 'digital-guardian') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Digital Guardian",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDigitalGuardianJsonB142",
+    };
+  } catch { return null; }
+}
+
+function parseNightfallJsonB142(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nightfall && obj.vendor !== 'nightfall') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Nightfall",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNightfallJsonB142",
+    };
+  } catch { return null; }
+}
+
+function parseCybehavenJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cyberhaven && obj.vendor !== 'cyberhaven') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cyberhaven",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCybehavenJson",
+    };
+  } catch { return null; }
+}
+
+function parseBigIdJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bigid && obj.vendor !== 'bigid') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BigID",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBigIdJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 143 JSON parsers — Viptela, VeloCloud, Prisma SD-WAN, Fortinet SD-WAN, Cato Networks ──
+
+function parseViptelaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.viptela && obj.vendor !== 'viptela' && obj.vendor !== 'cisco-sdwan') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cisco Viptela",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseViptelaJson",
+    };
+  } catch { return null; }
+}
+
+function parseVeloCloudJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.velocloud && obj.vendor !== 'velocloud') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "VMware VeloCloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVeloCloudJson",
+    };
+  } catch { return null; }
+}
+
+function parsePrismaSdwanJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj['prisma-sdwan'] && obj.vendor !== 'prisma-sdwan' && obj.vendor !== 'cloudgenix') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Palo Alto Prisma SD-WAN",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePrismaSdwanJson",
+    };
+  } catch { return null; }
+}
+
+function parseFortisdwanJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.fortisdwan && obj.vendor !== 'fortinet-sdwan' && obj.vendor !== 'fortiswan') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Fortinet SD-WAN",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFortisdwanJson",
+    };
+  } catch { return null; }
+}
+
+function parseCatoJsonB143(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cato && obj.vendor !== 'cato' && obj.vendor !== 'cato-networks') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cato Networks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCatoJsonB143",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 144 JSON parsers — Venafi, DigiCert, Sectigo, AppViewX, cert-manager ─────────────────
+
+function parseVenafiJsonB144(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.venafi && obj.vendor !== 'venafi') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Venafi",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVenafiJsonB144",
+    };
+  } catch { return null; }
+}
+
+function parseDigiCertJsonB144(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.digicert && obj.vendor !== 'digicert') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DigiCert",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDigiCertJsonB144",
+    };
+  } catch { return null; }
+}
+
+function parseSectigoJsonB144(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sectigo && obj.vendor !== 'sectigo') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Sectigo",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSectigoJsonB144",
+    };
+  } catch { return null; }
+}
+
+function parseAppViewXJsonB144(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.appviewx && obj.vendor !== 'appviewx') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AppViewX",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAppViewXJsonB144",
+    };
+  } catch { return null; }
+}
+
+function parseCertManagerJsonB144(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj['cert-manager'] && obj.vendor !== 'cert-manager') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "cert-manager",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCertManagerJsonB144",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 145 JSON parsers — Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP ──
+
+function parseCiscoWlcExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.wlc && obj.vendor !== 'cisco-wlc') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cisco WLC",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCiscoWlcExtJson",
+    };
+  } catch { return null; }
+}
+
+function parseArubaClpJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.clearpass && obj.vendor !== 'clearpass' && obj.vendor !== 'aruba-clearpass') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Aruba ClearPass",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseArubaClpJson",
+    };
+  } catch { return null; }
+}
+
+function parseRuckusExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ruckus && obj.vendor !== 'ruckus') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Ruckus",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRuckusExtJson",
+    };
+  } catch { return null; }
+}
+
+function parseJuniperMistExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.mist && obj.vendor !== 'juniper-mist') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Juniper Mist",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseJuniperMistExtJson",
+    };
+  } catch { return null; }
+}
+
+function parseFortiApJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.fortiap && obj.vendor !== 'fortiap' && obj.vendor !== 'fortinet-ap') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Fortinet FortiAP",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFortiApJson",
+    };
+  } catch { return null; }
 }
 
 // ── Batch 140 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -39128,6 +40163,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 145 JSON parsers — Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP
+    const b145ciscoWlcExtJ = parseCiscoWlcExtJson(line); if (b145ciscoWlcExtJ) return b145ciscoWlcExtJ;
+    const b145arubaClpJ = parseArubaClpJson(line); if (b145arubaClpJ) return b145arubaClpJ;
+    const b145ruckusExtJ = parseRuckusExtJson(line); if (b145ruckusExtJ) return b145ruckusExtJ;
+    const b145juniperMistExtJ = parseJuniperMistExtJson(line); if (b145juniperMistExtJ) return b145juniperMistExtJ;
+    const b145fortiApJ = parseFortiApJson(line); if (b145fortiApJ) return b145fortiApJ;
+
+    // ── Batch 144 JSON parsers — Venafi, DigiCert, Sectigo, AppViewX, cert-manager
+    const b144venafiJ = parseVenafiJsonB144(line); if (b144venafiJ) return b144venafiJ;
+    const b144digiCertJ = parseDigiCertJsonB144(line); if (b144digiCertJ) return b144digiCertJ;
+    const b144sectigoJ = parseSectigoJsonB144(line); if (b144sectigoJ) return b144sectigoJ;
+    const b144appViewXJ = parseAppViewXJsonB144(line); if (b144appViewXJ) return b144appViewXJ;
+    const b144certMgrJ = parseCertManagerJsonB144(line); if (b144certMgrJ) return b144certMgrJ;
+
+    // ── Batch 143 JSON parsers — Viptela, VeloCloud, Prisma SD-WAN, Fortinet SD-WAN, Cato Networks
+    const b143viptelaJ = parseViptelaJson(line); if (b143viptelaJ) return b143viptelaJ;
+    const b143veloCloudJ = parseVeloCloudJson(line); if (b143veloCloudJ) return b143veloCloudJ;
+    const b143prismaSdwanJ = parsePrismaSdwanJson(line); if (b143prismaSdwanJ) return b143prismaSdwanJ;
+    const b143fortisdwanJ = parseFortisdwanJson(line); if (b143fortisdwanJ) return b143fortisdwanJ;
+    const b143catoJ = parseCatoJsonB143(line); if (b143catoJ) return b143catoJ;
+
+    // ── Batch 142 JSON parsers — Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID
+    const b142forcepointDlpJ = parseForcepointDlpJson(line); if (b142forcepointDlpJ) return b142forcepointDlpJ;
+    const b142digitalGuardianJ = parseDigitalGuardianJsonB142(line); if (b142digitalGuardianJ) return b142digitalGuardianJ;
+    const b142nightfallJ = parseNightfallJsonB142(line); if (b142nightfallJ) return b142nightfallJ;
+    const b142cybehavenJ = parseCybehavenJson(line); if (b142cybehavenJ) return b142cybehavenJ;
+    const b142bigIdJ = parseBigIdJson(line); if (b142bigIdJ) return b142bigIdJ;
+
+    // ── Batch 141 JSON parsers — DataDome, HUMAN Security, PerimeterX, Kount, Riskified
+    const b141dataDomeJ = parseDataDomeJsonB141(line); if (b141dataDomeJ) return b141dataDomeJ;
+    const b141humanSecurityJ = parseHumanSecurityJson(line); if (b141humanSecurityJ) return b141humanSecurityJ;
+    const b141perimeterXJ = parsePerimeterXJson(line); if (b141perimeterXJ) return b141perimeterXJ;
+    const b141kountJ = parseKountJson(line); if (b141kountJ) return b141kountJ;
+    const b141riskifiedJ = parseRiskifiedJson(line); if (b141riskifiedJ) return b141riskifiedJ;
+
     // ── Batch 140 JSON parsers — Salt Security, Noname, Traceable AI, Apigee, Cequence
     const b140saltSecurityJ = parseSaltSecurityJson(line); if (b140saltSecurityJ) return b140saltSecurityJ;
     const b140nonameJ = parseNonameJson(line); if (b140nonameJ) return b140nonameJ;
@@ -43158,6 +44228,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   if (/opentelemetry|otelcol|otlp|OTLP/i.test(trimmed) && /traceId=|trace_id|service\.name/i.test(trimmed)) {
     const parsed = parseOpenTelemetry(trimmed);
     if (parsed) return parsed;
+  }
+
+  // ── Batch 145 — Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) ──
+
+  // 891. Cisco WLC extended wireless event
+  if (/\bwlc\b/i.test(trimmed) && /station|client|assoc|auth/i.test(trimmed)) {
+    const parsed = parseCiscoWlcExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 892. Aruba ClearPass NAC event
+  if (/clearpass|CLEARPASS/i.test(trimmed)) {
+    const parsed = parseArubaClpSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 893. Ruckus extended AP/WLAN event
+  if (/ruckus/i.test(trimmed) && /\bap\b|client|wlan|radius/i.test(trimmed)) {
+    const parsed = parseRuckusExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 894. Juniper Mist extended WiFi event
+  if (/\bmist\b/i.test(trimmed) && /wifi|client|event|anomaly/i.test(trimmed)) {
+    const parsed = parseJuniperMistExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 895. Fortinet FortiAP wireless event
+  if (/fortiap/i.test(trimmed) || /fortinet.*(fortiap|wireless-controller)/i.test(trimmed)) {
+    const parsed = parseFortiApSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 144 — PKI / Certificate Management (Venafi, DigiCert, Sectigo, AppViewX, cert-manager) ──
+
+  // 896. Venafi certificate lifecycle event
+  if (/venafi/i.test(trimmed) && /cert|tls|ssl|expir/i.test(trimmed)) {
+    const parsed = parseVenafiSyslogB144(trimmed); if (parsed) return parsed;
+  }
+  // 897. DigiCert certificate event
+  if (/digicert/i.test(trimmed) && /cert|issu|revok/i.test(trimmed)) {
+    const parsed = parseDigiCertSyslogB144(trimmed); if (parsed) return parsed;
+  }
+  // 898. Sectigo SSL/cert event
+  if (/sectigo/i.test(trimmed) && /cert|ssl|order/i.test(trimmed)) {
+    const parsed = parseSectigoSyslogB144(trimmed); if (parsed) return parsed;
+  }
+  // 899. AppViewX certificate automation event
+  if (/appviewx|APP-VIEWX/i.test(trimmed)) {
+    const parsed = parseAppViewXSyslogB144(trimmed); if (parsed) return parsed;
+  }
+  // 900. cert-manager Kubernetes certificate event
+  if (/cert-manager/i.test(trimmed) && /certificate|renew|issuer/i.test(trimmed)) {
+    const parsed = parseCertManagerSyslogB144(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 143 — SD-WAN / SASE (Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks) ──
+
+  // 901. Cisco Viptela SD-WAN event
+  if (/viptela/i.test(trimmed) || /sdwan.*cisco|cisco.*sdwan/i.test(trimmed)) {
+    const parsed = parseViptelaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 902. VMware VeloCloud SD-WAN event
+  if (/velocloud|VELOCLOUD/i.test(trimmed)) {
+    const parsed = parseVeloCloudSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 903. Palo Alto Prisma SD-WAN event
+  if (/prisma-sdwan|CloudGenix/i.test(trimmed)) {
+    const parsed = parsePrismaSdwanSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 904. Fortinet SD-WAN event
+  if (/fortiswan/i.test(trimmed) || /fortinet.*sdwan|sdwan.*fortinet/i.test(trimmed)) {
+    const parsed = parseFortisdwanSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 905. Cato Networks SASE event
+  if (/\bcato\b/i.test(trimmed) && /sase|network|event/i.test(trimmed)) {
+    const parsed = parseCatoSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 142 — DLP Extended (Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID) ──
+
+  // 906. Forcepoint DLP policy/incident event
+  if (/forcepoint/i.test(trimmed) && /dlp|policy|incident/i.test(trimmed)) {
+    const parsed = parseForcepointDlpSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 907. Digital Guardian DLP event
+  if (/digital-guardian|DIGITAL-GUARDIAN/i.test(trimmed)) {
+    const parsed = parseDigitalGuardianSyslogB142(trimmed); if (parsed) return parsed;
+  }
+  // 908. Nightfall DLP detection event
+  if (/nightfall/i.test(trimmed) && /detection|violation|sensitive/i.test(trimmed)) {
+    const parsed = parseNightfallSyslogB142(trimmed); if (parsed) return parsed;
+  }
+  // 909. Cyberhaven data exfiltration event
+  if (/cyberhaven/i.test(trimmed) && /data|exfil|policy/i.test(trimmed)) {
+    const parsed = parseCybehavenSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 910. BigID data privacy/risk event
+  if (/bigid/i.test(trimmed) && /data|privacy|risk/i.test(trimmed)) {
+    const parsed = parseBigIdSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 141 — Bot/Fraud Detection (DataDome, HUMAN Security, PerimeterX, Kount, Riskified) ──
+
+  // 911. DataDome bot detection event
+  if (/datadome|DATADOME/i.test(trimmed)) {
+    const parsed = parseDataDomeSyslogB141(trimmed); if (parsed) return parsed;
+  }
+  // 912. HUMAN Security bot mitigation event
+  if (/human-security|HUMAN-SECURITY|PerimeterX/i.test(trimmed)) {
+    const parsed = parseHumanSecuritySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 913. PerimeterX bot attack/block event
+  if (/perimeterx/i.test(trimmed) && /bot|attack|block/i.test(trimmed)) {
+    const parsed = parsePerimeterXSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 914. Kount fraud/order risk event
+  if (/kount/i.test(trimmed) && /fraud|order|risk/i.test(trimmed)) {
+    const parsed = parseKountSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 915. Riskified order/fraud/chargeback event
+  if (/riskified/i.test(trimmed) && /order|fraud|chargeback/i.test(trimmed)) {
+    const parsed = parseRiskifiedSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 140 — API Security (Salt Security, Noname, Traceable AI, Apigee, Cequence) ────────────
@@ -47265,6 +48450,66 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 145: Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP ───────────
+  { name: "Cisco WLC Extended (syslog)", format: "Syslog/Text", vendors: "Cisco Wireless LAN Controller extended syslog", detector: "wlc keyword with station|client|assoc|auth keyword in syslog" },
+  { name: "Aruba ClearPass (syslog)", format: "Syslog/Text", vendors: "Aruba ClearPass Policy Manager syslog", detector: "clearpass|CLEARPASS keyword in syslog" },
+  { name: "Ruckus Extended (syslog)", format: "Syslog/Text", vendors: "Ruckus wireless extended syslog", detector: "ruckus keyword with ap|client|wlan|radius keyword in syslog" },
+  { name: "Juniper Mist Extended (syslog)", format: "Syslog/Text", vendors: "Juniper Mist AI-driven wireless extended syslog", detector: "mist keyword with wifi|client|event|anomaly keyword in syslog" },
+  { name: "Fortinet FortiAP (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiAP wireless access point syslog", detector: "fortiap keyword or fortinet with fortiap|wireless-controller keyword in syslog" },
+  { name: "Cisco WLC Extended (JSON)", format: "JSON", vendors: "Cisco WLC extended JSON event", detector: "wlc field or vendor=cisco-wlc in JSON" },
+  { name: "Aruba ClearPass (JSON)", format: "JSON", vendors: "Aruba ClearPass NAC/AAA JSON event", detector: "clearpass field or vendor=clearpass|aruba-clearpass in JSON" },
+  { name: "Ruckus Extended (JSON)", format: "JSON", vendors: "Ruckus wireless extended JSON event", detector: "ruckus field or vendor=ruckus in JSON" },
+  { name: "Juniper Mist Extended (JSON)", format: "JSON", vendors: "Juniper Mist extended JSON event", detector: "mist field or vendor=juniper-mist in JSON" },
+  { name: "Fortinet FortiAP (JSON)", format: "JSON", vendors: "Fortinet FortiAP wireless JSON event", detector: "fortiap field or vendor=fortiap|fortinet-ap in JSON" },
+
+  // ── Batch 144: Venafi, DigiCert, Sectigo, AppViewX, cert-manager ────────────────────────────────
+  { name: "Venafi (syslog)", format: "Syslog/Text", vendors: "Venafi TLS Protect certificate lifecycle syslog", detector: "venafi keyword with cert|tls|ssl|expir keyword in syslog" },
+  { name: "DigiCert (syslog)", format: "Syslog/Text", vendors: "DigiCert certificate management syslog", detector: "digicert keyword with cert|issu|revok keyword in syslog" },
+  { name: "Sectigo (syslog)", format: "Syslog/Text", vendors: "Sectigo SSL/TLS certificate syslog", detector: "sectigo keyword with cert|ssl|order keyword in syslog" },
+  { name: "AppViewX (syslog)", format: "Syslog/Text", vendors: "AppViewX certificate automation syslog", detector: "appviewx|APP-VIEWX keyword in syslog" },
+  { name: "cert-manager (syslog)", format: "Syslog/Text", vendors: "Kubernetes cert-manager certificate controller syslog", detector: "cert-manager keyword with certificate|renew|issuer keyword in syslog" },
+  { name: "Venafi (JSON)", format: "JSON", vendors: "Venafi TLS Protect JSON event", detector: "venafi field or vendor=venafi in JSON" },
+  { name: "DigiCert (JSON)", format: "JSON", vendors: "DigiCert certificate management JSON event", detector: "digicert field or vendor=digicert in JSON" },
+  { name: "Sectigo (JSON)", format: "JSON", vendors: "Sectigo certificate JSON event", detector: "sectigo field or vendor=sectigo in JSON" },
+  { name: "AppViewX (JSON)", format: "JSON", vendors: "AppViewX certificate automation JSON event", detector: "appviewx field or vendor=appviewx in JSON" },
+  { name: "cert-manager (JSON)", format: "JSON", vendors: "Kubernetes cert-manager JSON event", detector: "cert-manager field or vendor=cert-manager in JSON" },
+
+  // ── Batch 143: Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks ──
+  { name: "Cisco Viptela (syslog)", format: "Syslog/Text", vendors: "Cisco Viptela SD-WAN syslog", detector: "viptela keyword or sdwan+cisco keyword in syslog" },
+  { name: "VMware VeloCloud (syslog)", format: "Syslog/Text", vendors: "VMware VeloCloud SD-WAN syslog", detector: "velocloud|VELOCLOUD keyword in syslog" },
+  { name: "Palo Alto Prisma SD-WAN (syslog)", format: "Syslog/Text", vendors: "Palo Alto Prisma SD-WAN (CloudGenix) syslog", detector: "prisma-sdwan|CloudGenix keyword in syslog" },
+  { name: "Fortinet SD-WAN (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiGate SD-WAN syslog", detector: "fortiswan keyword or fortinet+sdwan keyword in syslog" },
+  { name: "Cato Networks (syslog)", format: "Syslog/Text", vendors: "Cato Networks SASE platform syslog", detector: "cato keyword with sase|network|event keyword in syslog" },
+  { name: "Cisco Viptela (JSON)", format: "JSON", vendors: "Cisco Viptela SD-WAN JSON event", detector: "viptela field or vendor=viptela|cisco-sdwan in JSON" },
+  { name: "VMware VeloCloud (JSON)", format: "JSON", vendors: "VMware VeloCloud SD-WAN JSON event", detector: "velocloud field or vendor=velocloud in JSON" },
+  { name: "Palo Alto Prisma SD-WAN (JSON)", format: "JSON", vendors: "Palo Alto Prisma SD-WAN JSON event", detector: "prisma-sdwan field or vendor=prisma-sdwan|cloudgenix in JSON" },
+  { name: "Fortinet SD-WAN (JSON)", format: "JSON", vendors: "Fortinet SD-WAN JSON event", detector: "fortisdwan field or vendor=fortinet-sdwan|fortiswan in JSON" },
+  { name: "Cato Networks (JSON)", format: "JSON", vendors: "Cato Networks SASE JSON event", detector: "cato field or vendor=cato|cato-networks in JSON" },
+
+  // ── Batch 142: Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID ─────────────────
+  { name: "Forcepoint DLP (syslog)", format: "Syslog/Text", vendors: "Forcepoint DLP policy/incident syslog", detector: "forcepoint keyword with dlp|policy|incident keyword in syslog" },
+  { name: "Digital Guardian (syslog)", format: "Syslog/Text", vendors: "Digital Guardian data protection syslog", detector: "digital-guardian|DIGITAL-GUARDIAN keyword in syslog" },
+  { name: "Nightfall (syslog)", format: "Syslog/Text", vendors: "Nightfall DLP detection/violation syslog", detector: "nightfall keyword with detection|violation|sensitive keyword in syslog" },
+  { name: "Cyberhaven (syslog)", format: "Syslog/Text", vendors: "Cyberhaven data exfiltration protection syslog", detector: "cyberhaven keyword with data|exfil|policy keyword in syslog" },
+  { name: "BigID (syslog)", format: "Syslog/Text", vendors: "BigID data intelligence/privacy syslog", detector: "bigid keyword with data|privacy|risk keyword in syslog" },
+  { name: "Forcepoint DLP (JSON)", format: "JSON", vendors: "Forcepoint DLP JSON event", detector: "forcepoint field or vendor=forcepoint-dlp|forcepoint in JSON" },
+  { name: "Digital Guardian (JSON)", format: "JSON", vendors: "Digital Guardian DLP JSON event", detector: "digital-guardian field or vendor=digital-guardian in JSON" },
+  { name: "Nightfall (JSON)", format: "JSON", vendors: "Nightfall DLP JSON event", detector: "nightfall field or vendor=nightfall in JSON" },
+  { name: "Cyberhaven (JSON)", format: "JSON", vendors: "Cyberhaven data exfiltration JSON event", detector: "cyberhaven field or vendor=cyberhaven in JSON" },
+  { name: "BigID (JSON)", format: "JSON", vendors: "BigID data intelligence JSON event", detector: "bigid field or vendor=bigid in JSON" },
+
+  // ── Batch 141: DataDome, HUMAN Security, PerimeterX, Kount, Riskified ────────────────────────
+  { name: "DataDome (syslog)", format: "Syslog/Text", vendors: "DataDome bot detection syslog", detector: "datadome|DATADOME keyword in syslog" },
+  { name: "HUMAN Security (syslog)", format: "Syslog/Text", vendors: "HUMAN Security (formerly PerimeterX) bot mitigation syslog", detector: "human-security|HUMAN-SECURITY|PerimeterX keyword in syslog" },
+  { name: "PerimeterX (syslog)", format: "Syslog/Text", vendors: "PerimeterX bot attack/block syslog", detector: "perimeterx keyword with bot|attack|block keyword in syslog" },
+  { name: "Kount (syslog)", format: "Syslog/Text", vendors: "Kount fraud/order risk syslog", detector: "kount keyword with fraud|order|risk keyword in syslog" },
+  { name: "Riskified (syslog)", format: "Syslog/Text", vendors: "Riskified order fraud/chargeback syslog", detector: "riskified keyword with order|fraud|chargeback keyword in syslog" },
+  { name: "DataDome (JSON)", format: "JSON", vendors: "DataDome bot detection JSON event", detector: "datadome field or vendor=datadome in JSON" },
+  { name: "HUMAN Security (JSON)", format: "JSON", vendors: "HUMAN Security bot mitigation JSON event", detector: "human-security field or vendor=human-security|perimeterx in JSON" },
+  { name: "PerimeterX (JSON)", format: "JSON", vendors: "PerimeterX bot protection JSON event", detector: "perimeterx field or vendor=perimeterx in JSON" },
+  { name: "Kount (JSON)", format: "JSON", vendors: "Kount fraud detection JSON event", detector: "kount field or vendor=kount in JSON" },
+  { name: "Riskified (JSON)", format: "JSON", vendors: "Riskified order fraud protection JSON event", detector: "riskified field or vendor=riskified in JSON" },
 
   // ── Batch 140: Salt Security, Noname, Traceable AI, Apigee, Cequence ────────────────────────────
   { name: "Salt Security (syslog)", format: "Syslog/Text", vendors: "Salt Security API Protection Platform syslog", detector: "salt-security|SALT-SECURITY keyword in syslog" },
