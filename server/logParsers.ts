@@ -5379,6 +5379,127 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 98 — Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta ───────────────────────────
+
+// Pingdom syslog
+//   pingdom-alert: check_id=PDM-check001 check_name=api-health check_type=HTTP status=DOWN response_time=0 location=us-east alert_type=outage pingdom_version=3.1 pingdom_alert=1
+function parsePingdomSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:pingdom[.\-]alert|pingdom[.\-]server|pingdom[.\-]monitor|pingdom[.\-]probe)\b/i.test(line)) return null;
+  if (!/\b(?:check_id=PDM-|pingdom_alert=|status=DOWN|status=UP|alert_type=outage|check_type=HTTP|pingdom_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const checkId = line.match(/check_id=(PDM-\S+)/)?.[1] ?? line.match(/check_id=(\S+)/)?.[1];
+  const checkName = line.match(/check_name=(\S+)/)?.[1] ?? "unknown";
+  const checkType = line.match(/check_type=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const responseTime = line.match(/response_time=(\d+)/)?.[1];
+  const location = line.match(/location=(\S+)/)?.[1];
+  const level = /DOWN|outage/i.test(status + (line.match(/alert_type=(\S+)/)?.[1] ?? "")) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "pingdom",
+    level,
+    category: "synthetic-monitoring",
+    message: `Pingdom: check=${checkName}${checkType ? ` type=${checkType}` : ""} status=${status}${responseTime ? ` rtt=${responseTime}ms` : ""}${location ? ` from=${location}` : ""}${checkId ? ` id=${checkId}` : ""}`,
+    rawLine: line,
+    parserUsed: "pingdom-syslog",
+  };
+}
+
+// Uptime Robot syslog
+//   uptimerobot-alert: monitor_id=UTR-mon001 monitor_name=main-website status=down alert_type=2 reason=Connection_timed_out response_code=0 uptime_robot_version=2.0 uptimerobot_alert=1
+function parseUptimeRobotSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:uptimerobot[.\-]alert|uptimerobot[.\-]server|uptimerobot[.\-]monitor|uptime[.\-]robot)\b/i.test(line)) return null;
+  if (!/\b(?:monitor_id=UTR-|uptimerobot_alert=|status=down|status=up|alert_type=2|reason=Connection_timed|uptime_robot_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const monitorId = line.match(/monitor_id=(UTR-\S+)/)?.[1] ?? line.match(/monitor_id=(\S+)/)?.[1];
+  const monitorName = line.match(/monitor_name=(\S+)/)?.[1] ?? "unknown";
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const responseCode = line.match(/response_code=(\d+)/)?.[1];
+  const level = /down/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "uptimerobot",
+    level,
+    category: "synthetic-monitoring",
+    message: `UptimeRobot: monitor=${monitorName} status=${status}${reason ? ` reason=${reason}` : ""}${responseCode ? ` code=${responseCode}` : ""}${monitorId ? ` id=${monitorId}` : ""}`,
+    rawLine: line,
+    parserUsed: "uptimerobot-syslog",
+  };
+}
+
+// Checkly syslog
+//   checkly-runner: check_id=CHK-check001 check_name=api-create-user check_type=API location=eu-central-1 status=FAILED error=assertion_failed duration_ms=450 checkly_version=4.5 checkly_alert=1
+function parseChecklySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:checkly[.\-]runner|checkly[.\-]agent|checkly[.\-]monitor|checkly[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:check_id=CHK-|checkly_alert=|status=FAILED|status=PASSED|error=assertion_failed|check_type=API|checkly_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const checkId = line.match(/check_id=(CHK-\S+)/)?.[1] ?? line.match(/check_id=(\S+)/)?.[1];
+  const checkName = line.match(/check_name=(\S+)/)?.[1] ?? "unknown";
+  const checkType = line.match(/check_type=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const error = line.match(/error=(\S+)/)?.[1];
+  const duration = line.match(/duration_ms=(\d+)/)?.[1];
+  const location = line.match(/location=(\S+)/)?.[1];
+  const level = /FAILED/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "checkly",
+    level,
+    category: "synthetic-monitoring",
+    message: `Checkly: check=${checkName}${checkType ? ` type=${checkType}` : ""} status=${status}${error ? ` err=${error}` : ""}${duration ? ` dur=${duration}ms` : ""}${location ? ` loc=${location}` : ""}${checkId ? ` id=${checkId}` : ""}`,
+    rawLine: line,
+    parserUsed: "checkly-syslog",
+  };
+}
+
+// Better Uptime syslog
+//   betteruptime-alert: monitor_id=BUT-mon001 monitor_name=prod-api url=https://api.corp.com status=down incident_id=INC-123 acknowledged=false betteruptime_version=2.1 betteruptime_alert=1
+function parseBetterUptimeSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:betteruptime[.\-]alert|betteruptime[.\-]server|better[.\-]uptime[.\-]monitor|betteruptime[.\-]worker)\b/i.test(line)) return null;
+  if (!/\b(?:monitor_id=BUT-|betteruptime_alert=|status=down|status=up|incident_id=INC-|acknowledged=false|betteruptime_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const monitorId = line.match(/monitor_id=(BUT-\S+)/)?.[1] ?? line.match(/monitor_id=(\S+)/)?.[1];
+  const monitorName = line.match(/monitor_name=(\S+)/)?.[1] ?? "unknown";
+  const url = line.match(/url=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const incidentId = line.match(/incident_id=(INC-\S+)/)?.[1];
+  const acked = line.match(/acknowledged=(\S+)/)?.[1];
+  const level = /down/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "betteruptime",
+    level,
+    category: "synthetic-monitoring",
+    message: `BetterUptime: monitor=${monitorName} status=${status}${url ? ` url=${url}` : ""}${incidentId ? ` incident=${incidentId}` : ""}${acked ? ` acked=${acked}` : ""}${monitorId ? ` id=${monitorId}` : ""}`,
+    rawLine: line,
+    parserUsed: "betteruptime-syslog",
+  };
+}
+
+// Robusta Kubernetes Alert Manager syslog
+//   robusta-runner: alert_name=KubePodCrashLooping namespace=production pod=frontend-xyz severity=critical fingerprint=ROB-fp001 generator=prometheusrule robusta_version=0.10 robusta_alert=1
+function parseRobustaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:robusta[.\-]runner|robusta[.\-]relay|robusta[.\-]forwarder|robusta[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:fingerprint=ROB-|robusta_alert=|alert_name=KubePod|alert_name=KubeNode|severity=critical|severity=warning|robusta_version=|generator=prometheusrule)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const alertName = line.match(/alert_name=(\S+)/)?.[1] ?? "unknown";
+  const namespace = line.match(/namespace=(\S+)/)?.[1];
+  const pod = line.match(/pod=(\S+)/)?.[1];
+  const severity = line.match(/severity=(\S+)/)?.[1];
+  const fingerprint = line.match(/fingerprint=(ROB-\S+)/)?.[1] ?? line.match(/fingerprint=(\S+)/)?.[1];
+  const level = /critical|error/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "robusta",
+    level,
+    category: "kubernetes-monitoring",
+    message: `Robusta: alert=${alertName}${namespace ? ` ns=${namespace}` : ""}${pod ? ` pod=${pod}` : ""} severity=${severity ?? "?"}${fingerprint ? ` fp=${fingerprint}` : ""}`,
+    rawLine: line,
+    parserUsed: "robusta-syslog",
+  };
+}
+
 // ── Batch 97 — Menlo Security, Perimeter 81, Appgate SDP, Versa Networks SASE, Akamai ETP ────────
 
 // Menlo Security syslog
@@ -9515,6 +9636,127 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 98 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Pingdom JSON event
+//   { "check_id": "PDM-check001", "check_name": "api-health", "check_type": "HTTP", "status": "DOWN", "response_time": 0, "location": "us-east", "pingdom_version": "3.1" }
+function parsePingdomJson(obj: any): NormalizedLog | null {
+  if (!obj?.check_id || !/^PDM-/i.test(obj.check_id)) return null;
+  if (!obj?.check_type && !obj?.pingdom_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const checkId = obj.check_id;
+  const checkName = obj.check_name ?? "unknown";
+  const checkType = obj.check_type;
+  const status = obj.status ?? "unknown";
+  const responseTime = obj.response_time;
+  const location = obj.location;
+  const level = /DOWN|outage/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "pingdom",
+    level,
+    category: "synthetic-monitoring",
+    message: `Pingdom: check=${checkName}${checkType ? ` type=${checkType}` : ""} status=${status}${responseTime !== undefined ? ` rtt=${responseTime}ms` : ""}${location ? ` from=${location}` : ""} id=${checkId}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "pingdom-json",
+  };
+}
+
+// Uptime Robot JSON event
+//   { "monitor_id": "UTR-mon001", "monitor_name": "main-website", "status": "down", "alert_type": 2, "reason": "Connection_timed_out", "response_code": 0, "uptime_robot_version": "2.0" }
+function parseUptimeRobotJson(obj: any): NormalizedLog | null {
+  if (!obj?.monitor_id || !/^UTR-/i.test(obj.monitor_id)) return null;
+  if (!obj?.uptime_robot_version && !obj?.alert_type) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const monitorId = obj.monitor_id;
+  const monitorName = obj.monitor_name ?? "unknown";
+  const status = obj.status ?? "unknown";
+  const reason = obj.reason;
+  const responseCode = obj.response_code;
+  const level = /down/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "uptimerobot",
+    level,
+    category: "synthetic-monitoring",
+    message: `UptimeRobot: monitor=${monitorName} status=${status}${reason ? ` reason=${reason}` : ""}${responseCode !== undefined ? ` code=${responseCode}` : ""} id=${monitorId}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "uptimerobot-json",
+  };
+}
+
+// Checkly JSON event
+//   { "check_id": "CHK-check001", "check_name": "api-create-user", "check_type": "API", "location": "eu-central-1", "status": "FAILED", "error": "assertion_failed", "duration_ms": 450, "checkly_version": "4.5" }
+function parseChecklyJson(obj: any): NormalizedLog | null {
+  if (!obj?.check_id || !/^CHK-/i.test(obj.check_id)) return null;
+  if (!obj?.check_type && !obj?.checkly_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const checkId = obj.check_id;
+  const checkName = obj.check_name ?? "unknown";
+  const checkType = obj.check_type;
+  const status = obj.status ?? "unknown";
+  const error = obj.error;
+  const duration = obj.duration_ms;
+  const location = obj.location;
+  const level = /FAILED/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "checkly",
+    level,
+    category: "synthetic-monitoring",
+    message: `Checkly: check=${checkName}${checkType ? ` type=${checkType}` : ""} status=${status}${error ? ` err=${error}` : ""}${duration !== undefined ? ` dur=${duration}ms` : ""}${location ? ` loc=${location}` : ""} id=${checkId}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "checkly-json",
+  };
+}
+
+// Better Uptime JSON event
+//   { "monitor_id": "BUT-mon001", "monitor_name": "prod-api", "url": "https://api.corp.com", "status": "down", "incident_id": "INC-123", "acknowledged": false, "betteruptime_version": "2.1" }
+function parseBetterUptimeJson(obj: any): NormalizedLog | null {
+  if (!obj?.monitor_id || !/^BUT-/i.test(obj.monitor_id)) return null;
+  if (!obj?.betteruptime_version && !obj?.incident_id) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const monitorId = obj.monitor_id;
+  const monitorName = obj.monitor_name ?? "unknown";
+  const url = obj.url;
+  const status = obj.status ?? "unknown";
+  const incidentId = obj.incident_id;
+  const acked = obj.acknowledged;
+  const level = /down/i.test(status) ? "error" : "info";
+  return {
+    timestamp: ts,
+    source: "betteruptime",
+    level,
+    category: "synthetic-monitoring",
+    message: `BetterUptime: monitor=${monitorName} status=${status}${url ? ` url=${url}` : ""}${incidentId ? ` incident=${incidentId}` : ""}${acked !== undefined ? ` acked=${acked}` : ""} id=${monitorId}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "betteruptime-json",
+  };
+}
+
+// Robusta Kubernetes Alert Manager JSON event
+//   { "fingerprint": "ROB-fp001", "alert_name": "KubePodCrashLooping", "namespace": "production", "pod": "frontend-xyz", "severity": "critical", "generator": "prometheusrule", "robusta_version": "0.10" }
+function parseRobustaJson(obj: any): NormalizedLog | null {
+  if (!obj?.fingerprint || !/^ROB-/i.test(obj.fingerprint)) return null;
+  if (!obj?.alert_name && !obj?.robusta_version) return null;
+  const ts = obj.timestamp ?? obj.starts_at ?? new Date().toISOString();
+  const alertName = obj.alert_name ?? "unknown";
+  const namespace = obj.namespace;
+  const pod = obj.pod;
+  const severity = obj.severity;
+  const fingerprint = obj.fingerprint;
+  const level = /critical|error/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "robusta",
+    level,
+    category: "kubernetes-monitoring",
+    message: `Robusta: alert=${alertName}${namespace ? ` ns=${namespace}` : ""}${pod ? ` pod=${pod}` : ""} severity=${severity ?? "?"} fp=${fingerprint}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "robusta-json",
   };
 }
 
@@ -31468,6 +31710,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 98 JSON parsers — Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta
+    const pingdomJ = parsePingdomJson(obj); if (pingdomJ) return pingdomJ;
+    const uptimeRobotJ = parseUptimeRobotJson(obj); if (uptimeRobotJ) return uptimeRobotJ;
+    const checklyJ = parseChecklyJson(obj); if (checklyJ) return checklyJ;
+    const betterUptimeJ = parseBetterUptimeJson(obj); if (betterUptimeJ) return betterUptimeJ;
+    const robustaJ = parseRobustaJson(obj); if (robustaJ) return robustaJ;
+
     // ── Batch 97 JSON parsers — Menlo Security, Perimeter 81, Appgate SDP, Versa Networks, Akamai ETP
     const menloSecurityJ = parseMenloSecurityJson(obj); if (menloSecurityJ) return menloSecurityJ;
     const perimeter81J = parsePerimeter81Json(obj); if (perimeter81J) return perimeter81J;
@@ -35200,6 +35449,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 98 — Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta ────────────────────────────
+
+  // 637. Pingdom
+  if (/\b(?:pingdom[.\-]alert|pingdom[.\-]server|pingdom[.\-]monitor|pingdom[.\-]probe)\b/i.test(trimmed) && /\b(?:check_id=PDM-|pingdom_alert=|status=DOWN|status=UP|alert_type=outage|check_type=HTTP|pingdom_version=)\b/i.test(trimmed)) {
+    const parsed = parsePingdomSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 638. Uptime Robot
+  if (/\b(?:uptimerobot[.\-]alert|uptimerobot[.\-]server|uptimerobot[.\-]monitor|uptime[.\-]robot)\b/i.test(trimmed) && /\b(?:monitor_id=UTR-|uptimerobot_alert=|status=down|status=up|alert_type=2|reason=Connection_timed|uptime_robot_version=)\b/i.test(trimmed)) {
+    const parsed = parseUptimeRobotSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 639. Checkly
+  if (/\b(?:checkly[.\-]runner|checkly[.\-]agent|checkly[.\-]monitor|checkly[.\-]server)\b/i.test(trimmed) && /\b(?:check_id=CHK-|checkly_alert=|status=FAILED|status=PASSED|error=assertion_failed|check_type=API|checkly_version=)\b/i.test(trimmed)) {
+    const parsed = parseChecklySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 640. Better Uptime
+  if (/\b(?:betteruptime[.\-]alert|betteruptime[.\-]server|better[.\-]uptime[.\-]monitor|betteruptime[.\-]worker)\b/i.test(trimmed) && /\b(?:monitor_id=BUT-|betteruptime_alert=|status=down|status=up|incident_id=INC-|acknowledged=false|betteruptime_version=)\b/i.test(trimmed)) {
+    const parsed = parseBetterUptimeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 641. Robusta
+  if (/\b(?:robusta[.\-]runner|robusta[.\-]relay|robusta[.\-]forwarder|robusta[.\-]server)\b/i.test(trimmed) && /\b(?:fingerprint=ROB-|robusta_alert=|alert_name=KubePod|alert_name=KubeNode|severity=critical|robusta_version=)\b/i.test(trimmed)) {
+    const parsed = parseRobustaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 97 — Menlo Security, Perimeter 81, Appgate SDP, Versa Networks SASE, Akamai ETP ─────────
 
   // 632. Menlo Security
@@ -38122,6 +38403,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 98: Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta ─────────────────────────────────────────
+  { name: "Pingdom (syslog)", format: "Syslog/Text", vendors: "Pingdom synthetic monitoring syslog", detector: "pingdom-alert|pingdom-monitor keyword with check_id=PDM-|pingdom_alert=|status=DOWN|alert_type=outage fields" },
+  { name: "Uptime Robot (syslog)", format: "Syslog/Text", vendors: "Uptime Robot monitoring syslog", detector: "uptimerobot-alert|uptime-robot keyword with monitor_id=UTR-|uptimerobot_alert=|status=down|reason=Connection_timed fields" },
+  { name: "Checkly (syslog)", format: "Syslog/Text", vendors: "Checkly API and browser monitoring syslog", detector: "checkly-runner|checkly-monitor keyword with check_id=CHK-|checkly_alert=|status=FAILED|error=assertion_failed|check_type=API fields" },
+  { name: "Better Uptime (syslog)", format: "Syslog/Text", vendors: "Better Uptime monitoring platform syslog", detector: "betteruptime-alert|betteruptime-server keyword with monitor_id=BUT-|betteruptime_alert=|status=down|incident_id=INC- fields" },
+  { name: "Robusta (syslog)", format: "Syslog/Text", vendors: "Robusta Kubernetes alert manager syslog", detector: "robusta-runner|robusta-relay keyword with fingerprint=ROB-|robusta_alert=|alert_name=KubePod|severity=critical fields" },
+  { name: "Pingdom (JSON)", format: "JSON", vendors: "Pingdom JSON event", detector: "check_id (PDM-*) + check_type + status + response_time + pingdom_version in JSON" },
+  { name: "Uptime Robot (JSON)", format: "JSON", vendors: "Uptime Robot JSON event", detector: "monitor_id (UTR-*) + status + reason + response_code + uptime_robot_version in JSON" },
+  { name: "Checkly (JSON)", format: "JSON", vendors: "Checkly JSON event", detector: "check_id (CHK-*) + check_type + status + duration_ms + checkly_version in JSON" },
+  { name: "Better Uptime (JSON)", format: "JSON", vendors: "Better Uptime JSON event", detector: "monitor_id (BUT-*) + status + incident_id + acknowledged + betteruptime_version in JSON" },
+  { name: "Robusta (JSON)", format: "JSON", vendors: "Robusta Kubernetes alert manager JSON event", detector: "fingerprint (ROB-*) + alert_name + namespace + pod + severity + robusta_version in JSON" },
 
   // ── Batch 97: Menlo Security, Perimeter 81, Appgate SDP, Versa Networks SASE, Akamai ETP ─────────────────────
   { name: "Menlo Security (syslog)", format: "Syslog/Text", vendors: "Menlo Security Cloud Isolation Platform syslog", detector: "menlo-security|menlo-cloud keyword with menlo_alert=|isolation_mode=|action=blocked|threat=phishing|menlo_version= fields" },
