@@ -5379,6 +5379,138 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 99 — ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB ──────────────────────────────────
+
+// ProxySQL syslog
+//   proxysql-admin: user=app_user src_ip=10.1.2.3 query_digest=SELECT FROM users query_time_ms=250 hostgroup=10 error=1045 access_denied=true proxysql_version=2.5 proxysql_alert=1
+function parseProxySQLSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:proxysql[.\-]admin|proxysql[.\-]server|proxysql[.\-]monitor|proxysql[.\-]cluster)\b/i.test(line)) return null;
+  if (!/\b(?:proxysql_alert=|query_digest=|hostgroup=|error=1045|access_denied=true|proxysql_version=|query_time_ms=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const queryDigest = line.match(/query_digest=([^\s]+(?:\s+[^\s]+){0,3})/)?.[1]?.split(/\s+/).slice(0, 3).join(" ");
+  const queryTime = line.match(/query_time_ms=(\d+)/)?.[1];
+  const hostgroup = line.match(/hostgroup=(\d+)/)?.[1];
+  const error = line.match(/error=(\d+)/)?.[1];
+  const level = error === "1045" || /access_denied/i.test(line) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "proxysql",
+    level,
+    category: "database-proxy",
+    message: `ProxySQL: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${queryDigest ? ` query=${queryDigest}` : ""}${queryTime ? ` time=${queryTime}ms` : ""}${hostgroup ? ` hg=${hostgroup}` : ""}${error ? ` err=${error}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "proxysql-syslog",
+  };
+}
+
+// PgBouncer syslog
+//   pgbouncer: user=app_user database=production client_addr=10.1.2.3 pool_mode=transaction login_failed=yes reason=auth_failed pgbouncer_version=1.21 pgbouncer_alert=1
+function parsePgBouncerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:pgbouncer[.\-]pool|pgbouncer[.\-]server|pgbouncer[.\-]admin|pgbouncer[.\-]stats)\b/i.test(line)) return null;
+  if (!/\b(?:pgbouncer_alert=|pool_mode=|login_failed=yes|reason=auth_failed|pgbouncer_version=|client_addr=|database=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const database = line.match(/database=(\S+)/)?.[1];
+  const clientAddr = line.match(/client_addr=(\S+)/)?.[1];
+  const poolMode = line.match(/pool_mode=(\S+)/)?.[1];
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const loginFailed = /login_failed=yes/i.test(line);
+  const level = loginFailed ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "pgbouncer",
+    level,
+    category: "database-proxy",
+    message: `PgBouncer: user=${user ?? "?"}${database ? ` db=${database}` : ""}${clientAddr ? ` client=${clientAddr}` : ""}${poolMode ? ` mode=${poolMode}` : ""}${loginFailed ? " login_failed=yes" : ""}${reason ? ` reason=${reason}` : ""}`,
+    user,
+    sourceIp: clientAddr,
+    rawLine: line,
+    parserUsed: "pgbouncer-syslog",
+  };
+}
+
+// CockroachDB syslog
+//   cockroachdb-node: node_id=CRDB-node001 user=root src_ip=10.5.6.7 event_type=client_authentication_failed reason=password_invalid database=defaultdb crdb_version=23.2 cockroachdb_alert=1
+function parseCockroachDBSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cockroachdb[.\-]node|cockroachdb[.\-]server|cockroachdb[.\-]cluster|crdb[.\-]node)\b/i.test(line)) return null;
+  if (!/\b(?:node_id=CRDB-|cockroachdb_alert=|event_type=client_authentication_failed|event_type=slow_query|crdb_version=|reason=password_invalid)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const nodeId = line.match(/node_id=(CRDB-\S+)/)?.[1] ?? line.match(/node_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const eventType = line.match(/event_type=(\S+)/)?.[1] ?? "unknown";
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const database = line.match(/database=(\S+)/)?.[1];
+  const level = /failed|invalid/i.test(eventType + (reason ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "cockroachdb",
+    level,
+    category: "database",
+    message: `CockroachDB: event=${eventType}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${database ? ` db=${database}` : ""}${reason ? ` reason=${reason}` : ""}${nodeId ? ` node=${nodeId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "cockroachdb-syslog",
+  };
+}
+
+// TiDB syslog
+//   tidb-server: conn_id=TDB-conn001 user=root src_ip=10.2.3.4 event=slow_query duration_ms=5000 query=SELECT db=tidb_test tidb_version=7.5 tidb_alert=1
+function parseTiDBSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tidb[.\-]server|tidb[.\-]cluster|tidb[.\-]monitor|tidb[.\-]dashboard)\b/i.test(line)) return null;
+  if (!/\b(?:conn_id=TDB-|tidb_alert=|event=slow_query|event=auth_failed|tidb_version=|duration_ms=\d{4})\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const connId = line.match(/conn_id=(TDB-\S+)/)?.[1] ?? line.match(/conn_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
+  const duration = line.match(/duration_ms=(\d+)/)?.[1];
+  const db = line.match(/\bdb=(\S+)/)?.[1];
+  const level = /auth_failed|slow_query/i.test(event) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "tidb",
+    level,
+    category: "database",
+    message: `TiDB: event=${event}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${db ? ` db=${db}` : ""}${duration ? ` dur=${duration}ms` : ""}${connId ? ` conn=${connId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "tidb-syslog",
+  };
+}
+
+// ScyllaDB syslog
+//   scylladb-node: node_id=SDB-node001 keyspace=prod_ks table=orders operation=READ latency_ms=450 src_ip=10.3.4.5 error=read_timeout scylladb_version=5.4 scylladb_alert=1
+function parseScyllaDBSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:scylladb[.\-]node|scylladb[.\-]server|scylladb[.\-]cluster|scylla[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:node_id=SDB-|scylladb_alert=|keyspace=|operation=READ|operation=WRITE|error=read_timeout|scylladb_version=|latency_ms=\d{3})\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const nodeId = line.match(/node_id=(SDB-\S+)/)?.[1] ?? line.match(/node_id=(\S+)/)?.[1];
+  const keyspace = line.match(/keyspace=(\S+)/)?.[1];
+  const table = line.match(/table=(\S+)/)?.[1];
+  const operation = line.match(/operation=(\S+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const error = line.match(/error=(\S+)/)?.[1];
+  const level = error ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "scylladb",
+    level,
+    category: "database",
+    message: `ScyllaDB: node=${nodeId ?? "?"}${keyspace ? ` ks=${keyspace}` : ""}${table ? `.${table}` : ""}${operation ? ` op=${operation}` : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "scylladb-syslog",
+  };
+}
+
 // ── Batch 98 — Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta ───────────────────────────
 
 // Pingdom syslog
@@ -9636,6 +9768,139 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 99 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// ProxySQL JSON event
+//   { "user": "app_user", "src_ip": "10.1.2.3", "query_digest": "SELECT FROM users", "query_time_ms": 250, "hostgroup": 10, "error": 1045, "proxysql_version": "2.5" }
+function parseProxySQLJson(obj: any): NormalizedLog | null {
+  if (!obj?.query_digest && !obj?.proxysql_version) return null;
+  if (!obj?.hostgroup && !obj?.user) return null;
+  if (!obj?.src_ip && !obj?.error) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const user = obj.user;
+  const srcIp = obj.src_ip;
+  const queryDigest = obj.query_digest;
+  const queryTime = obj.query_time_ms;
+  const hostgroup = obj.hostgroup;
+  const error = obj.error;
+  const level = error === 1045 || obj.access_denied ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "proxysql",
+    level,
+    category: "database-proxy",
+    message: `ProxySQL: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${queryDigest ? ` query=${queryDigest}` : ""}${queryTime !== undefined ? ` time=${queryTime}ms` : ""}${hostgroup !== undefined ? ` hg=${hostgroup}` : ""}${error ? ` err=${error}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "proxysql-json",
+  };
+}
+
+// PgBouncer JSON event
+//   { "user": "app_user", "database": "production", "client_addr": "10.1.2.3", "pool_mode": "transaction", "login_failed": true, "reason": "auth_failed", "pgbouncer_version": "1.21" }
+function parsePgBouncerJson(obj: any): NormalizedLog | null {
+  if (!obj?.pool_mode && !obj?.pgbouncer_version) return null;
+  if (!obj?.database && !obj?.client_addr) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const user = obj.user;
+  const database = obj.database;
+  const clientAddr = obj.client_addr;
+  const poolMode = obj.pool_mode;
+  const reason = obj.reason;
+  const loginFailed = obj.login_failed;
+  const level = loginFailed ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "pgbouncer",
+    level,
+    category: "database-proxy",
+    message: `PgBouncer: user=${user ?? "?"}${database ? ` db=${database}` : ""}${clientAddr ? ` client=${clientAddr}` : ""}${poolMode ? ` mode=${poolMode}` : ""}${loginFailed ? " login_failed=true" : ""}${reason ? ` reason=${reason}` : ""}`,
+    user,
+    sourceIp: clientAddr,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "pgbouncer-json",
+  };
+}
+
+// CockroachDB JSON event
+//   { "node_id": "CRDB-node001", "user": "root", "src_ip": "10.5.6.7", "event_type": "client_authentication_failed", "reason": "password_invalid", "database": "defaultdb", "crdb_version": "23.2" }
+function parseCockroachDBJson(obj: any): NormalizedLog | null {
+  if (!obj?.node_id || !/^CRDB-/i.test(obj.node_id)) return null;
+  if (!obj?.event_type && !obj?.crdb_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const nodeId = obj.node_id;
+  const user = obj.user;
+  const srcIp = obj.src_ip;
+  const eventType = obj.event_type ?? "unknown";
+  const reason = obj.reason;
+  const database = obj.database;
+  const level = /failed|invalid/i.test(eventType + (reason ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "cockroachdb",
+    level,
+    category: "database",
+    message: `CockroachDB: event=${eventType}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${database ? ` db=${database}` : ""}${reason ? ` reason=${reason}` : ""} node=${nodeId}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cockroachdb-json",
+  };
+}
+
+// TiDB JSON event
+//   { "conn_id": "TDB-conn001", "user": "root", "src_ip": "10.2.3.4", "event": "slow_query", "duration_ms": 5000, "db": "tidb_test", "tidb_version": "7.5" }
+function parseTiDBJson(obj: any): NormalizedLog | null {
+  if (!obj?.conn_id || !/^TDB-/i.test(obj.conn_id)) return null;
+  if (!obj?.event && !obj?.tidb_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const connId = obj.conn_id;
+  const user = obj.user;
+  const srcIp = obj.src_ip;
+  const event = obj.event ?? "unknown";
+  const duration = obj.duration_ms;
+  const db = obj.db;
+  const level = /auth_failed|slow_query/i.test(event) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "tidb",
+    level,
+    category: "database",
+    message: `TiDB: event=${event}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${db ? ` db=${db}` : ""}${duration !== undefined ? ` dur=${duration}ms` : ""} conn=${connId}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "tidb-json",
+  };
+}
+
+// ScyllaDB JSON event
+//   { "node_id": "SDB-node001", "keyspace": "prod_ks", "table": "orders", "operation": "READ", "latency_ms": 450, "src_ip": "10.3.4.5", "error": "read_timeout", "scylladb_version": "5.4" }
+function parseScyllaDBJson(obj: any): NormalizedLog | null {
+  if (!obj?.node_id || !/^SDB-/i.test(obj.node_id)) return null;
+  if (!obj?.keyspace && !obj?.scylladb_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const nodeId = obj.node_id;
+  const keyspace = obj.keyspace;
+  const table = obj.table;
+  const operation = obj.operation;
+  const latency = obj.latency_ms;
+  const srcIp = obj.src_ip;
+  const error = obj.error;
+  const level = error ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "scylladb",
+    level,
+    category: "database",
+    message: `ScyllaDB: node=${nodeId}${keyspace ? ` ks=${keyspace}` : ""}${table ? `.${table}` : ""}${operation ? ` op=${operation}` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "scylladb-json",
   };
 }
 
@@ -31710,6 +31975,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 99 JSON parsers — ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB
+    const proxysqlJ = parseProxySQLJson(obj); if (proxysqlJ) return proxysqlJ;
+    const pgbouncerJ = parsePgBouncerJson(obj); if (pgbouncerJ) return pgbouncerJ;
+    const cockroachdbJ = parseCockroachDBJson(obj); if (cockroachdbJ) return cockroachdbJ;
+    const tidbJ = parseTiDBJson(obj); if (tidbJ) return tidbJ;
+    const scylladbJ = parseScyllaDBJson(obj); if (scylladbJ) return scylladbJ;
+
     // ── Batch 98 JSON parsers — Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta
     const pingdomJ = parsePingdomJson(obj); if (pingdomJ) return pingdomJ;
     const uptimeRobotJ = parseUptimeRobotJson(obj); if (uptimeRobotJ) return uptimeRobotJ;
@@ -35449,6 +35721,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 99 — ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB ──────────────────────────────────
+
+  // 642. ProxySQL
+  if (/\b(?:proxysql[.\-]admin|proxysql[.\-]server|proxysql[.\-]monitor|proxysql[.\-]cluster)\b/i.test(trimmed) && /\b(?:proxysql_alert=|query_digest=|hostgroup=|error=1045|access_denied=true|proxysql_version=)\b/i.test(trimmed)) {
+    const parsed = parseProxySQLSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 643. PgBouncer
+  if (/\b(?:pgbouncer[.\-]pool|pgbouncer[.\-]server|pgbouncer[.\-]admin|pgbouncer[.\-]stats)\b/i.test(trimmed) && /\b(?:pgbouncer_alert=|pool_mode=|login_failed=yes|reason=auth_failed|pgbouncer_version=|client_addr=)\b/i.test(trimmed)) {
+    const parsed = parsePgBouncerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 644. CockroachDB
+  if (/\b(?:cockroachdb[.\-]node|cockroachdb[.\-]server|cockroachdb[.\-]cluster|crdb[.\-]node)\b/i.test(trimmed) && /\b(?:node_id=CRDB-|cockroachdb_alert=|event_type=client_authentication_failed|event_type=slow_query|crdb_version=)\b/i.test(trimmed)) {
+    const parsed = parseCockroachDBSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 645. TiDB
+  if (/\b(?:tidb[.\-]server|tidb[.\-]cluster|tidb[.\-]monitor|tidb[.\-]dashboard)\b/i.test(trimmed) && /\b(?:conn_id=TDB-|tidb_alert=|event=slow_query|event=auth_failed|tidb_version=|duration_ms=\d{4})\b/i.test(trimmed)) {
+    const parsed = parseTiDBSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 646. ScyllaDB
+  if (/\b(?:scylladb[.\-]node|scylladb[.\-]server|scylladb[.\-]cluster|scylla[.\-]server)\b/i.test(trimmed) && /\b(?:node_id=SDB-|scylladb_alert=|keyspace=|operation=READ|operation=WRITE|error=read_timeout|scylladb_version=)\b/i.test(trimmed)) {
+    const parsed = parseScyllaDBSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 98 — Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta ────────────────────────────
 
   // 637. Pingdom
@@ -38403,6 +38707,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 99: ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB ──────────────────────────────────────────────
+  { name: "ProxySQL (syslog)", format: "Syslog/Text", vendors: "ProxySQL MySQL proxy syslog", detector: "proxysql-admin|proxysql-server keyword with proxysql_alert=|query_digest=|hostgroup=|error=1045|proxysql_version= fields" },
+  { name: "PgBouncer (syslog)", format: "Syslog/Text", vendors: "PgBouncer PostgreSQL connection pooler syslog", detector: "pgbouncer-pool|pgbouncer-server keyword with pgbouncer_alert=|pool_mode=|login_failed=yes|pgbouncer_version= fields" },
+  { name: "CockroachDB (syslog)", format: "Syslog/Text", vendors: "CockroachDB distributed SQL database syslog", detector: "cockroachdb-node|crdb-node keyword with node_id=CRDB-|cockroachdb_alert=|event_type=client_authentication_failed|crdb_version= fields" },
+  { name: "TiDB (syslog)", format: "Syslog/Text", vendors: "TiDB distributed SQL database syslog", detector: "tidb-server|tidb-cluster keyword with conn_id=TDB-|tidb_alert=|event=slow_query|event=auth_failed|tidb_version= fields" },
+  { name: "ScyllaDB (syslog)", format: "Syslog/Text", vendors: "ScyllaDB NoSQL database syslog", detector: "scylladb-node|scylla-server keyword with node_id=SDB-|scylladb_alert=|keyspace=|operation=READ|error=read_timeout|scylladb_version= fields" },
+  { name: "ProxySQL (JSON)", format: "JSON", vendors: "ProxySQL JSON event", detector: "query_digest + hostgroup + user + src_ip + proxysql_version in JSON" },
+  { name: "PgBouncer (JSON)", format: "JSON", vendors: "PgBouncer JSON event", detector: "pool_mode + database + client_addr + login_failed + pgbouncer_version in JSON" },
+  { name: "CockroachDB (JSON)", format: "JSON", vendors: "CockroachDB JSON event", detector: "node_id (CRDB-*) + event_type + user + src_ip + crdb_version in JSON" },
+  { name: "TiDB (JSON)", format: "JSON", vendors: "TiDB JSON event", detector: "conn_id (TDB-*) + event + user + src_ip + tidb_version in JSON" },
+  { name: "ScyllaDB (JSON)", format: "JSON", vendors: "ScyllaDB JSON event", detector: "node_id (SDB-*) + keyspace + operation + latency_ms + scylladb_version in JSON" },
 
   // ── Batch 98: Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta ─────────────────────────────────────────
   { name: "Pingdom (syslog)", format: "Syslog/Text", vendors: "Pingdom synthetic monitoring syslog", detector: "pingdom-alert|pingdom-monitor keyword with check_id=PDM-|pingdom_alert=|status=DOWN|alert_type=outage fields" },
