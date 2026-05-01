@@ -130,7 +130,7 @@ Navigate to **AI Analyst** and type a natural language query:
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
 - **XSIAM-Style Intelligence** — alert stitching, SmartScore risk prioritization, agentic AI investigation
-- **SOAR Built-In** — playbook automation, auto-triggered responses, integrates with commercial SOAR platforms
+- **SOAR Built-In** — 16 action types (block_ip, isolate_host, disable_user, rate_limit, add_to_watchlist, collect_evidence, tag_entity, set_variable, run_script, api_call, query_logs, enrichment, send_notification, create_ticket, condition, wait), 5 built-in response templates, variable interpolation (`{{triggerData.sourceIp}}`), playbook import/export, and a real async execution engine with per-step retry, timeout, and on-failure branching
 
 ---
 
@@ -181,7 +181,7 @@ Navigate to **AI Analyst** and type a natural language query:
 | **Threat Intel** | IOC management, STIX/TAXII feeds |
 | **BLADE / UEBA** | Behavioral anomaly detection |
 | **Network Hierarchy** | Asset and segment management |
-| **SOAR** | Playbook automation |
+| **SOAR** | Playbook automation, 16 action types, 5 built-in templates, import/export, real execution engine |
 | **Reports** | Compliance and executive reports |
 | **Settings** | AI models, notification channels, retention |
 

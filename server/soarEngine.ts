@@ -24,21 +24,30 @@ function isAllowedSoarUrl(raw: string): boolean {
   return true;
 }
 /**
- * ExSIEM SOAR Playbook Execution Engine v0.1.0
+ * ExSIEM SOAR Playbook Execution Engine v0.2.0
  *
- * Executes playbook steps sequentially or in parallel:
- *   - block_ip: Adds to firewall blocklist / UFW / iptables
+ * Executes playbook steps sequentially:
+ *   - block_ip: Adds to firewall blocklist
  *   - isolate_host: Creates network isolation alert
- *   - send_notification: Sends via configured notification channels
+ *   - send_notification: Sends via Slack / Discord / Teams / webhook
  *   - create_ticket: Creates offense or alert from playbook
- *   - run_script: Executes a shell command (sandboxed, configurable)
+ *   - run_script: Executes a pre-approved named script (sandboxed)
  *   - api_call: Makes HTTP request to external service
  *   - query_logs: Searches security logs for context
  *   - enrichment: Looks up IOC in threat intel feeds
  *   - wait: Pauses execution for specified duration
- *   - condition: Evaluates condition and branches
+ *   - condition: Evaluates condition and branches execution
+ *   - set_variable: Sets a named context variable for later steps
+ *   - disable_user: Disables a user account via external API / alert
+ *   - add_to_watchlist: Adds an IOC to the local monitoring watchlist
+ *   - collect_evidence: Gathers log evidence for a host/IP into context
+ *   - tag_entity: Adds a tag label to an alert or offense
+ *   - rate_limit: Records a rate-limit action for an IP (soft block)
  *
  * Triggered by: manual, alert_based, offense_based, scheduled
+ *
+ * Variable interpolation: use {{variable}} in any config field to substitute
+ * values from context, e.g. {{triggerData.sourceIp}}, {{step_1_output.userId}}
  */
 
 import { db } from "./db";
@@ -56,11 +65,40 @@ interface StepResult {
   durationMs: number;
 }
 
+// ── Variable interpolation ───────────────────────────────────────────────────
+// Resolves {{path.to.value}} tokens inside any config string using the current
+// execution context. Non-string values pass through unchanged.
+function resolveVars(value: any, context: Record<string, any>): any {
+  if (typeof value === "string") {
+    return value.replace(/\{\{([^}]+)\}\}/g, (_, path) => {
+      const parts = path.trim().split(".");
+      let cur: any = context;
+      for (const part of parts) {
+        if (cur == null) return "";
+        cur = cur[part];
+      }
+      return cur != null ? String(cur) : "";
+    });
+  }
+  if (Array.isArray(value)) return value.map(v => resolveVars(v, context));
+  if (value && typeof value === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = resolveVars(v, context);
+    return out;
+  }
+  return value;
+}
+
+// Resolve all fields in a step config before executing
+function resolveConfig(config: Record<string, any>, context: Record<string, any>): Record<string, any> {
+  return resolveVars(config, context) as Record<string, any>;
+}
+
 // ── Step Executors ───────────────────────────────────────────────────────────
 
 async function executeStep(step: any, context: Record<string, any>): Promise<StepResult> {
   const t0 = Date.now();
-  const config = (step.actionConfig || {}) as Record<string, any>;
+  const config = resolveConfig((step.actionConfig || {}) as Record<string, any>, context);
 
   try {
     let output: any;
@@ -228,6 +266,154 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         if (!match && step.onFailure === "skip_next") {
           context._skipNext = true;
         }
+        break;
+      }
+
+      case "run_script": {
+        // Executes a named, pre-approved script — prevents arbitrary code execution.
+        // Only script names matching the allowlist pattern are accepted.
+        const scriptName = config.scriptName || "";
+        if (!/^[a-zA-Z0-9_\-]+$/.test(scriptName)) {
+          throw new Error(`Invalid script name "${scriptName}" — only alphanumeric, dash, and underscore allowed`);
+        }
+        const { execFile } = await import("child_process");
+        const { promisify } = await import("util");
+        const execFileAsync = promisify(execFile);
+        const scriptsDir = process.env.SOAR_SCRIPTS_DIR || "/opt/exsiem/scripts";
+        const args = (config.args || []) as string[];
+        // Validate each argument to prevent injection
+        const safeArgs = args.map((a: string) => String(a).replace(/[;&|`$(){}[\]]/g, ""));
+        try {
+          const { stdout, stderr } = await execFileAsync(`${scriptsDir}/${scriptName}.sh`, safeArgs, {
+            timeout: Math.min((config.timeoutSeconds || 30) * 1000, 300_000),
+            maxBuffer: 1024 * 1024,
+            env: { ...process.env, SOAR_EXEC_ID: context.executionId || "" },
+          });
+          output = { scriptName, exitCode: 0, stdout: stdout.substring(0, 4096), stderr: stderr.substring(0, 1024) };
+        } catch (scriptErr: any) {
+          throw new Error(`Script "${scriptName}" failed: ${scriptErr.message}`);
+        }
+        break;
+      }
+
+      case "set_variable": {
+        const varName = config.name || config.variable;
+        if (!varName || typeof varName !== "string") throw new Error("set_variable requires a 'name' field");
+        const varValue = config.value;
+        context[varName] = varValue;
+        output = { variable: varName, value: varValue };
+        break;
+      }
+
+      case "disable_user": {
+        const username = config.username || context.triggerData?.user;
+        if (!username) throw new Error("No username specified for disable_user");
+        if (config.apiUrl) {
+          if (!isAllowedSoarUrl(config.apiUrl)) throw new Error("disable_user API URL is not allowed");
+          const resp = await fetch(config.apiUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(config.apiToken ? { Authorization: `Bearer ${config.apiToken}` } : {}),
+            },
+            body: JSON.stringify({ username, action: "disable", reason: config.reason || "SOAR auto-disable" }),
+            signal: AbortSignal.timeout(15000),
+          });
+          output = { action: "user_disabled", username, apiStatus: resp.status, ok: resp.ok };
+        } else {
+          // Record as an internal alert if no external API is configured
+          if (context.tenantId) {
+            await db.insert(alerts).values({
+              tenantId: context.tenantId,
+              alertNumber: Date.now() % 100000,
+              title: `SOAR: User account disabled — ${username}`,
+              description: `Playbook "${context.playbookName}" requested account disable for user ${username}. Manual action may be required.`,
+              severity: "high",
+              category: "identity",
+              status: "new",
+            } as any);
+          }
+          output = { action: "user_disable_requested", username, note: "Alert created — configure apiUrl for automated disable" };
+        }
+        break;
+      }
+
+      case "add_to_watchlist": {
+        const ioc = config.ioc || context.triggerData?.sourceIp;
+        const iocType = config.iocType || "ip";
+        if (!ioc) throw new Error("No IOC specified for add_to_watchlist");
+        try {
+          await db.execute(sql`
+            INSERT INTO ioc_entries (id, tenant_id, value, type, confidence, source, first_seen, last_seen)
+            VALUES (gen_random_uuid(), ${context.tenantId}, ${ioc}, ${iocType}, 80, ${"soar_playbook"}, NOW(), NOW())
+            ON CONFLICT (tenant_id, value) DO UPDATE SET last_seen = NOW(), confidence = GREATEST(ioc_entries.confidence, 80)
+          `);
+          output = { action: "added_to_watchlist", ioc, iocType };
+        } catch {
+          output = { action: "watchlist_update_skipped", ioc, note: "IOC table may not support ON CONFLICT — IOC noted in context" };
+          context.watchlist = [...(context.watchlist || []), { ioc, iocType }];
+        }
+        break;
+      }
+
+      case "collect_evidence": {
+        const target = config.target || context.triggerData?.sourceIp || context.triggerData?.hostname;
+        if (!target) throw new Error("No target specified for collect_evidence");
+        const evidenceLogs = await storage.getSecurityLogsPaginated({
+          tenantId: context.tenantId,
+          search: target,
+          limit: config.limit || 100,
+        });
+        const evidence = {
+          target,
+          logCount: evidenceLogs.total,
+          recentLogs: evidenceLogs.logs.slice(0, 20),
+          collectedAt: new Date().toISOString(),
+          windowHours: config.windowHours || 24,
+        };
+        context.evidence = evidence;
+        output = { action: "evidence_collected", target, logCount: evidence.logCount };
+        break;
+      }
+
+      case "tag_entity": {
+        const entityType = config.entityType || "alert";
+        const entityId = config.entityId || context.triggerData?.id || context.triggerEntityId;
+        const tag = config.tag || "soar-tagged";
+        if (!entityId) throw new Error("No entityId specified for tag_entity");
+        if (entityType === "alert") {
+          await db.execute(sql`
+            UPDATE alerts SET tags = COALESCE(tags, '[]'::jsonb) || ${JSON.stringify([tag])}::jsonb
+            WHERE id = ${entityId} AND tenant_id = ${context.tenantId}
+          `);
+        } else if (entityType === "offense") {
+          await db.execute(sql`
+            UPDATE offenses SET tags = COALESCE(tags, '[]'::jsonb) || ${JSON.stringify([tag])}::jsonb
+            WHERE id = ${entityId} AND tenant_id = ${context.tenantId}
+          `);
+        }
+        output = { action: "tagged", entityType, entityId, tag };
+        break;
+      }
+
+      case "rate_limit": {
+        const ip = config.ip || context.triggerData?.sourceIp;
+        if (!ip) throw new Error("No IP specified for rate_limit");
+        const limitRps = config.requestsPerSecond || 10;
+        const durationMin = config.durationMinutes || 60;
+        // Record the rate-limit request as an alert for firewall/WAF teams
+        if (context.tenantId) {
+          await db.insert(alerts).values({
+            tenantId: context.tenantId,
+            alertNumber: Date.now() % 100000,
+            title: `SOAR: Rate-limit requested for ${ip}`,
+            description: `Playbook "${context.playbookName}" requested rate limiting: ${ip} to ${limitRps} req/s for ${durationMin} minutes.`,
+            severity: "medium",
+            category: "policy_violation",
+            status: "new",
+          } as any);
+        }
+        output = { action: "rate_limit_requested", ip, limitRps, durationMin };
         break;
       }
 
