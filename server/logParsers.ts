@@ -79585,6 +79585,1026 @@ function parseNomadAuditJson(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// BATCH 326 — Extended Hardware Security Modules
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseLunaHSMSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("LunaHSM") && !line.includes("luna-hsm")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ThalesLunaHSM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLunaHSMSyslog",
+  } as any;
+}
+
+function parseLunaHSMJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.luna_hsm_event && obj.product !== "LunaHSM") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ThalesLunaHSM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLunaHSMJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseNShieldExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("nShield") && !line.includes("entrust-nshield")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "EntrustNShield",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNShieldExtSyslog",
+  } as any;
+}
+
+function parseNShieldExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nshield_event && obj.product !== "nShield") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "EntrustNShield",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNShieldExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCloudHSMExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CloudHSM") && !line.includes("aws-cloudhsm")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWSCloudHSM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCloudHSMExtSyslog",
+  } as any;
+}
+
+function parseCloudHSMExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cloudhsm_event && obj.eventSource !== "cloudhsm.amazonaws.com") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWSCloudHSM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCloudHSMExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseAzureDedicatedHSMSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("AzureDedicatedHSM") && !line.includes("azure-dedicated-hsm")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AzureDedicatedHSM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureDedicatedHSMSyslog",
+  } as any;
+}
+
+function parseAzureDedicatedHSMJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.azure_dedicated_hsm_event && obj.resourceType !== "Microsoft.HardwareSecurityModules/dedicatedHSMs") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AzureDedicatedHSM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureDedicatedHSMJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseUtimacoSecurityServerSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Utimaco") && !line.includes("SecurityServer")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "UtimacoSecurityServer",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseUtimacoSecurityServerSyslog",
+  } as any;
+}
+
+function parseUtimacoSecurityServerJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.utimaco_event && obj.product !== "SecurityServer") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "UtimacoSecurityServer",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseUtimacoSecurityServerJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BATCH 327 — Extended Privacy / Data Subject Requests
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseOneTrustDSARSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("OneTrust") && !line.includes("DSAR")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OneTrustDSAR",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOneTrustDSARSyslog",
+  } as any;
+}
+
+function parseOneTrustDSARJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.dsar_event && obj.product !== "OneTrustDSAR") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OneTrustDSAR",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOneTrustDSARJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseBigIDPrivacyExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("BigID") && !line.includes("bigid-privacy")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BigIDPrivacy",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBigIDPrivacyExtSyslog",
+  } as any;
+}
+
+function parseBigIDPrivacyExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bigid_privacy_event && obj.product !== "BigIDPrivacy") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BigIDPrivacy",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBigIDPrivacyExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseTrustArcDSRSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("TrustArc") && !line.includes("trustarc-dsr")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "TrustArcDSR",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTrustArcDSRSyslog",
+  } as any;
+}
+
+function parseTrustArcDSRJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.dsr_event && obj.product !== "TrustArcDSR") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "TrustArcDSR",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTrustArcDSRJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseDataGrailSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("DataGrail") && !line.includes("datagrail")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DataGrail",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDataGrailSyslog",
+  } as any;
+}
+
+function parseDataGrailJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.datagrail_event && obj.product !== "DataGrail") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DataGrail",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDataGrailJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parsePrivyaAISyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Privya") && !line.includes("privya-ai")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "PrivyaAI",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePrivyaAISyslog",
+  } as any;
+}
+
+function parsePrivyaAIJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.privya_event && obj.product !== "PrivyaAI") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "PrivyaAI",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePrivyaAIJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BATCH 328 — Extended Endpoint Telemetry
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseFalconLogScaleSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("LogScale") && !line.includes("falcon-logscale")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "FalconLogScale",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFalconLogScaleSyslog",
+  } as any;
+}
+
+function parseFalconLogScaleJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.logscale_event && obj.product !== "FalconLogScale") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "FalconLogScale",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFalconLogScaleJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseSentinelOneStorylineSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Storyline") && !line.includes("s1-storyline")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SentinelOneStoryline",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSentinelOneStorylineSyslog",
+  } as any;
+}
+
+function parseSentinelOneStorylineJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.storyline_id && obj.product !== "SentinelOneStoryline") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SentinelOneStoryline",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSentinelOneStorylineJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseDefenderXDRTelemetrySyslog(line: string): NormalizedLog | null {
+  if (!line.includes("DefenderXDR") && !line.includes("defender-xdr-telemetry")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DefenderXDRTelemetry",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDefenderXDRTelemetrySyslog",
+  } as any;
+}
+
+function parseDefenderXDRTelemetryJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.defender_xdr_telemetry && obj.product !== "DefenderXDRTelemetry") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DefenderXDRTelemetry",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDefenderXDRTelemetryJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCortexXDRTelemetrySyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CortexXDR") && !line.includes("cortex-xdr-telemetry")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CortexXDRTelemetry",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCortexXDRTelemetrySyslog",
+  } as any;
+}
+
+function parseCortexXDRTelemetryJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cortex_xdr_telemetry && obj.product !== "CortexXDRTelemetry") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CortexXDRTelemetry",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCortexXDRTelemetryJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseTrendVisionOneTelemetrySyslog(line: string): NormalizedLog | null {
+  if (!line.includes("VisionOne") && !line.includes("trend-visionone-telemetry")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "TrendVisionOneTelemetry",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTrendVisionOneTelemetrySyslog",
+  } as any;
+}
+
+function parseTrendVisionOneTelemetryJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.visionone_telemetry && obj.product !== "TrendVisionOneTelemetry") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "TrendVisionOneTelemetry",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTrendVisionOneTelemetryJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BATCH 329 — Extended Cloud Logging Aggregators
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseDatadogLogsSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("DatadogLogs") && !line.includes("datadog-logs")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DatadogLogs",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDatadogLogsSyslog",
+  } as any;
+}
+
+function parseDatadogLogsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ddsource && obj.product !== "DatadogLogs") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DatadogLogs",
+      level: mapSeverity(obj.severity || obj.level || obj.status || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDatadogLogsJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseNewRelicLogsSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("NewRelicLogs") && !line.includes("newrelic-logs")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NewRelicLogs",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNewRelicLogsSyslog",
+  } as any;
+}
+
+function parseNewRelicLogsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.newrelic && obj.product !== "NewRelicLogs") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NewRelicLogs",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNewRelicLogsJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseLogzIoSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Logz.io") && !line.includes("logzio")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "LogzIo",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLogzIoSyslog",
+  } as any;
+}
+
+function parseLogzIoJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.logzio_event && obj.product !== "LogzIo") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "LogzIo",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLogzIoJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseSumoLogicLogsExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("SumoLogic") && !line.includes("sumologic-logs")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SumoLogicLogs",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSumoLogicLogsExtSyslog",
+  } as any;
+}
+
+function parseSumoLogicLogsExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sumologic_event && obj.product !== "SumoLogicLogs") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SumoLogicLogs",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSumoLogicLogsExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseBetterStackLogsSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("BetterStack") && !line.includes("logtail")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BetterStackLogs",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBetterStackLogsSyslog",
+  } as any;
+}
+
+function parseBetterStackLogsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.logtail_event && obj.product !== "BetterStackLogs") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BetterStackLogs",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBetterStackLogsJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BATCH 330 — Extended Cyber Threat Intelligence Feeds
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseAlienVaultOTXExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("AlienVaultOTX") && !line.includes("alienvault-otx")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AlienVaultOTX",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAlienVaultOTXExtSyslog",
+  } as any;
+}
+
+function parseAlienVaultOTXExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.otx_indicator && obj.product !== "AlienVaultOTX") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AlienVaultOTX",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAlienVaultOTXExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseMandiantThreatIntelExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Mandiant") && !line.includes("mandiant-intel")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "MandiantThreatIntel",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMandiantThreatIntelExtSyslog",
+  } as any;
+}
+
+function parseMandiantThreatIntelExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.mandiant_intel && obj.product !== "MandiantThreatIntel") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "MandiantThreatIntel",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMandiantThreatIntelExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseFalconIntelSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("FalconIntel") && !line.includes("falcon-intel")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "FalconIntel",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFalconIntelSyslog",
+  } as any;
+}
+
+function parseFalconIntelJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.falcon_intel && obj.product !== "FalconIntel") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "FalconIntel",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFalconIntelJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseRecordedFutureIntelExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("RecordedFuture") && !line.includes("recordedfuture-intel")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "RecordedFutureIntel",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRecordedFutureIntelExtSyslog",
+  } as any;
+}
+
+function parseRecordedFutureIntelExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.recordedfuture_intel && obj.product !== "RecordedFutureIntel") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "RecordedFutureIntel",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRecordedFutureIntelExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseXForceExchangeExtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("XForceExchange") && !line.includes("xforce-exchange")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "XForceExchange",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseXForceExchangeExtSyslog",
+  } as any;
+}
+
+function parseXForceExchangeExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.xforce_event && obj.product !== "XForceExchange") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "XForceExchange",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseXForceExchangeExtJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // MASTER PARSER — tries all formats in priority order
 // Custom parsers (user-defined) are tried FIRST, then built-in parsers.
 // ══════════════════════════════════════════════════════════════════════════════
