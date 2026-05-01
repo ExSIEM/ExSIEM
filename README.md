@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.4** | Free & Open Source | Enterprise-Grade Security | **3,467+ Log Parsers (320 Batches)**
+**Version 1.3.5** | Free & Open Source | Enterprise-Grade Security | **3,517+ Log Parsers (325 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,467+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,517+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,467+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,517+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,467+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,517+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,467+ log parsers** built across **320 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,517+ log parsers** built across **325 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -457,6 +457,11 @@ All formats produce the same normalized output:
 | 318 | Extended Bug Bounty (HackerOne ext, Bugcrowd ext, Synack ext, YesWeHack ext, Open Bug Bounty) |
 | 319 | Extended OT Network Security (Tenable.ot ext, Claroty CTD ext analytics, Nozomi Guardian ext, Dragos Sitestore, Forescout SilentDefense ext) |
 | 320 | Extended Encryption Keys (AWS KMS ext audit, Azure Key Vault ext audit, GCP Cloud KMS ext audit, HashiCorp Vault Transit ext, Thales CipherTrust Manager ext) |
+| 321 | Extended Cloud DLP (Microsoft Purview DLP ext, Google Cloud DLP, AWS Macie ext, Symantec DLP Cloud ext, Forcepoint DLP Cloud) |
+| 322 | Extended Web Application Security (F5 Distributed Cloud Web App, Imperva DDoS Protection, Cloudflare Bot Management, AWS Shield Advanced, Azure DDoS Protection) |
+| 323 | Extended Active Directory Security (MS Defender for Identity ext, Quest Active Roles ext, Tenable.ad, Semperis ADFR, Netwrix Auditor for AD) |
+| 324 | Extended Cloud Workload Telemetry (AWS GuardDuty ext, Azure Defender ext, GCP Security Command Center ext, Falco Cloud Provider, Sysdig Cloud Native ext) |
+| 325 | Extended Container Orchestration (Red Hat OpenShift Audit ext, Rancher Audit ext, VMware Tanzu Audit, Mirantis Container Cloud, Nomad/HashiCorp Audit) |
 
 ### Platform Coverage by Category
 
@@ -1035,6 +1040,21 @@ Tenable.ot (extended), Claroty CTD (extended analytics), Nozomi Guardian (extend
 
 **Extended Encryption Keys**
 AWS KMS (extended audit), Azure Key Vault (extended audit), GCP Cloud KMS (extended audit), HashiCorp Vault Transit (extended), Thales CipherTrust Manager (extended)
+
+**Extended Cloud DLP**
+Microsoft Purview DLP (extended), Google Cloud DLP, AWS Macie (extended), Symantec DLP Cloud (extended), Forcepoint DLP Cloud
+
+**Extended Web Application Security**
+F5 Distributed Cloud Web App, Imperva DDoS Protection, Cloudflare Bot Management, AWS Shield Advanced, Azure DDoS Protection
+
+**Extended Active Directory Security**
+Microsoft Defender for Identity (extended), Quest Active Roles (extended), Tenable.ad, Semperis ADFR, Netwrix Auditor for AD
+
+**Extended Cloud Workload Telemetry**
+AWS GuardDuty (extended), Azure Defender (extended), GCP Security Command Center (extended), Falco Cloud Provider, Sysdig Cloud Native (extended)
+
+**Extended Container Orchestration**
+Red Hat OpenShift Audit (extended), Rancher Audit (extended), VMware Tanzu Audit, Mirantis Container Cloud, Nomad (HashiCorp) Audit
 
 ---
 
