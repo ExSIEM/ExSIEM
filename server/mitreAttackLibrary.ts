@@ -194,6 +194,32 @@ const initialAccess: MitreTactic = {
       iocTypes: ["ip", "email"],
       dataSources: ["auth"],
     },
+    {
+      id: "T1195", name: "Supply Chain Compromise",
+      description: "Malware injected via software supply chain, compromised update mechanism, or third-party library",
+      severity: "critical",
+      logPatterns: [
+        /\b(supply.chain|solarwinds|kaseya|codecov|3cx|movitronic|xz.utils|open.source.*backdoor)\b/i,
+        /\b(software.update|package.update)\s+.*\b(tamper|backdoor|malicious|compromised)\b/i,
+        /\b(dependency.confusion|typosquat)\b/i,
+        /\bnpm.*malicious|pypi.*malicious|nuget.*malicious\b/i,
+      ],
+      iocTypes: ["hash", "domain", "url"],
+      dataSources: ["file", "network"],
+    },
+    {
+      id: "T1189", name: "Drive-by Compromise",
+      description: "Malicious code executed when user visits a compromised or malicious website",
+      severity: "high",
+      logPatterns: [
+        /\b(drive.by|watering.hole|malvertis|browser.exploit)\b/i,
+        /\b(exploit.kit|nuclear.ek|angler.ek|magnitude.ek|rig.ek)\b/i,
+        /browser.*\b(exploit|shellcode|heap.spray)\b/i,
+        /\b(malicious.redirect|iframe.inject)\b/i,
+      ],
+      iocTypes: ["url", "ip", "hash"],
+      dataSources: ["web", "endpoint"],
+    },
   ],
   aiPrompt: `You are analyzing security logs for INITIAL ACCESS attempts (MITRE ATT&CK TA0001).
 Look for: phishing indicators (malicious attachments, credential harvesting URLs), exploitation of public-facing apps (SQLi, XSS, RCE, path traversal, CVE exploits), unauthorized remote access (VPN/RDP/SSH from unknown IPs), compromised credentials (impossible travel, unusual login patterns), supply chain compromise indicators.
@@ -258,6 +284,33 @@ const execution: MitreTactic = {
       ],
       iocTypes: [],
       dataSources: ["process", "file"],
+    },
+    {
+      id: "T1047", name: "Windows Management Instrumentation",
+      description: "WMI used for remote execution, persistence, or lateral movement",
+      severity: "high",
+      logPatterns: [
+        /\b(wmic|wmi|WmiPrvSE|winmgmt)\b.*\b(process\s+call\s+create|invoke|exec)\b/i,
+        /\bWin32_Process\b.*\bCreate\b/i,
+        /\bwmiprvse\.exe\b.*\b(cmd|powershell|cscript|wscript)\b/i,
+        /\b(impacket|wmicexec|wmiexec)\b/i,
+      ],
+      iocTypes: ["ip"],
+      dataSources: ["process", "windows"],
+    },
+    {
+      id: "T1218", name: "Signed Binary Proxy Execution (LOLBAS)",
+      description: "Abuse of trusted Windows binaries (mshta, rundll32, regsvr32, certutil, bitsadmin) to execute malicious code",
+      severity: "high",
+      logPatterns: [
+        /\b(mshta|rundll32|regsvr32|certutil|bitsadmin|wscript|cscript)\b.*\b(http|ftp|\\\\)\b/i,
+        /\bcertutil\b.*-urlcache\b/i,
+        /\bregsvr32\b.*\/s\b.*\/n\b.*\/u\b/i,
+        /\bmshta\.exe\b.*\b(vbscript|javascript)\b/i,
+        /\bbitsadmin\b.*\/(transfer|download|addfile)\b/i,
+      ],
+      iocTypes: ["url", "hash"],
+      dataSources: ["process"],
     },
   ],
   aiPrompt: `You are analyzing security logs for EXECUTION activity (MITRE ATT&CK TA0002).
@@ -383,6 +436,32 @@ const privilegeEscalation: MitreTactic = {
       iocTypes: ["ip"],
       dataSources: ["auth"],
     },
+    {
+      id: "T1055", name: "Process Injection",
+      description: "Code injected into legitimate processes (DLL injection, hollowing, shellcode)",
+      severity: "critical",
+      logPatterns: [
+        /\b(process.inject|dll.inject|process.hollow|shellcode.inject)\b/i,
+        /\b(CreateRemoteThread|VirtualAllocEx|WriteProcessMemory|NtCreateThreadEx)\b/i,
+        /\b(reflective.dll|reflective.injection)\b/i,
+        /\b(process.doppelganging|atom.bombing|heaven.gate)\b/i,
+      ],
+      iocTypes: ["hash"],
+      dataSources: ["process"],
+    },
+    {
+      id: "T1134", name: "Access Token Manipulation",
+      description: "Token impersonation, make-token, create process with token",
+      severity: "high",
+      logPatterns: [
+        /\b(token.impersonat|SeImpersonatePrivilege|runas.*token|impersonateloggedonuser)\b/i,
+        /\b(juicypotato|rottenpotato|sweetpotato|printspoofer|rogue.potato)\b/i,
+        /\btoken.manipulat\b/i,
+        /\b(ImpersonateNamedPipeClient|DuplicateToken)\b/i,
+      ],
+      iocTypes: [],
+      dataSources: ["process", "auth"],
+    },
   ],
   aiPrompt: `You are analyzing security logs for PRIVILEGE ESCALATION attempts (MITRE ATT&CK TA0004).
 Look for: sudo/su abuse, SUID binary exploitation, kernel exploits (DirtyPipe, DirtyCow, PwnKit), token manipulation, UAC bypass, access token impersonation, pass-the-hash, group policy modification, exploit CVE references with local privilege escalation context.
@@ -435,6 +514,18 @@ const defenseEvasion: MitreTactic = {
       ],
       iocTypes: ["hash"],
       dataSources: ["file", "process"],
+    },
+    {
+      id: "T1197", name: "BITS Jobs",
+      description: "Abuse of Windows Background Intelligent Transfer Service for persistence or exfiltration",
+      severity: "medium",
+      logPatterns: [
+        /\b(bitsadmin|bits\s+job|Start-BitsTransfer)\b/i,
+        /\bBITS\b.*\b(persist|download|upload|transfer)\b/i,
+        /\bqmgr\.db\b/i,
+      ],
+      iocTypes: ["url"],
+      dataSources: ["process", "file"],
     },
   ],
   aiPrompt: `You are analyzing security logs for DEFENSE EVASION activity (MITRE ATT&CK TA0005).
@@ -502,6 +593,31 @@ const credentialAccess: MitreTactic = {
       iocTypes: [],
       dataSources: ["auth"],
     },
+    {
+      id: "T1110.003", name: "Brute Force: Password Spraying",
+      description: "Single password tried against many accounts to avoid lockout",
+      severity: "high",
+      logPatterns: [
+        /\b(password.spray|pass.spray|spray.*password)\b/i,
+        /\b(kerbrute|sprayhound|goSpray|ruler.*spray)\b/i,
+        /\bfailed.*login\b.*\b(multiple.accounts|many.users)\b/i,
+        /\bsingle.source.*\b(different.users|multiple.accounts)\b/i,
+      ],
+      iocTypes: ["ip"],
+      dataSources: ["auth"],
+    },
+    {
+      id: "T1040", name: "Network Sniffing",
+      description: "Network traffic capture using tcpdump, Wireshark, or similar tools for credential theft",
+      severity: "high",
+      logPatterns: [
+        /\b(tcpdump|wireshark|tshark|dumpcap|tcpflow|ngrep|dsniff|ettercap|responder)\b/i,
+        /\b(network\s+sniff|packet\s+capture|promiscuous\s+mode)\b/i,
+        /\bpcap\b.*\b(credential|password|auth)\b/i,
+      ],
+      iocTypes: [],
+      dataSources: ["process", "network"],
+    },
   ],
   aiPrompt: `You are analyzing security logs for CREDENTIAL ACCESS attempts (MITRE ATT&CK TA0006).
 Look for: brute force attacks, password spraying (same password many users), credential dumping (Mimikatz, LSASS access, /etc/shadow read), Kerberoasting, keylogging indicators, credential files accessed, DCSync attacks, NTDS.dit extraction.
@@ -551,6 +667,30 @@ const discovery: MitreTactic = {
       ],
       iocTypes: ["ip"],
       dataSources: ["network", "process"],
+    },
+    {
+      id: "T1057", name: "Process Discovery",
+      description: "Listing running processes to find security tools or target processes",
+      severity: "low",
+      logPatterns: [
+        /\b(tasklist|ps\s+aux|ps\s+-ef|Get-Process|pgrep)\b/i,
+        /\b(wmic\s+process\s+list|Get-WmiObject.*Win32_Process)\b/i,
+        /\benumerat.*process\b/i,
+      ],
+      iocTypes: [],
+      dataSources: ["process"],
+    },
+    {
+      id: "T1083", name: "File and Directory Discovery",
+      description: "Enumerating files and directories to locate sensitive data",
+      severity: "low",
+      logPatterns: [
+        /\b(dir\s+\/s|ls\s+-laR|find\s+\/\s+-name|tree\s+\/f)\b/i,
+        /\b(Get-ChildItem|gci)\b.*-Recurse\b/i,
+        /\bfind\b.*\b(\.pem|\.key|\.pfx|\.p12|password|secret|credential)\b/i,
+      ],
+      iocTypes: [],
+      dataSources: ["file", "process"],
     },
   ],
   aiPrompt: `You are analyzing security logs for DISCOVERY activity (MITRE ATT&CK TA0007).
@@ -705,6 +845,31 @@ const commandAndControl: MitreTactic = {
       iocTypes: ["ip", "domain"],
       dataSources: ["network"],
     },
+    {
+      id: "T1219", name: "Remote Access Software",
+      description: "Unauthorized use of commercial remote access tools (TeamViewer, AnyDesk, etc.) for C2",
+      severity: "medium",
+      logPatterns: [
+        /\b(teamviewer|anydesk|logmein|gotomypc|screenconnect|connectwise|netsupport|radmin|dameware|ultraviewer)\b/i,
+        /\b(remote.access.tool|rat\s+detected|remote.admin.tool)\b/i,
+        /\bunauthorized.*remote.*access\b/i,
+      ],
+      iocTypes: ["ip", "domain"],
+      dataSources: ["network", "process"],
+    },
+    {
+      id: "T1090", name: "Proxy",
+      description: "Use of proxies, Tor, or compromised systems to mask C2 traffic",
+      severity: "high",
+      logPatterns: [
+        /\b(tor|onion)\b.*\b(connect|access|traffic|network)\b/i,
+        /\b(socks4|socks5|proxy.*tunnel|chisel|ligolo|rpivot|frp)\b/i,
+        /\bmulti.*hop.*proxy\b/i,
+        /\b(connect.*tor2web|\.onion\s+resolv)\b/i,
+      ],
+      iocTypes: ["ip", "domain"],
+      dataSources: ["network"],
+    },
   ],
   aiPrompt: `You are analyzing security logs for COMMAND AND CONTROL activity (MITRE ATT&CK TA0011).
 Look for: beaconing patterns (regular interval connections), DNS tunneling (long DNS queries, high volume TXT records), known C2 frameworks (Cobalt Strike, Meterpreter), non-standard port usage, DGA domains (algorithmically generated), encrypted channels with self-signed certs, data encoded in DNS queries.
@@ -795,6 +960,19 @@ const impact: MitreTactic = {
       ],
       iocTypes: [],
       dataSources: ["process"],
+    },
+    {
+      id: "T1496", name: "Resource Hijacking",
+      description: "Cryptomining malware hijacking CPU/GPU resources",
+      severity: "medium",
+      logPatterns: [
+        /\b(xmrig|monero|cryptominer|coinminer|stratum\+tcp|mining\.pool|nicehash)\b/i,
+        /\b(cpu.*100%|high\s+cpu.*unusual|resource.*exhausted)\b/i,
+        /\b(masscan|cryptonight|ethash|randomx)\b/i,
+        /\bcryptojack\b/i,
+      ],
+      iocTypes: ["ip", "domain"],
+      dataSources: ["process", "network"],
     },
   ],
   aiPrompt: `You are analyzing security logs for IMPACT activity (MITRE ATT&CK TA0040).
