@@ -415,11 +415,17 @@ export default function LogSources() {
               ) : filteredSources.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">
                   <Server className="h-12 w-12 mx-auto mb-4 text-gray-400" />
-                  <p>No log sources configured</p>
-                  <Button className="mt-4" onClick={() => setIsCreateOpen(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add First Source
-                  </Button>
+                  {searchQuery ? (
+                    <p>No log sources match &quot;{searchQuery}&quot;</p>
+                  ) : (
+                    <>
+                      <p>No log sources configured</p>
+                      <Button className="mt-4" onClick={() => setIsCreateOpen(true)}>
+                        <Plus className="h-4 w-4 mr-2" />
+                        Add First Source
+                      </Button>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -853,8 +859,9 @@ function CustomParsersSection() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
-  const { data: parsers = [], isLoading } = useQuery<any[]>({
+  const { data: parsers = [], isLoading, isError: parsersError } = useQuery<any[]>({
     queryKey: ["/api/custom-parsers"],
+    retry: 1,
   });
 
   const { data: stats } = useQuery<any>({
@@ -979,6 +986,8 @@ function CustomParsersSection() {
 
         {isLoading ? (
           <div className="text-center py-4"><Loader2 className="h-5 w-5 animate-spin mx-auto" /></div>
+        ) : parsersError ? (
+          <p className="text-center py-4 text-red-500 text-sm">Failed to load custom parsers. Please refresh.</p>
         ) : parsers.length === 0 ? (
           <p className="text-center py-4 text-muted-foreground">No custom parsers yet. Click "New Parser" to create one.</p>
         ) : (

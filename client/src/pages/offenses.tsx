@@ -141,7 +141,7 @@ interface NoteAttachment {
 
 function UnifiedTimeline({ offenseId }: { offenseId: string }) {
   const [pivotEntity, setPivotEntity] = useState<{ type: string; value: string } | null>(null);
-  const { data, isLoading } = useQuery<any>({
+  const { data, isLoading, isError } = useQuery<any>({
     queryKey: ["/api/offenses", offenseId, "timeline"],
     queryFn: async () => {
       const res = await fetch(`/api/offenses/${offenseId}/timeline`, { credentials: "include" });
@@ -150,12 +150,22 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
     },
     enabled: !!offenseId,
     refetchInterval: 30000,
+    retry: 1,
   });
 
   if (isLoading) {
     return (
       <div className="flex justify-center py-12">
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="text-center py-8 space-y-2">
+        <AlertTriangle className="h-6 w-6 text-red-400 mx-auto" />
+        <p className="text-sm text-muted-foreground">Failed to load timeline. Please refresh.</p>
       </div>
     );
   }
@@ -267,13 +277,14 @@ function UnifiedTimeline({ offenseId }: { offenseId: string }) {
 // ENTITY DOSSIER DIALOG — Click an IP, see everything about it
 // ══════════════════════════════════════════════════════════════════════════════
 function EntityDossierDialog({ entity, onClose }: { entity: { type: string; value: string }; onClose: () => void }) {
-  const { data: dossier, isLoading } = useQuery<any>({
+  const { data: dossier, isLoading, isError } = useQuery<any>({
     queryKey: [`/api/entities/${entity.type}/${entity.value}/dossier`],
     queryFn: async () => {
       const res = await fetch(`/api/entities/${entity.type}/${entity.value}/dossier`, { credentials: "include" });
       if (!res.ok) throw new Error("Dossier fetch failed");
       return res.json();
     },
+    retry: 1,
   });
 
   const verdictColor = (v: string) => {
@@ -299,6 +310,11 @@ function EntityDossierDialog({ entity, onClose }: { entity: { type: string; valu
         {isLoading ? (
           <div className="flex justify-center py-12">
             <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+          </div>
+        ) : isError ? (
+          <div className="text-center py-8 space-y-2">
+            <AlertTriangle className="h-8 w-8 text-red-400 mx-auto" />
+            <p className="text-muted-foreground">Failed to load entity data. Please try again.</p>
           </div>
         ) : !dossier ? (
           <p className="text-muted-foreground text-center py-8">No data found.</p>
@@ -481,7 +497,7 @@ export default function OffensesPage() {
     queryKey: ["/api/users"],
   });
 
-  const { data: offenseArtifacts = [] } = useQuery<OffenseArtifact[]>({
+  const { data: offenseArtifacts = [], isError: artifactsError } = useQuery<OffenseArtifact[]>({
     queryKey: ["/api/offense-artifacts", selectedOffense?.id],
     queryFn: async () => {
       if (!selectedOffense?.id) return [];
@@ -492,6 +508,7 @@ export default function OffensesPage() {
       return response.json();
     },
     enabled: !!selectedOffense?.id,
+    retry: 1,
   });
 
   const { data: offenseLogs = [] } = useQuery<LogEntry[]>({
@@ -1621,7 +1638,13 @@ export default function OffensesPage() {
                       </div>
                     ))}
                     
-                    {(!offenseArtifacts || offenseArtifacts.length === 0) && (
+                    {artifactsError && (
+                      <div className="text-center py-8">
+                        <AlertTriangle className="mx-auto h-8 w-8 text-red-400 mb-2" />
+                        <p className="text-sm text-muted-foreground">Failed to load artifacts. Please try again.</p>
+                      </div>
+                    )}
+                    {!artifactsError && (!offenseArtifacts || offenseArtifacts.length === 0) && (
                       <div className="text-center py-8">
                         <Target className="mx-auto h-8 w-8 text-gray-400 mb-2" />
                         <p className="text-sm text-muted-foreground">No artifacts found for this offense</p>

@@ -81,8 +81,9 @@ export default function DarkWebMonitoringPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: domainsData = [], isLoading: domainsLoading } = useQuery<MonitoredDomain[]>({
+  const { data: domainsData = [], isLoading: domainsLoading, isError: domainsError } = useQuery<MonitoredDomain[]>({
     queryKey: ["/api/credential-monitoring/domains"],
+    retry: 1,
   });
   const domains = Array.isArray(domainsData) ? domainsData : [];
 
@@ -259,6 +260,14 @@ export default function DarkWebMonitoringPage() {
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-8 w-8 animate-spin" />
               </div>
+            ) : domainsError ? (
+              <Card>
+                <CardContent className="p-12 text-center">
+                  <AlertTriangle className="h-12 w-12 mx-auto text-red-400 mb-4" />
+                  <h3 className="text-lg font-medium mb-2">Failed to Load Domains</h3>
+                  <p className="text-muted-foreground">Check your connection and try refreshing the page.</p>
+                </CardContent>
+              </Card>
             ) : domains.length === 0 ? (
               <Card>
                 <CardContent className="p-12 text-center">

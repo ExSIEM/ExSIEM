@@ -115,9 +115,10 @@ export default function Compliance() {
     queryKey: ['/api/siem/compliance-frameworks'],
   });
 
-  const { data: frameworkControls = [] } = useQuery<Control[]>({
+  const { data: frameworkControls = [], isError: controlsError } = useQuery<Control[]>({
     queryKey: ['/api/siem/compliance-frameworks', selectedFramework, 'controls'],
     enabled: !!selectedFramework,
+    retry: 1,
   });
 
   const { data: reportRuns = [] } = useQuery<ComplianceReportRun[]>({
@@ -562,6 +563,11 @@ export default function Compliance() {
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
+            {controlsError && (
+              <div className="text-center py-6 text-sm text-muted-foreground">
+                Failed to load controls. Please close and try again.
+              </div>
+            )}
             {frameworkControls.map((control: Control) => (
               <div key={control.controlId} className="border rounded-lg p-4">
                 <div className="flex items-start justify-between">
