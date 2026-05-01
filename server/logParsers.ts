@@ -5379,6 +5379,141 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 97 — Menlo Security, Perimeter 81, Appgate SDP, Versa Networks SASE, Akamai ETP ────────
+
+// Menlo Security syslog
+//   menlo-security: user=alice@corp.com src_ip=10.1.2.3 dst_url=https://malware.example.com action=blocked threat=phishing isolation_mode=cloud_isolation menlo_version=8.2 menlo_alert=1
+function parseMenloSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:menlo[.\-]security|menlo[.\-]cloud|menlo[.\-]isolation|menlo[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:menlo_alert=|isolation_mode=|action=blocked|threat=phishing|threat=malware|menlo_version=|dst_url=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const dstUrl = line.match(/dst_url=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
+  const threat = line.match(/threat=(\S+)/)?.[1];
+  const isolationMode = line.match(/isolation_mode=(\S+)/)?.[1];
+  const level = /blocked|threat/i.test(action) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "menlo-security",
+    level,
+    category: "sase",
+    message: `Menlo: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstUrl ? ` url=${dstUrl}` : ""}${threat ? ` threat=${threat}` : ""}${isolationMode ? ` isolation=${isolationMode}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "menlo-security-syslog",
+  };
+}
+
+// Perimeter 81 / NordLayer syslog
+//   perimeter81-gateway: user=bob@corp.com src_ip=192.168.1.100 network=Engineering tunnel_id=P81-tun001 action=connected vpn_protocol=WireGuard p81_version=5.3 perimeter81_alert=0
+function parsePerimeter81Syslog(line: string): NormalizedLog | null {
+  if (!/\b(?:perimeter81[.\-]gateway|perimeter81[.\-]agent|nordlayer[.\-]gateway|p81[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:tunnel_id=P81-|perimeter81_alert=|network=|vpn_protocol=WireGuard|vpn_protocol=OpenVPN|action=connected|action=disconnected|p81_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const network = line.match(/network=(\S+)/)?.[1];
+  const tunnelId = line.match(/tunnel_id=(P81-\S+)/)?.[1] ?? line.match(/tunnel_id=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
+  const protocol = line.match(/vpn_protocol=(\S+)/)?.[1];
+  return {
+    timestamp: ts,
+    source: "perimeter81",
+    level: "info",
+    category: "ztna",
+    message: `Perimeter81: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${network ? ` network=${network}` : ""}${protocol ? ` proto=${protocol}` : ""}${tunnelId ? ` tunnel=${tunnelId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "perimeter81-syslog",
+  };
+}
+
+// Appgate SDP syslog
+//   appgate-controller: user=carol@corp.com src_ip=10.5.6.7 entitlement=production-servers action=authorized policy=least_privilege device_id=AG-dev001 appgate_version=6.3 appgate_alert=0
+function parseAppgateSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:appgate[.\-]controller|appgate[.\-]gateway|appgate[.\-]client|appgate[.\-]sdp)\b/i.test(line)) return null;
+  if (!/\b(?:device_id=AG-|appgate_alert=|entitlement=|action=authorized|action=denied|policy=least_privilege|appgate_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const entitlement = line.match(/entitlement=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
+  const policy = line.match(/policy=(\S+)/)?.[1];
+  const deviceId = line.match(/device_id=(AG-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
+  const level = /denied/i.test(action) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "appgate-sdp",
+    level,
+    category: "ztna",
+    message: `Appgate SDP: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${entitlement ? ` entitlement=${entitlement}` : ""}${policy ? ` policy=${policy}` : ""}${deviceId ? ` device=${deviceId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "appgate-syslog",
+  };
+}
+
+// Versa Networks SASE syslog
+//   versa-director: tenant=corp site=branch-ny user=dave@corp.com action=deny src_ip=192.168.2.10 dst_ip=8.8.8.8 app=youtube category=streaming versa_version=22.1 versa_alert=1
+function parseVersaNetworksSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:versa[.\-]director|versa[.\-]analytics|versa[.\-]gateway|versa[.\-]flexvnf)\b/i.test(line)) return null;
+  if (!/\b(?:versa_alert=|tenant=|site=|action=deny|action=allow|category=streaming|versa_version=|app=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const tenant = line.match(/tenant=(\S+)/)?.[1];
+  const site = line.match(/site=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const dstIp = line.match(/dst_ip=(\S+)/)?.[1];
+  const app = line.match(/app=(\S+)/)?.[1];
+  const category = line.match(/category=(\S+)/)?.[1];
+  const level = /deny|block/i.test(action) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "versa-networks",
+    level,
+    category: "sase",
+    message: `Versa SASE: action=${action}${tenant ? ` tenant=${tenant}` : ""}${site ? ` site=${site}` : ""}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${app ? ` app=${app}` : ""}${category ? ` cat=${category}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: line,
+    parserUsed: "versa-networks-syslog",
+  };
+}
+
+// Akamai Enterprise Threat Protector (ETP) syslog
+//   akamai-etp: user=eve@corp.com src_ip=10.0.0.50 domain=malware.badactor.com threat_id=AKM-threat001 threat_type=botnet action=blocked confidence=high etp_version=24.1 akamai_etp_alert=1
+function parseAkamaiETPSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:akamai[.\-]etp|akamai[.\-]enterprise|akamai[.\-]threat[.\-]protector|etp[.\-]gateway)\b/i.test(line)) return null;
+  if (!/\b(?:akamai_etp_alert=|threat_id=AKM-|threat_type=botnet|threat_type=phishing|action=blocked|confidence=high|etp_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const domain = line.match(/domain=(\S+)/)?.[1];
+  const threatId = line.match(/threat_id=(AKM-\S+)/)?.[1] ?? line.match(/threat_id=(\S+)/)?.[1];
+  const threatType = line.match(/threat_type=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
+  const confidence = line.match(/confidence=(\S+)/)?.[1];
+  const level = /blocked|botnet|phishing/i.test(action + (threatType ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "akamai-etp",
+    level,
+    category: "dns-security",
+    message: `AkamaiETP: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${domain ? ` domain=${domain}` : ""}${threatType ? ` threat=${threatType}` : ""}${confidence ? ` confidence=${confidence}` : ""}${threatId ? ` id=${threatId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "akamai-etp-syslog",
+  };
+}
+
 // ── Batch 96 — FleetDM, MobileIron/Ivanti Neurons, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM ─
 
 // FleetDM syslog
@@ -9380,6 +9515,142 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 97 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Menlo Security JSON event
+//   { "user": "alice@corp.com", "src_ip": "10.1.2.3", "dst_url": "https://malware.example.com", "action": "blocked", "threat": "phishing", "isolation_mode": "cloud_isolation", "menlo_version": "8.2" }
+function parseMenloSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.isolation_mode && !obj?.menlo_version) return null;
+  if (!obj?.action || !obj?.dst_url) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const user = obj.user;
+  const srcIp = obj.src_ip;
+  const dstUrl = obj.dst_url;
+  const action = obj.action ?? "unknown";
+  const threat = obj.threat;
+  const isolationMode = obj.isolation_mode;
+  const level = /blocked|threat/i.test(action) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "menlo-security",
+    level,
+    category: "sase",
+    message: `Menlo: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstUrl ? ` url=${dstUrl}` : ""}${threat ? ` threat=${threat}` : ""}${isolationMode ? ` isolation=${isolationMode}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "menlo-security-json",
+  };
+}
+
+// Perimeter 81 / NordLayer JSON event
+//   { "tunnel_id": "P81-tun001", "user": "bob@corp.com", "src_ip": "192.168.1.100", "network": "Engineering", "action": "connected", "vpn_protocol": "WireGuard", "p81_version": "5.3" }
+function parsePerimeter81Json(obj: any): NormalizedLog | null {
+  if (!obj?.tunnel_id || !/^P81-/i.test(obj.tunnel_id)) return null;
+  if (!obj?.network && !obj?.p81_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const user = obj.user;
+  const srcIp = obj.src_ip;
+  const network = obj.network;
+  const tunnelId = obj.tunnel_id;
+  const action = obj.action ?? "unknown";
+  const protocol = obj.vpn_protocol;
+  return {
+    timestamp: ts,
+    source: "perimeter81",
+    level: "info",
+    category: "ztna",
+    message: `Perimeter81: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${network ? ` network=${network}` : ""}${protocol ? ` proto=${protocol}` : ""}${tunnelId ? ` tunnel=${tunnelId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "perimeter81-json",
+  };
+}
+
+// Appgate SDP JSON event
+//   { "device_id": "AG-dev001", "user": "carol@corp.com", "src_ip": "10.5.6.7", "entitlement": "production-servers", "action": "authorized", "policy": "least_privilege", "appgate_version": "6.3" }
+function parseAppgateJson(obj: any): NormalizedLog | null {
+  if (!obj?.device_id || !/^AG-/i.test(obj.device_id)) return null;
+  if (!obj?.entitlement && !obj?.appgate_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const user = obj.user;
+  const srcIp = obj.src_ip;
+  const entitlement = obj.entitlement;
+  const action = obj.action ?? "unknown";
+  const policy = obj.policy;
+  const deviceId = obj.device_id;
+  const level = /denied/i.test(action) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "appgate-sdp",
+    level,
+    category: "ztna",
+    message: `Appgate SDP: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${entitlement ? ` entitlement=${entitlement}` : ""}${policy ? ` policy=${policy}` : ""}${deviceId ? ` device=${deviceId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "appgate-json",
+  };
+}
+
+// Versa Networks SASE JSON event
+//   { "tenant": "corp", "site": "branch-ny", "user": "dave@corp.com", "action": "deny", "src_ip": "192.168.2.10", "dst_ip": "8.8.8.8", "app": "youtube", "category": "streaming", "versa_version": "22.1" }
+function parseVersaNetworksJson(obj: any): NormalizedLog | null {
+  if (!obj?.tenant || !obj?.site) return null;
+  if (!obj?.versa_version && !obj?.action) return null;
+  if (!obj?.src_ip && !obj?.dst_ip) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const tenant = obj.tenant;
+  const site = obj.site;
+  const user = obj.user;
+  const action = obj.action ?? "unknown";
+  const srcIp = obj.src_ip;
+  const dstIp = obj.dst_ip;
+  const app = obj.app;
+  const category = obj.category;
+  const level = /deny|block/i.test(action) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "versa-networks",
+    level,
+    category: "sase",
+    message: `Versa SASE: action=${action}${tenant ? ` tenant=${tenant}` : ""}${site ? ` site=${site}` : ""}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${app ? ` app=${app}` : ""}${category ? ` cat=${category}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "versa-networks-json",
+  };
+}
+
+// Akamai ETP JSON event
+//   { "user": "eve@corp.com", "src_ip": "10.0.0.50", "domain": "malware.badactor.com", "threat_id": "AKM-threat001", "threat_type": "botnet", "action": "blocked", "confidence": "high", "etp_version": "24.1" }
+function parseAkamaiETPJson(obj: any): NormalizedLog | null {
+  if (!obj?.threat_id || !/^AKM-/i.test(obj.threat_id)) return null;
+  if (!obj?.threat_type && !obj?.etp_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const user = obj.user;
+  const srcIp = obj.src_ip;
+  const domain = obj.domain;
+  const threatId = obj.threat_id;
+  const threatType = obj.threat_type;
+  const action = obj.action ?? "unknown";
+  const confidence = obj.confidence;
+  const level = /blocked|botnet|phishing/i.test(action + (threatType ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "akamai-etp",
+    level,
+    category: "dns-security",
+    message: `AkamaiETP: action=${action}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${domain ? ` domain=${domain}` : ""}${threatType ? ` threat=${threatType}` : ""}${confidence ? ` confidence=${confidence}` : ""}${threatId ? ` id=${threatId}` : ""}`,
+    user,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "akamai-etp-json",
   };
 }
 
@@ -31197,6 +31468,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 97 JSON parsers — Menlo Security, Perimeter 81, Appgate SDP, Versa Networks, Akamai ETP
+    const menloSecurityJ = parseMenloSecurityJson(obj); if (menloSecurityJ) return menloSecurityJ;
+    const perimeter81J = parsePerimeter81Json(obj); if (perimeter81J) return perimeter81J;
+    const appgateJ = parseAppgateJson(obj); if (appgateJ) return appgateJ;
+    const versaNetworksJ = parseVersaNetworksJson(obj); if (versaNetworksJ) return versaNetworksJ;
+    const akamaiETPJ = parseAkamaiETPJson(obj); if (akamaiETPJ) return akamaiETPJ;
+
     // ── Batch 96 JSON parsers — FleetDM, MobileIron, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM
     const fleetdmJ = parseFleetDMJson(obj); if (fleetdmJ) return fleetdmJ;
     const mobileIronJ = parseMobileIronJson(obj); if (mobileIronJ) return mobileIronJ;
@@ -34922,6 +35200,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 97 — Menlo Security, Perimeter 81, Appgate SDP, Versa Networks SASE, Akamai ETP ─────────
+
+  // 632. Menlo Security
+  if (/\b(?:menlo[.\-]security|menlo[.\-]cloud|menlo[.\-]isolation|menlo[.\-]proxy)\b/i.test(trimmed) && /\b(?:menlo_alert=|isolation_mode=|action=blocked|threat=phishing|threat=malware|menlo_version=)\b/i.test(trimmed)) {
+    const parsed = parseMenloSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 633. Perimeter 81 / NordLayer
+  if (/\b(?:perimeter81[.\-]gateway|perimeter81[.\-]agent|nordlayer[.\-]gateway|p81[.\-]server)\b/i.test(trimmed) && /\b(?:tunnel_id=P81-|perimeter81_alert=|vpn_protocol=WireGuard|vpn_protocol=OpenVPN|action=connected|p81_version=)\b/i.test(trimmed)) {
+    const parsed = parsePerimeter81Syslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 634. Appgate SDP
+  if (/\b(?:appgate[.\-]controller|appgate[.\-]gateway|appgate[.\-]client|appgate[.\-]sdp)\b/i.test(trimmed) && /\b(?:device_id=AG-|appgate_alert=|entitlement=|action=authorized|action=denied|policy=least_privilege|appgate_version=)\b/i.test(trimmed)) {
+    const parsed = parseAppgateSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 635. Versa Networks SASE
+  if (/\b(?:versa[.\-]director|versa[.\-]analytics|versa[.\-]gateway|versa[.\-]flexvnf)\b/i.test(trimmed) && /\b(?:versa_alert=|tenant=|action=deny|action=allow|category=streaming|versa_version=|site=)\b/i.test(trimmed)) {
+    const parsed = parseVersaNetworksSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 636. Akamai ETP
+  if (/\b(?:akamai[.\-]etp|akamai[.\-]enterprise|akamai[.\-]threat[.\-]protector|etp[.\-]gateway)\b/i.test(trimmed) && /\b(?:akamai_etp_alert=|threat_id=AKM-|threat_type=botnet|threat_type=phishing|action=blocked|etp_version=)\b/i.test(trimmed)) {
+    const parsed = parseAkamaiETPSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 96 — FleetDM, MobileIron/Ivanti Neurons, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM
 
   // 627. FleetDM
@@ -37812,6 +38122,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 97: Menlo Security, Perimeter 81, Appgate SDP, Versa Networks SASE, Akamai ETP ─────────────────────
+  { name: "Menlo Security (syslog)", format: "Syslog/Text", vendors: "Menlo Security Cloud Isolation Platform syslog", detector: "menlo-security|menlo-cloud keyword with menlo_alert=|isolation_mode=|action=blocked|threat=phishing|menlo_version= fields" },
+  { name: "Perimeter 81 / NordLayer (syslog)", format: "Syslog/Text", vendors: "Perimeter 81 / NordLayer Zero Trust network syslog", detector: "perimeter81-gateway|nordlayer-gateway keyword with tunnel_id=P81-|perimeter81_alert=|vpn_protocol=WireGuard|action=connected fields" },
+  { name: "Appgate SDP (syslog)", format: "Syslog/Text", vendors: "Appgate Software-Defined Perimeter syslog", detector: "appgate-controller|appgate-gateway keyword with device_id=AG-|appgate_alert=|entitlement=|action=authorized|policy=least_privilege fields" },
+  { name: "Versa Networks SASE (syslog)", format: "Syslog/Text", vendors: "Versa Networks SASE Director / Analytics syslog", detector: "versa-director|versa-analytics keyword with versa_alert=|tenant=|action=deny|category=streaming|versa_version= fields" },
+  { name: "Akamai ETP (syslog)", format: "Syslog/Text", vendors: "Akamai Enterprise Threat Protector (DNS security) syslog", detector: "akamai-etp|etp-gateway keyword with akamai_etp_alert=|threat_id=AKM-|threat_type=botnet|action=blocked|etp_version= fields" },
+  { name: "Menlo Security (JSON)", format: "JSON", vendors: "Menlo Security JSON event", detector: "isolation_mode + action + dst_url + menlo_version in JSON" },
+  { name: "Perimeter 81 / NordLayer (JSON)", format: "JSON", vendors: "Perimeter 81 / NordLayer JSON event", detector: "tunnel_id (P81-*) + network + vpn_protocol + action + p81_version in JSON" },
+  { name: "Appgate SDP (JSON)", format: "JSON", vendors: "Appgate SDP JSON event", detector: "device_id (AG-*) + entitlement + action + policy + appgate_version in JSON" },
+  { name: "Versa Networks SASE (JSON)", format: "JSON", vendors: "Versa Networks SASE JSON event", detector: "tenant + site + action + src_ip + dst_ip + app + versa_version in JSON" },
+  { name: "Akamai ETP (JSON)", format: "JSON", vendors: "Akamai ETP JSON event", detector: "threat_id (AKM-*) + threat_type + action + domain + etp_version in JSON" },
 
   // ── Batch 96: FleetDM, MobileIron/Ivanti Neurons, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM ─────────
   { name: "FleetDM (syslog)", format: "Syslog/Text", vendors: "FleetDM device management server syslog", detector: "fleetdm-server|fleet-osquery keyword with host_id=FDM-|policy_name=|fleetdm_alert=|policy_result= fields" },
