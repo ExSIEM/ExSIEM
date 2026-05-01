@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.3** | Free & Open Source | Enterprise-Grade Security | **3,417+ Log Parsers (315 Batches)**
+**Version 1.3.4** | Free & Open Source | Enterprise-Grade Security | **3,467+ Log Parsers (320 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,417+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,467+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,417+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,467+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,417+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,467+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,417+ log parsers** built across **315 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,467+ log parsers** built across **320 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -452,6 +452,11 @@ All formats produce the same normalized output:
 | 313 | Extended Cloud Database Security (Snowflake Access History ext, Databricks Unity Catalog ext, AWS DynamoDB Audit, Azure Cosmos DB Audit, GCP Spanner Audit) |
 | 314 | Extended Browser Telemetry (Google Chrome Enterprise ext, Microsoft Edge for Business ext, Mozilla Firefox Enterprise, Brave Browser Enterprise, Vivaldi Browser Enterprise) |
 | 315 | Extended File Sharing Audit (OneDrive for Business ext, Google Drive Enterprise ext, Dropbox Business ext, Box Governance ext, SharePoint Online Audit ext) |
+| 316 | Extended Code Security (Snyk Code ext, Checkmarx CxSAST ext, Veracode SAST ext, SonarQube ext, Fortify Static Code/OpenText) |
+| 317 | Extended Penetration Testing (Cobalt.io, Synack Crowdsourced Pentest, NetSPI Resolve, Bishop Fox Cosmos, Pentera Automated Pentest) |
+| 318 | Extended Bug Bounty (HackerOne ext, Bugcrowd ext, Synack ext, YesWeHack ext, Open Bug Bounty) |
+| 319 | Extended OT Network Security (Tenable.ot ext, Claroty CTD ext analytics, Nozomi Guardian ext, Dragos Sitestore, Forescout SilentDefense ext) |
+| 320 | Extended Encryption Keys (AWS KMS ext audit, Azure Key Vault ext audit, GCP Cloud KMS ext audit, HashiCorp Vault Transit ext, Thales CipherTrust Manager ext) |
 
 ### Platform Coverage by Category
 
@@ -1015,6 +1020,21 @@ Google Chrome Enterprise (extended), Microsoft Edge for Business (extended), Moz
 
 **Extended File Sharing Audit**
 OneDrive for Business (extended), Google Drive Enterprise (extended), Dropbox Business (extended), Box Governance (extended), SharePoint Online Audit (extended)
+
+**Extended Code Security**
+Snyk Code (extended), Checkmarx CxSAST (extended), Veracode SAST (extended), SonarQube (extended), Fortify Static Code (OpenText)
+
+**Extended Penetration Testing**
+Cobalt.io, Synack Crowdsourced Pentest, NetSPI Resolve, Bishop Fox Cosmos, Pentera Automated Pentest
+
+**Extended Bug Bounty**
+HackerOne (extended), Bugcrowd (extended), Synack (extended), YesWeHack (extended), Open Bug Bounty
+
+**Extended OT Network Security**
+Tenable.ot (extended), Claroty CTD (extended analytics), Nozomi Guardian (extended), Dragos Sitestore, Forescout SilentDefense (extended)
+
+**Extended Encryption Keys**
+AWS KMS (extended audit), Azure Key Vault (extended audit), GCP Cloud KMS (extended audit), HashiCorp Vault Transit (extended), Thales CipherTrust Manager (extended)
 
 ---
 
