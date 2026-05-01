@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.1.1** | Free & Open Source | Enterprise-Grade Security | **2,817+ Log Parsers (255 Batches)**
+**Version 1.1.2** | Free & Open Source | Enterprise-Grade Security | **2,867+ Log Parsers (260 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,817+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,867+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,817+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,867+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,817+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,867+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,817+ log parsers** built across **255 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,867+ log parsers** built across **260 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -392,6 +392,11 @@ All formats produce the same normalized output:
 | 253 | AI / ML Model Security (Protect AI, CalypsoAI, ML Security Inc, BlobAI, Adversa AI) |
 | 254 | Extended NDR (Vectra Cognito ext, Darktrace Detect ext, ExtraHop Reveal(x) NDR, Corelight NDR ext, Stamus Networks) |
 | 255 | Cyber Insurance Telemetry (Coalition Insurance, At-Bay, Resilience Insurance, Corvus Insurance, Cowbell Cyber) |
+| 256 | Extended SaaS Logging (Salesforce Shield ext, ServiceNow Security Events, Workday Audit ext, Microsoft Graph Audit, Slack Enterprise Audit) |
+| 257 | Extended Cloud Database (Snowflake Security ext, Databricks Lakehouse Audit, AWS Redshift Audit, Azure Synapse Audit, Google BigQuery Audit) |
+| 258 | Extended Browser Security (Talon Cyber Security, Island Browser, Surf Security, Menlo Security ext, LayerX Security) |
+| 259 | Embedded Device Security (Trustwave Vista, Trend Micro IoT Security, Fortinet FortiNAC IoT, Armis Centrix ext, Forescout eyeSegment IoT) |
+| 260 | Extended Cloud Logging (AWS CloudTrail ext, Azure Activity Logs ext, GCP Cloud Audit Logs ext, Oracle Cloud Audit, IBM Cloud Activity Tracker) |
 
 ### Platform Coverage by Category
 
@@ -775,6 +780,21 @@ Vectra Cognito (extended), Darktrace Detect (extended), ExtraHop Reveal(x) NDR, 
 
 **Cyber Insurance Telemetry**
 Coalition Insurance, At-Bay, Resilience Insurance, Corvus Insurance, Cowbell Cyber
+
+**Extended SaaS Logging**
+Salesforce Shield (extended), ServiceNow Security Events, Workday Audit (extended), Microsoft Graph Audit, Slack Enterprise Audit
+
+**Extended Cloud Database**
+Snowflake Security (extended), Databricks Lakehouse Audit, AWS Redshift Audit, Azure Synapse Audit, Google BigQuery Audit
+
+**Extended Browser Security**
+Talon Cyber Security, Island Browser, Surf Security, Menlo Security (extended), LayerX Security
+
+**Embedded Device Security**
+Trustwave Vista, Trend Micro IoT Security, Fortinet FortiNAC IoT, Armis Centrix (extended), Forescout eyeSegment IoT
+
+**Extended Cloud Logging**
+AWS CloudTrail (extended), Azure Activity Logs (extended), GCP Cloud Audit Logs (extended), Oracle Cloud Audit, IBM Cloud Activity Tracker
 
 ---
 
