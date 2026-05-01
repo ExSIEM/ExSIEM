@@ -5482,6 +5482,106 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 108 — Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA Authentication, Duo Security ─
+
+// Senhasegura PAM syslog
+//   senhasegura-pam: credential=SHG-root@webserver01 user=admin src_ip=10.1.2.3 action=checkout duration_ms=300 senhasegura_version=3.32.0
+function parseSenhaseguraSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:senhasegura[.\-]pam|senhasegura[.\-]server|senhasegura[.\-]proxy|senhasegura[.\-]auditor)\b/i.test(line)) return null;
+  if (!/\b(?:credential=SHG-|senhasegura_alert=|action=checkout|action=checkin|senhasegura_version=|session_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const credential = line.match(/credential=([\w.\-@/]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1];
+  const sessionId = line.match(/session_id=([\w.\-]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "senhasegura", level: lvl, category: "pam",
+    message: `Senhasegura: credential=${credential ?? "?"}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${action ? ` action=${action}` : ""}${sessionId ? ` session=${sessionId}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, user, action, rawLine: line, parserUsed: "senhasegura-syslog",
+  };
+}
+
+// ARCON PAM syslog
+//   arcon-pam: account=ARC-admin@dbserver02 user=operator src_ip=10.2.3.4 action=login privilege=elevated arcon_version=5.2.0
+function parseArconPAMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:arcon[.\-]pam|arcon[.\-]server|arcon[.\-]proxy|arcon[.\-]gateway)\b/i.test(line)) return null;
+  if (!/\b(?:account=ARC-|arcon_alert=|action=login|action=logout|arcon_version=|privilege=|session_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const account = line.match(/account=([\w.\-@/]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1];
+  const privilege = line.match(/privilege=([\w]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "arcon-pam", level: lvl, category: "pam",
+    message: `ArconPAM: account=${account ?? "?"}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${action ? ` action=${action}` : ""}${privilege ? ` privilege=${privilege}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, user, action, rawLine: line, parserUsed: "arcon-pam-syslog",
+  };
+}
+
+// IBM Security Verify syslog
+//   ibm-verify-proxy: user=ISV-user001@corp.com tenant=verify-tenant src_ip=10.3.4.5 event=login_success mfa_type=totp verify_version=10.0.5
+function parseIBMVerifySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ibm[.\-]verify[.\-]proxy|ibm[.\-]security[.\-]verify|verify[.\-]access|isam[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:user=ISV-|ibm_verify_alert=|tenant=|verify_version=|event=login|mfa_type=|app_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
+  const tenant = line.match(/tenant=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const event = line.match(/event=([\w_]+)/i)?.[1];
+  const mfaType = line.match(/mfa_type=([\w]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error || event?.includes("fail") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "ibm-security-verify", level: lvl, category: "identity",
+    message: `IBMVerify: user=${user ?? "?"}${tenant ? ` tenant=${tenant}` : ""}${srcIp ? ` src=${srcIp}` : ""}${event ? ` event=${event}` : ""}${mfaType ? ` mfa=${mfaType}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, user, rawLine: line, parserUsed: "ibm-verify-syslog",
+  };
+}
+
+// RSA Authentication Manager syslog
+//   rsa-auth-manager: user=RSA-jsmith@corp.com src_ip=10.4.5.6 agent=rsa-agent-01 auth_result=ACCESS_GRANTED token_type=SecurID rsa_version=8.7.0
+function parseRSAAuthManagerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rsa[.\-]auth[.\-]manager|rsa[.\-]authentication|rsa[.\-]server|rsa[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:user=RSA-|rsa_alert=|auth_result=|rsa_version=|token_type=SecurID|agent=|realm=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const authResult = line.match(/auth_result=([\w]+)/i)?.[1];
+  const tokenType = line.match(/token_type=([\w]+)/i)?.[1];
+  const agent = line.match(/agent=([\w.\-]+)/i)?.[1];
+  const lvl = authResult?.includes("DENIED") || authResult?.includes("FAILED") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "rsa-auth-manager", level: lvl, category: "mfa",
+    message: `RSAAuthManager: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${authResult ? ` result=${authResult}` : ""}${tokenType ? ` token=${tokenType}` : ""}${agent ? ` agent=${agent}` : ""}`,
+    sourceIp: srcIp, user, action: authResult, rawLine: line, parserUsed: "rsa-auth-manager-syslog",
+  };
+}
+
+// Duo Security syslog
+//   duo-auth-proxy: user=DUO-jdoe@corp.com src_ip=10.5.6.7 factor=push result=ALLOW integration=vpn-ssl duo_version=6.3.0
+function parseDuoSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:duo[.\-]auth[.\-]proxy|duo[.\-]security|duo[.\-]mfa|duo[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:user=DUO-|duo_alert=|factor=push|factor=phone|factor=passcode|duo_version=|integration=|result=ALLOW|result=DENY)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const factor = line.match(/factor=([\w]+)/i)?.[1];
+  const result = line.match(/result=([\w]+)/i)?.[1];
+  const integration = line.match(/integration=([\w.\-]+)/i)?.[1];
+  const lvl = result === "DENY" || result === "FRAUD" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "duo-security", level: lvl, category: "mfa",
+    message: `DuoSecurity: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${factor ? ` factor=${factor}` : ""}${result ? ` result=${result}` : ""}${integration ? ` integration=${integration}` : ""}`,
+    sourceIp: srcIp, user, action: result, rawLine: line, parserUsed: "duo-security-syslog",
+  };
+}
+
 // ── Batch 107 — Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack ────────────────────────────
 
 // Gravwell log management syslog
@@ -10636,6 +10736,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 108 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Senhasegura PAM JSON event
+//   { "credential": "SHG-root@webserver01", "user": "admin", "action": "checkout", "duration_ms": 300, "senhasegura_version": "3.32.0" }
+function parseSenhaseguraJson(obj: any): NormalizedLog | null {
+  if (!obj?.credential || !/^SHG-/i.test(obj.credential)) return null;
+  if (!obj?.senhasegura_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Senhasegura credential=${obj.credential} user=${obj.user ?? "?"} action=${obj.action ?? "?"}`;
+  return { timestamp: ts, source: "senhasegura", level: lvl, category: "pam", message: msg, sourceIp: obj.src_ip, user: obj.user, action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "senhasegura-json" };
+}
+
+// ARCON PAM JSON event
+//   { "account": "ARC-admin@dbserver02", "user": "operator", "action": "login", "privilege": "elevated", "arcon_version": "5.2.0" }
+function parseArconPAMJson(obj: any): NormalizedLog | null {
+  if (!obj?.account || !/^ARC-/i.test(obj.account)) return null;
+  if (!obj?.arcon_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `ArconPAM account=${obj.account} user=${obj.user ?? "?"} action=${obj.action ?? "?"} privilege=${obj.privilege ?? "?"}`;
+  return { timestamp: ts, source: "arcon-pam", level: lvl, category: "pam", message: msg, sourceIp: obj.src_ip, user: obj.user, action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "arcon-pam-json" };
+}
+
+// IBM Security Verify JSON event
+//   { "user": "ISV-user001@corp.com", "tenant": "verify-tenant", "event": "login_success", "mfa_type": "totp", "verify_version": "10.0.5" }
+function parseIBMVerifyJson(obj: any): NormalizedLog | null {
+  if (!obj?.user || !/^ISV-/i.test(obj.user)) return null;
+  if (!obj?.verify_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.event?.includes("fail") || obj.error ? "warn" : "info");
+  const msg = obj.message ?? `IBMVerify user=${obj.user} tenant=${obj.tenant ?? "?"} event=${obj.event ?? "?"} mfa=${obj.mfa_type ?? "?"}`;
+  return { timestamp: ts, source: "ibm-security-verify", level: lvl, category: "identity", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "ibm-verify-json" };
+}
+
+// RSA Authentication Manager JSON event
+//   { "user": "RSA-jsmith@corp.com", "auth_result": "ACCESS_GRANTED", "token_type": "SecurID", "agent": "rsa-agent-01", "rsa_version": "8.7.0" }
+function parseRSAAuthManagerJson(obj: any): NormalizedLog | null {
+  if (!obj?.user || !/^RSA-/i.test(obj.user)) return null;
+  if (!obj?.rsa_version || !obj?.auth_result) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.auth_result.includes("DENIED") || obj.auth_result.includes("FAILED") ? "warn" : "info");
+  const msg = obj.message ?? `RSAAuthManager user=${obj.user} result=${obj.auth_result} token=${obj.token_type ?? "?"}`;
+  return { timestamp: ts, source: "rsa-auth-manager", level: lvl, category: "mfa", message: msg, sourceIp: obj.src_ip, user: obj.user, action: obj.auth_result, rawLine: JSON.stringify(obj), parserUsed: "rsa-auth-manager-json" };
+}
+
+// Duo Security JSON event
+//   { "user": "DUO-jdoe@corp.com", "factor": "push", "result": "ALLOW", "integration": "vpn-ssl", "duo_version": "6.3.0" }
+function parseDuoSecurityJson(obj: any): NormalizedLog | null {
+  if (!obj?.user || !/^DUO-/i.test(obj.user)) return null;
+  if (!obj?.duo_version || !obj?.factor) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.result === "DENY" || obj.result === "FRAUD" ? "warn" : "info");
+  const msg = obj.message ?? `DuoSecurity user=${obj.user} factor=${obj.factor} result=${obj.result ?? "?"} integration=${obj.integration ?? "?"}`;
+  return { timestamp: ts, source: "duo-security", level: lvl, category: "mfa", message: msg, sourceIp: obj.src_ip, user: obj.user, action: obj.result, rawLine: JSON.stringify(obj), parserUsed: "duo-security-json" };
 }
 
 // ── Batch 107 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -33422,6 +33579,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 108 JSON parsers — Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA AuthMgr, Duo
+    const senhaseguraJ = parseSenhaseguraJson(obj); if (senhaseguraJ) return senhaseguraJ;
+    const arconPAMJ = parseArconPAMJson(obj); if (arconPAMJ) return arconPAMJ;
+    const ibmVerifyJ = parseIBMVerifyJson(obj); if (ibmVerifyJ) return ibmVerifyJ;
+    const rsaAuthJ = parseRSAAuthManagerJson(obj); if (rsaAuthJ) return rsaAuthJ;
+    const duoJ = parseDuoSecurityJson(obj); if (duoJ) return duoJ;
+
     // ── Batch 107 JSON parsers — Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack
     const gravwellJ = parseGravwellJson(obj); if (gravwellJ) return gravwellJ;
     const openObserveJ = parseOpenObserveJson(obj); if (openObserveJ) return openObserveJ;
@@ -37224,6 +37388,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 108 — Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA Authentication, Duo Security ─
+
+  // 687. Senhasegura PAM
+  if (/\b(?:senhasegura[.\-]pam|senhasegura[.\-]server|senhasegura[.\-]proxy|senhasegura[.\-]auditor)\b/i.test(trimmed) && /\b(?:credential=SHG-|senhasegura_alert=|action=checkout|action=checkin|senhasegura_version=|session_id=)\b/i.test(trimmed)) {
+    const parsed = parseSenhaseguraSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 688. ARCON PAM
+  if (/\b(?:arcon[.\-]pam|arcon[.\-]server|arcon[.\-]proxy|arcon[.\-]gateway)\b/i.test(trimmed) && /\b(?:account=ARC-|arcon_alert=|action=login|action=logout|arcon_version=|privilege=|session_id=)\b/i.test(trimmed)) {
+    const parsed = parseArconPAMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 689. IBM Security Verify
+  if (/\b(?:ibm[.\-]verify[.\-]proxy|ibm[.\-]security[.\-]verify|verify[.\-]access|isam[.\-]proxy)\b/i.test(trimmed) && /\b(?:user=ISV-|ibm_verify_alert=|tenant=|verify_version=|event=login|mfa_type=|app_id=)\b/i.test(trimmed)) {
+    const parsed = parseIBMVerifySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 690. RSA Authentication Manager
+  if (/\b(?:rsa[.\-]auth[.\-]manager|rsa[.\-]authentication|rsa[.\-]server|rsa[.\-]proxy)\b/i.test(trimmed) && /\b(?:user=RSA-|rsa_alert=|auth_result=|rsa_version=|token_type=SecurID|agent=|realm=)\b/i.test(trimmed)) {
+    const parsed = parseRSAAuthManagerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 691. Duo Security
+  if (/\b(?:duo[.\-]auth[.\-]proxy|duo[.\-]security|duo[.\-]mfa|duo[.\-]server)\b/i.test(trimmed) && /\b(?:user=DUO-|duo_alert=|factor=push|factor=phone|factor=passcode|duo_version=|integration=|result=ALLOW|result=DENY)\b/i.test(trimmed)) {
+    const parsed = parseDuoSecuritySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 107 — Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack ────────────────────────────
 
   // 682. Gravwell
@@ -40466,6 +40662,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 108: Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA Authentication, Duo Security ──
+  { name: "Senhasegura PAM (syslog)", format: "Syslog/Text", vendors: "Senhasegura privileged access management syslog", detector: "senhasegura-pam|senhasegura-proxy keyword with credential=SHG-|senhasegura_version=|action=checkout fields" },
+  { name: "ARCON PAM (syslog)", format: "Syslog/Text", vendors: "ARCON privileged access management syslog", detector: "arcon-pam|arcon-server keyword with account=ARC-|arcon_version=|privilege=|action=login fields" },
+  { name: "IBM Security Verify (syslog)", format: "Syslog/Text", vendors: "IBM Security Verify identity platform syslog", detector: "ibm-security-verify|verify-access keyword with user=ISV-|verify_version=|mfa_type=|event=login fields" },
+  { name: "RSA Authentication Manager (syslog)", format: "Syslog/Text", vendors: "RSA Authentication Manager (SecurID) syslog", detector: "rsa-auth-manager|rsa-authentication keyword with user=RSA-|rsa_version=|token_type=SecurID|auth_result= fields" },
+  { name: "Duo Security (syslog)", format: "Syslog/Text", vendors: "Duo Security MFA authentication proxy syslog", detector: "duo-auth-proxy|duo-security keyword with user=DUO-|duo_version=|factor=push|result=ALLOW fields" },
+  { name: "Senhasegura PAM (JSON)", format: "JSON", vendors: "Senhasegura PAM JSON event", detector: "credential (SHG-*) + user + action + senhasegura_version in JSON" },
+  { name: "ARCON PAM (JSON)", format: "JSON", vendors: "ARCON PAM JSON event", detector: "account (ARC-*) + user + action + privilege + arcon_version in JSON" },
+  { name: "IBM Security Verify (JSON)", format: "JSON", vendors: "IBM Security Verify identity platform JSON event", detector: "user (ISV-*) + tenant + event + mfa_type + verify_version in JSON" },
+  { name: "RSA Authentication Manager (JSON)", format: "JSON", vendors: "RSA Authentication Manager JSON event", detector: "user (RSA-*) + auth_result + token_type + rsa_version in JSON" },
+  { name: "Duo Security (JSON)", format: "JSON", vendors: "Duo Security MFA authentication JSON event", detector: "user (DUO-*) + factor + result + integration + duo_version in JSON" },
 
   // ── Batch 107: Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack ──────────────────────────────
   { name: "Gravwell (syslog)", format: "Syslog/Text", vendors: "Gravwell log management platform syslog", detector: "gravwell-indexer|gravwell-ingest keyword with well=GRV-|gravwell_version=|entries_indexed= fields" },
