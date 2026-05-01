@@ -82682,6 +82682,1016 @@ function parseAWSConfigConformancePackJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
+// ── Batch 341: Extended Email Encryption ─────────────────────────────────────
+
+function parseVirtruSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Virtru")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Virtru",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVirtruSyslog",
+  } as any;
+}
+
+function parseVirtruJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.virtru && obj.product !== "Virtru") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Virtru",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVirtruJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseZixEncryptSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("ZixEncrypt") && !line.includes("Zix Encrypt")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ZixEncrypt",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseZixEncryptSyslog",
+  } as any;
+}
+
+function parseZixEncryptJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.zix_encrypt && obj.product !== "ZixEncrypt") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ZixEncrypt",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseZixEncryptJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseEchoworxSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Echoworx")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Echoworx",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEchoworxSyslog",
+  } as any;
+}
+
+function parseEchoworxJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.echoworx && obj.product !== "Echoworx") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Echoworx",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEchoworxJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseVoltageSecureMailSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("VoltageSecureMail") && !line.includes("Voltage SecureMail")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "VoltageSecureMail",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVoltageSecureMailSyslog",
+  } as any;
+}
+
+function parseVoltageSecureMailJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.voltage_securemail && obj.product !== "VoltageSecureMail") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "VoltageSecureMail",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVoltageSecureMailJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseTrustifiSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Trustifi")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Trustifi",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTrustifiSyslog",
+  } as any;
+}
+
+function parseTrustifiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.trustifi && obj.product !== "Trustifi") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Trustifi",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTrustifiJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 342: Extended Threat Hunting Platforms ─────────────────────────────
+
+function parseHuntersAISyslog(line: string): NormalizedLog | null {
+  if (!line.includes("HuntersAI") && !line.includes("Hunters AI")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "HuntersAI",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHuntersAISyslog",
+  } as any;
+}
+
+function parseHuntersAIJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.hunters_ai && obj.product !== "HuntersAI") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "HuntersAI",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHuntersAIJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCyborgHunterSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CyborgHUNTER") && !line.includes("Cyborg HUNTER")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CyborgHUNTER",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCyborgHunterSyslog",
+  } as any;
+}
+
+function parseCyborgHunterJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cyborg_hunter && obj.product !== "CyborgHUNTER") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CyborgHUNTER",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCyborgHunterJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseRecordedFutureHuntingSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("RecordedFutureHunting") && !line.includes("RecordedFuture Hunting")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "RecordedFutureHunting",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRecordedFutureHuntingSyslog",
+  } as any;
+}
+
+function parseRecordedFutureHuntingJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.recorded_future_hunting && obj.product !== "RecordedFutureHunting") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "RecordedFutureHunting",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRecordedFutureHuntingJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseVectraRecallSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("VectraRecall") && !line.includes("Vectra Recall")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "VectraRecall",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVectraRecallSyslog",
+  } as any;
+}
+
+function parseVectraRecallJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.vectra_recall && obj.product !== "VectraRecall") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "VectraRecall",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVectraRecallJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseSumoLogicHuntingSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("SumoLogicHunting") && !line.includes("SumoLogic Hunting")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SumoLogicHunting",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSumoLogicHuntingSyslog",
+  } as any;
+}
+
+function parseSumoLogicHuntingJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sumologic_hunting && obj.product !== "SumoLogicHunting") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SumoLogicHunting",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSumoLogicHuntingJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 343: Extended GDPR / DPIA Tools ────────────────────────────────────
+
+function parseOneTrustPrivacyAssessmentSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("OneTrustPrivacyAssessment") && !line.includes("OneTrust Privacy Assessment")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OneTrustPrivacyAssessment",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOneTrustPrivacyAssessmentSyslog",
+  } as any;
+}
+
+function parseOneTrustPrivacyAssessmentJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.onetrust_privacy_assessment && obj.product !== "OneTrustPrivacyAssessment") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OneTrustPrivacyAssessment",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOneTrustPrivacyAssessmentJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseTrustArcDPIASyslog(line: string): NormalizedLog | null {
+  if (!line.includes("TrustArcDPIA") && !line.includes("TrustArc DPIA")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "TrustArcDPIA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTrustArcDPIASyslog",
+  } as any;
+}
+
+function parseTrustArcDPIAJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.trustarc_dpia && obj.product !== "TrustArcDPIA") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "TrustArcDPIA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTrustArcDPIAJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseBigIDDPIASyslog(line: string): NormalizedLog | null {
+  if (!line.includes("BigIDDPIA") && !line.includes("BigID DPIA")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BigIDDPIA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBigIDDPIASyslog",
+  } as any;
+}
+
+function parseBigIDDPIAJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bigid_dpia && obj.product !== "BigIDDPIA") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BigIDDPIA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBigIDDPIAJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parsePrivyaDPIASyslog(line: string): NormalizedLog | null {
+  if (!line.includes("PrivyaDPIA") && !line.includes("Privya DPIA")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "PrivyaDPIA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePrivyaDPIASyslog",
+  } as any;
+}
+
+function parsePrivyaDPIAJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.privya_dpia && obj.product !== "PrivyaDPIA") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "PrivyaDPIA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePrivyaDPIAJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseIAPPPrivacyTemplatesSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("IAPPPrivacyTemplates") && !line.includes("IAPP Privacy Templates")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "IAPPPrivacyTemplates",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIAPPPrivacyTemplatesSyslog",
+  } as any;
+}
+
+function parseIAPPPrivacyTemplatesJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.iapp_privacy_templates && obj.product !== "IAPPPrivacyTemplates") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "IAPPPrivacyTemplates",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseIAPPPrivacyTemplatesJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 344: Extended OT Asset Management ──────────────────────────────────
+
+function parseTenableOTAssetMgmtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("TenableOTAssetMgmt") && !line.includes("Tenable OT Asset")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "TenableOTAssetMgmt",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTenableOTAssetMgmtSyslog",
+  } as any;
+}
+
+function parseTenableOTAssetMgmtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.tenable_ot_asset_mgmt && obj.product !== "TenableOTAssetMgmt") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "TenableOTAssetMgmt",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTenableOTAssetMgmtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseClarotyXDomeAssetSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("ClarotyxDomeAsset") && !line.includes("Claroty xDome Asset")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ClarotyxDomeAsset",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseClarotyXDomeAssetSyslog",
+  } as any;
+}
+
+function parseClarotyXDomeAssetJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.claroty_xdome_asset && obj.product !== "ClarotyxDomeAsset") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ClarotyxDomeAsset",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseClarotyXDomeAssetJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseNozomiAssetIntelSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("NozomiAssetIntel") && !line.includes("Nozomi Asset Intelligence")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NozomiAssetIntel",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNozomiAssetIntelSyslog",
+  } as any;
+}
+
+function parseNozomiAssetIntelJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nozomi_asset_intel && obj.product !== "NozomiAssetIntel") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NozomiAssetIntel",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNozomiAssetIntelJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseForescoutOTAssetSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("ForescoutOTAsset") && !line.includes("Forescout OT Asset")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ForescoutOTAsset",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseForescoutOTAssetSyslog",
+  } as any;
+}
+
+function parseForescoutOTAssetJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.forescout_ot_asset && obj.product !== "ForescoutOTAsset") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ForescoutOTAsset",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseForescoutOTAssetJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseArmisOTAssetSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("ArmisOTAsset") && !line.includes("Armis OT Asset")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ArmisOTAsset",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseArmisOTAssetSyslog",
+  } as any;
+}
+
+function parseArmisOTAssetJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.armis_ot_asset && obj.product !== "ArmisOTAsset") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ArmisOTAsset",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseArmisOTAssetJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 345: Extended Encryption-at-Rest ───────────────────────────────────
+
+function parseBitlockerAuditSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("BitlockerAudit") && !line.includes("Bitlocker Audit")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BitlockerAudit",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBitlockerAuditSyslog",
+  } as any;
+}
+
+function parseBitlockerAuditJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bitlocker_audit && obj.product !== "BitlockerAudit") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BitlockerAudit",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBitlockerAuditJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseFileVaultAuditSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("FileVaultAudit") && !line.includes("FileVault Audit")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "FileVaultAudit",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFileVaultAuditSyslog",
+  } as any;
+}
+
+function parseFileVaultAuditJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.filevault_audit && obj.product !== "FileVaultAudit") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "FileVaultAudit",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFileVaultAuditJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseLUKSAuditSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("LUKSAudit") && !line.includes("LUKS Audit")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "LUKSAudit",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLUKSAuditSyslog",
+  } as any;
+}
+
+function parseLUKSAuditJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.luks_audit && obj.product !== "LUKSAudit") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "LUKSAudit",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLUKSAuditJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseVMwareVSANEncryptionSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("VMwarevSANEncryption") && !line.includes("VMware vSAN Encryption")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "VMwarevSANEncryption",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVMwareVSANEncryptionSyslog",
+  } as any;
+}
+
+function parseVMwareVSANEncryptionJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.vmware_vsan_encryption && obj.product !== "VMwarevSANEncryption") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "VMwarevSANEncryption",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVMwareVSANEncryptionJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseAzureDiskEncryptionSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("AzureDiskEncryption") && !line.includes("Azure Disk Encryption")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AzureDiskEncryption",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureDiskEncryptionSyslog",
+  } as any;
+}
+
+function parseAzureDiskEncryptionJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.azure_disk_encryption && obj.product !== "AzureDiskEncryption") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AzureDiskEncryption",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureDiskEncryptionJson",
+    } as any;
+  } catch { return null; }
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // MASTER PARSER — tries all formats in priority order
 // Custom parsers (user-defined) are tried FIRST, then built-in parsers.

@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.8** | Free & Open Source | Enterprise-Grade Security | **3,667+ Log Parsers (340 Batches)**
+**Version 1.3.9** | Free & Open Source | Enterprise-Grade Security | **3,717+ Log Parsers (345 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,667+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,717+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,667+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,717+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,667+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,717+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,667+ log parsers** built across **340 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,717+ log parsers** built across **345 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -477,6 +477,11 @@ All formats produce the same normalized output:
 | 338 | Extended Cloud Audit Logs (AWS CloudTrail Lake, Azure Monitor Activity Logs, GCP Cloud Logging Audit, Oracle Cloud Activity, IBM Cloud Activity Tracker ext) |
 | 339 | Extended Identity Threat Detection (MS Defender for Identity ext ITDR, CrowdStrike Falcon Identity Protection, Silverfort, Authomize ITDR, Oort Identity) |
 | 340 | Extended Public Cloud Native Security (AWS Inspector ext, AWS Detective ext, Azure Sentinel Fusion, GCP Chronicle ext, AWS Config Conformance Pack) |
+| 341 | Extended Email Encryption (Virtru Email Encryption, Zix Encrypt/OpenText, Echoworx, Voltage SecureMail/OpenText, Trustifi) |
+| 342 | Extended Threat Hunting Platforms (Hunters AI Threat Hunting, Cyborg Security HUNTER ext, Recorded Future Hunting Pack, Vectra Cognito Recall, Sumo Logic Cloud SIEM Hunting) |
+| 343 | Extended GDPR / DPIA Tools (OneTrust Privacy Assessment ext, TrustArc DPIA, BigID DPIA, Privya DPIA, IAPP Privacy Templates) |
+| 344 | Extended OT Asset Management (Tenable OT Asset Management, Claroty xDome Asset Inventory, Nozomi Networks Asset Intelligence, Forescout Asset Inventory OT, Armis OT Asset Discovery) |
+| 345 | Extended Encryption-at-Rest (Bitlocker Audit, FileVault Audit, LUKS Audit, VMware vSAN Encryption Audit, Azure Disk Encryption Audit) |
 
 ### Platform Coverage by Category
 
@@ -1115,6 +1120,21 @@ Microsoft Defender for Identity (extended ITDR), CrowdStrike Falcon Identity Pro
 
 **Extended Public Cloud Native Security**
 AWS Inspector (extended), AWS Detective (extended), Azure Sentinel Fusion, GCP Chronicle (extended), AWS Config Conformance Pack
+
+**Extended Email Encryption**
+Virtru Email Encryption, Zix Encrypt (OpenText), Echoworx, Voltage SecureMail (OpenText), Trustifi
+
+**Extended Threat Hunting Platforms**
+Hunters AI Threat Hunting, Cyborg Security HUNTER (extended), Recorded Future Hunting Pack, Vectra Cognito Recall, Sumo Logic Cloud SIEM Hunting
+
+**Extended GDPR / DPIA Tools**
+OneTrust Privacy Assessment (extended), TrustArc DPIA, BigID DPIA, Privya DPIA, IAPP Privacy Templates
+
+**Extended OT Asset Management**
+Tenable OT Security Asset Management, Claroty xDome Asset Inventory, Nozomi Networks Asset Intelligence, Forescout Asset Inventory OT, Armis OT Asset Discovery
+
+**Extended Encryption-at-Rest**
+Bitlocker Audit (Microsoft), FileVault Audit (Apple), LUKS Audit (Linux), VMware vSAN Encryption Audit, Azure Disk Encryption Audit
 
 ---
 
