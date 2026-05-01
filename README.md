@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.9** | Free & Open Source | Enterprise-Grade Security | **2,717+ Log Parsers (245 Batches)**
+**Version 1.1.0** | Free & Open Source | Enterprise-Grade Security | **2,767+ Log Parsers (250 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,717+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,767+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,717+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,767+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,717+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,767+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,717+ log parsers** built across **245 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,767+ log parsers** built across **250 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -382,6 +382,11 @@ All formats produce the same normalized output:
 | 243 | SaaS Security Posture (AppOmni, Adaptive Shield, Obsidian Security ext, Valence Security, Grip Security) |
 | 244 | Extended Cloud Forensics (Cado Security, Magnet AXIOM Cyber, EnCase eDiscovery, AWS GuardDuty Forensics, Sumo Logic Cloud SIEM Forensics) |
 | 245 | Extended Container Security (Snyk Container ext, Aqua Trivy ext, Anchore Enterprise ext, Twistlock/Prisma ext, Sysdig Secure ext) |
+| 246 | Generative AI Security (Lakera AI, Robust Intelligence, HiddenLayer, Lasso Security, Prompt Security) |
+| 247 | Quantum Cryptography Extended (IBM Quantum Safe, ID Quantique ext, Toshiba QKD ext, QuintessenceLabs ext, Crypta Labs) |
+| 248 | Web3 / Blockchain Security (Chainalysis Reactor ext, TRM Labs ext, Elliptic ext, CipherTrace ext, Coinfirm) |
+| 249 | Extended Patch Management (Ivanti Patch, ManageEngine Patch Manager Plus, Tanium Patch ext, Microsoft WSUS, Red Hat Satellite) |
+| 250 | Extended Backup / Recovery (Commvault HyperScale ext, Veritas NetBackup ext, Dell PowerProtect ext, HYCU Cloud Native, NAKIVO Backup) |
 
 ### Platform Coverage by Category
 
@@ -735,6 +740,21 @@ Cado Security, Magnet AXIOM Cyber, EnCase eDiscovery, AWS GuardDuty Forensics, S
 
 **Extended Container Security**
 Snyk Container (extended), Aqua Trivy (extended), Anchore Enterprise (extended), Twistlock/Prisma (extended), Sysdig Secure (extended)
+
+**Generative AI Security**
+Lakera AI, Robust Intelligence, HiddenLayer, Lasso Security, Prompt Security
+
+**Quantum Cryptography Extended**
+IBM Quantum Safe, ID Quantique (extended), Toshiba QKD (extended), QuintessenceLabs (extended), Crypta Labs
+
+**Web3 / Blockchain Security**
+Chainalysis Reactor (extended), TRM Labs (extended), Elliptic (extended), CipherTrace (extended), Coinfirm
+
+**Extended Patch Management**
+Ivanti Patch Management, ManageEngine Patch Manager Plus, Tanium Patch (extended), Microsoft WSUS, Red Hat Satellite
+
+**Extended Backup / Recovery**
+Commvault HyperScale (extended), Veritas NetBackup (extended), Dell PowerProtect (extended), HYCU Cloud Native, NAKIVO Backup & Replication
 
 ---
 
