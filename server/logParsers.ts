@@ -5482,6 +5482,104 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 107 — Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack ────────────────────────────
+
+// Gravwell log management syslog
+//   gravwell-indexer: well=GRV-default query_id=qry-001 user=analyst src_ip=10.1.2.3 entries_indexed=50000 gravwell_version=5.3.0
+function parseGravwellSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gravwell[.\-]indexer|gravwell[.\-]frontend|gravwell[.\-]webserver|gravwell[.\-]ingest)\b/i.test(line)) return null;
+  if (!/\b(?:well=GRV-|gravwell_alert=|query_id=|gravwell_version=|entries_indexed=|ingest_rate=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const well = line.match(/well=([\w.\-]+)/i)?.[1];
+  const queryId = line.match(/query_id=([\w.\-]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const entries = line.match(/entries_indexed=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "gravwell", level: lvl, category: "log-management",
+    message: `Gravwell: well=${well ?? "?"}${queryId ? ` query=${queryId}` : ""}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${entries ? ` entries=${entries}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, user, rawLine: line, parserUsed: "gravwell-syslog",
+  };
+}
+
+// OpenObserve syslog
+//   openobserve-server: org=OOB-myorg stream=logs_default src_ip=10.2.3.4 records_ingested=15000 query_id=q-abc openobserve_version=0.10.5
+function parseOpenObserveSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:openobserve[.\-]server|openobserve[.\-]node|openobserve[.\-]ingester|openobserve[.\-]querier)\b/i.test(line)) return null;
+  if (!/\b(?:org=OOB-|openobserve_alert=|stream=|openobserve_version=|records_ingested=|query_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const org = line.match(/org=([\w.\-]+)/i)?.[1];
+  const stream = line.match(/stream=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const records = line.match(/records_ingested=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "openobserve", level: lvl, category: "log-management",
+    message: `OpenObserve: org=${org ?? "?"}${stream ? ` stream=${stream}` : ""}${srcIp ? ` src=${srcIp}` : ""}${records ? ` records=${records}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "openobserve-syslog",
+  };
+}
+
+// SigNoz observability syslog
+//   signoz-server: service=SNZ-frontend trace_id=tr-001 src_ip=10.3.4.5 spans_received=200 signoz_version=0.40.0 status=ok
+function parseSigNozSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:signoz[.\-]server|signoz[.\-]collector|signoz[.\-]query|signoz[.\-]frontend)\b/i.test(line)) return null;
+  if (!/\b(?:service=SNZ-|signoz_alert=|trace_id=|signoz_version=|spans_received=|error_rate=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const service = line.match(/service=([\w.\-]+)/i)?.[1];
+  const traceId = line.match(/trace_id=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const spans = line.match(/spans_received=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "signoz", level: lvl, category: "observability",
+    message: `SigNoz: service=${service ?? "?"}${traceId ? ` trace=${traceId}` : ""}${srcIp ? ` src=${srcIp}` : ""}${spans ? ` spans=${spans}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "signoz-syslog",
+  };
+}
+
+// HyperDX observability syslog
+//   hyperdx-server: team=HDX-engineering session_id=sess-abc src_ip=10.4.5.6 events_ingested=8000 hyperdx_version=1.5.0 status=active
+function parseHyperDXSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:hyperdx[.\-]server|hyperdx[.\-]collector|hyperdx[.\-]aggregator|hyperdx[.\-]ingest)\b/i.test(line)) return null;
+  if (!/\b(?:team=HDX-|hyperdx_alert=|session_id=|hyperdx_version=|events_ingested=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const team = line.match(/team=([\w.\-]+)/i)?.[1];
+  const sessionId = line.match(/session_id=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const events = line.match(/events_ingested=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "hyperdx", level: lvl, category: "observability",
+    message: `HyperDX: team=${team ?? "?"}${sessionId ? ` session=${sessionId}` : ""}${srcIp ? ` src=${srcIp}` : ""}${events ? ` events=${events}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "hyperdx-syslog",
+  };
+}
+
+// Better Stack (Logtail) syslog
+//   betterstack-ingest: source=BTK-production token=btk-tok-001 src_ip=10.5.6.7 lines_ingested=12000 betterstack_version=2.1.0
+function parseBetterStackSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:betterstack[.\-]ingest|betterstack[.\-]server|logtail[.\-]ingest|logtail[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:source=BTK-|betterstack_alert=|token=|betterstack_version=|lines_ingested=|uptime_check=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const source = line.match(/source=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const lines = line.match(/lines_ingested=(\d+)/i)?.[1];
+  const alert = line.match(/betterstack_alert=([\w_]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error || alert ? "error" : "info";
+  return {
+    timestamp: ts, source: "betterstack", level: lvl, category: "log-management",
+    message: `BetterStack: source=${source ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${lines ? ` lines=${lines}` : ""}${alert ? ` alert=${alert}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "betterstack-syslog",
+  };
+}
+
 // ── Batch 106 — Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API ───────────────────
 
 // Gloo Gateway syslog
@@ -10538,6 +10636,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 107 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Gravwell JSON event
+//   { "well": "GRV-default", "query_id": "qry-001", "user": "analyst", "entries_indexed": 50000, "gravwell_version": "5.3.0" }
+function parseGravwellJson(obj: any): NormalizedLog | null {
+  if (!obj?.well || !/^GRV-/i.test(obj.well)) return null;
+  if (!obj?.gravwell_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Gravwell well=${obj.well} query=${obj.query_id ?? "?"} user=${obj.user ?? "?"} entries=${obj.entries_indexed ?? "?"}`;
+  return { timestamp: ts, source: "gravwell", level: lvl, category: "log-management", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "gravwell-json" };
+}
+
+// OpenObserve JSON event
+//   { "org": "OOB-myorg", "stream": "logs_default", "records_ingested": 15000, "openobserve_version": "0.10.5" }
+function parseOpenObserveJson(obj: any): NormalizedLog | null {
+  if (!obj?.org || !/^OOB-/i.test(obj.org)) return null;
+  if (!obj?.openobserve_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `OpenObserve org=${obj.org} stream=${obj.stream ?? "?"} records=${obj.records_ingested ?? "?"}`;
+  return { timestamp: ts, source: "openobserve", level: lvl, category: "log-management", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "openobserve-json" };
+}
+
+// SigNoz JSON event
+//   { "service": "SNZ-frontend", "trace_id": "tr-001", "spans_received": 200, "signoz_version": "0.40.0" }
+function parseSigNozJson(obj: any): NormalizedLog | null {
+  if (!obj?.service || !/^SNZ-/i.test(obj.service)) return null;
+  if (!obj?.signoz_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `SigNoz service=${obj.service} trace=${obj.trace_id ?? "?"} spans=${obj.spans_received ?? "?"}`;
+  return { timestamp: ts, source: "signoz", level: lvl, category: "observability", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "signoz-json" };
+}
+
+// HyperDX JSON event
+//   { "team": "HDX-engineering", "session_id": "sess-abc", "events_ingested": 8000, "hyperdx_version": "1.5.0" }
+function parseHyperDXJson(obj: any): NormalizedLog | null {
+  if (!obj?.team || !/^HDX-/i.test(obj.team)) return null;
+  if (!obj?.hyperdx_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `HyperDX team=${obj.team} session=${obj.session_id ?? "?"} events=${obj.events_ingested ?? "?"}`;
+  return { timestamp: ts, source: "hyperdx", level: lvl, category: "observability", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "hyperdx-json" };
+}
+
+// Better Stack (Logtail) JSON event
+//   { "source": "BTK-production", "lines_ingested": 12000, "betterstack_version": "2.1.0" }
+function parseBetterStackJson(obj: any): NormalizedLog | null {
+  if (!obj?.source || !/^BTK-/i.test(obj.source)) return null;
+  if (!obj?.betterstack_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `BetterStack source=${obj.source} lines=${obj.lines_ingested ?? "?"} alert=${obj.alert ?? "none"}`;
+  return { timestamp: ts, source: "betterstack", level: lvl, category: "log-management", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "betterstack-json" };
 }
 
 // ── Batch 106 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -33267,6 +33422,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 107 JSON parsers — Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack
+    const gravwellJ = parseGravwellJson(obj); if (gravwellJ) return gravwellJ;
+    const openObserveJ = parseOpenObserveJson(obj); if (openObserveJ) return openObserveJ;
+    const sigNozJ = parseSigNozJson(obj); if (sigNozJ) return sigNozJ;
+    const hyperDXJ = parseHyperDXJson(obj); if (hyperDXJ) return hyperDXJ;
+    const betterStackJ = parseBetterStackJson(obj); if (betterStackJ) return betterStackJ;
+
     // ── Batch 106 JSON parsers — Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API
     const glooJ = parseGlooGatewayJson(obj); if (glooJ) return glooJ;
     const ambassadorJ = parseAmbassadorJson(obj); if (ambassadorJ) return ambassadorJ;
@@ -37062,6 +37224,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 107 — Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack ────────────────────────────
+
+  // 682. Gravwell
+  if (/\b(?:gravwell[.\-]indexer|gravwell[.\-]frontend|gravwell[.\-]webserver|gravwell[.\-]ingest)\b/i.test(trimmed) && /\b(?:well=GRV-|gravwell_alert=|query_id=|gravwell_version=|entries_indexed=|ingest_rate=)\b/i.test(trimmed)) {
+    const parsed = parseGravwellSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 683. OpenObserve
+  if (/\b(?:openobserve[.\-]server|openobserve[.\-]node|openobserve[.\-]ingester|openobserve[.\-]querier)\b/i.test(trimmed) && /\b(?:org=OOB-|openobserve_alert=|stream=|openobserve_version=|records_ingested=)\b/i.test(trimmed)) {
+    const parsed = parseOpenObserveSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 684. SigNoz
+  if (/\b(?:signoz[.\-]server|signoz[.\-]collector|signoz[.\-]query|signoz[.\-]frontend)\b/i.test(trimmed) && /\b(?:service=SNZ-|signoz_alert=|trace_id=|signoz_version=|spans_received=|error_rate=)\b/i.test(trimmed)) {
+    const parsed = parseSigNozSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 685. HyperDX
+  if (/\b(?:hyperdx[.\-]server|hyperdx[.\-]collector|hyperdx[.\-]aggregator|hyperdx[.\-]ingest)\b/i.test(trimmed) && /\b(?:team=HDX-|hyperdx_alert=|session_id=|hyperdx_version=|events_ingested=)\b/i.test(trimmed)) {
+    const parsed = parseHyperDXSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 686. Better Stack (Logtail)
+  if (/\b(?:betterstack[.\-]ingest|betterstack[.\-]server|logtail[.\-]ingest|logtail[.\-]server)\b/i.test(trimmed) && /\b(?:source=BTK-|betterstack_alert=|token=|betterstack_version=|lines_ingested=)\b/i.test(trimmed)) {
+    const parsed = parseBetterStackSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 106 — Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API ───────────────────
 
   // 677. Gloo Gateway
@@ -40272,6 +40466,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 107: Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack ──────────────────────────────
+  { name: "Gravwell (syslog)", format: "Syslog/Text", vendors: "Gravwell log management platform syslog", detector: "gravwell-indexer|gravwell-ingest keyword with well=GRV-|gravwell_version=|entries_indexed= fields" },
+  { name: "OpenObserve (syslog)", format: "Syslog/Text", vendors: "OpenObserve log/metrics/trace platform syslog", detector: "openobserve-server|openobserve-ingester keyword with org=OOB-|openobserve_version=|records_ingested= fields" },
+  { name: "SigNoz (syslog)", format: "Syslog/Text", vendors: "SigNoz observability platform syslog", detector: "signoz-server|signoz-collector keyword with service=SNZ-|signoz_version=|spans_received= fields" },
+  { name: "HyperDX (syslog)", format: "Syslog/Text", vendors: "HyperDX observability platform syslog", detector: "hyperdx-server|hyperdx-ingest keyword with team=HDX-|hyperdx_version=|events_ingested= fields" },
+  { name: "Better Stack / Logtail (syslog)", format: "Syslog/Text", vendors: "Better Stack (Logtail) log management syslog", detector: "betterstack-ingest|logtail-server keyword with source=BTK-|betterstack_version=|lines_ingested= fields" },
+  { name: "Gravwell (JSON)", format: "JSON", vendors: "Gravwell log management JSON event", detector: "well (GRV-*) + query_id + entries_indexed + gravwell_version in JSON" },
+  { name: "OpenObserve (JSON)", format: "JSON", vendors: "OpenObserve platform JSON event", detector: "org (OOB-*) + stream + records_ingested + openobserve_version in JSON" },
+  { name: "SigNoz (JSON)", format: "JSON", vendors: "SigNoz observability platform JSON event", detector: "service (SNZ-*) + trace_id + spans_received + signoz_version in JSON" },
+  { name: "HyperDX (JSON)", format: "JSON", vendors: "HyperDX observability platform JSON event", detector: "team (HDX-*) + session_id + events_ingested + hyperdx_version in JSON" },
+  { name: "Better Stack / Logtail (JSON)", format: "JSON", vendors: "Better Stack (Logtail) log management JSON event", detector: "source (BTK-*) + lines_ingested + betterstack_version in JSON" },
 
   // ── Batch 106: Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API ──────────────────────────────
   { name: "Gloo Gateway (syslog)", format: "Syslog/Text", vendors: "Solo.io Gloo Edge/Mesh API gateway syslog", detector: "gloo-proxy|gloo-gateway keyword with upstream=GLO-|gloo_version=|virtual_host= fields" },
