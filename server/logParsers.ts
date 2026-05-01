@@ -5482,6 +5482,432 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 135 — Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks ─────────────────
+
+// Cisco Nexus syslog
+function parseCiscoNexusSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cisco[.\-]nexus|nexus[.\-]switch|nxos[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:nxos_version=|vpc_id=|vlan=|module=|interface=Eth)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const iface = line.match(/interface=(\S+)/i)?.[1];
+  const vlan = line.match(/vlan=(\S+)/i)?.[1];
+  const module = line.match(/module=(\S+)/i)?.[1];
+  const level = /error|fail|down/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "cisco-nexus", level, category: "network",
+    message: `CiscoNexus: interface=${iface ?? "?"}${vlan ? ` vlan=${vlan}` : ""}${module ? ` module=${module}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseCiscoNexusSyslog",
+  };
+}
+
+// Arista EOS syslog
+function parseAristaEOSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:arista[.\-]eos|arista[.\-]switch|eos[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:eos_version=|mlag_id=|bgp_peer=|vxlan_vni=|interface=Ethernet)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const iface = line.match(/interface=(\S+)/i)?.[1];
+  const bgpPeer = line.match(/bgp_peer=(\S+)/i)?.[1];
+  const vni = line.match(/vxlan_vni=(\S+)/i)?.[1];
+  const level = /error|fail|down/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "arista-eos", level, category: "network",
+    message: `AristaEOS: interface=${iface ?? "?"}${bgpPeer ? ` bgp_peer=${bgpPeer}` : ""}${vni ? ` vni=${vni}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseAristaEOSSyslog",
+  };
+}
+
+// Juniper EX Series syslog
+function parseJuniperEXSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:juniper[.\-]ex|juniper[.\-]switch|ex[.\-]series)\b/i.test(line)) return null;
+  if (!/\b(?:junos_version=|rstp_root=|vlan_id=|ae_interface=|interface=ge-)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const iface = line.match(/interface=(\S+)/i)?.[1];
+  const vlanId = line.match(/vlan_id=(\S+)/i)?.[1];
+  const level = /error|fail|down/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "juniper-ex", level, category: "network",
+    message: `JuniperEX: interface=${iface ?? "?"}${vlanId ? ` vlan=${vlanId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseJuniperEXSyslog",
+  };
+}
+
+// HPE Aruba syslog
+function parseHPEArubaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:hpe[.\-]aruba|aruba[.\-]nac|aruba[.\-]clearpass|aruba[.\-]ap)\b/i.test(line)) return null;
+  if (!/\b(?:aruba_version=|client_mac=|ssid=|auth_method=|radius_server=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const clientMac = line.match(/client_mac=(\S+)/i)?.[1];
+  const ssid = line.match(/ssid=(\S+)/i)?.[1];
+  const authMethod = line.match(/auth_method=(\S+)/i)?.[1];
+  const level = /error|fail|deny/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "hpe-aruba", level, category: "network",
+    message: `HPEAruba: client_mac=${clientMac ?? "?"}${ssid ? ` ssid=${ssid}` : ""}${authMethod ? ` auth=${authMethod}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseHPEArubaSyslog",
+  };
+}
+
+// Extreme Networks syslog
+function parseExtremeNetworksSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:extreme[.\-]networks|extremexos|exos[.\-]agent|extreme[.\-]switch)\b/i.test(line)) return null;
+  if (!/\b(?:exos_version=|stacking_slot=|vlan_name=|elsm_state=|port=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const port = line.match(/port=(\S+)/i)?.[1];
+  const vlanName = line.match(/vlan_name=(\S+)/i)?.[1];
+  const level = /error|fail|down/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "extreme-networks", level, category: "network",
+    message: `ExtremeNetworks: port=${port ?? "?"}${vlanName ? ` vlan=${vlanName}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseExtremeNetworksSyslog",
+  };
+}
+
+// ── Batch 134 — Devo, Exabeam, LogSentinel, AT&T USM, FortiSIEM ──────────────────────────────────
+
+// Devo Security Data Platform syslog
+function parseDevoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:devo[.\-]platform|devo[.\-]relay|devo[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:devo_version=|table_name=|domain=|relay_id=|ingest_rate=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const table = line.match(/table_name=(\S+)/i)?.[1];
+  const domain = line.match(/domain=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "devo", level, category: "siem",
+    message: `Devo: table=${table ?? "?"}${domain ? ` domain=${domain}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseDevoSyslog",
+  };
+}
+
+// Exabeam syslog
+function parseExabeamSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:exabeam[.\-]siem|exabeam[.\-]server|exabeam[.\-]collector)\b/i.test(line)) return null;
+  if (!/\b(?:exabeam_version=|session_id=|risk_score=|sequence_id=|anomaly_type=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sessionId = line.match(/session_id=(\S+)/i)?.[1];
+  const riskScore = line.match(/risk_score=(\S+)/i)?.[1];
+  const anomalyType = line.match(/anomaly_type=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn|risk/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "exabeam", level, category: "siem",
+    message: `Exabeam: session=${sessionId ?? "?"}${riskScore ? ` risk=${riskScore}` : ""}${anomalyType ? ` anomaly=${anomalyType}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseExabeamSyslog",
+  };
+}
+
+// LogSentinel SIEM syslog
+function parseLogSentinelSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:logsentinel[.\-]siem|logsentinel[.\-]server|logsentinel[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:logsentinel_version=|actor_id=|action=|application_id=|signature=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const actorId = line.match(/actor_id=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const appId = line.match(/application_id=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "logsentinel", level, category: "siem",
+    message: `LogSentinel: actor=${actorId ?? "?"}${action ? ` action=${action}` : ""}${appId ? ` app=${appId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseLogSentinelSyslog",
+  };
+}
+
+// AT&T USM Anywhere (AlienVault) syslog
+function parseATTUSMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:att[.\-]usm|alienvault[.\-]usm|usm[.\-]anywhere|otx[.\-]sensor)\b/i.test(line)) return null;
+  if (!/\b(?:usm_version=|alarm_id=|event_name=|otx_pulse=|sensor_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const alarmId = line.match(/alarm_id=(\S+)/i)?.[1];
+  const eventName = line.match(/event_name=(\S+)/i)?.[1];
+  const otxPulse = line.match(/otx_pulse=(\S+)/i)?.[1];
+  const level = /error|fail|alarm/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "att-usm", level, category: "siem",
+    message: `ATTUSM: alarm=${alarmId ?? "?"}${eventName ? ` event=${eventName}` : ""}${otxPulse ? ` pulse=${otxPulse}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseATTUSMSyslog",
+  };
+}
+
+// FortiSIEM (Fortinet) syslog
+function parseFortiSIEMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fortisiem[.\-]server|fortisiem[.\-]collector|fortisiem[.\-]worker)\b/i.test(line)) return null;
+  if (!/\b(?:fortisiem_version=|incident_id=|rule_name=|device_group=|phCustId=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const incidentId = line.match(/incident_id=(\S+)/i)?.[1];
+  const ruleName = line.match(/rule_name=(\S+)/i)?.[1];
+  const level = /error|fail|incident/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "fortisiem", level, category: "siem",
+    message: `FortiSIEM: incident=${incidentId ?? "?"}${ruleName ? ` rule=${ruleName}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseFortiSIEMSyslog",
+  };
+}
+
+// ── Batch 133 — Rapid7 InsightVM, Tenable.sc, Qualys VMDR, OpenVAS, Axonius ─────────────────────
+
+// Rapid7 InsightVM syslog
+function parseRapid7InsightVMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rapid7[.\-]insightvm|insightvm[.\-]agent|rapid7[.\-]nexpose)\b/i.test(line)) return null;
+  if (!/\b(?:insightvm_version=|scan_id=|vuln_id=|asset_id=|cvss_score=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const vulnId = line.match(/vuln_id=(\S+)/i)?.[1];
+  const cvss = line.match(/cvss_score=(\S+)/i)?.[1];
+  const assetId = line.match(/asset_id=(\S+)/i)?.[1];
+  const level = /critical|error|fail/i.test(line) ? "error" : /warn|high/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "rapid7-insightvm", level, category: "vulnerability-management",
+    message: `Rapid7InsightVM: vuln=${vulnId ?? "?"}${cvss ? ` cvss=${cvss}` : ""}${assetId ? ` asset=${assetId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseRapid7InsightVMSyslog",
+  };
+}
+
+// Tenable.sc (SecurityCenter) syslog
+function parseTenableSCSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:tenable[.\-]sc|securitycenter[.\-]agent|tsc[.\-]scanner)\b/i.test(line)) return null;
+  if (!/\b(?:tsc_version=|plugin_id=|scan_policy=|repository_id=|severity=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const pluginId = line.match(/plugin_id=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\S+)/i)?.[1];
+  const repoId = line.match(/repository_id=(\S+)/i)?.[1];
+  const level = /critical|error|fail/i.test(line) ? "error" : /warn|high/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "tenable-sc", level, category: "vulnerability-management",
+    message: `TenableSC: plugin=${pluginId ?? "?"}${severity ? ` severity=${severity}` : ""}${repoId ? ` repo=${repoId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseTenableSCSyslog",
+  };
+}
+
+// Qualys VMDR syslog
+function parseQualysVMDRSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:qualys[.\-]vmdr|qualys[.\-]agent|qualys[.\-]scanner)\b/i.test(line)) return null;
+  if (!/\b(?:qualys_version=|qid=|detection_status=|subscription_id=|cloud_agent=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const qid = line.match(/qid=(\S+)/i)?.[1];
+  const detectionStatus = line.match(/detection_status=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "qualys-vmdr", level, category: "vulnerability-management",
+    message: `QualysVMDR: qid=${qid ?? "?"}${detectionStatus ? ` status=${detectionStatus}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseQualysVMDRSyslog",
+  };
+}
+
+// OpenVAS/Greenbone syslog
+function parseOpenVASSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:openvas[.\-]scanner|greenbone[.\-]gvm|gvmd[.\-]server|ospd[.\-]openvas)\b/i.test(line)) return null;
+  if (!/\b(?:openvas_version=|nvt_oid=|task_id=|report_id=|threat=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const nvtOid = line.match(/nvt_oid=(\S+)/i)?.[1];
+  const threat = line.match(/threat=(\S+)/i)?.[1];
+  const taskId = line.match(/task_id=(\S+)/i)?.[1];
+  const level = /error|fail|high|critical/i.test(line) ? "error" : /warn|medium/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "openvas", level, category: "vulnerability-management",
+    message: `OpenVAS: nvt=${nvtOid ?? "?"}${threat ? ` threat=${threat}` : ""}${taskId ? ` task=${taskId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseOpenVASSyslog",
+  };
+}
+
+// Axonius syslog
+function parseAxoniusSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:axonius[.\-]platform|axonius[.\-]adapter|axonius[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:axonius_version=|device_id=|adapter_name=|enforcement_id=|query_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const deviceId = line.match(/device_id=(\S+)/i)?.[1];
+  const adapterName = line.match(/adapter_name=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "axonius", level, category: "asset-management",
+    message: `Axonius: device=${deviceId ?? "?"}${adapterName ? ` adapter=${adapterName}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseAxoniusSyslog",
+  };
+}
+
+// ── Batch 132 — Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron
+
+// Microsoft Intune syslog
+function parseMicrosoftIntuneSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:microsoft[.\-]intune|intune[.\-]agent|intune[.\-]mdm)\b/i.test(line)) return null;
+  if (!/\b(?:intune_version=|device_id=|compliance_state=|enrollment_type=|policy_name=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const deviceId = line.match(/device_id=(\S+)/i)?.[1];
+  const complianceState = line.match(/compliance_state=(\S+)/i)?.[1];
+  const policyName = line.match(/policy_name=(\S+)/i)?.[1];
+  const level = /error|fail|noncompliant/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "microsoft-intune", level, category: "mdm",
+    message: `MicrosoftIntune: device=${deviceId ?? "?"}${complianceState ? ` compliance=${complianceState}` : ""}${policyName ? ` policy=${policyName}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseMicrosoftIntuneSyslog",
+  };
+}
+
+// Jamf Pro syslog
+function parseJamfProSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:jamf[.\-]pro|jamf[.\-]server|jamfpro[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:jamf_version=|computer_id=|policy_id=|checkin_frequency=|mdm_command=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const computerId = line.match(/computer_id=(\S+)/i)?.[1];
+  const policyId = line.match(/policy_id=(\S+)/i)?.[1];
+  const mdmCommand = line.match(/mdm_command=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "jamf-pro", level, category: "mdm",
+    message: `JamfPro: computer=${computerId ?? "?"}${policyId ? ` policy=${policyId}` : ""}${mdmCommand ? ` cmd=${mdmCommand}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseJamfProSyslog",
+  };
+}
+
+// VMware Workspace ONE (AirWatch) syslog
+function parseVMwareWorkspaceONESyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vmware[.\-]workspace[.\-]one|airwatch[.\-]agent|workspace[.\-]one[.\-]uem)\b/i.test(line)) return null;
+  if (!/\b(?:airwatch_version=|device_uuid=|enrollment_status=|profile_id=|aw_command=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const deviceUuid = line.match(/device_uuid=(\S+)/i)?.[1];
+  const enrollmentStatus = line.match(/enrollment_status=(\S+)/i)?.[1];
+  const profileId = line.match(/profile_id=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "vmware-workspace-one", level, category: "mdm",
+    message: `VMwareWorkspaceONE: device=${deviceUuid ?? "?"}${enrollmentStatus ? ` status=${enrollmentStatus}` : ""}${profileId ? ` profile=${profileId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseVMwareWorkspaceONESyslog",
+  };
+}
+
+// BlackBerry UEM syslog
+function parseBlackBerryUEMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:blackberry[.\-]uem|bb[.\-]uem[.\-]server|blackberry[.\-]mdm)\b/i.test(line)) return null;
+  if (!/\b(?:uem_version=|device_pin=|activation_type=|container_id=|uem_policy=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const devicePin = line.match(/device_pin=(\S+)/i)?.[1];
+  const activationType = line.match(/activation_type=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "blackberry-uem", level, category: "mdm",
+    message: `BlackBerryUEM: device_pin=${devicePin ?? "?"}${activationType ? ` activation=${activationType}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseBlackBerryUEMSyslog",
+  };
+}
+
+// Ivanti MobileIron syslog
+function parseIvantiMobileIronSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ivanti[.\-]mobileiron|mobileiron[.\-]core|mobileiron[.\-]sentry)\b/i.test(line)) return null;
+  if (!/\b(?:mobileiron_version=|device_uuid=|registration_state=|space_id=|mi_command=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const deviceUuid = line.match(/device_uuid=(\S+)/i)?.[1];
+  const registrationState = line.match(/registration_state=(\S+)/i)?.[1];
+  const spaceId = line.match(/space_id=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "ivanti-mobileiron", level, category: "mdm",
+    message: `IvantiMobileIron: device=${deviceUuid ?? "?"}${registrationState ? ` state=${registrationState}` : ""}${spaceId ? ` space=${spaceId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseIvantiMobileIronSyslog",
+  };
+}
+
+// ── Batch 131 — Jira SM, Zendesk, Salesforce SC, SAP SolMan, ManageEngine SD ───────────────────
+
+// Jira Service Management syslog
+function parseJiraServiceManagementSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm[.\-]server|jsm[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:jsm_version=|ticket_id=|queue_id=|sla_breach=|request_type=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const ticketId = line.match(/ticket_id=(\S+)/i)?.[1];
+  const requestType = line.match(/request_type=(\S+)/i)?.[1];
+  const slaBreach = line.match(/sla_breach=(\S+)/i)?.[1];
+  const level = /error|fail|breach/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "jira-service-management", level, category: "itsm",
+    message: `JiraServiceManagement: ticket=${ticketId ?? "?"}${requestType ? ` type=${requestType}` : ""}${slaBreach ? ` sla_breach=${slaBreach}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseJiraServiceManagementSyslog",
+  };
+}
+
+// Zendesk syslog
+function parseZendeskSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zendesk[.\-]server|zendesk[.\-]agent|zendesk[.\-]support)\b/i.test(line)) return null;
+  if (!/\b(?:zendesk_version=|ticket_id=|channel=|assignee_id=|satisfaction_rating=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const ticketId = line.match(/ticket_id=(\S+)/i)?.[1];
+  const channel = line.match(/channel=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "zendesk", level, category: "itsm",
+    message: `Zendesk: ticket=${ticketId ?? "?"}${channel ? ` channel=${channel}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseZendeskSyslog",
+  };
+}
+
+// Salesforce Service Cloud syslog
+function parseSalesforceServiceCloudSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:salesforce[.\-]service[.\-]cloud|sfdc[.\-]service|salesforce[.\-]crm[.\-]service)\b/i.test(line)) return null;
+  if (!/\b(?:sfsc_version=|case_id=|org_id=|record_type=|entitlement_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const caseId = line.match(/case_id=(\S+)/i)?.[1];
+  const orgId = line.match(/org_id=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "salesforce-service-cloud", level, category: "itsm",
+    message: `SalesforceServiceCloud: case=${caseId ?? "?"}${orgId ? ` org=${orgId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseSalesforceServiceCloudSyslog",
+  };
+}
+
+// SAP Solution Manager syslog
+function parseSAPSolutionManagerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sap[.\-]solution[.\-]manager|sapsolman[.\-]agent|solman[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:solman_version=|system_id=|client_id=|transport_id=|incident_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const systemId = line.match(/system_id=(\S+)/i)?.[1];
+  const transportId = line.match(/transport_id=(\S+)/i)?.[1];
+  const incidentId = line.match(/incident_id=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "sap-solution-manager", level, category: "itsm",
+    message: `SAPSolutionManager: system=${systemId ?? "?"}${transportId ? ` transport=${transportId}` : ""}${incidentId ? ` incident=${incidentId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseSAPSolutionManagerSyslog",
+  };
+}
+
+// ManageEngine ServiceDesk Plus syslog
+function parseManageEngineServiceDeskSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:manageengine[.\-]servicedesk|servicedesk[.\-]plus[.\-]server|sdp[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:sdp_version=|request_id=|technician_id=|category_id=|site_id=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const requestId = line.match(/request_id=(\S+)/i)?.[1];
+  const technicianId = line.match(/technician_id=(\S+)/i)?.[1];
+  const categoryId = line.match(/category_id=(\S+)/i)?.[1];
+  const level = /error|fail/i.test(line) ? "error" : /warn/i.test(line) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "manageengine-servicedesk", level, category: "itsm",
+    message: `ManageEngineServiceDesk: request=${requestId ?? "?"}${technicianId ? ` tech=${technicianId}` : ""}${categoryId ? ` category=${categoryId}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseManageEngineServiceDeskSyslog",
+  };
+}
+
 // ── Batch 130 — Stamus, Gatewatcher, Awake, Lastline, StellarCyber ───────────────────────────────
 
 // Stamus Networks NDR syslog
@@ -12900,6 +13326,316 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 135 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseCiscoNexusJson(obj: any): NormalizedLog | null {
+  if (!obj?.nxos_version && !obj?.vpc_id && !obj?.vxlan_vni) return null;
+  if (!obj?.interface && !obj?.module) return null;
+  const level = obj.severity === "error" || /down|fail/i.test(obj.status ?? "") ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "cisco-nexus", level, category: "network",
+    message: `CiscoNexus: interface=${obj.interface ?? "?"}${obj.vlan ? ` vlan=${obj.vlan}` : ""}${obj.module ? ` module=${obj.module}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseCiscoNexusJson",
+  };
+}
+
+function parseAristaEOSJson(obj: any): NormalizedLog | null {
+  if (!obj?.eos_version && !obj?.mlag_id && !obj?.vxlan_vni) return null;
+  if (!obj?.interface && !obj?.bgp_peer) return null;
+  const level = obj.severity === "error" || /down|fail/i.test(obj.status ?? "") ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "arista-eos", level, category: "network",
+    message: `AristaEOS: interface=${obj.interface ?? "?"}${obj.bgp_peer ? ` bgp_peer=${obj.bgp_peer}` : ""}${obj.vxlan_vni ? ` vni=${obj.vxlan_vni}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAristaEOSJson",
+  };
+}
+
+function parseJuniperEXJson(obj: any): NormalizedLog | null {
+  if (!obj?.junos_version && !obj?.rstp_root && !obj?.ae_interface) return null;
+  if (!obj?.interface && !obj?.vlan_id) return null;
+  const level = obj.severity === "error" || /down|fail/i.test(obj.status ?? "") ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "juniper-ex", level, category: "network",
+    message: `JuniperEX: interface=${obj.interface ?? "?"}${obj.vlan_id ? ` vlan=${obj.vlan_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseJuniperEXJson",
+  };
+}
+
+function parseHPEArubaJson(obj: any): NormalizedLog | null {
+  if (!obj?.aruba_version && !obj?.client_mac && !obj?.ssid) return null;
+  if (!obj?.auth_method && !obj?.radius_server) return null;
+  const level = obj.result === "deny" || obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "hpe-aruba", level, category: "network",
+    message: `HPEAruba: client_mac=${obj.client_mac ?? "?"}${obj.ssid ? ` ssid=${obj.ssid}` : ""}${obj.auth_method ? ` auth=${obj.auth_method}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseHPEArubaJson",
+  };
+}
+
+function parseExtremeNetworksJson(obj: any): NormalizedLog | null {
+  if (!obj?.exos_version && !obj?.stacking_slot && !obj?.elsm_state) return null;
+  if (!obj?.port && !obj?.vlan_name) return null;
+  const level = obj.severity === "error" || /down|fail/i.test(obj.status ?? "") ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "extreme-networks", level, category: "network",
+    message: `ExtremeNetworks: port=${obj.port ?? "?"}${obj.vlan_name ? ` vlan=${obj.vlan_name}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseExtremeNetworksJson",
+  };
+}
+
+// ── Batch 134 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseDevoJson(obj: any): NormalizedLog | null {
+  if (!obj?.devo_version && !obj?.table_name && !obj?.domain) return null;
+  if (!obj?.relay_id && !obj?.ingest_rate) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "devo", level, category: "siem",
+    message: `Devo: table=${obj.table_name ?? "?"}${obj.domain ? ` domain=${obj.domain}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseDevoJson",
+  };
+}
+
+function parseExabeamJson(obj: any): NormalizedLog | null {
+  if (!obj?.exabeam_version && !obj?.session_id && !obj?.risk_score) return null;
+  if (!obj?.sequence_id && !obj?.anomaly_type) return null;
+  const level = obj.severity === "error" ? "error" : (obj.risk_score ?? 0) > 70 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "exabeam", level, category: "siem",
+    message: `Exabeam: session=${obj.session_id ?? "?"}${obj.risk_score !== undefined ? ` risk=${obj.risk_score}` : ""}${obj.anomaly_type ? ` anomaly=${obj.anomaly_type}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseExabeamJson",
+  };
+}
+
+function parseLogSentinelJson(obj: any): NormalizedLog | null {
+  if (!obj?.logsentinel_version && !obj?.actor_id && !obj?.application_id) return null;
+  if (!obj?.action && !obj?.signature) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "logsentinel", level, category: "siem",
+    message: `LogSentinel: actor=${obj.actor_id ?? "?"}${obj.action ? ` action=${obj.action}` : ""}${obj.application_id ? ` app=${obj.application_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseLogSentinelJson",
+  };
+}
+
+function parseATTUSMJson(obj: any): NormalizedLog | null {
+  if (!obj?.usm_version && !obj?.alarm_id && !obj?.otx_pulse) return null;
+  if (!obj?.event_name && !obj?.sensor_id) return null;
+  const level = obj.severity === "error" || obj.alarm_id ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "att-usm", level, category: "siem",
+    message: `ATTUSM: alarm=${obj.alarm_id ?? "?"}${obj.event_name ? ` event=${obj.event_name}` : ""}${obj.otx_pulse ? ` pulse=${obj.otx_pulse}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseATTUSMJson",
+  };
+}
+
+function parseFortiSIEMJson(obj: any): NormalizedLog | null {
+  if (!obj?.fortisiem_version && !obj?.incident_id && !obj?.phCustId) return null;
+  if (!obj?.rule_name && !obj?.device_group) return null;
+  const level = obj.severity === "error" || obj.incident_id ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "fortisiem", level, category: "siem",
+    message: `FortiSIEM: incident=${obj.incident_id ?? "?"}${obj.rule_name ? ` rule=${obj.rule_name}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseFortiSIEMJson",
+  };
+}
+
+// ── Batch 133 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseRapid7InsightVMJson(obj: any): NormalizedLog | null {
+  if (!obj?.insightvm_version && !obj?.scan_id && !obj?.vuln_id) return null;
+  if (!obj?.asset_id && !obj?.cvss_score) return null;
+  const level = (obj.cvss_score ?? 0) >= 9 ? "error" : (obj.cvss_score ?? 0) >= 7 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "rapid7-insightvm", level, category: "vulnerability-management",
+    message: `Rapid7InsightVM: vuln=${obj.vuln_id ?? "?"}${obj.cvss_score !== undefined ? ` cvss=${obj.cvss_score}` : ""}${obj.asset_id ? ` asset=${obj.asset_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseRapid7InsightVMJson",
+  };
+}
+
+function parseTenableSCJson(obj: any): NormalizedLog | null {
+  if (!obj?.tsc_version && !obj?.plugin_id && !obj?.repository_id) return null;
+  if (!obj?.scan_policy && !obj?.severity) return null;
+  const level = obj.severity === "Critical" || obj.severity === "High" ? "error" : obj.severity === "Medium" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "tenable-sc", level, category: "vulnerability-management",
+    message: `TenableSC: plugin=${obj.plugin_id ?? "?"}${obj.severity ? ` severity=${obj.severity}` : ""}${obj.repository_id ? ` repo=${obj.repository_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseTenableSCJson",
+  };
+}
+
+function parseQualysVMDRJson(obj: any): NormalizedLog | null {
+  if (!obj?.qualys_version && !obj?.qid && !obj?.subscription_id) return null;
+  if (!obj?.detection_status && !obj?.cloud_agent) return null;
+  const level = obj.severity >= 4 ? "error" : obj.severity >= 3 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "qualys-vmdr", level, category: "vulnerability-management",
+    message: `QualysVMDR: qid=${obj.qid ?? "?"}${obj.detection_status ? ` status=${obj.detection_status}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseQualysVMDRJson",
+  };
+}
+
+function parseOpenVASJson(obj: any): NormalizedLog | null {
+  if (!obj?.openvas_version && !obj?.nvt_oid && !obj?.task_id) return null;
+  if (!obj?.report_id && !obj?.threat) return null;
+  const level = obj.threat === "High" || obj.threat === "Critical" ? "error" : obj.threat === "Medium" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "openvas", level, category: "vulnerability-management",
+    message: `OpenVAS: nvt=${obj.nvt_oid ?? "?"}${obj.threat ? ` threat=${obj.threat}` : ""}${obj.task_id ? ` task=${obj.task_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseOpenVASJson",
+  };
+}
+
+function parseAxoniusJson(obj: any): NormalizedLog | null {
+  if (!obj?.axonius_version && !obj?.device_id && !obj?.adapter_name) return null;
+  if (!obj?.enforcement_id && !obj?.query_id) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "axonius", level, category: "asset-management",
+    message: `Axonius: device=${obj.device_id ?? "?"}${obj.adapter_name ? ` adapter=${obj.adapter_name}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAxoniusJson",
+  };
+}
+
+// ── Batch 132 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseMicrosoftIntuneJson(obj: any): NormalizedLog | null {
+  if (!obj?.intune_version && !obj?.device_id && !obj?.enrollment_type) return null;
+  if (!obj?.compliance_state && !obj?.policy_name) return null;
+  const level = obj.compliance_state === "noncompliant" || obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "microsoft-intune", level, category: "mdm",
+    message: `MicrosoftIntune: device=${obj.device_id ?? "?"}${obj.compliance_state ? ` compliance=${obj.compliance_state}` : ""}${obj.policy_name ? ` policy=${obj.policy_name}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseMicrosoftIntuneJson",
+  };
+}
+
+function parseJamfProJson(obj: any): NormalizedLog | null {
+  if (!obj?.jamf_version && !obj?.computer_id && !obj?.policy_id) return null;
+  if (!obj?.checkin_frequency && !obj?.mdm_command) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "jamf-pro", level, category: "mdm",
+    message: `JamfPro: computer=${obj.computer_id ?? "?"}${obj.policy_id ? ` policy=${obj.policy_id}` : ""}${obj.mdm_command ? ` cmd=${obj.mdm_command}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseJamfProJson",
+  };
+}
+
+function parseVMwareWorkspaceONEJson(obj: any): NormalizedLog | null {
+  if (!obj?.airwatch_version && !obj?.device_uuid && !obj?.enrollment_status) return null;
+  if (!obj?.profile_id && !obj?.aw_command) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "vmware-workspace-one", level, category: "mdm",
+    message: `VMwareWorkspaceONE: device=${obj.device_uuid ?? "?"}${obj.enrollment_status ? ` status=${obj.enrollment_status}` : ""}${obj.profile_id ? ` profile=${obj.profile_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseVMwareWorkspaceONEJson",
+  };
+}
+
+function parseBlackBerryUEMJson(obj: any): NormalizedLog | null {
+  if (!obj?.uem_version && !obj?.device_pin && !obj?.activation_type) return null;
+  if (!obj?.container_id && !obj?.uem_policy) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "blackberry-uem", level, category: "mdm",
+    message: `BlackBerryUEM: device_pin=${obj.device_pin ?? "?"}${obj.activation_type ? ` activation=${obj.activation_type}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseBlackBerryUEMJson",
+  };
+}
+
+function parseIvantiMobileIronJson(obj: any): NormalizedLog | null {
+  if (!obj?.mobileiron_version && !obj?.device_uuid && !obj?.registration_state) return null;
+  if (!obj?.space_id && !obj?.mi_command) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "ivanti-mobileiron", level, category: "mdm",
+    message: `IvantiMobileIron: device=${obj.device_uuid ?? "?"}${obj.registration_state ? ` state=${obj.registration_state}` : ""}${obj.space_id ? ` space=${obj.space_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseIvantiMobileIronJson",
+  };
+}
+
+// ── Batch 131 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseJiraServiceManagementJson(obj: any): NormalizedLog | null {
+  if (!obj?.jsm_version && !obj?.ticket_id && !obj?.queue_id) return null;
+  if (!obj?.sla_breach && !obj?.request_type) return null;
+  const level = obj.sla_breach === true || obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "jira-service-management", level, category: "itsm",
+    message: `JiraServiceManagement: ticket=${obj.ticket_id ?? "?"}${obj.request_type ? ` type=${obj.request_type}` : ""}${obj.sla_breach ? ` sla_breach=${obj.sla_breach}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseJiraServiceManagementJson",
+  };
+}
+
+function parseZendeskJson(obj: any): NormalizedLog | null {
+  if (!obj?.zendesk_version && !obj?.ticket_id && !obj?.assignee_id) return null;
+  if (!obj?.channel && !obj?.satisfaction_rating) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "zendesk", level, category: "itsm",
+    message: `Zendesk: ticket=${obj.ticket_id ?? "?"}${obj.channel ? ` channel=${obj.channel}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseZendeskJson",
+  };
+}
+
+function parseSalesforceServiceCloudJson(obj: any): NormalizedLog | null {
+  if (!obj?.sfsc_version && !obj?.case_id && !obj?.org_id) return null;
+  if (!obj?.record_type && !obj?.entitlement_id) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "salesforce-service-cloud", level, category: "itsm",
+    message: `SalesforceServiceCloud: case=${obj.case_id ?? "?"}${obj.org_id ? ` org=${obj.org_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseSalesforceServiceCloudJson",
+  };
+}
+
+function parseSAPSolutionManagerJson(obj: any): NormalizedLog | null {
+  if (!obj?.solman_version && !obj?.system_id && !obj?.client_id) return null;
+  if (!obj?.transport_id && !obj?.incident_id) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "sap-solution-manager", level, category: "itsm",
+    message: `SAPSolutionManager: system=${obj.system_id ?? "?"}${obj.transport_id ? ` transport=${obj.transport_id}` : ""}${obj.incident_id ? ` incident=${obj.incident_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseSAPSolutionManagerJson",
+  };
+}
+
+function parseManageEngineServiceDeskJson(obj: any): NormalizedLog | null {
+  if (!obj?.sdp_version && !obj?.request_id && !obj?.technician_id) return null;
+  if (!obj?.category_id && !obj?.site_id) return null;
+  const level = obj.severity === "error" ? "error" : obj.severity === "warn" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "manageengine-servicedesk", level, category: "itsm",
+    message: `ManageEngineServiceDesk: request=${obj.request_id ?? "?"}${obj.technician_id ? ` tech=${obj.technician_id}` : ""}${obj.category_id ? ` category=${obj.category_id}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseManageEngineServiceDeskJson",
   };
 }
 
@@ -37360,6 +38096,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 135 JSON parsers — Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks
+    const ciscoNexusJ = parseCiscoNexusJson(obj); if (ciscoNexusJ) return ciscoNexusJ;
+    const aristaEOSJ = parseAristaEOSJson(obj); if (aristaEOSJ) return aristaEOSJ;
+    const juniperEXJ = parseJuniperEXJson(obj); if (juniperEXJ) return juniperEXJ;
+    const hpeArubaJ = parseHPEArubaJson(obj); if (hpeArubaJ) return hpeArubaJ;
+    const extremeNetworksJ = parseExtremeNetworksJson(obj); if (extremeNetworksJ) return extremeNetworksJ;
+
+    // ── Batch 134 JSON parsers — Devo, Exabeam, LogSentinel, AT&T USM, FortiSIEM
+    const devoJ = parseDevoJson(obj); if (devoJ) return devoJ;
+    const exabeamJ = parseExabeamJson(obj); if (exabeamJ) return exabeamJ;
+    const logSentinelJ = parseLogSentinelJson(obj); if (logSentinelJ) return logSentinelJ;
+    const attUSMJ = parseATTUSMJson(obj); if (attUSMJ) return attUSMJ;
+    const fortiSIEMJ = parseFortiSIEMJson(obj); if (fortiSIEMJ) return fortiSIEMJ;
+
+    // ── Batch 133 JSON parsers — Rapid7 InsightVM, Tenable.sc, Qualys VMDR, OpenVAS, Axonius
+    const rapid7InsightVMJ = parseRapid7InsightVMJson(obj); if (rapid7InsightVMJ) return rapid7InsightVMJ;
+    const tenableSCJ = parseTenableSCJson(obj); if (tenableSCJ) return tenableSCJ;
+    const qualysVMDRJ = parseQualysVMDRJson(obj); if (qualysVMDRJ) return qualysVMDRJ;
+    const openVASJ = parseOpenVASJson(obj); if (openVASJ) return openVASJ;
+    const axoniusJ = parseAxoniusJson(obj); if (axoniusJ) return axoniusJ;
+
+    // ── Batch 132 JSON parsers — Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron
+    const microsoftIntuneJ = parseMicrosoftIntuneJson(obj); if (microsoftIntuneJ) return microsoftIntuneJ;
+    const jamfProJ = parseJamfProJson(obj); if (jamfProJ) return jamfProJ;
+    const vmwareWorkspaceONEJ = parseVMwareWorkspaceONEJson(obj); if (vmwareWorkspaceONEJ) return vmwareWorkspaceONEJ;
+    const blackBerryUEMJ = parseBlackBerryUEMJson(obj); if (blackBerryUEMJ) return blackBerryUEMJ;
+    const ivantiMobileIronJ = parseIvantiMobileIronJson(obj); if (ivantiMobileIronJ) return ivantiMobileIronJ;
+
+    // ── Batch 131 JSON parsers — Jira SM, Zendesk, Salesforce SC, SAP SolMan, ManageEngine SD
+    const jiraServiceManagementJ = parseJiraServiceManagementJson(obj); if (jiraServiceManagementJ) return jiraServiceManagementJ;
+    const zendeskJ = parseZendeskJson(obj); if (zendeskJ) return zendeskJ;
+    const salesforceServiceCloudJ = parseSalesforceServiceCloudJson(obj); if (salesforceServiceCloudJ) return salesforceServiceCloudJ;
+    const sapSolutionManagerJ = parseSAPSolutionManagerJson(obj); if (sapSolutionManagerJ) return sapSolutionManagerJ;
+    const manageEngineServiceDeskJ = parseManageEngineServiceDeskJson(obj); if (manageEngineServiceDeskJ) return manageEngineServiceDeskJ;
+
     // ── Batch 130 JSON parsers — Stamus, Gatewatcher, Awake, Lastline, StellarCyber
     const stamusNetworksJ = parseStamusNetworksJson(obj); if (stamusNetworksJ) return stamusNetworksJ;
     const gatewatcherJ = parseGatewatcherJson(obj); if (gatewatcherJ) return gatewatcherJ;
@@ -41322,6 +42093,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 135 — Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks ─────────────────
+
+  // 837. Cisco Nexus data center switch event
+  if (/\b(?:cisco[.\-]nexus|nexus[.\-]switch|nxos[.\-]agent)\b/i.test(trimmed) && /\b(?:nxos_version=|vpc_id=|vlan=|module=|interface=Eth)\b/i.test(trimmed)) {
+    const parsed = parseCiscoNexusSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 838. Arista EOS cloud networking event
+  if (/\b(?:arista[.\-]eos|arista[.\-]switch|eos[.\-]agent)\b/i.test(trimmed) && /\b(?:eos_version=|mlag_id=|bgp_peer=|vxlan_vni=|interface=Ethernet)\b/i.test(trimmed)) {
+    const parsed = parseAristaEOSSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 839. Juniper EX Series enterprise switch event
+  if (/\b(?:juniper[.\-]ex|juniper[.\-]switch|ex[.\-]series)\b/i.test(trimmed) && /\b(?:junos_version=|rstp_root=|vlan_id=|ae_interface=|interface=ge-)\b/i.test(trimmed)) {
+    const parsed = parseJuniperEXSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 840. HPE Aruba network access control event
+  if (/\b(?:hpe[.\-]aruba|aruba[.\-]nac|aruba[.\-]clearpass|aruba[.\-]ap)\b/i.test(trimmed) && /\b(?:aruba_version=|client_mac=|ssid=|auth_method=|radius_server=)\b/i.test(trimmed)) {
+    const parsed = parseHPEArubaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 841. Extreme Networks campus networking event
+  if (/\b(?:extreme[.\-]networks|extremexos|exos[.\-]agent|extreme[.\-]switch)\b/i.test(trimmed) && /\b(?:exos_version=|stacking_slot=|vlan_name=|elsm_state=|port=)\b/i.test(trimmed)) {
+    const parsed = parseExtremeNetworksSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 134 — Devo, Exabeam, LogSentinel, AT&T USM, FortiSIEM ──────────────────────────────────
+
+  // 832. Devo Security Data Platform event
+  if (/\b(?:devo[.\-]platform|devo[.\-]relay|devo[.\-]server)\b/i.test(trimmed) && /\b(?:devo_version=|table_name=|domain=|relay_id=|ingest_rate=)\b/i.test(trimmed)) {
+    const parsed = parseDevoSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 833. Exabeam AI SIEM event
+  if (/\b(?:exabeam[.\-]siem|exabeam[.\-]server|exabeam[.\-]collector)\b/i.test(trimmed) && /\b(?:exabeam_version=|session_id=|risk_score=|sequence_id=|anomaly_type=)\b/i.test(trimmed)) {
+    const parsed = parseExabeamSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 834. LogSentinel SIEM event
+  if (/\b(?:logsentinel[.\-]siem|logsentinel[.\-]server|logsentinel[.\-]agent)\b/i.test(trimmed) && /\b(?:logsentinel_version=|actor_id=|action=|application_id=|signature=)\b/i.test(trimmed)) {
+    const parsed = parseLogSentinelSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 835. AT&T USM Anywhere (AlienVault) event
+  if (/\b(?:att[.\-]usm|alienvault[.\-]usm|usm[.\-]anywhere|otx[.\-]sensor)\b/i.test(trimmed) && /\b(?:usm_version=|alarm_id=|event_name=|otx_pulse=|sensor_id=)\b/i.test(trimmed)) {
+    const parsed = parseATTUSMSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 836. FortiSIEM (Fortinet) SIEM event
+  if (/\b(?:fortisiem[.\-]server|fortisiem[.\-]collector|fortisiem[.\-]worker)\b/i.test(trimmed) && /\b(?:fortisiem_version=|incident_id=|rule_name=|device_group=|phCustId=)\b/i.test(trimmed)) {
+    const parsed = parseFortiSIEMSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 133 — Rapid7 InsightVM, Tenable.sc, Qualys VMDR, OpenVAS, Axonius ─────────────────────
+
+  // 827. Rapid7 InsightVM vulnerability management event
+  if (/\b(?:rapid7[.\-]insightvm|insightvm[.\-]agent|rapid7[.\-]nexpose)\b/i.test(trimmed) && /\b(?:insightvm_version=|scan_id=|vuln_id=|asset_id=|cvss_score=)\b/i.test(trimmed)) {
+    const parsed = parseRapid7InsightVMSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 828. Tenable.sc (SecurityCenter) enterprise VM event
+  if (/\b(?:tenable[.\-]sc|securitycenter[.\-]agent|tsc[.\-]scanner)\b/i.test(trimmed) && /\b(?:tsc_version=|plugin_id=|scan_policy=|repository_id=|severity=)\b/i.test(trimmed)) {
+    const parsed = parseTenableSCSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 829. Qualys VMDR cloud-based VM event
+  if (/\b(?:qualys[.\-]vmdr|qualys[.\-]agent|qualys[.\-]scanner)\b/i.test(trimmed) && /\b(?:qualys_version=|qid=|detection_status=|subscription_id=|cloud_agent=)\b/i.test(trimmed)) {
+    const parsed = parseQualysVMDRSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 830. OpenVAS/Greenbone open-source VM event
+  if (/\b(?:openvas[.\-]scanner|greenbone[.\-]gvm|gvmd[.\-]server|ospd[.\-]openvas)\b/i.test(trimmed) && /\b(?:openvas_version=|nvt_oid=|task_id=|report_id=|threat=)\b/i.test(trimmed)) {
+    const parsed = parseOpenVASSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 831. Axonius cybersecurity asset management event
+  if (/\b(?:axonius[.\-]platform|axonius[.\-]adapter|axonius[.\-]server)\b/i.test(trimmed) && /\b(?:axonius_version=|device_id=|adapter_name=|enforcement_id=|query_id=)\b/i.test(trimmed)) {
+    const parsed = parseAxoniusSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 132 — Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron
+
+  // 822. Microsoft Intune MDM event
+  if (/\b(?:microsoft[.\-]intune|intune[.\-]agent|intune[.\-]mdm)\b/i.test(trimmed) && /\b(?:intune_version=|device_id=|compliance_state=|enrollment_type=|policy_name=)\b/i.test(trimmed)) {
+    const parsed = parseMicrosoftIntuneSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 823. Jamf Pro Apple MDM event
+  if (/\b(?:jamf[.\-]pro|jamf[.\-]server|jamfpro[.\-]agent)\b/i.test(trimmed) && /\b(?:jamf_version=|computer_id=|policy_id=|checkin_frequency=|mdm_command=)\b/i.test(trimmed)) {
+    const parsed = parseJamfProSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 824. VMware Workspace ONE (AirWatch) MDM event
+  if (/\b(?:vmware[.\-]workspace[.\-]one|airwatch[.\-]agent|workspace[.\-]one[.\-]uem)\b/i.test(trimmed) && /\b(?:airwatch_version=|device_uuid=|enrollment_status=|profile_id=|aw_command=)\b/i.test(trimmed)) {
+    const parsed = parseVMwareWorkspaceONESyslog(trimmed); if (parsed) return parsed;
+  }
+  // 825. BlackBerry UEM enterprise MDM event
+  if (/\b(?:blackberry[.\-]uem|bb[.\-]uem[.\-]server|blackberry[.\-]mdm)\b/i.test(trimmed) && /\b(?:uem_version=|device_pin=|activation_type=|container_id=|uem_policy=)\b/i.test(trimmed)) {
+    const parsed = parseBlackBerryUEMSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 826. Ivanti MobileIron MDM event
+  if (/\b(?:ivanti[.\-]mobileiron|mobileiron[.\-]core|mobileiron[.\-]sentry)\b/i.test(trimmed) && /\b(?:mobileiron_version=|device_uuid=|registration_state=|space_id=|mi_command=)\b/i.test(trimmed)) {
+    const parsed = parseIvantiMobileIronSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 131 — Jira SM, Zendesk, Salesforce SC, SAP SolMan, ManageEngine SD ───────────────────
+
+  // 817. Jira Service Management ITSM event
+  if (/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm[.\-]server|jsm[.\-]agent)\b/i.test(trimmed) && /\b(?:jsm_version=|ticket_id=|queue_id=|sla_breach=|request_type=)\b/i.test(trimmed)) {
+    const parsed = parseJiraServiceManagementSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 818. Zendesk customer service platform event
+  if (/\b(?:zendesk[.\-]server|zendesk[.\-]agent|zendesk[.\-]support)\b/i.test(trimmed) && /\b(?:zendesk_version=|ticket_id=|channel=|assignee_id=|satisfaction_rating=)\b/i.test(trimmed)) {
+    const parsed = parseZendeskSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 819. Salesforce Service Cloud CRM/support event
+  if (/\b(?:salesforce[.\-]service[.\-]cloud|sfdc[.\-]service|salesforce[.\-]crm[.\-]service)\b/i.test(trimmed) && /\b(?:sfsc_version=|case_id=|org_id=|record_type=|entitlement_id=)\b/i.test(trimmed)) {
+    const parsed = parseSalesforceServiceCloudSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 820. SAP Solution Manager ERP service management event
+  if (/\b(?:sap[.\-]solution[.\-]manager|sapsolman[.\-]agent|solman[.\-]server)\b/i.test(trimmed) && /\b(?:solman_version=|system_id=|client_id=|transport_id=|incident_id=)\b/i.test(trimmed)) {
+    const parsed = parseSAPSolutionManagerSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 821. ManageEngine ServiceDesk Plus ITSM event
+  if (/\b(?:manageengine[.\-]servicedesk|servicedesk[.\-]plus[.\-]server|sdp[.\-]agent)\b/i.test(trimmed) && /\b(?:sdp_version=|request_id=|technician_id=|category_id=|site_id=)\b/i.test(trimmed)) {
+    const parsed = parseManageEngineServiceDeskSyslog(trimmed); if (parsed) return parsed;
+  }
+
   // ── Batch 130 — Stamus, Gatewatcher, Awake, Lastline, StellarCyber ───────────────────────────────
 
   // 787. Stamus Networks NDR suricata-based event
@@ -45197,6 +46083,66 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 135: Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks ─────────────────
+  { name: "Cisco Nexus (syslog)", format: "Syslog/Text", vendors: "Cisco Nexus data center switch NX-OS syslog", detector: "cisco-nexus|nexus-switch|nxos-agent keyword with nxos_version=|vpc_id=|interface=Eth fields" },
+  { name: "Arista EOS (syslog)", format: "Syslog/Text", vendors: "Arista EOS cloud networking switch syslog", detector: "arista-eos|arista-switch|eos-agent keyword with eos_version=|mlag_id=|bgp_peer=|vxlan_vni= fields" },
+  { name: "Juniper EX Series (syslog)", format: "Syslog/Text", vendors: "Juniper EX Series enterprise switch Junos syslog", detector: "juniper-ex|juniper-switch|ex-series keyword with junos_version=|rstp_root=|vlan_id=|interface=ge- fields" },
+  { name: "HPE Aruba (syslog)", format: "Syslog/Text", vendors: "HPE Aruba network access control / ClearPass syslog", detector: "hpe-aruba|aruba-nac|aruba-clearpass keyword with aruba_version=|client_mac=|ssid=|auth_method= fields" },
+  { name: "Extreme Networks (syslog)", format: "Syslog/Text", vendors: "Extreme Networks campus switch EXOS syslog", detector: "extreme-networks|extremexos|exos-agent keyword with exos_version=|stacking_slot=|vlan_name=|elsm_state= fields" },
+  { name: "Cisco Nexus (JSON)", format: "JSON", vendors: "Cisco Nexus NX-OS JSON event", detector: "nxos_version + vpc_id/vxlan_vni + interface/module in JSON" },
+  { name: "Arista EOS (JSON)", format: "JSON", vendors: "Arista EOS JSON telemetry event", detector: "eos_version + mlag_id/vxlan_vni + interface/bgp_peer in JSON" },
+  { name: "Juniper EX Series (JSON)", format: "JSON", vendors: "Juniper EX Series Junos JSON event", detector: "junos_version + rstp_root/ae_interface + interface/vlan_id in JSON" },
+  { name: "HPE Aruba (JSON)", format: "JSON", vendors: "HPE Aruba ClearPass JSON authentication event", detector: "aruba_version + client_mac + ssid + auth_method/radius_server in JSON" },
+  { name: "Extreme Networks (JSON)", format: "JSON", vendors: "Extreme Networks EXOS JSON event", detector: "exos_version + stacking_slot/elsm_state + port/vlan_name in JSON" },
+
+  // ── Batch 134: Devo, Exabeam, LogSentinel, AT&T USM, FortiSIEM ──────────────────────────────────
+  { name: "Devo Security Data Platform (syslog)", format: "Syslog/Text", vendors: "Devo cloud SIEM/data platform syslog", detector: "devo-platform|devo-relay|devo-server keyword with devo_version=|table_name=|domain=|relay_id= fields" },
+  { name: "Exabeam (syslog)", format: "Syslog/Text", vendors: "Exabeam AI-driven SIEM syslog", detector: "exabeam-siem|exabeam-server|exabeam-collector keyword with exabeam_version=|session_id=|risk_score=|anomaly_type= fields" },
+  { name: "LogSentinel SIEM (syslog)", format: "Syslog/Text", vendors: "LogSentinel SIEM audit log platform syslog", detector: "logsentinel-siem|logsentinel-server|logsentinel-agent keyword with logsentinel_version=|actor_id=|action=|application_id= fields" },
+  { name: "AT&T USM Anywhere (syslog)", format: "Syslog/Text", vendors: "AT&T USM Anywhere / AlienVault SIEM syslog", detector: "att-usm|alienvault-usm|usm-anywhere|otx-sensor keyword with usm_version=|alarm_id=|event_name=|otx_pulse= fields" },
+  { name: "FortiSIEM (syslog)", format: "Syslog/Text", vendors: "Fortinet FortiSIEM platform syslog", detector: "fortisiem-server|fortisiem-collector|fortisiem-worker keyword with fortisiem_version=|incident_id=|rule_name=|phCustId= fields" },
+  { name: "Devo Security Data Platform (JSON)", format: "JSON", vendors: "Devo cloud SIEM JSON ingestion event", detector: "devo_version + table_name + domain + relay_id/ingest_rate in JSON" },
+  { name: "Exabeam (JSON)", format: "JSON", vendors: "Exabeam AI SIEM JSON behavioral analytics event", detector: "exabeam_version + session_id + risk_score + sequence_id/anomaly_type in JSON" },
+  { name: "LogSentinel SIEM (JSON)", format: "JSON", vendors: "LogSentinel SIEM JSON audit event", detector: "logsentinel_version + actor_id + action + application_id/signature in JSON" },
+  { name: "AT&T USM Anywhere (JSON)", format: "JSON", vendors: "AT&T USM Anywhere / AlienVault JSON alarm event", detector: "usm_version + alarm_id + event_name + otx_pulse/sensor_id in JSON" },
+  { name: "FortiSIEM (JSON)", format: "JSON", vendors: "Fortinet FortiSIEM JSON incident event", detector: "fortisiem_version + incident_id + rule_name + device_group/phCustId in JSON" },
+
+  // ── Batch 133: Rapid7 InsightVM, Tenable.sc, Qualys VMDR, OpenVAS, Axonius ─────────────────────
+  { name: "Rapid7 InsightVM (syslog)", format: "Syslog/Text", vendors: "Rapid7 InsightVM / Nexpose vulnerability management syslog", detector: "rapid7-insightvm|insightvm-agent|rapid7-nexpose keyword with insightvm_version=|scan_id=|vuln_id=|cvss_score= fields" },
+  { name: "Tenable.sc / SecurityCenter (syslog)", format: "Syslog/Text", vendors: "Tenable.sc (SecurityCenter) enterprise VM syslog", detector: "tenable-sc|securitycenter-agent|tsc-scanner keyword with tsc_version=|plugin_id=|scan_policy=|repository_id= fields" },
+  { name: "Qualys VMDR (syslog)", format: "Syslog/Text", vendors: "Qualys VMDR cloud-based vulnerability management syslog", detector: "qualys-vmdr|qualys-agent|qualys-scanner keyword with qualys_version=|qid=|detection_status=|cloud_agent= fields" },
+  { name: "OpenVAS/Greenbone (syslog)", format: "Syslog/Text", vendors: "OpenVAS / Greenbone GVM open-source vulnerability scanner syslog", detector: "openvas-scanner|greenbone-gvm|gvmd-server|ospd-openvas keyword with openvas_version=|nvt_oid=|task_id=|threat= fields" },
+  { name: "Axonius (syslog)", format: "Syslog/Text", vendors: "Axonius cybersecurity asset management platform syslog", detector: "axonius-platform|axonius-adapter|axonius-server keyword with axonius_version=|device_id=|adapter_name=|enforcement_id= fields" },
+  { name: "Rapid7 InsightVM (JSON)", format: "JSON", vendors: "Rapid7 InsightVM JSON vulnerability finding", detector: "insightvm_version + scan_id + vuln_id + asset_id/cvss_score in JSON" },
+  { name: "Tenable.sc / SecurityCenter (JSON)", format: "JSON", vendors: "Tenable.sc JSON vulnerability finding", detector: "tsc_version + plugin_id + repository_id + scan_policy/severity in JSON" },
+  { name: "Qualys VMDR (JSON)", format: "JSON", vendors: "Qualys VMDR JSON detection event", detector: "qualys_version + qid + detection_status + subscription_id/cloud_agent in JSON" },
+  { name: "OpenVAS/Greenbone (JSON)", format: "JSON", vendors: "OpenVAS / Greenbone GVM JSON scan result", detector: "openvas_version + nvt_oid + task_id + report_id/threat in JSON" },
+  { name: "Axonius (JSON)", format: "JSON", vendors: "Axonius JSON asset discovery event", detector: "axonius_version + device_id + adapter_name + enforcement_id/query_id in JSON" },
+
+  // ── Batch 132: Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron
+  { name: "Microsoft Intune (syslog)", format: "Syslog/Text", vendors: "Microsoft Intune MDM/MAM platform syslog", detector: "microsoft-intune|intune-agent|intune-mdm keyword with intune_version=|device_id=|compliance_state=|enrollment_type= fields" },
+  { name: "Jamf Pro (syslog)", format: "Syslog/Text", vendors: "Jamf Pro Apple MDM server syslog", detector: "jamf-pro|jamf-server|jamfpro-agent keyword with jamf_version=|computer_id=|policy_id=|mdm_command= fields" },
+  { name: "VMware Workspace ONE (syslog)", format: "Syslog/Text", vendors: "VMware Workspace ONE UEM / AirWatch MDM syslog", detector: "vmware-workspace-one|airwatch-agent|workspace-one-uem keyword with airwatch_version=|device_uuid=|enrollment_status=|profile_id= fields" },
+  { name: "BlackBerry UEM (syslog)", format: "Syslog/Text", vendors: "BlackBerry UEM enterprise mobility management syslog", detector: "blackberry-uem|bb-uem-server|blackberry-mdm keyword with uem_version=|device_pin=|activation_type=|container_id= fields" },
+  { name: "Ivanti MobileIron (syslog)", format: "Syslog/Text", vendors: "Ivanti MobileIron Core/Sentry MDM syslog", detector: "ivanti-mobileiron|mobileiron-core|mobileiron-sentry keyword with mobileiron_version=|device_uuid=|registration_state=|space_id= fields" },
+  { name: "Microsoft Intune (JSON)", format: "JSON", vendors: "Microsoft Intune JSON device compliance event", detector: "intune_version + device_id + compliance_state + enrollment_type/policy_name in JSON" },
+  { name: "Jamf Pro (JSON)", format: "JSON", vendors: "Jamf Pro JSON MDM command/policy event", detector: "jamf_version + computer_id + policy_id + checkin_frequency/mdm_command in JSON" },
+  { name: "VMware Workspace ONE (JSON)", format: "JSON", vendors: "VMware Workspace ONE / AirWatch JSON enrollment event", detector: "airwatch_version + device_uuid + enrollment_status + profile_id/aw_command in JSON" },
+  { name: "BlackBerry UEM (JSON)", format: "JSON", vendors: "BlackBerry UEM JSON device activation event", detector: "uem_version + device_pin + activation_type + container_id/uem_policy in JSON" },
+  { name: "Ivanti MobileIron (JSON)", format: "JSON", vendors: "Ivanti MobileIron JSON device registration event", detector: "mobileiron_version + device_uuid + registration_state + space_id/mi_command in JSON" },
+
+  // ── Batch 131: Jira SM, Zendesk, Salesforce SC, SAP SolMan, ManageEngine SD ───────────────────
+  { name: "Jira Service Management (syslog)", format: "Syslog/Text", vendors: "Jira Service Management IT service management syslog", detector: "jira-service-management|jira-sm-server|jsm-agent keyword with jsm_version=|ticket_id=|queue_id=|sla_breach= fields" },
+  { name: "Zendesk (syslog)", format: "Syslog/Text", vendors: "Zendesk customer service platform syslog", detector: "zendesk-server|zendesk-agent|zendesk-support keyword with zendesk_version=|ticket_id=|channel=|assignee_id= fields" },
+  { name: "Salesforce Service Cloud (syslog)", format: "Syslog/Text", vendors: "Salesforce Service Cloud CRM/support platform syslog", detector: "salesforce-service-cloud|sfdc-service|salesforce-crm-service keyword with sfsc_version=|case_id=|org_id=|record_type= fields" },
+  { name: "SAP Solution Manager (syslog)", format: "Syslog/Text", vendors: "SAP Solution Manager ERP service management syslog", detector: "sap-solution-manager|sapsolman-agent|solman-server keyword with solman_version=|system_id=|client_id=|transport_id= fields" },
+  { name: "ManageEngine ServiceDesk Plus (syslog)", format: "Syslog/Text", vendors: "ManageEngine ServiceDesk Plus ITSM syslog", detector: "manageengine-servicedesk|servicedesk-plus-server|sdp-agent keyword with sdp_version=|request_id=|technician_id=|category_id= fields" },
+  { name: "Jira Service Management (JSON)", format: "JSON", vendors: "Jira Service Management JSON ticket event", detector: "jsm_version + ticket_id + queue_id + sla_breach/request_type in JSON" },
+  { name: "Zendesk (JSON)", format: "JSON", vendors: "Zendesk JSON ticket/channel event", detector: "zendesk_version + ticket_id + assignee_id + channel/satisfaction_rating in JSON" },
+  { name: "Salesforce Service Cloud (JSON)", format: "JSON", vendors: "Salesforce Service Cloud JSON case event", detector: "sfsc_version + case_id + org_id + record_type/entitlement_id in JSON" },
+  { name: "SAP Solution Manager (JSON)", format: "JSON", vendors: "SAP Solution Manager JSON incident/transport event", detector: "solman_version + system_id + client_id + transport_id/incident_id in JSON" },
+  { name: "ManageEngine ServiceDesk Plus (JSON)", format: "JSON", vendors: "ManageEngine ServiceDesk Plus JSON request event", detector: "sdp_version + request_id + technician_id + category_id/site_id in JSON" },
 
   // ── Batch 130: Stamus, Gatewatcher, Awake, Lastline, StellarCyber ──────────────────────────────
   { name: "Stamus Networks NDR (syslog)", format: "Syslog/Text", vendors: "Stamus Networks NDR suricata-based syslog", detector: "stamus-networks|stamus-ndr keyword with stamus_version=|threat_signature=|kill_chain= fields" },

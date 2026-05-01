@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,570+ Log Parsers (130 Batches)**
+**Version 0.8.3** | Free & Open Source | Enterprise-Grade Security | **1,617+ Log Parsers (135 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 1,570+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 1,617+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,570+ parsers, all formats)   │
+  ──────────────────►  Log Parser (1,617+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -179,7 +179,7 @@ Navigate to **AI Analyst** and type a natural language query:
 | **AI Analyst** | Agentic natural language investigation |
 | **Log Search (ExQL)** | Splunk-style query language |
 | **Threat Intel** | IOC management, STIX/TAXII feeds |
-| **BLADE / UEBA** | Behavioral anomaly detection |
+| **BLADE / UEBA** | 22 behavioral anomaly detectors (Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access) |
 | **Network Hierarchy** | Asset and segment management |
 | **SOAR** | Playbook automation, 16 action types, 5 built-in templates, import/export, real execution engine |
 | **Reports** | Compliance and executive reports |
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,570+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,617+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,570+ log parsers** built across **130 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,617+ log parsers** built across **135 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -267,6 +267,11 @@ All formats produce the same normalized output:
 | 128 | CASB/SSE (Netskope, Zscaler ZIA, McAfee MVISION Cloud, Symantec CloudSOC, MS Defender Cloud Apps) |
 | 129 | Email Security AI (Abnormal Security, Area 1, Agari, IRONSCALES, Vade Secure) |
 | 130 | NDR/Open XDR (Stamus Networks, Gatewatcher, Awake Security, Lastline, Stellar Cyber) |
+| 131 | ITSM Extended (Jira Service Management, Zendesk, Salesforce Service Cloud, SAP Solution Manager, ManageEngine ServiceDesk) |
+| 132 | MDM/UEM (Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron) |
+| 133 | Vulnerability Management (Rapid7 InsightVM, Tenable.sc, Qualys VMDR, OpenVAS/Greenbone, Axonius) |
+| 134 | SIEM Platforms (Devo, Exabeam, LogSentinel, AT&T USM Anywhere, FortiSIEM) |
+| 135 | Network Infrastructure (Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks) |
 
 ### Platform Coverage by Category
 
@@ -289,16 +294,19 @@ Okta, Duo Security, Azure AD / Entra ID, Ping Identity, OneLogin, JumpCloud, Aut
 Proofpoint, Mimecast, Barracuda Email Security, Microsoft 365 (Exchange Online, Defender for Office), Google Workspace, Zscaler (ZIA/ZPA), Netskope, Symantec Web Security / CloudSOC, Blue Coat / Broadcom, Cisco Email Security, IronPort, Abnormal Security, Area 1 (Cloudflare Email Security), Agari Email Fraud Protection, IRONSCALES, Vade Secure, Microsoft Defender for Cloud Apps (CASB), McAfee MVISION Cloud, Palo Alto Prisma Access (SASE/SSE)
 
 **SIEM / Logging / Observability**
-Splunk Enterprise, IBM QRadar, LogRhythm, Elastic SIEM, Graylog, Datadog, New Relic, Dynatrace, Grafana / Loki, Sumo Logic, Humio / Falcon LogScale, Securonix, LogPoint, Microsoft Sentinel
+Splunk Enterprise, IBM QRadar, LogRhythm, Elastic SIEM, Graylog, Datadog, New Relic, Dynatrace, Grafana / Loki, Sumo Logic, Humio / Falcon LogScale, Securonix, LogPoint, Microsoft Sentinel, Devo, Exabeam, LogSentinel, AT&T USM Anywhere, FortiSIEM
 
 **SOAR & Incident Response**
-Palo Alto XSOAR (Demisto), Splunk SOAR (Phantom), IBM Resilient, Siemplify (Google SecOps), Tines, Torq, SwimLane, Shuffle SOAR, D3 Security SecureOps, TheHive, Cortex XSOAR, PagerDuty, VictorOps
+Palo Alto XSOAR (Demisto), Splunk SOAR (Phantom), IBM Resilient, Siemplify (Google SecOps), Tines, Torq, SwimLane, Shuffle SOAR, D3 Security SecureOps, TheHive, Cortex XSOAR, PagerDuty, VictorOps/Splunk On-Call, Google Chat, Slack, Microsoft Teams, Jira, ServiceNow, OpsGenie, Splunk HEC
 
 **DevOps / CI/CD / Cloud-Native**
 Docker, Kubernetes (API Server, kubelet, audit), AWS ECS, GitLab, GitHub Actions, Jenkins, Terraform Cloud, HashiCorp Vault / Consul, ArgoCD, Ansible Tower, Chef, Puppet, CircleCI, Travis CI, Rancher / Rancher Desktop, KubeArmor (runtime security), Security Onion (NSM), Elastic Packetbeat
 
 **ITSM & Service Management**
-Freshdesk, Intercom, Ivanti ITSM (Cherwell), Matrix42 Workspace Management, SysAid, HaloITSM
+Freshdesk, Intercom, Ivanti ITSM (Cherwell), Matrix42 Workspace Management, SysAid, HaloITSM, Jira Service Management, Zendesk, Salesforce Service Cloud, SAP Solution Manager, ManageEngine ServiceDesk Plus
+
+**MDM / UEM**
+Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron
 
 **Databases**
 PostgreSQL, MySQL, MongoDB, Redis, Elasticsearch, Apache Cassandra, Oracle DB, Microsoft SQL Server, Snowflake, BigQuery, ClickHouse, CockroachDB, Couchbase, Apache Druid
@@ -307,7 +315,10 @@ PostgreSQL, MySQL, MongoDB, Redis, Elasticsearch, Apache Cassandra, Oracle DB, M
 OWASP ZAP, Burp Suite Enterprise, Veracode, Checkmarx, SonarQube, Snyk, Qualys WAS, Rapid7 InsightAppSec, HCL AppScan, Brakeman, Semgrep, GitLeaks, TruffleHog
 
 **Vulnerability Management**
-Tenable (Nessus / Tenable.io), Qualys VMDR, Rapid7 InsightVM, OpenVAS / Greenbone, Microsoft Defender Vulnerability Management, Wiz, Orca Security, Lacework, Prisma Cloud, Aqua Security, Sysdig, Trivy
+Tenable (Nessus / Tenable.io / Tenable.sc), Qualys VMDR, Rapid7 InsightVM, OpenVAS / Greenbone, Microsoft Defender Vulnerability Management, Wiz, Orca Security, Lacework, Prisma Cloud, Aqua Security, Sysdig, Trivy, Axonius (asset intelligence)
+
+**Network Infrastructure / Switching**
+Cisco Nexus (NX-OS), Arista EOS, Juniper EX Series, HPE Aruba (ArubaOS-Switch), Extreme Networks (ExtremeXOS)
 
 **Industrial / OT / ICS**
 Claroty, Dragos Platform, Nozomi Networks, Armis, Radiflow, Siemens SINEMA, Rockwell Automation, Honeywell Forge, Bayshore Networks, Indegy (Tenable OT), CyberX (Microsoft Defender for IoT), Medigate (Claroty Health), Ordr, Zingbox
