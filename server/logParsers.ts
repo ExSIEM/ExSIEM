@@ -5482,6 +5482,106 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 104 — Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel ───────────────────────────
+
+// Temporal workflow engine syslog
+//   temporal-frontend: namespace=TMP-myapp workflow_id=wf-001 run_id=run-123 activity=ProcessOrder src_ip=10.1.2.3 latency_ms=45 temporal_version=1.23.0
+function parseTemporalSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:temporal[.\-]frontend|temporal[.\-]history|temporal[.\-]matching|temporal[.\-]worker)\b/i.test(line)) return null;
+  if (!/\b(?:namespace=TMP-|temporal_alert=|workflow_id=|temporal_version=|activity=|run_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ns = line.match(/namespace=([\w.\-]+)/i)?.[1];
+  const wfId = line.match(/workflow_id=([\w.\-]+)/i)?.[1];
+  const activity = line.match(/activity=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "temporal", level: lvl, category: "workflow-engine",
+    message: `Temporal: namespace=${ns ?? "?"}${wfId ? ` wf=${wfId}` : ""}${activity ? ` activity=${activity}` : ""}${srcIp ? ` src=${srcIp}` : ""}${latency ? ` lat=${latency}ms` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "temporal-syslog",
+  };
+}
+
+// Netflix Conductor syslog
+//   conductor-server: workflow=CDR-orderFlow taskId=task-456 src_ip=10.2.3.4 status=COMPLETED conductor_version=3.15.0
+function parseConductorSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:conductor[.\-]server|conductor[.\-]worker|conductor[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:workflow=CDR-|conductor_alert=|taskId=|conductor_version=|status=COMPLETED|status=FAILED)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const wf = line.match(/workflow=([\w.\-]+)/i)?.[1];
+  const taskId = line.match(/taskId=([\w.\-]+)/i)?.[1];
+  const status = line.match(/status=([\w]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = status === "FAILED" || error ? "error" : "info";
+  return {
+    timestamp: ts, source: "conductor", level: lvl, category: "workflow-engine",
+    message: `Conductor: workflow=${wf ?? "?"}${taskId ? ` task=${taskId}` : ""}${status ? ` status=${status}` : ""}${srcIp ? ` src=${srcIp}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "conductor-syslog",
+  };
+}
+
+// Zeebe / Camunda Platform 8 syslog
+//   zeebe-broker: process=ZBE-order-process instance_key=2251799814 job_type=payment src_ip=10.3.4.5 partition=1 zeebe_version=8.4.0
+function parseZeebeSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zeebe[.\-]broker|zeebe[.\-]gateway|zeebe[.\-]node|camunda[.\-]zeebe)\b/i.test(line)) return null;
+  if (!/\b(?:process=ZBE-|zeebe_alert=|instance_key=|zeebe_version=|job_type=|partition=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const process = line.match(/process=([\w.\-]+)/i)?.[1];
+  const jobType = line.match(/job_type=([\w.\-]+)/i)?.[1];
+  const instanceKey = line.match(/instance_key=(\d+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "zeebe", level: lvl, category: "workflow-engine",
+    message: `Zeebe: process=${process ?? "?"}${jobType ? ` job=${jobType}` : ""}${instanceKey ? ` instance=${instanceKey}` : ""}${srcIp ? ` src=${srcIp}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "zeebe-syslog",
+  };
+}
+
+// Camunda BPM (v7) syslog
+//   camunda-engine: process=CBP-invoiceProcess task=approveInvoice assignee=user1 src_ip=10.4.5.6 duration_ms=2000 camunda_version=7.21.0
+function parseCamundaBPMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:camunda[.\-]engine|camunda[.\-]server|camunda[.\-]bpm|camunda[.\-]platform)\b/i.test(line)) return null;
+  if (!/\b(?:process=CBP-|camunda_alert=|task=|camunda_version=|assignee=|duration_ms=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const process = line.match(/process=([\w.\-]+)/i)?.[1];
+  const task = line.match(/task=([\w.\-]+)/i)?.[1];
+  const assignee = line.match(/assignee=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const duration = line.match(/duration_ms=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "camunda-bpm", level: lvl, category: "workflow-engine",
+    message: `CamundaBPM: process=${process ?? "?"}${task ? ` task=${task}` : ""}${assignee ? ` assignee=${assignee}` : ""}${srcIp ? ` src=${srcIp}` : ""}${duration ? ` dur=${duration}ms` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, user: assignee, rawLine: line, parserUsed: "camunda-bpm-syslog",
+  };
+}
+
+// Apache Camel syslog
+//   camel-route: route=CAM-orderRoute exchange_id=exc-789 src_ip=10.5.6.7 elapsed_ms=120 camel_version=4.4.0 status=Completed
+function parseApacheCamelSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:camel[.\-]route|camel[.\-]context|camel[.\-]server|apache[.\-]camel)\b/i.test(line)) return null;
+  if (!/\b(?:route=CAM-|camel_alert=|exchange_id=|camel_version=|elapsed_ms=|status=Completed|status=Failed)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const route = line.match(/route=([\w.\-]+)/i)?.[1];
+  const exchangeId = line.match(/exchange_id=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const elapsed = line.match(/elapsed_ms=(\d+)/i)?.[1];
+  const status = line.match(/status=([\w]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = status === "Failed" || error ? "error" : "info";
+  return {
+    timestamp: ts, source: "apache-camel", level: lvl, category: "integration",
+    message: `ApacheCamel: route=${route ?? "?"}${exchangeId ? ` exchange=${exchangeId}` : ""}${srcIp ? ` src=${srcIp}` : ""}${elapsed ? ` elapsed=${elapsed}ms` : ""}${status ? ` status=${status}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "apache-camel-syslog",
+  };
+}
+
 // ── Batch 103 — Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium ────────────────────
 
 // Redpanda syslog
@@ -10227,6 +10327,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 104 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Temporal JSON event
+//   { "namespace": "TMP-myapp", "workflow_id": "wf-001", "run_id": "run-123", "activity": "ProcessOrder", "latency_ms": 45, "temporal_version": "1.23.0" }
+function parseTemporalJson(obj: any): NormalizedLog | null {
+  if (!obj?.namespace || !/^TMP-/i.test(obj.namespace)) return null;
+  if (!obj?.temporal_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Temporal namespace=${obj.namespace} wf=${obj.workflow_id ?? "?"} activity=${obj.activity ?? "?"}`;
+  return { timestamp: ts, source: "temporal", level: lvl, category: "workflow-engine", message: msg, sourceIp: obj.source_ip, user: obj.user, hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "temporal-json" };
+}
+
+// Netflix Conductor JSON event
+//   { "workflow": "CDR-orderFlow", "taskId": "task-456", "status": "COMPLETED", "conductor_version": "3.15.0" }
+function parseConductorJson(obj: any): NormalizedLog | null {
+  if (!obj?.workflow || !/^CDR-/i.test(obj.workflow)) return null;
+  if (!obj?.conductor_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.status === "FAILED" || obj.error ? "error" : "info");
+  const msg = obj.message ?? `Conductor workflow=${obj.workflow} task=${obj.taskId ?? "?"} status=${obj.status ?? "?"}`;
+  return { timestamp: ts, source: "conductor", level: lvl, category: "workflow-engine", message: msg, sourceIp: obj.source_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "conductor-json" };
+}
+
+// Zeebe / Camunda Platform 8 JSON event
+//   { "process": "ZBE-order-process", "instance_key": 2251799814, "job_type": "payment", "zeebe_version": "8.4.0" }
+function parseZeebeJson(obj: any): NormalizedLog | null {
+  if (!obj?.process || !/^ZBE-/i.test(obj.process)) return null;
+  if (!obj?.zeebe_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Zeebe process=${obj.process} job=${obj.job_type ?? "?"} instance=${obj.instance_key ?? "?"}`;
+  return { timestamp: ts, source: "zeebe", level: lvl, category: "workflow-engine", message: msg, sourceIp: obj.source_ip, user: obj.user, hostname: obj.host ?? obj.broker, rawLine: JSON.stringify(obj), parserUsed: "zeebe-json" };
+}
+
+// Camunda BPM (v7) JSON event
+//   { "process": "CBP-invoiceProcess", "task": "approveInvoice", "assignee": "user1", "duration_ms": 2000, "camunda_version": "7.21.0" }
+function parseCamundaBPMJson(obj: any): NormalizedLog | null {
+  if (!obj?.process || !/^CBP-/i.test(obj.process)) return null;
+  if (!obj?.camunda_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `CamundaBPM process=${obj.process} task=${obj.task ?? "?"} assignee=${obj.assignee ?? "?"}`;
+  return { timestamp: ts, source: "camunda-bpm", level: lvl, category: "workflow-engine", message: msg, sourceIp: obj.source_ip, user: obj.assignee ?? obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "camunda-bpm-json" };
+}
+
+// Apache Camel JSON event
+//   { "route": "CAM-orderRoute", "exchange_id": "exc-789", "elapsed_ms": 120, "status": "Completed", "camel_version": "4.4.0" }
+function parseApacheCamelJson(obj: any): NormalizedLog | null {
+  if (!obj?.route || !/^CAM-/i.test(obj.route)) return null;
+  if (!obj?.camel_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.status === "Failed" || obj.error ? "error" : "info");
+  const msg = obj.message ?? `ApacheCamel route=${obj.route} exchange=${obj.exchange_id ?? "?"} status=${obj.status ?? "?"}`;
+  return { timestamp: ts, source: "apache-camel", level: lvl, category: "integration", message: msg, sourceIp: obj.source_ip, user: obj.user, hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "apache-camel-json" };
 }
 
 // ── Batch 103 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -32784,6 +32941,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 104 JSON parsers — Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel
+    const temporalJ = parseTemporalJson(obj); if (temporalJ) return temporalJ;
+    const conductorJ = parseConductorJson(obj); if (conductorJ) return conductorJ;
+    const zeebeJ = parseZeebeJson(obj); if (zeebeJ) return zeebeJ;
+    const camundaBPMJ = parseCamundaBPMJson(obj); if (camundaBPMJ) return camundaBPMJ;
+    const camelJ = parseApacheCamelJson(obj); if (camelJ) return camelJ;
+
     // ── Batch 103 JSON parsers — Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium
     const redpandaJ = parseRedpandaJson(obj); if (redpandaJ) return redpandaJ;
     const pulsarJ = parseApachePulsarJson(obj); if (pulsarJ) return pulsarJ;
@@ -36558,6 +36722,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 104 — Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel ───────────────────────────
+
+  // 667. Temporal workflow engine
+  if (/\b(?:temporal[.\-]frontend|temporal[.\-]history|temporal[.\-]matching|temporal[.\-]worker)\b/i.test(trimmed) && /\b(?:namespace=TMP-|temporal_alert=|workflow_id=|temporal_version=|activity=|run_id=)\b/i.test(trimmed)) {
+    const parsed = parseTemporalSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 668. Netflix Conductor
+  if (/\b(?:conductor[.\-]server|conductor[.\-]worker|conductor[.\-]proxy)\b/i.test(trimmed) && /\b(?:workflow=CDR-|conductor_alert=|taskId=|conductor_version=|status=COMPLETED|status=FAILED)\b/i.test(trimmed)) {
+    const parsed = parseConductorSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 669. Zeebe / Camunda Platform 8
+  if (/\b(?:zeebe[.\-]broker|zeebe[.\-]gateway|zeebe[.\-]node|camunda[.\-]zeebe)\b/i.test(trimmed) && /\b(?:process=ZBE-|zeebe_alert=|instance_key=|zeebe_version=|job_type=|partition=)\b/i.test(trimmed)) {
+    const parsed = parseZeebeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 670. Camunda BPM (v7)
+  if (/\b(?:camunda[.\-]engine|camunda[.\-]server|camunda[.\-]bpm|camunda[.\-]platform)\b/i.test(trimmed) && /\b(?:process=CBP-|camunda_alert=|task=|camunda_version=|assignee=|duration_ms=)\b/i.test(trimmed)) {
+    const parsed = parseCamundaBPMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 671. Apache Camel
+  if (/\b(?:camel[.\-]route|camel[.\-]context|camel[.\-]server|apache[.\-]camel)\b/i.test(trimmed) && /\b(?:route=CAM-|camel_alert=|exchange_id=|camel_version=|elapsed_ms=|status=Completed|status=Failed)\b/i.test(trimmed)) {
+    const parsed = parseApacheCamelSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 103 — Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium ────────────────────
 
   // 662. Redpanda
@@ -39672,6 +39868,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 104: Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel ──────────────────────────────
+  { name: "Temporal (syslog)", format: "Syslog/Text", vendors: "Temporal workflow engine syslog", detector: "temporal-frontend|temporal-history keyword with namespace=TMP-|temporal_version=|workflow_id= fields" },
+  { name: "Netflix Conductor (syslog)", format: "Syslog/Text", vendors: "Netflix Conductor workflow server syslog", detector: "conductor-server|conductor-worker keyword with workflow=CDR-|conductor_version=|status=COMPLETED fields" },
+  { name: "Zeebe (syslog)", format: "Syslog/Text", vendors: "Zeebe / Camunda Platform 8 broker syslog", detector: "zeebe-broker|zeebe-gateway keyword with process=ZBE-|zeebe_version=|instance_key= fields" },
+  { name: "Camunda BPM (syslog)", format: "Syslog/Text", vendors: "Camunda BPM v7 engine syslog", detector: "camunda-engine|camunda-bpm keyword with process=CBP-|camunda_version=|assignee= fields" },
+  { name: "Apache Camel (syslog)", format: "Syslog/Text", vendors: "Apache Camel integration route syslog", detector: "camel-route|apache-camel keyword with route=CAM-|camel_version=|exchange_id= fields" },
+  { name: "Temporal (JSON)", format: "JSON", vendors: "Temporal workflow engine JSON event", detector: "namespace (TMP-*) + workflow_id + activity + temporal_version in JSON" },
+  { name: "Netflix Conductor (JSON)", format: "JSON", vendors: "Netflix Conductor workflow engine JSON event", detector: "workflow (CDR-*) + taskId + status + conductor_version in JSON" },
+  { name: "Zeebe (JSON)", format: "JSON", vendors: "Zeebe / Camunda Platform 8 JSON event", detector: "process (ZBE-*) + instance_key + job_type + zeebe_version in JSON" },
+  { name: "Camunda BPM (JSON)", format: "JSON", vendors: "Camunda BPM v7 engine JSON event", detector: "process (CBP-*) + task + assignee + camunda_version in JSON" },
+  { name: "Apache Camel (JSON)", format: "JSON", vendors: "Apache Camel integration route JSON event", detector: "route (CAM-*) + exchange_id + elapsed_ms + camel_version in JSON" },
 
   // ── Batch 103: Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium ──────────────────────────────
   { name: "Redpanda (syslog)", format: "Syslog/Text", vendors: "Redpanda streaming broker syslog", detector: "redpanda-broker|redpanda-cluster keyword with topic=RPD-|redpanda_version=|producer_id= fields" },
