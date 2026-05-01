@@ -5482,6 +5482,105 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 103 — Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium ────────────────────
+
+// Redpanda syslog
+//   redpanda-broker: topic=RPD-orders partition=3 producer_id=rpd-prod-1 src_ip=10.2.3.4 offset=18500 latency_ms=12 redpanda_version=23.3.1
+function parseRedpandaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:redpanda[.\-]broker|redpanda[.\-]node|redpanda[.\-]cluster|redpanda[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:topic=RPD-|redpanda_alert=|partition=|redpanda_version=|producer_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const topic = line.match(/topic=([\w.\-/]+)/i)?.[1];
+  const partition = line.match(/partition=(\d+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const offset = line.match(/offset=(\d+)/i)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "redpanda", level: lvl, category: "message-broker",
+    message: `Redpanda: topic=${topic ?? "?"}${partition !== undefined ? ` partition=${partition}` : ""}${srcIp ? ` src=${srcIp}` : ""}${offset ? ` offset=${offset}` : ""}${latency ? ` lat=${latency}ms` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "redpanda-syslog",
+  };
+}
+
+// Apache Pulsar syslog
+//   pulsar-broker: topic=persistent://PPL-tenant/namespace/orders subscription=sub-1 src_ip=10.3.4.5 msg_throughput=1500 pulsar_version=3.2.0
+function parseApachePulsarSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:pulsar[.\-]broker|pulsar[.\-]proxy|pulsar[.\-]bookkeeper|pulsar[.\-]zookeeper)\b/i.test(line)) return null;
+  if (!/\b(?:topic=persistent:\/\/PPL-|pulsar_alert=|subscription=|pulsar_version=|msg_throughput=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const topic = line.match(/topic=([\w.:\/\-]+)/i)?.[1];
+  const subscription = line.match(/subscription=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const throughput = line.match(/msg_throughput=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "apache-pulsar", level: lvl, category: "message-broker",
+    message: `Pulsar: topic=${topic ?? "?"}${subscription ? ` sub=${subscription}` : ""}${srcIp ? ` src=${srcIp}` : ""}${throughput ? ` throughput=${throughput}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "apache-pulsar-syslog",
+  };
+}
+
+// NATS Server syslog
+//   nats-server: subject=NTS-orders.created client_id=nts-client-1 src_ip=10.4.5.6 msgs_sent=2500 nats_version=2.10.4
+function parseNATSServerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:nats[.\-]server|nats[.\-]cluster|nats[.\-]gateway|nats[.\-]leaf)\b/i.test(line)) return null;
+  if (!/\b(?:subject=NTS-|nats_alert=|client_id=|nats_version=|msgs_sent=|jetstream_enabled=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const subject = line.match(/subject=([\w.\-*>]+)/i)?.[1];
+  const clientId = line.match(/client_id=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const msgsSent = line.match(/msgs_sent=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "nats-server", level: lvl, category: "message-broker",
+    message: `NATS: subject=${subject ?? "?"}${clientId ? ` client=${clientId}` : ""}${srcIp ? ` src=${srcIp}` : ""}${msgsSent ? ` msgs_sent=${msgsSent}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "nats-server-syslog",
+  };
+}
+
+// Kafka Connect syslog
+//   kafka-connect: connector=KFC-jdbc-sink task=0 src_ip=10.5.6.7 records_sent=5000 connect_version=3.6.0 status=RUNNING
+function parseKafkaConnectSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kafka[.\-]connect|connect[.\-]worker|connect[.\-]distributed|connect[.\-]standalone)\b/i.test(line)) return null;
+  if (!/\b(?:connector=KFC-|connect_alert=|task=|connect_version=|records_sent=|status=RUNNING|status=FAILED)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const connector = line.match(/connector=([\w.\-]+)/i)?.[1];
+  const task = line.match(/task=(\d+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const records = line.match(/records_sent=(\d+)/i)?.[1];
+  const status = line.match(/status=([\w]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = status === "FAILED" || error ? "error" : "info";
+  return {
+    timestamp: ts, source: "kafka-connect", level: lvl, category: "data-integration",
+    message: `KafkaConnect: connector=${connector ?? "?"}${task !== undefined ? ` task=${task}` : ""}${srcIp ? ` src=${srcIp}` : ""}${records ? ` records=${records}` : ""}${status ? ` status=${status}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "kafka-connect-syslog",
+  };
+}
+
+// Debezium syslog
+//   debezium-engine: connector=DBZ-postgres-orders table=public.orders src_ip=10.6.7.8 events_captured=1200 debezium_version=2.5.0
+function parseDebeziumSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:debezium[.\-]engine|debezium[.\-]connector|debezium[.\-]server|dbz[.\-]engine)\b/i.test(line)) return null;
+  if (!/\b(?:connector=DBZ-|debezium_alert=|table=|debezium_version=|events_captured=|snapshot_mode=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const connector = line.match(/connector=([\w.\-]+)/i)?.[1];
+  const table = line.match(/table=([\w.]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const events = line.match(/events_captured=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "debezium", level: lvl, category: "data-integration",
+    message: `Debezium: connector=${connector ?? "?"}${table ? ` table=${table}` : ""}${srcIp ? ` src=${srcIp}` : ""}${events ? ` events=${events}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "debezium-syslog",
+  };
+}
+
 // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
 
 // AWS Bedrock syslog
@@ -10128,6 +10227,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 103 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Redpanda JSON event
+//   { "topic": "RPD-orders", "partition": 3, "offset": 18500, "producer_id": "rpd-prod-1", "latency_ms": 12, "redpanda_version": "23.3.1" }
+function parseRedpandaJson(obj: any): NormalizedLog | null {
+  if (!obj?.topic || !/^RPD-/i.test(obj.topic)) return null;
+  if (!obj?.redpanda_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Redpanda topic=${obj.topic} partition=${obj.partition ?? "?"} offset=${obj.offset ?? "?"}`;
+  return { timestamp: ts, source: "redpanda", level: lvl, category: "message-broker", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "redpanda-json" };
+}
+
+// Apache Pulsar JSON event
+//   { "topic": "persistent://PPL-tenant/ns/orders", "subscription": "sub-1", "msg_throughput": 1500, "pulsar_version": "3.2.0" }
+function parseApachePulsarJson(obj: any): NormalizedLog | null {
+  if (!obj?.topic || !/persistent:\/\/PPL-/i.test(obj.topic)) return null;
+  if (!obj?.pulsar_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Pulsar topic=${obj.topic} subscription=${obj.subscription ?? "?"}`;
+  return { timestamp: ts, source: "apache-pulsar", level: lvl, category: "message-broker", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.host ?? obj.broker, rawLine: JSON.stringify(obj), parserUsed: "apache-pulsar-json" };
+}
+
+// NATS Server JSON event
+//   { "subject": "NTS-orders.created", "client_id": "nts-client-1", "msgs_sent": 2500, "nats_version": "2.10.4" }
+function parseNATSServerJson(obj: any): NormalizedLog | null {
+  if (!obj?.subject || !/^NTS-/i.test(obj.subject)) return null;
+  if (!obj?.nats_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `NATS subject=${obj.subject} client=${obj.client_id ?? "?"} msgs_sent=${obj.msgs_sent ?? "?"}`;
+  return { timestamp: ts, source: "nats-server", level: lvl, category: "message-broker", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.host ?? obj.server, rawLine: JSON.stringify(obj), parserUsed: "nats-server-json" };
+}
+
+// Kafka Connect JSON event
+//   { "connector": "KFC-jdbc-sink", "task": 0, "records_sent": 5000, "connect_version": "3.6.0", "status": "RUNNING" }
+function parseKafkaConnectJson(obj: any): NormalizedLog | null {
+  if (!obj?.connector || !/^KFC-/i.test(obj.connector)) return null;
+  if (!obj?.connect_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.status === "FAILED" || obj.error ? "error" : "info");
+  const msg = obj.message ?? `KafkaConnect connector=${obj.connector} task=${obj.task ?? 0} status=${obj.status ?? "?"} records=${obj.records_sent ?? "?"}`;
+  return { timestamp: ts, source: "kafka-connect", level: lvl, category: "data-integration", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.host ?? obj.worker, rawLine: JSON.stringify(obj), parserUsed: "kafka-connect-json" };
+}
+
+// Debezium JSON event
+//   { "connector": "DBZ-postgres-orders", "table": "public.orders", "events_captured": 1200, "debezium_version": "2.5.0" }
+function parseDebeziumJson(obj: any): NormalizedLog | null {
+  if (!obj?.connector || !/^DBZ-/i.test(obj.connector)) return null;
+  if (!obj?.debezium_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Debezium connector=${obj.connector} table=${obj.table ?? "?"} events=${obj.events_captured ?? "?"}`;
+  return { timestamp: ts, source: "debezium", level: lvl, category: "data-integration", message: msg, sourceIp: obj.source_ip, user: obj.user, hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "debezium-json" };
 }
 
 // ── Batch 102 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -32628,6 +32784,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 103 JSON parsers — Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium
+    const redpandaJ = parseRedpandaJson(obj); if (redpandaJ) return redpandaJ;
+    const pulsarJ = parseApachePulsarJson(obj); if (pulsarJ) return pulsarJ;
+    const natsJ = parseNATSServerJson(obj); if (natsJ) return natsJ;
+    const kafkaConnectJ = parseKafkaConnectJson(obj); if (kafkaConnectJ) return kafkaConnectJ;
+    const debeziumJ = parseDebeziumJson(obj); if (debeziumJ) return debeziumJ;
+
     // ── Batch 102 JSON parsers — Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid
     const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
     const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
@@ -36395,6 +36558,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 103 — Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium ────────────────────
+
+  // 662. Redpanda
+  if (/\b(?:redpanda[.\-]broker|redpanda[.\-]node|redpanda[.\-]cluster|redpanda[.\-]proxy)\b/i.test(trimmed) && /\b(?:topic=RPD-|redpanda_alert=|partition=|redpanda_version=|producer_id=)\b/i.test(trimmed)) {
+    const parsed = parseRedpandaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 663. Apache Pulsar
+  if (/\b(?:pulsar[.\-]broker|pulsar[.\-]proxy|pulsar[.\-]bookkeeper|pulsar[.\-]zookeeper)\b/i.test(trimmed) && /\b(?:topic=persistent:\/\/PPL-|pulsar_alert=|subscription=|pulsar_version=|msg_throughput=)\b/i.test(trimmed)) {
+    const parsed = parseApachePulsarSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 664. NATS Server
+  if (/\b(?:nats[.\-]server|nats[.\-]cluster|nats[.\-]gateway|nats[.\-]leaf)\b/i.test(trimmed) && /\b(?:subject=NTS-|nats_alert=|client_id=|nats_version=|msgs_sent=|jetstream_enabled=)\b/i.test(trimmed)) {
+    const parsed = parseNATSServerSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 665. Kafka Connect
+  if (/\b(?:kafka[.\-]connect|connect[.\-]worker|connect[.\-]distributed|connect[.\-]standalone)\b/i.test(trimmed) && /\b(?:connector=KFC-|connect_alert=|task=|connect_version=|records_sent=|status=RUNNING|status=FAILED)\b/i.test(trimmed)) {
+    const parsed = parseKafkaConnectSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 666. Debezium CDC
+  if (/\b(?:debezium[.\-]engine|debezium[.\-]connector|debezium[.\-]server|dbz[.\-]engine)\b/i.test(trimmed) && /\b(?:connector=DBZ-|debezium_alert=|table=|debezium_version=|events_captured=|snapshot_mode=)\b/i.test(trimmed)) {
+    const parsed = parseDebeziumSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 102 — Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid ────────────────────────
 
   // 657. Milvus vector database
@@ -39477,6 +39672,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 103: Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium ──────────────────────────────
+  { name: "Redpanda (syslog)", format: "Syslog/Text", vendors: "Redpanda streaming broker syslog", detector: "redpanda-broker|redpanda-cluster keyword with topic=RPD-|redpanda_version=|producer_id= fields" },
+  { name: "Apache Pulsar (syslog)", format: "Syslog/Text", vendors: "Apache Pulsar message broker syslog", detector: "pulsar-broker|pulsar-proxy keyword with topic=persistent://PPL-|pulsar_version=|subscription= fields" },
+  { name: "NATS Server (syslog)", format: "Syslog/Text", vendors: "NATS Server / JetStream syslog", detector: "nats-server|nats-cluster keyword with subject=NTS-|nats_version=|msgs_sent= fields" },
+  { name: "Kafka Connect (syslog)", format: "Syslog/Text", vendors: "Kafka Connect worker syslog", detector: "kafka-connect|connect-worker keyword with connector=KFC-|connect_version=|records_sent= fields" },
+  { name: "Debezium CDC (syslog)", format: "Syslog/Text", vendors: "Debezium change-data-capture engine syslog", detector: "debezium-engine|debezium-connector keyword with connector=DBZ-|debezium_version=|events_captured= fields" },
+  { name: "Redpanda (JSON)", format: "JSON", vendors: "Redpanda streaming broker JSON event", detector: "topic (RPD-*) + partition + offset + redpanda_version in JSON" },
+  { name: "Apache Pulsar (JSON)", format: "JSON", vendors: "Apache Pulsar message broker JSON event", detector: "topic (persistent://PPL-*) + subscription + msg_throughput + pulsar_version in JSON" },
+  { name: "NATS Server (JSON)", format: "JSON", vendors: "NATS Server / JetStream JSON event", detector: "subject (NTS-*) + client_id + msgs_sent + nats_version in JSON" },
+  { name: "Kafka Connect (JSON)", format: "JSON", vendors: "Kafka Connect worker JSON event", detector: "connector (KFC-*) + task + records_sent + connect_version in JSON" },
+  { name: "Debezium CDC (JSON)", format: "JSON", vendors: "Debezium change-data-capture engine JSON event", detector: "connector (DBZ-*) + table + events_captured + debezium_version in JSON" },
 
   // ── Batch 102: Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid ──────────────────────────────
   { name: "Milvus (syslog)", format: "Syslog/Text", vendors: "Milvus vector database server/proxy syslog", detector: "milvus-server|milvus-standalone keyword with collection=MLV-|milvus_version=|nprobe= fields" },
