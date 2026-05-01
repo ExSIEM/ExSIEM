@@ -5482,6 +5482,108 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 123 — Asterisk PBX, FreeSWITCH, Kamailio, Twilio, Vonage ─────────────────────────────
+
+// Asterisk PBX security syslog
+//   asterisk-pbx: event=FAILED_CALL src=203.0.113.42 exten=1000 channel=SIP/anonymous proto=SIP reason=UNAUTHORIZED asterisk_version=20.6.0
+function parseAsteriskSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:asterisk[.\-]pbx|asterisk[.\-]server|asterisk[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:asterisk_version=|event=FAILED_CALL|event=INVALID_PASSWORD|event=REJECTED|proto=SIP|exten=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const event = line.match(/event=(\S+)/i)?.[1];
+  const src = line.match(/src=([\d.]+)/i)?.[1];
+  const exten = line.match(/exten=(\S+)/i)?.[1];
+  const proto = line.match(/proto=(\S+)/i)?.[1];
+  const reason = line.match(/reason=(\S+)/i)?.[1];
+  const level = event === "FAILED_CALL" || event === "INVALID_PASSWORD" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "asterisk-pbx", level, category: "voip",
+    message: `Asterisk: event=${event ?? "?"} proto=${proto ?? "SIP"}${src ? ` src=${src}` : ""}${exten ? ` exten=${exten}` : ""}${reason ? ` reason=${reason}` : ""}`,
+    sourceIp: src, hostname: host, rawLine: line, parserUsed: "parseAsteriskSyslog",
+  };
+}
+
+// FreeSWITCH syslog
+//   freeswitch-server: event=SECURITY_EVENT src=203.0.113.42 type=INVALID_PASSWORD user=bob realm=pbx.corp.com freeswitch_version=1.10.11
+function parseFreeSWITCHSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:freeswitch[.\-]server|freeswitch[.\-]agent|freeswitch[.\-]mod)\b/i.test(line)) return null;
+  if (!/\b(?:freeswitch_version=|event=SECURITY_EVENT|event=CHANNEL_CREATE|event=CHANNEL_HANGUP|type=INVALID_PASSWORD|realm=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const event = line.match(/event=(\S+)/i)?.[1];
+  const src = line.match(/src=([\d.]+)/i)?.[1];
+  const type = line.match(/type=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const realm = line.match(/realm=(\S+)/i)?.[1];
+  const level = event === "SECURITY_EVENT" || type === "INVALID_PASSWORD" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "freeswitch", level, category: "voip",
+    message: `FreeSWITCH: event=${event ?? "?"} type=${type ?? "?"}${src ? ` src=${src}` : ""}${user ? ` user=${user}` : ""}${realm ? ` realm=${realm}` : ""}`,
+    user, sourceIp: src, hostname: host, rawLine: line, parserUsed: "parseFreeSWITCHSyslog",
+  };
+}
+
+// Kamailio SIP proxy syslog
+//   kamailio-proxy: method=REGISTER src=203.0.113.42 from=sip:bob@corp.com to=sip:bob@corp.com status=401 reason=Unauthorized kamailio_version=5.7.0
+function parseKamailioSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:kamailio[.\-]proxy|kamailio[.\-]server|kamailio[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:kamailio_version=|method=REGISTER|method=INVITE|method=BYE|status=401|status=403|from=sip:|to=sip:)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const method = line.match(/method=(\w+)/i)?.[1];
+  const src = line.match(/src=([\d.]+)/i)?.[1];
+  const from = line.match(/from=sip:(\S+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const reason = line.match(/reason=(\S+)/i)?.[1];
+  const level = Number(status) === 401 || Number(status) === 403 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "kamailio", level, category: "voip",
+    message: `Kamailio: method=${method ?? "?"} status=${status ?? "?"}${src ? ` src=${src}` : ""}${from ? ` from=${from}` : ""}${reason ? ` reason=${reason}` : ""}`,
+    sourceIp: src, hostname: host, rawLine: line, parserUsed: "parseKamailioSyslog",
+  };
+}
+
+// Twilio API syslog
+//   twilio-api: account=ACabc123 resource=calls method=POST status=400 error_code=21215 ip=10.1.2.3 twilio_version=2024-01
+function parseTwilioSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:twilio[.\-]api|twilio[.\-]agent|twilio[.\-]webhook)\b/i.test(line)) return null;
+  if (!/\b(?:twilio_version=|account=AC|resource=calls|resource=messages|error_code=|status=4)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const account = line.match(/account=(AC\S+)/i)?.[1];
+  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const errorCode = line.match(/error_code=(\d+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = Number(status) >= 400 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "twilio", level, category: "cloud",
+    message: `Twilio: account=${account ?? "?"} resource=${resource ?? "?"} status=${status ?? "?"}${errorCode ? ` error_code=${errorCode}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseTwilioSyslog",
+  };
+}
+
+// Vonage (Nexmo) Communications API syslog
+//   vonage-api: account=abc123key resource=sms from=15551234567 to=15559876543 status=failed error=InvalidNumber vonage_version=v2
+function parseVonageSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vonage[.\-]api|nexmo[.\-]api|vonage[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:vonage_version=|resource=sms|resource=voice|status=failed|from=1555|error=InvalidNumber)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const account = line.match(/account=(\S+)/i)?.[1];
+  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const from = line.match(/from=(\S+)/i)?.[1];
+  const error = line.match(/error=(\S+)/i)?.[1];
+  const level = status === "failed" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "vonage", level, category: "cloud",
+    message: `Vonage: account=${account ?? "?"} resource=${resource ?? "?"} status=${status ?? "?"}${from ? ` from=${from}` : ""}${error ? ` error=${error}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseVonageSyslog",
+  };
+}
+
 // ── Batch 122 — Mattermost, Notion, Trello, Asana, HubSpot ──────────────────────────────────────
 
 // Mattermost audit syslog
@@ -12147,6 +12249,78 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 123 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseAsteriskJson(obj: any): NormalizedLog | null {
+  if (!obj?.asterisk_version && !(obj?.event && (obj?.proto === "SIP" || obj?.channel?.startsWith?.("SIP/")))) return null;
+  if (!(obj?.event || obj?.Event) || !(obj?.src || obj?.CallerIDNum)) return null;
+  const event = obj.event ?? obj.Event;
+  const src = obj.src ?? obj.CallerIDNum;
+  const level = event === "FAILED_CALL" || event === "INVALID_PASSWORD" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "asterisk-pbx", level, category: "voip",
+    message: `Asterisk: event=${event} proto=${obj.proto ?? "SIP"}${src ? ` src=${src}` : ""}${obj.exten ? ` exten=${obj.exten}` : ""}`,
+    sourceIp: src, rawLine: JSON.stringify(obj), parserUsed: "parseAsteriskJson",
+  };
+}
+
+function parseFreeSWITCHJson(obj: any): NormalizedLog | null {
+  if (!obj?.freeswitch_version && !(obj?.event === "SECURITY_EVENT" || (obj?.["Event-Name"] && obj?.["Core-UUID"]))) return null;
+  if (!(obj?.event || obj?.["Event-Name"])) return null;
+  const event = obj.event ?? obj["Event-Name"];
+  const src = obj.src ?? obj["Network-Addr"];
+  const level = event === "SECURITY_EVENT" || event?.includes?.("FAIL") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj["Event-Date-Timestamp"] ?? new Date().toISOString(),
+    source: "freeswitch", level, category: "voip",
+    message: `FreeSWITCH: event=${event}${src ? ` src=${src}` : ""}${obj.type ? ` type=${obj.type}` : ""}`,
+    sourceIp: src, rawLine: JSON.stringify(obj), parserUsed: "parseFreeSWITCHJson",
+  };
+}
+
+function parseKamailioJson(obj: any): NormalizedLog | null {
+  if (!obj?.kamailio_version && !(obj?.method && (obj?.status || obj?.["sip-status"]))) return null;
+  if (!(obj?.method || obj?.Method) || !(obj?.src || obj?.["src-ip"])) return null;
+  const method = obj.method ?? obj.Method;
+  const status = obj.status ?? obj["sip-status"];
+  const src = obj.src ?? obj["src-ip"];
+  const level = Number(status) === 401 || Number(status) === 403 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "kamailio", level, category: "voip",
+    message: `Kamailio: method=${method} status=${status ?? "?"}${src ? ` src=${src}` : ""}${obj.from ? ` from=${obj.from}` : ""}`,
+    sourceIp: src, rawLine: JSON.stringify(obj), parserUsed: "parseKamailioJson",
+  };
+}
+
+function parseTwilioJson(obj: any): NormalizedLog | null {
+  if (!obj?.twilio_version && !(obj?.account && obj?.resource && obj?.status)) return null;
+  if (!(obj?.account || obj?.AccountSid) || !(obj?.resource || obj?.Direction)) return null;
+  const account = obj.account ?? obj.AccountSid;
+  const resource = obj.resource ?? obj.Direction;
+  const status = obj.status ?? obj.Status;
+  const level = Number(String(status).charAt(0)) === 4 || Number(String(status).charAt(0)) === 5 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.DateCreated ?? new Date().toISOString(),
+    source: "twilio", level, category: "cloud",
+    message: `Twilio: account=${account} resource=${resource} status=${status}${obj.ErrorCode ? ` error=${obj.ErrorCode}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseTwilioJson",
+  };
+}
+
+function parseVonageJson(obj: any): NormalizedLog | null {
+  if (!obj?.vonage_version && !(obj?.account && (obj?.resource === "sms" || obj?.resource === "voice") && obj?.status)) return null;
+  if (!(obj?.account || obj?.api_key) || !obj?.status) return null;
+  const level = obj.status === "failed" || obj.status === "rejected" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj["message-timestamp"] ?? new Date().toISOString(),
+    source: "vonage", level, category: "cloud",
+    message: `Vonage: account=${obj.account ?? obj.api_key} resource=${obj.resource ?? "?"} status=${obj.status}${obj["error-text"] ? ` error=${obj["error-text"]}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseVonageJson",
   };
 }
 
@@ -35984,6 +36158,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 123 JSON parsers — Asterisk, FreeSWITCH, Kamailio, Twilio, Vonage
+    const asteriskJ = parseAsteriskJson(obj); if (asteriskJ) return asteriskJ;
+    const freeswitchJ = parseFreeSWITCHJson(obj); if (freeswitchJ) return freeswitchJ;
+    const kamailioJ = parseKamailioJson(obj); if (kamailioJ) return kamailioJ;
+    const twilioJ = parseTwilioJson(obj); if (twilioJ) return twilioJ;
+    const vonageJ = parseVonageJson(obj); if (vonageJ) return vonageJ;
+
     // ── Batch 122 JSON parsers — Mattermost, Notion, Trello, Asana, HubSpot
     const mattermostJ = parseMattermostJson(obj); if (mattermostJ) return mattermostJ;
     const notionJ = parseNotionJson(obj); if (notionJ) return notionJ;
@@ -39891,6 +40072,29 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 123 — Asterisk PBX, FreeSWITCH, Kamailio, Twilio, Vonage ─────────────────────────────
+
+  // 767. Asterisk PBX VoIP event
+  if (/\b(?:asterisk[.\-]pbx|asterisk[.\-]server|asterisk[.\-]agent)\b/i.test(trimmed) && /\b(?:asterisk_version=|event=FAILED_CALL|event=INVALID_PASSWORD|proto=SIP)\b/i.test(trimmed)) {
+    const parsed = parseAsteriskSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 768. FreeSWITCH security event
+  if (/\b(?:freeswitch[.\-]server|freeswitch[.\-]agent)\b/i.test(trimmed) && /\b(?:freeswitch_version=|event=SECURITY_EVENT|type=INVALID_PASSWORD|realm=)\b/i.test(trimmed)) {
+    const parsed = parseFreeSWITCHSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 769. Kamailio SIP proxy event
+  if (/\b(?:kamailio[.\-]proxy|kamailio[.\-]server)\b/i.test(trimmed) && /\b(?:kamailio_version=|method=REGISTER|method=INVITE|status=401|status=403)\b/i.test(trimmed)) {
+    const parsed = parseKamailioSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 770. Twilio API event
+  if (/\b(?:twilio[.\-]api|twilio[.\-]webhook)\b/i.test(trimmed) && /\b(?:twilio_version=|account=AC|resource=calls|resource=messages|error_code=)\b/i.test(trimmed)) {
+    const parsed = parseTwilioSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 771. Vonage communications event
+  if (/\b(?:vonage[.\-]api|nexmo[.\-]api|vonage[.\-]agent)\b/i.test(trimmed) && /\b(?:vonage_version=|resource=sms|resource=voice|status=failed)\b/i.test(trimmed)) {
+    const parsed = parseVonageSyslog(trimmed); if (parsed) return parsed;
+  }
+
   // ── Batch 122 — Mattermost, Notion, Trello, Asana, HubSpot ─────────────────────────────────────
 
   // 762. Mattermost audit event
@@ -43586,6 +43790,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 123: Asterisk PBX, FreeSWITCH, Kamailio, Twilio, Vonage ────────────────────────────────
+  { name: "Asterisk PBX (syslog)", format: "Syslog/Text", vendors: "Asterisk open-source PBX VoIP security syslog", detector: "asterisk-pbx|asterisk-server keyword with asterisk_version=|event=FAILED_CALL|proto=SIP fields" },
+  { name: "FreeSWITCH (syslog)", format: "Syslog/Text", vendors: "FreeSWITCH softswitch security event syslog", detector: "freeswitch-server keyword with freeswitch_version=|event=SECURITY_EVENT|type=INVALID_PASSWORD fields" },
+  { name: "Kamailio (syslog)", format: "Syslog/Text", vendors: "Kamailio SIP proxy authentication event syslog", detector: "kamailio-proxy keyword with kamailio_version=|method=REGISTER|status=401|status=403 fields" },
+  { name: "Twilio (syslog)", format: "Syslog/Text", vendors: "Twilio communications API audit syslog", detector: "twilio-api keyword with twilio_version=|account=AC|resource=calls|error_code= fields" },
+  { name: "Vonage/Nexmo (syslog)", format: "Syslog/Text", vendors: "Vonage (Nexmo) Communications API syslog", detector: "vonage-api|nexmo-api keyword with vonage_version=|resource=sms|status=failed fields" },
+  { name: "Asterisk PBX (JSON)", format: "JSON", vendors: "Asterisk PBX JSON VoIP security event", detector: "event + proto=SIP + channel SIP/* + asterisk_version in JSON" },
+  { name: "FreeSWITCH (JSON)", format: "JSON", vendors: "FreeSWITCH JSON security event", detector: "event=SECURITY_EVENT + Network-Addr + Core-UUID + freeswitch_version in JSON" },
+  { name: "Kamailio (JSON)", format: "JSON", vendors: "Kamailio JSON SIP proxy event", detector: "method + status/sip-status + src/src-ip + kamailio_version in JSON" },
+  { name: "Twilio (JSON)", format: "JSON", vendors: "Twilio JSON API event", detector: "account/AccountSid + resource + status + twilio_version in JSON" },
+  { name: "Vonage/Nexmo (JSON)", format: "JSON", vendors: "Vonage JSON communications event", detector: "account/api_key + resource + status + vonage_version in JSON" },
 
   // ── Batch 122: Mattermost, Notion, Trello, Asana, HubSpot ────────────────────────────────────────
   { name: "Mattermost (syslog)", format: "Syslog/Text", vendors: "Mattermost open-source team messaging audit syslog", detector: "mattermost-server|mm-server keyword with mattermost_version=|action=post_message|action=channel_deleted fields" },
