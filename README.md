@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.2** | Free & Open Source | Enterprise-Grade Security | **3,367+ Log Parsers (310 Batches)**
+**Version 1.3.3** | Free & Open Source | Enterprise-Grade Security | **3,417+ Log Parsers (315 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,367+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,417+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,367+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,417+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,367+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,417+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,367+ log parsers** built across **310 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,417+ log parsers** built across **315 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -447,6 +447,11 @@ All formats produce the same normalized output:
 | 308 | Extended SaaS Audit (DocuSign Audit, Box Enterprise Audit, Egnyte Audit, Citrix ShareFile Audit, Asana Enterprise Audit) |
 | 309 | Extended IoT Threat Detection (MS Defender for IoT ext, Armis ext, Forescout eyeInspect ext, Claroty xDome ext, Nozomi Vantage ext) |
 | 310 | Extended Vulnerability Disclosure (HackerOne, Bugcrowd, Synack, Intigriti, YesWeHack) |
+| 311 | Extended Authentication Tokens (JWT Audit ext, OAuth Token Audit, OIDC Token Audit, SAML Audit ext, Kerberos Audit ext) |
+| 312 | Extended Database Auditing (Oracle Database Vault, MySQL Enterprise Audit, PostgreSQL Audit ext, MongoDB Audit ext, MS SQL Server Audit ext) |
+| 313 | Extended Cloud Database Security (Snowflake Access History ext, Databricks Unity Catalog ext, AWS DynamoDB Audit, Azure Cosmos DB Audit, GCP Spanner Audit) |
+| 314 | Extended Browser Telemetry (Google Chrome Enterprise ext, Microsoft Edge for Business ext, Mozilla Firefox Enterprise, Brave Browser Enterprise, Vivaldi Browser Enterprise) |
+| 315 | Extended File Sharing Audit (OneDrive for Business ext, Google Drive Enterprise ext, Dropbox Business ext, Box Governance ext, SharePoint Online Audit ext) |
 
 ### Platform Coverage by Category
 
@@ -995,6 +1000,21 @@ Microsoft Defender for IoT (extended analytics), Armis (extended analytics), For
 
 **Extended Vulnerability Disclosure**
 HackerOne, Bugcrowd, Synack, Intigriti, YesWeHack
+
+**Extended Authentication Tokens**
+JWT Audit (extended), OAuth Token Audit, OIDC Token Audit, SAML Audit (extended), Kerberos Audit (extended)
+
+**Extended Database Auditing**
+Oracle Database Vault, MySQL Enterprise Audit, PostgreSQL Audit (extended), MongoDB Audit (extended), Microsoft SQL Server Audit (extended)
+
+**Extended Cloud Database Security**
+Snowflake Access History (extended), Databricks Unity Catalog (extended), AWS DynamoDB Audit, Azure Cosmos DB Audit, GCP Spanner Audit
+
+**Extended Browser Telemetry**
+Google Chrome Enterprise (extended), Microsoft Edge for Business (extended), Mozilla Firefox Enterprise, Brave Browser Enterprise, Vivaldi Browser Enterprise
+
+**Extended File Sharing Audit**
+OneDrive for Business (extended), Google Drive Enterprise (extended), Dropbox Business (extended), Box Governance (extended), SharePoint Online Audit (extended)
 
 ---
 
