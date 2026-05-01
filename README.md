@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.4.1** | Free & Open Source | Enterprise-Grade Security | **3,817+ Log Parsers (355 Batches)**
+**Version 1.4.2** | Free & Open Source | Enterprise-Grade Security | **3,867+ Log Parsers (360 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,817+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,867+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,817+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,867+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,817+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,867+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,817+ log parsers** built across **355 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,867+ log parsers** built across **360 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -492,6 +492,11 @@ All formats produce the same normalized output:
 | 353 | Confidential Computing Audit (Intel SGX Attestation, AMD SEV-SNP Audit, Azure Confidential VMs Audit, AWS Nitro Enclaves Audit, GCP Confidential VMs Audit) |
 | 354 | Extended Industrial Cybersecurity (TXOne Networks, Otorio RAM2, Mission Secure, OPSWAT Industrial, Owl Cyber Defense Diodes) |
 | 355 | Edge Computing Security (AWS IoT Greengrass, Azure IoT Edge, Google Distributed Cloud Edge, Cisco Edge Intelligence, Cloudflare Workers Audit) |
+| 356 | Extended Application Workload Protection (Aqua Security Workload, Sysdig Falco Workload ext, CrowdStrike Falcon for Workloads, MS Defender for Servers, Trend Micro Workload Security) |
+| 357 | Extended Cloud SOAR (MS Sentinel SOAR ext, Splunk SOAR Cloud ext, Cortex XSOAR Cloud ext, IBM SOAR Cloud, ServiceNow SecOps SOAR Cloud) |
+| 358 | Extended Public Cloud DLP (AWS Macie ext classification, Azure Information Protection Cloud, Google Cloud DLP Discovery, Oracle Cloud Data Safe, IBM Cloud Pak for Security DLP) |
+| 359 | Extended Cloud Container Build (Sysdig Image Scanner, Aqua Image Scanner, Snyk Container Image, Anchore Container Image, Twistlock/Prisma Image) |
+| 360 | Extended Cloud Audit Visualization (AWS Security Hub Findings, Azure Defender Recommendations, GCP SCC Findings, Falco Sidekick Visualization, Wazuh Dashboard Visualization) |
 
 ### Platform Coverage by Category
 
@@ -1175,6 +1180,21 @@ TXOne Networks, Otorio RAM2, Mission Secure, OPSWAT Industrial, Owl Cyber Defens
 
 **Edge Computing Security**
 AWS IoT Greengrass, Azure IoT Edge, Google Distributed Cloud Edge, Cisco Edge Intelligence, Cloudflare Workers Audit
+
+**Extended Application Workload Protection**
+Aqua Security Workload, Sysdig Falco Workload (extended), CrowdStrike Falcon for Workloads, Microsoft Defender for Servers, Trend Micro Workload Security
+
+**Extended Cloud SOAR**
+Microsoft Sentinel SOAR (extended), Splunk SOAR Cloud (extended), Cortex XSOAR Cloud (extended), IBM SOAR Cloud, ServiceNow Security Operations SOAR Cloud
+
+**Extended Public Cloud DLP**
+AWS Macie (extended classification), Azure Information Protection Cloud, Google Cloud DLP Discovery, Oracle Cloud Data Safe, IBM Cloud Pak for Security DLP
+
+**Extended Cloud Container Build**
+Sysdig Image Scanner, Aqua Security Image Scanner, Snyk Container Image, Anchore Container Image, Twistlock Image (Prisma)
+
+**Extended Cloud Audit Visualization**
+AWS Security Hub Findings, Azure Defender Recommendations, GCP Security Command Center Findings, Falco Sidekick Visualization, Wazuh Dashboard Visualization
 
 ---
 
