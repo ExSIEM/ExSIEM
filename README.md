@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.0** | Free & Open Source | Enterprise-Grade Security | **2,267+ Log Parsers (200 Batches)**
+**Version 1.0.1** | Free & Open Source | Enterprise-Grade Security | **2,317+ Log Parsers (205 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,267+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,317+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,267+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,317+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,267+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,317+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,267+ log parsers** built across **200 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,317+ log parsers** built across **205 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -337,6 +337,11 @@ All formats produce the same normalized output:
 | 198 | DNS Security (Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext) |
 | 199 | Vulnerability Intelligence (Vulners, VulnDB, NVD Feed, EPSS, AttackerKB) |
 | 200 | Extended Cloud SIEM (AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext) |
+| 201 | Extended IAM (Okta ext, Azure AD ext, Ping Identity ext, ForgeRock ext, OneLogin ext) |
+| 202 | Extended SIEM (IBM QRadar ext, Splunk ext, ArcSight ext, LogRhythm ext, Securonix ext) |
+| 203 | Mobile Security (Zimperium zIPS, Lookout, MobileIron/Ivanti, Wandera/Jamf, Ivanti Neurons MDM) |
+| 204 | Operational Risk / GRC Extended (ServiceNow GRC ext, MetricStream, RSA Archer ext, LogicGate, Riskonnect) |
+| 205 | Extended Network Security (Arbor/NETSCOUT DDoS, Radware DefensePro, A10 Networks, F5 AFM ext, Imperva WAF ext) |
 
 ### Platform Coverage by Category
 
@@ -555,6 +560,21 @@ Vulners Vulnerability Database, Risk Based Security VulnDB, NIST NVD Feed, EPSS 
 
 **Extended Cloud SIEM**
 AWS Security Lake (OCSF), Azure Sentinel (extended analytics), Google Chronicle SIEM, Google Security Operations, Elastic Security (extended)
+
+**Extended IAM**
+Okta (extended), Azure Active Directory (extended), Ping Identity (extended), ForgeRock Identity Platform, OneLogin (extended)
+
+**Extended SIEM**
+IBM QRadar (extended), Splunk Enterprise (extended), ArcSight (extended), LogRhythm (extended), Securonix (extended)
+
+**Mobile Security**
+Zimperium zIPS, Lookout Mobile Security, MobileIron / Ivanti Endpoint Manager, Wandera (Jamf), Ivanti Neurons MDM
+
+**Operational Risk / GRC Extended**
+ServiceNow GRC (extended), MetricStream, RSA Archer (extended), LogicGate Risk Cloud, Riskonnect
+
+**Extended Network Security**
+Arbor / NETSCOUT DDoS Protection, Radware DefensePro, A10 Networks Thunder, F5 AFM (extended), Imperva WAF (extended)
 
 ---
 

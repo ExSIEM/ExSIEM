@@ -53867,6 +53867,1067 @@ function parseJSON(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Batch 201: Extended IAM — Okta (extended), Azure AD (extended),
+//   Ping Identity (extended), ForgeRock (extended), OneLogin (extended)
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseOktaB201Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("okta") && !line.includes("Okta")) return null;
+  if (!line.includes("policy_id=") && !line.includes("risk_score=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Okta",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOktaB201Syslog",
+  };
+}
+
+function parseOktaB201Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.eventType || !obj.actor || !obj.risk_score) return null;
+    return {
+      timestamp: obj.published ?? new Date().toISOString(),
+      source: "Okta",
+      level: mapSeverity(obj.severity || obj.outcome?.result || "info"),
+      category: "security",
+      message: obj.displayMessage || obj.eventType || "",
+      sourceIp: obj.client?.ipAddress || obj.src_ip,
+      destinationIp: obj.dst_ip,
+      user: obj.actor?.alternateId || obj.actor?.displayName,
+      hostname: obj.client?.device || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseOktaB201Json",
+    };
+  } catch { return null; }
+}
+
+function parseAzureADB201Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("AzureAD") && !line.includes("azure_ad")) return null;
+  if (!line.includes("conditional_access=") && !line.includes("mfa_detail=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Azure AD",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureADB201Syslog",
+  };
+}
+
+function parseAzureADB201Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.conditionalAccessStatus && !obj.mfaDetail) return null;
+    if (!obj.userPrincipalName && !obj.userId) return null;
+    return {
+      timestamp: obj.createdDateTime ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Azure AD",
+      level: mapSeverity(obj.riskLevelAggregated || obj.severity || "info"),
+      category: "security",
+      message: obj.operationName || obj.status?.errorCode || obj.description || "",
+      sourceIp: obj.ipAddress || obj.src_ip,
+      user: obj.userPrincipalName || obj.userId,
+      hostname: obj.deviceDetail?.displayName || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseAzureADB201Json",
+    };
+  } catch { return null; }
+}
+
+function parsePingIdentityB201Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("PingIdentity") && !line.includes("pingidentity") && !line.includes("PingOne")) return null;
+  if (!line.includes("flow_id=") && !line.includes("policy_name=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Ping Identity",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePingIdentityB201Syslog",
+  };
+}
+
+function parsePingIdentityB201Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.flow_id && !obj.policy_name) return null;
+    if (!obj.ping_product && !obj.pingone_environment_id) return null;
+    return {
+      timestamp: obj.recordedAt ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Ping Identity",
+      level: mapSeverity(obj.result || obj.severity || "info"),
+      category: "security",
+      message: obj.description || obj.action?.type || obj.event_type || "",
+      sourceIp: obj.ip || obj.client?.userAgent?.ipAddress || obj.src_ip,
+      user: obj.actor?.id || obj.subject?.user?.id,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePingIdentityB201Json",
+    };
+  } catch { return null; }
+}
+
+function parseForgeRockB201Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("ForgeRock") && !line.includes("openam") && !line.includes("forgerock")) return null;
+  if (!line.includes("transactionId=") && !line.includes("realm=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ForgeRock",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseForgeRockB201Syslog",
+  };
+}
+
+function parseForgeRockB201Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.transactionId && !obj.realm) return null;
+    if (!obj._id && !obj.component) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ForgeRock",
+      level: mapSeverity(obj.level || obj.severity || "info"),
+      category: "security",
+      message: obj.message || obj.payload?.message || obj.eventName || "",
+      sourceIp: obj.client?.ip || obj.src_ip,
+      user: obj.userId || obj.principal,
+      hostname: obj.server?.ip || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseForgeRockB201Json",
+    };
+  } catch { return null; }
+}
+
+function parseOneLoginB201Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("OneLogin") && !line.includes("onelogin")) return null;
+  if (!line.includes("risk_score=") && !line.includes("policy_id=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OneLogin",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOneLoginB201Syslog",
+  };
+}
+
+function parseOneLoginB201Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.event_type_id && !obj.type_display_name) return null;
+    if (!obj.account_id && !obj.risk_score) return null;
+    return {
+      timestamp: obj.created_at ?? obj.timestamp ?? new Date().toISOString(),
+      source: "OneLogin",
+      level: mapSeverity(obj.risk_score > 50 ? "high" : obj.severity || "info"),
+      category: "security",
+      message: obj.type_display_name || obj.notes || obj.event_type_id || "",
+      sourceIp: obj.ipaddr || obj.src_ip,
+      user: obj.user_name || obj.actor_user_name,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOneLoginB201Json",
+    };
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Batch 202: Extended SIEM — IBM QRadar (extended), Splunk Enterprise (extended),
+//   ArcSight (extended), LogRhythm (extended), Securonix (extended)
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseIBMQRadarB202Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("QRadar") && !line.includes("qradar")) return null;
+  if (!line.includes("offense_id=") && !line.includes("flow_source=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "IBM QRadar",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIBMQRadarB202Syslog",
+  };
+}
+
+function parseIBMQRadarB202Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.offense_id && !obj.flow_source) return null;
+    if (!obj.qradar_managed_host && !obj.categories) return null;
+    return {
+      timestamp: obj.start_time ?? obj.timestamp ?? new Date().toISOString(),
+      source: "IBM QRadar",
+      level: mapSeverity(obj.severity ? String(obj.severity) : "info"),
+      category: "security",
+      message: obj.description || obj.offense_name || obj.categories?.[0] || "",
+      sourceIp: obj.source_address_ids?.[0] || obj.src_ip,
+      destinationIp: obj.local_destination_address_ids?.[0] || obj.dst_ip,
+      user: obj.username || obj.user,
+      hostname: obj.qradar_managed_host || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseIBMQRadarB202Json",
+    };
+  } catch { return null; }
+}
+
+function parseSplunkB202Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("Splunk") && !line.includes("splunk")) return null;
+  if (!line.includes("search_id=") && !line.includes("savedsearch_name=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Splunk Enterprise",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSplunkB202Syslog",
+  };
+}
+
+function parseSplunkB202Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.search_id && !obj.savedsearch_name) return null;
+    if (!obj.splunk_server && !obj.index) return null;
+    return {
+      timestamp: obj._time ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Splunk Enterprise",
+      level: mapSeverity(obj.severity || obj.urgency || "info"),
+      category: "security",
+      message: obj.message || obj.search || obj.savedsearch_name || "",
+      sourceIp: obj.src_ip || obj.src,
+      destinationIp: obj.dest_ip || obj.dest,
+      user: obj.user || obj.src_user,
+      hostname: obj.splunk_server || obj.host,
+      rawLine: line,
+      parserUsed: "parseSplunkB202Json",
+    };
+  } catch { return null; }
+}
+
+function parseArcSightB202Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("ArcSight") && !line.includes("arcsight")) return null;
+  if (!line.includes("deviceEventClassId=") && !line.includes("correlationId=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ArcSight",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseArcSightB202Syslog",
+  };
+}
+
+function parseArcSightB202Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.deviceEventClassId && !obj.correlationId) return null;
+    if (!obj.deviceVendor?.toLowerCase().includes("arcsight") && !obj.agentType) return null;
+    return {
+      timestamp: obj.deviceReceiptTime ?? obj.timestamp ?? new Date().toISOString(),
+      source: "ArcSight",
+      level: mapSeverity(obj.severity ? String(obj.severity) : "info"),
+      category: "security",
+      message: obj.name || obj.message || obj.deviceEventClassId || "",
+      sourceIp: obj.sourceAddress || obj.src_ip,
+      destinationIp: obj.destinationAddress || obj.dst_ip,
+      user: obj.sourceUserName || obj.destinationUserName,
+      hostname: obj.deviceHostName || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseArcSightB202Json",
+    };
+  } catch { return null; }
+}
+
+function parseLogRhythmB202Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("LogRhythm") && !line.includes("logrhythm")) return null;
+  if (!line.includes("alarm_id=") && !line.includes("rule_id=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "LogRhythm",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLogRhythmB202Syslog",
+  };
+}
+
+function parseLogRhythmB202Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.alarm_id && !obj.ruleId) return null;
+    if (!obj.logRhythmHost && !obj.case_management) return null;
+    return {
+      timestamp: obj.dateCreated ?? obj.timestamp ?? new Date().toISOString(),
+      source: "LogRhythm",
+      level: mapSeverity(obj.riskRating || obj.severity || "info"),
+      category: "security",
+      message: obj.alarmName || obj.briefDescription || obj.ruleId || "",
+      sourceIp: obj.originHostName || obj.src_ip,
+      destinationIp: obj.impactedHostName || obj.dst_ip,
+      user: obj.entityName || obj.user,
+      hostname: obj.logRhythmHost || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseLogRhythmB202Json",
+    };
+  } catch { return null; }
+}
+
+function parseSecuronixB202Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("Securonix") && !line.includes("securonix")) return null;
+  if (!line.includes("violationname=") && !line.includes("threatname=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Securonix",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSecuronixB202Syslog",
+  };
+}
+
+function parseSecuronixB202Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.violationname && !obj.threatname) return null;
+    if (!obj.tenantid && !obj.tenantname) return null;
+    return {
+      timestamp: obj.datetime ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Securonix",
+      level: mapSeverity(obj.riskscore > 75 ? "critical" : obj.riskscore > 50 ? "high" : "medium"),
+      category: "security",
+      message: obj.violationname || obj.threatname || obj.policyname || "",
+      sourceIp: obj.ipaddress || obj.src_ip,
+      destinationIp: obj.destinationaddress || obj.dst_ip,
+      user: obj.resourceusername || obj.accountname,
+      hostname: obj.resourcehostname || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseSecuronixB202Json",
+    };
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Batch 203: Mobile Security — Zimperium zIPS, Lookout Mobile Security,
+//   MobileIron (Ivanti), Wandera (Jamf), Ivanti Neurons MDM
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseZimperiumB203Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("Zimperium") && !line.includes("zimperium") && !line.includes("zIPS")) return null;
+  if (!line.includes("device_id=") && !line.includes("threat_vector=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Zimperium zIPS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseZimperiumB203Syslog",
+  };
+}
+
+function parseZimperiumB203Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.device_id || !obj.threat_vector) return null;
+    if (!obj.platform && !obj.os_version) return null;
+    return {
+      timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
+      source: "Zimperium zIPS",
+      level: mapSeverity(obj.severity || obj.risk_level || "info"),
+      category: "security",
+      message: obj.threat_name || obj.description || obj.threat_vector || "",
+      sourceIp: obj.device_ip || obj.src_ip,
+      user: obj.user_email || obj.username,
+      hostname: obj.device_name || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseZimperiumB203Json",
+    };
+  } catch { return null; }
+}
+
+function parseLookoutMobileSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Lookout") && !line.includes("lookout")) return null;
+  if (!line.includes("device_guid=") && !line.includes("protection_enabled=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Lookout Mobile Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLookoutMobileSyslog",
+  };
+}
+
+function parseLookoutMobileJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.device_guid && !obj.protection_enabled) return null;
+    if (!obj.lookout_customer_id && !obj.enterprise_id) return null;
+    return {
+      timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+      source: "Lookout Mobile Security",
+      level: mapSeverity(obj.severity || obj.threat_level || "info"),
+      category: "security",
+      message: obj.threat_name || obj.event_type || obj.description || "",
+      sourceIp: obj.device_ip || obj.src_ip,
+      user: obj.user_email || obj.user_id,
+      hostname: obj.device_name || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseLookoutMobileJson",
+    };
+  } catch { return null; }
+}
+
+function parseMobileIronB203Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("MobileIron") && !line.includes("mobileiron")) return null;
+  if (!line.includes("device_space=") && !line.includes("policy_violation=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "MobileIron (Ivanti)",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMobileIronB203Syslog",
+  };
+}
+
+function parseMobileIronB203Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.device_space && !obj.policy_violation) return null;
+    if (!obj.mdm_managed && !obj.compliance_state) return null;
+    return {
+      timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+      source: "MobileIron (Ivanti)",
+      level: mapSeverity(obj.severity || obj.risk_level || "info"),
+      category: "security",
+      message: obj.policy_violation || obj.event_type || obj.description || "",
+      sourceIp: obj.ip_address || obj.src_ip,
+      user: obj.user_upn || obj.user_email,
+      hostname: obj.device_name || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseMobileIronB203Json",
+    };
+  } catch { return null; }
+}
+
+function parseWanderaJamfSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Wandera") && !line.includes("wandera") && !line.includes("Jamf Protect")) return null;
+  if (!line.includes("threat_category=") && !line.includes("content_category=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Wandera (Jamf)",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseWanderaJamfSyslog",
+  };
+}
+
+function parseWanderaJamfJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.threat_category && !obj.content_category) return null;
+    if (!obj.wandera_version && !obj.jamf_integration) return null;
+    return {
+      timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+      source: "Wandera (Jamf)",
+      level: mapSeverity(obj.severity || obj.risk_level || "info"),
+      category: "security",
+      message: obj.threat_name || obj.policy_name || obj.event_type || "",
+      sourceIp: obj.device_ip || obj.src_ip,
+      destinationIp: obj.destination_ip || obj.dst_ip,
+      user: obj.user_email || obj.user_id,
+      hostname: obj.device_name || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseWanderaJamfJson",
+    };
+  } catch { return null; }
+}
+
+function parseIvantiNeuronsMDMSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("IvantiNeurons") && !line.includes("ivanti_neurons") && !line.includes("Neurons MDM")) return null;
+  if (!line.includes("enrollment_id=") && !line.includes("mdm_action=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Ivanti Neurons MDM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIvantiNeuronsMDMSyslog",
+  };
+}
+
+function parseIvantiNeuronsMDMJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.enrollment_id && !obj.mdm_action) return null;
+    if (!obj.ivanti_tenant && !obj.neurons_platform) return null;
+    return {
+      timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+      source: "Ivanti Neurons MDM",
+      level: mapSeverity(obj.severity || obj.risk_score || "info"),
+      category: "security",
+      message: obj.mdm_action || obj.event_type || obj.description || "",
+      sourceIp: obj.device_ip || obj.src_ip,
+      user: obj.user_upn || obj.user_email,
+      hostname: obj.device_name || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseIvantiNeuronsMDMJson",
+    };
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Batch 204: Operational Risk / GRC Extended — ServiceNow GRC (extended),
+//   MetricStream, RSA Archer (extended), LogicGate, Riskonnect
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseServiceNowGRCB204Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("ServiceNow") && !line.includes("servicenow")) return null;
+  if (!line.includes("control_id=") && !line.includes("audit_id=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ServiceNow GRC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseServiceNowGRCB204Syslog",
+  };
+}
+
+function parseServiceNowGRCB204Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.control_id && !obj.audit_id) return null;
+    if (!obj.grc_module && !obj.risk_framework) return null;
+    return {
+      timestamp: obj.sys_created_on ?? obj.timestamp ?? new Date().toISOString(),
+      source: "ServiceNow GRC",
+      level: mapSeverity(obj.severity || obj.risk_rating || "info"),
+      category: "security",
+      message: obj.short_description || obj.finding || obj.audit_name || "",
+      sourceIp: obj.src_ip,
+      user: obj.assigned_to || obj.opened_by,
+      hostname: obj.cmdb_ci || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseServiceNowGRCB204Json",
+    };
+  } catch { return null; }
+}
+
+function parseMetricStreamB204Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("MetricStream") && !line.includes("metricstream")) return null;
+  if (!line.includes("risk_id=") && !line.includes("compliance_id=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "MetricStream",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMetricStreamB204Syslog",
+  };
+}
+
+function parseMetricStreamB204Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.risk_id && !obj.compliance_id) return null;
+    if (!obj.metricstream_instance && !obj.grc_platform) return null;
+    return {
+      timestamp: obj.created_date ?? obj.timestamp ?? new Date().toISOString(),
+      source: "MetricStream",
+      level: mapSeverity(obj.severity || obj.risk_severity || "info"),
+      category: "security",
+      message: obj.risk_name || obj.finding || obj.compliance_id || "",
+      sourceIp: obj.src_ip,
+      user: obj.owner || obj.responsible_person,
+      hostname: obj.asset || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseMetricStreamB204Json",
+    };
+  } catch { return null; }
+}
+
+function parseRSAArcherB204Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("RSAArcher") && !line.includes("rsa_archer") && !line.includes("Archer GRC")) return null;
+  if (!line.includes("record_id=") && !line.includes("application_id=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "RSA Archer",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRSAArcherB204Syslog",
+  };
+}
+
+function parseRSAArcherB204Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.record_id || !obj.application_id) return null;
+    if (!obj.archer_module && !obj.risk_module) return null;
+    return {
+      timestamp: obj.create_date ?? obj.timestamp ?? new Date().toISOString(),
+      source: "RSA Archer",
+      level: mapSeverity(obj.severity || obj.risk_rating || "info"),
+      category: "security",
+      message: obj.record_name || obj.finding || obj.description || "",
+      sourceIp: obj.src_ip,
+      user: obj.record_owner || obj.assigned_to,
+      hostname: obj.affected_host || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseRSAArcherB204Json",
+    };
+  } catch { return null; }
+}
+
+function parseLogicGateB204Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("LogicGate") && !line.includes("logicgate")) return null;
+  if (!line.includes("workflow_id=") && !line.includes("form_id=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "LogicGate",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLogicGateB204Syslog",
+  };
+}
+
+function parseLogicGateB204Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.workflow_id && !obj.form_id) return null;
+    if (!obj.logicgate_app && !obj.risk_cloud) return null;
+    return {
+      timestamp: obj.created_at ?? obj.timestamp ?? new Date().toISOString(),
+      source: "LogicGate",
+      level: mapSeverity(obj.severity || obj.risk_level || "info"),
+      category: "security",
+      message: obj.record_name || obj.event_type || obj.description || "",
+      sourceIp: obj.src_ip,
+      user: obj.owner || obj.created_by,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLogicGateB204Json",
+    };
+  } catch { return null; }
+}
+
+function parseRiskonnectSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("Riskonnect") && !line.includes("riskonnect")) return null;
+  if (!line.includes("claim_id=") && !line.includes("risk_event=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Riskonnect",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRiskonnectSyslog",
+  };
+}
+
+function parseRiskonnectJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.claim_id && !obj.risk_event) return null;
+    if (!obj.riskonnect_org && !obj.program_id) return null;
+    return {
+      timestamp: obj.event_date ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Riskonnect",
+      level: mapSeverity(obj.severity || obj.risk_severity || "info"),
+      category: "security",
+      message: obj.risk_event || obj.claim_description || obj.incident_type || "",
+      sourceIp: obj.src_ip,
+      user: obj.reported_by || obj.owner,
+      hostname: obj.affected_entity || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseRiskonnectJson",
+    };
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Batch 205: Extended Network Security — Arbor/NETSCOUT DDoS, Radware DefensePro,
+//   A10 Networks, F5 AFM (extended), Imperva WAF (extended)
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseArborDDoSB205Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("Arbor") && !line.includes("NETSCOUT") && !line.includes("APS")) return null;
+  if (!line.includes("alert_id=") && !line.includes("mitigation_id=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Arbor/NETSCOUT DDoS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseArborDDoSB205Syslog",
+  };
+}
+
+function parseArborDDoSB205Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.alert_id && !obj.mitigation_id) return null;
+    if (!obj.arbor_leader && !obj.netscout_sensor) return null;
+    return {
+      timestamp: obj.start_time ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Arbor/NETSCOUT DDoS",
+      level: mapSeverity(obj.severity || obj.impact || "high"),
+      category: "security",
+      message: obj.alert_type || obj.mitigation_name || obj.description || "",
+      sourceIp: obj.source_cidr || obj.src_ip,
+      destinationIp: obj.target_cidr || obj.dst_ip,
+      hostname: obj.router || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseArborDDoSB205Json",
+    };
+  } catch { return null; }
+}
+
+function parseRadwareDefenseProB205Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("Radware") && !line.includes("radware") && !line.includes("DefensePro")) return null;
+  if (!line.includes("attack_id=") && !line.includes("protection_name=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Radware DefensePro",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRadwareDefenseProB205Syslog",
+  };
+}
+
+function parseRadwareDefenseProB205Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.attack_id && !obj.protection_name) return null;
+    if (!obj.defensepro_device && !obj.radware_alteon) return null;
+    return {
+      timestamp: obj.attack_start ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Radware DefensePro",
+      level: mapSeverity(obj.severity || "high"),
+      category: "security",
+      message: obj.attack_name || obj.protection_name || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_address,
+      destinationIp: obj.dst_ip || obj.destination_address,
+      protocol: obj.protocol,
+      hostname: obj.defensepro_device || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseRadwareDefenseProB205Json",
+    };
+  } catch { return null; }
+}
+
+function parseA10NetworksB205Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("A10") && !line.includes("Thunder") && !line.includes("ACOS")) return null;
+  if (!line.includes("ddos_event=") && !line.includes("slb_event=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "A10 Networks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseA10NetworksB205Syslog",
+  };
+}
+
+function parseA10NetworksB205Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ddos_event && !obj.slb_event) return null;
+    if (!obj.a10_device && !obj.acos_version) return null;
+    return {
+      timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+      source: "A10 Networks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.ddos_event || obj.slb_event || obj.message || "",
+      sourceIp: obj.src_ip || obj.source,
+      destinationIp: obj.dst_ip || obj.dest,
+      protocol: obj.protocol,
+      hostname: obj.a10_device || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseA10NetworksB205Json",
+    };
+  } catch { return null; }
+}
+
+function parseF5AFMB205Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("F5") && !line.includes("BIG-IP AFM") && !line.includes("bigip_afm")) return null;
+  if (!line.includes("acl_policy_id=") && !line.includes("rule_name=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "F5 AFM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseF5AFMB205Syslog",
+  };
+}
+
+function parseF5AFMB205Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.acl_policy_id && !obj.acl_policy_name) return null;
+    if (!obj.bigip_afm && !obj.f5_device_name) return null;
+    return {
+      timestamp: obj.date_time ?? obj.timestamp ?? new Date().toISOString(),
+      source: "F5 AFM",
+      level: mapSeverity(obj.severity || obj.action === "drop" ? "high" : "info"),
+      category: "security",
+      message: obj.rule_name || obj.acl_policy_name || obj.action || "",
+      sourceIp: obj.src_ip || obj.src_addr,
+      destinationIp: obj.dest_ip || obj.dst_addr,
+      port: obj.dest_port ?? obj.dst_port,
+      protocol: obj.ip_protocol || obj.protocol,
+      hostname: obj.f5_device_name || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseF5AFMB205Json",
+    };
+  } catch { return null; }
+}
+
+function parseImpervaWAFB205Syslog(line: string): NormalizedLog | null {
+  if (!line.includes("Imperva") && !line.includes("imperva") && !line.includes("SecureSphere")) return null;
+  if (!line.includes("attack_type=") && !line.includes("violation_type=")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Imperva WAF",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseImpervaWAFB205Syslog",
+  };
+}
+
+function parseImpervaWAFB205Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.attack_type && !obj.violation_type) return null;
+    if (!obj.imperva_waf && !obj.securesphere_gateway) return null;
+    return {
+      timestamp: obj.start_time ?? obj.timestamp ?? new Date().toISOString(),
+      source: "Imperva WAF",
+      level: mapSeverity(obj.severity || obj.risk_level || "high"),
+      category: "security",
+      message: obj.attack_type || obj.violation_type || obj.description || "",
+      sourceIp: obj.src_ip || obj.client_ip,
+      destinationIp: obj.dst_ip || obj.server_ip,
+      user: obj.user || obj.username,
+      hostname: obj.server_hostname || obj.hostname,
+      rawLine: line,
+      parserUsed: "parseImpervaWAFB205Json",
+    };
+  } catch { return null; }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // MASTER PARSER — tries all formats in priority order
 // Custom parsers (user-defined) are tried FIRST, then built-in parsers.
 // ══════════════════════════════════════════════════════════════════════════════
