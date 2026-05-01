@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.1.2** | Free & Open Source | Enterprise-Grade Security | **2,867+ Log Parsers (260 Batches)**
+**Version 1.1.3** | Free & Open Source | Enterprise-Grade Security | **2,917+ Log Parsers (265 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,867+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,917+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,867+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,917+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,867+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,917+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,867+ log parsers** built across **260 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,917+ log parsers** built across **265 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -397,6 +397,11 @@ All formats produce the same normalized output:
 | 258 | Extended Browser Security (Talon Cyber Security, Island Browser, Surf Security, Menlo Security ext, LayerX Security) |
 | 259 | Embedded Device Security (Trustwave Vista, Trend Micro IoT Security, Fortinet FortiNAC IoT, Armis Centrix ext, Forescout eyeSegment IoT) |
 | 260 | Extended Cloud Logging (AWS CloudTrail ext, Azure Activity Logs ext, GCP Cloud Audit Logs ext, Oracle Cloud Audit, IBM Cloud Activity Tracker) |
+| 261 | Extended Sandboxing (Joe Sandbox, Hybrid Analysis/CrowdStrike, Any.Run Cloud, FireEye AX ext, Lastline/VMware Sandbox) |
+| 262 | Extended OT Compliance (IEC 62443 Auditor, NERC CIP Auditor, NIS2 Auditor, ISA/IEC Conformance, ICS-CERT Compliance) |
+| 263 | Privileged Threat Analytics (CyberArk PTA ext, BeyondTrust PRA, Centrify Threat Analytics, Quest TPAM, Wallix Bastion) |
+| 264 | SOAR Orchestration Platforms (Tines ext, Torq HyperAutomation, Mindflow, D3 Smart SOAR, Rapid7 Komand) |
+| 265 | Extended Vulnerability Scanning (Greenbone OpenVAS ext, Trivy Vulnerability ext, Grype Anchore, Acunetix ext, Burp Suite Enterprise ext) |
 
 ### Platform Coverage by Category
 
@@ -795,6 +800,21 @@ Trustwave Vista, Trend Micro IoT Security, Fortinet FortiNAC IoT, Armis Centrix 
 
 **Extended Cloud Logging**
 AWS CloudTrail (extended), Azure Activity Logs (extended), GCP Cloud Audit Logs (extended), Oracle Cloud Audit, IBM Cloud Activity Tracker
+
+**Extended Sandboxing**
+Joe Sandbox, Hybrid Analysis (CrowdStrike), Any.Run Cloud, FireEye AX (extended), Lastline (VMware) Sandbox
+
+**Extended OT Compliance**
+IEC 62443 Auditor, NERC CIP Auditor, NIS2 Auditor, ISA/IEC Conformance, ICS-CERT Compliance
+
+**Privileged Threat Analytics**
+CyberArk PTA (extended), BeyondTrust PRA, Centrify Threat Analytics, Quest TPAM, Wallix Bastion
+
+**SOAR Orchestration Platforms**
+Tines (extended), Torq HyperAutomation, Mindflow, D3 Smart SOAR, Rapid7 Komand
+
+**Extended Vulnerability Scanning**
+Greenbone OpenVAS (extended), Trivy Vulnerability (extended), Grype (Anchore), Acunetix (extended), Burp Suite Enterprise (extended)
 
 ---
 
