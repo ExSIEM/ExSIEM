@@ -628,6 +628,110 @@ export async function sendNtfyNotification(
   }
 }
 
+export async function sendGoogleChatNotification(
+  webhookUrl: string,
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    if (!isAllowedWebhookUrl(webhookUrl)) {
+      return { success: false, provider: 'google_chat', error: 'Webhook URL not allowed' };
+    }
+    const emoji = severityEmoji[payload.severity] || '';
+    const body = {
+      cards: [{
+        header: { title: `${emoji} ${payload.title}`, subtitle: `ExSIEM | ${payload.severity.toUpperCase()}` },
+        sections: [{
+          widgets: [
+            { textParagraph: { text: payload.message } },
+            ...(payload.sourceIp ? [{ keyValue: { topLabel: "Source IP", content: payload.sourceIp } }] : []),
+            ...(payload.mitreTechnique ? [{ keyValue: { topLabel: "MITRE", content: payload.mitreTechnique } }] : []),
+            ...(payload.link ? [{ buttons: [{ textButton: { text: "View in ExSIEM", onClick: { openLink: { url: payload.link } } } }] }] : []),
+          ],
+        }],
+      }],
+    };
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error(`Google Chat API error: ${response.status}`);
+    return { success: true, provider: 'google_chat' };
+  } catch (error) {
+    return { success: false, provider: 'google_chat', error: (error as Error).message };
+  }
+}
+
+export async function sendVictorOpsNotification(
+  config: { apiKey: string; routingKey?: string },
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const severityMap: Record<string, string> = { critical: 'CRITICAL', high: 'WARNING', medium: 'WARNING', low: 'INFO' };
+    const body = {
+      message_type: severityMap[payload.severity] || 'WARNING',
+      entity_id: `exsiem-${Date.now()}`,
+      entity_display_name: payload.title,
+      state_message: payload.message,
+      monitoring_tool: 'ExSIEM',
+      ...(payload.sourceIp && { host_name: payload.sourceIp }),
+    };
+    const routingKey = config.routingKey || 'default';
+    const url = `https://alert.victorops.com/integrations/generic/20131114/alert/${config.apiKey}/${routingKey}`;
+    if (!isAllowedWebhookUrl(url)) return { success: false, provider: 'victorops', error: 'URL not allowed' };
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error(`VictorOps API error: ${response.status}`);
+    return { success: true, provider: 'victorops' };
+  } catch (error) {
+    return { success: false, provider: 'victorops', error: (error as Error).message };
+  }
+}
+
+export async function sendSplunkHECNotification(
+  config: { hecUrl: string; token: string; index?: string; sourcetype?: string },
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    if (!isAllowedWebhookUrl(config.hecUrl)) {
+      return { success: false, provider: 'splunk_hec', error: 'Splunk HEC URL not allowed' };
+    }
+    const event = {
+      time: Math.floor(Date.now() / 1000),
+      source: 'exsiem',
+      sourcetype: config.sourcetype || 'exsiem:alert',
+      index: config.index || 'main',
+      event: {
+        title: payload.title,
+        message: payload.message,
+        severity: payload.severity,
+        sourceIp: payload.sourceIp,
+        mitreTechnique: payload.mitreTechnique,
+        category: payload.category,
+        timestamp: payload.timestamp,
+      },
+    };
+    const response = await fetch(config.hecUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Splunk ${config.token}`,
+      },
+      body: JSON.stringify(event),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error(`Splunk HEC error: ${response.status}`);
+    return { success: true, provider: 'splunk_hec' };
+  } catch (error) {
+    return { success: false, provider: 'splunk_hec', error: (error as Error).message };
+  }
+}
+
 export async function sendEmailNotification(
   config: { from: string; to: string | string[]; },
   payload: NotificationPayload
@@ -736,6 +840,16 @@ export async function sendNotificationToAllIntegrations(
             break;
           case 'ntfy':
             result = await sendNtfyNotification(config as any, payload);
+            break;
+          case 'google_chat':
+            result = await sendGoogleChatNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            break;
+          case 'victorops':
+          case 'splunk_on_call':
+            result = await sendVictorOpsNotification(config as any, payload);
+            break;
+          case 'splunk_hec':
+            result = await sendSplunkHECNotification(config as any, payload);
             break;
           default:
             result = { success: false, provider: connector.provider, error: 'Unsupported provider' };

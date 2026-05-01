@@ -961,6 +961,186 @@ function detectUnusualLoginHours(tenantId: string, logs: any[]): DetectedAnomaly
   return anomalies;
 }
 
+function detectDataStaging(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const stagingPatterns = /\/(tmp|temp|var\/tmp|dev\/shm|AppData\/Local\/Temp|ProgramData\/Temp)\//i;
+  const archivePatterns = /\.(zip|tar|gz|7z|rar|bz2)\b/i;
+
+  const byUser = new Map<string, { stagingCount: number; archiveCount: number; logs: any[] }>();
+  for (const l of logs) {
+    if (!l.user || !l.message) continue;
+    const isStaging = stagingPatterns.test(l.message);
+    const isArchive = archivePatterns.test(l.message) && /\b(creat|writ|copy|mov)\b/i.test(l.message);
+    if (!isStaging && !isArchive) continue;
+    if (!byUser.has(l.user)) byUser.set(l.user, { stagingCount: 0, archiveCount: 0, logs: [] });
+    const u = byUser.get(l.user)!;
+    if (isStaging) u.stagingCount++;
+    if (isArchive) u.archiveCount++;
+    u.logs.push(l);
+  }
+
+  for (const [user, data] of byUser) {
+    if (data.stagingCount >= 5 || data.archiveCount >= 3) {
+      const severity = (data.stagingCount >= 15 || data.archiveCount >= 8) ? "high" : "medium";
+      anomalies.push({
+        entityId: user, entityType: "user",
+        detectorName: "data_staging", mitreTactic: "Collection",
+        mitreTechniqueId: "T1074.001", mitreTechniqueName: "Data Staged: Local Data Staging",
+        severity,
+        description: `User "${user}" wrote ${data.stagingCount} files to staging directories and created ${data.archiveCount} archives — possible data staging before exfiltration`,
+        baselineDeviation: data.stagingCount + data.archiveCount * 2,
+        evidence: { stagingCount: data.stagingCount, archiveCount: data.archiveCount },
+        relatedLogIds: data.logs.slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+function detectImpossibleTravel(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const authLogs = logs.filter(l =>
+    /\b(login|logon|auth|signed.in|session.start)\b/i.test(l.message || "") && l.user && l.sourceIp
+  );
+
+  // Group by user, find successive logins from different IPs within a short window
+  const byUser = new Map<string, { ip: string; ts: Date; logId: string }[]>();
+  for (const l of authLogs) {
+    const ts = new Date(l.timestamp);
+    if (isNaN(ts.getTime())) continue;
+    if (!byUser.has(l.user)) byUser.set(l.user, []);
+    byUser.get(l.user)!.push({ ip: l.sourceIp, ts, logId: l.id });
+  }
+
+  for (const [user, events] of byUser) {
+    if (events.length < 2) continue;
+    events.sort((a, b) => a.ts.getTime() - b.ts.getTime());
+    for (let i = 1; i < events.length; i++) {
+      const prev = events[i - 1];
+      const curr = events[i];
+      if (prev.ip === curr.ip) continue;
+      const gapMinutes = (curr.ts.getTime() - prev.ts.getTime()) / 60000;
+      // Flag if same user logged in from 2 different IPs within 30 minutes
+      if (gapMinutes <= 30 && gapMinutes >= 0) {
+        anomalies.push({
+          entityId: user, entityType: "user",
+          detectorName: "impossible_travel", mitreTactic: "Initial Access",
+          mitreTechniqueId: "T1078", mitreTechniqueName: "Valid Accounts",
+          severity: gapMinutes <= 5 ? "critical" : "high",
+          description: `Impossible travel detected for "${user}": login from ${prev.ip} then ${curr.ip} only ${Math.round(gapMinutes)} minutes apart`,
+          baselineDeviation: 10,
+          evidence: { fromIp: prev.ip, toIp: curr.ip, gapMinutes: Math.round(gapMinutes) },
+          relatedLogIds: [prev.logId, curr.logId].filter(Boolean),
+        });
+        break; // one anomaly per user per cycle
+      }
+    }
+  }
+  return anomalies;
+}
+
+function detectLateralHopping(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const remoteLogs = logs.filter(l =>
+    /\b(ssh|rdp|winrm|wmi|smb|psexec|lateral|remote.login|remote.session)\b/i.test(l.message || "") && l.user
+  );
+
+  const byUser = new Map<string, Set<string>>();
+  for (const l of remoteLogs) {
+    if (!l.user || !l.hostname) continue;
+    if (!byUser.has(l.user)) byUser.set(l.user, new Set());
+    byUser.get(l.user)!.add(l.hostname);
+  }
+
+  for (const [user, hosts] of byUser) {
+    if (hosts.size >= 5) {
+      const severity = hosts.size >= 10 ? "critical" : hosts.size >= 7 ? "high" : "medium";
+      anomalies.push({
+        entityId: user, entityType: "user",
+        detectorName: "lateral_hopping", mitreTactic: "Lateral Movement",
+        mitreTechniqueId: "T1021", mitreTechniqueName: "Remote Services",
+        severity,
+        description: `User "${user}" accessed ${hosts.size} distinct hosts via remote services in the analysis window — possible lateral movement`,
+        baselineDeviation: hosts.size,
+        evidence: { distinctHosts: hosts.size, sampleHosts: [...hosts].slice(0, 10) },
+        relatedLogIds: remoteLogs.filter(l => l.user === user).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const fileLogs = logs.filter(l =>
+    /\b(file.access|file.open|file.read|readfile|open.*\.)\b/i.test(l.message || "") ||
+    /\b(accessed|opened|read)\s+\d+\s+file/i.test(l.message || "")
+  );
+
+  const byUser = new Map<string, number>();
+  for (const l of fileLogs) {
+    if (!l.user) continue;
+    byUser.set(l.user, (byUser.get(l.user) || 0) + 1);
+  }
+
+  for (const [user, fileCount] of byUser) {
+    const profile = profileCache.get(`user:${tenantId}:${user}`);
+    const baseline = profile?.baselines.fileAccessPerHour;
+    if (!baseline || baseline.count < 7) continue;
+    const z = zScore(fileCount, baseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && fileCount > 50) {
+      anomalies.push({
+        entityId: user, entityType: "user",
+        detectorName: "mass_file_access", mitreTactic: "Collection",
+        mitreTechniqueId: "T1005", mitreTechniqueName: "Data from Local System",
+        severity: severityFromZScore(z),
+        description: `User "${user}" accessed ${fileCount} files (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
+        baselineDeviation: z,
+        evidence: { fileCount, baselineMean: Math.round(baseline.mean), zScore: Math.round(z * 10) / 10 },
+        relatedLogIds: fileLogs.filter(l => l.user === user).slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
+function detectOffHoursPrivilegedAccess(tenantId: string, logs: any[]): DetectedAnomaly[] {
+  const anomalies: DetectedAnomaly[] = [];
+  const privLogs = logs.filter(l =>
+    /\b(admin|root|sudo|su -|SYSTEM|privileged|elevated|domain.admin|enterprise.admin)\b/i.test(l.message || "") &&
+    /\b(login|logon|auth|session|access|exec)\b/i.test(l.message || "")
+  );
+
+  const byUser = new Map<string, { offHourCount: number; logs: any[] }>();
+  for (const l of privLogs) {
+    if (!l.user) continue;
+    const ts = new Date(l.timestamp);
+    if (isNaN(ts.getTime())) continue;
+    const hour = ts.getUTCHours(); // Use UTC; production tenants could customize timezone
+    const isOffHours = hour < 6 || hour >= 22; // Outside 06:00-22:00 UTC
+    if (!isOffHours) continue;
+    if (!byUser.has(l.user)) byUser.set(l.user, { offHourCount: 0, logs: [] });
+    byUser.get(l.user)!.offHourCount++;
+    byUser.get(l.user)!.logs.push(l);
+  }
+
+  for (const [user, data] of byUser) {
+    if (data.offHourCount >= 3) {
+      anomalies.push({
+        entityId: user, entityType: "user",
+        detectorName: "off_hours_privileged_access", mitreTactic: "Privilege Escalation",
+        mitreTechniqueId: "T1078.003", mitreTechniqueName: "Valid Accounts: Local Accounts",
+        severity: data.offHourCount >= 8 ? "high" : "medium",
+        description: `User "${user}" performed ${data.offHourCount} privileged actions outside business hours (before 06:00 or after 22:00 UTC)`,
+        baselineDeviation: data.offHourCount,
+        evidence: { offHourAccessCount: data.offHourCount },
+        relatedLogIds: data.logs.slice(0, 10).map(l => l.id),
+      });
+    }
+  }
+  return anomalies;
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ALL DETECTORS REGISTRY
 // ══════════════════════════════════════════════════════════════════════════════
@@ -991,6 +1171,14 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   { name: "persistence_mechanism", fn: detectPersistenceMechanisms, tactic: "Persistence" },
   // Privilege Escalation (TA0004)
   { name: "privilege_escalation", fn: detectPrivilegeEscalation, tactic: "Privilege Escalation" },
+  { name: "off_hours_privileged_access", fn: detectOffHoursPrivilegedAccess, tactic: "Privilege Escalation" },
+  // Collection (TA0009)
+  { name: "data_staging", fn: detectDataStaging, tactic: "Collection" },
+  { name: "mass_file_access", fn: detectMassFileAccess, tactic: "Collection" },
+  // Initial Access (TA0001) — requires in-window correlation
+  { name: "impossible_travel", fn: detectImpossibleTravel, tactic: "Initial Access" },
+  // Lateral Movement (TA0008)
+  { name: "lateral_hopping", fn: detectLateralHopping, tactic: "Lateral Movement" },
 ];
 
 // ══════════════════════════════════════════════════════════════════════════════

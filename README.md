@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,310+ Log Parsers (123 Batches)**
+**Version 1.0.7** | Free & Open Source | Enterprise-Grade Security | **2,617+ Log Parsers (235 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,12 +125,12 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 22 out-of-box correlation rules, 1,310+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,617+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
 - **XSIAM-Style Intelligence** — alert stitching, SmartScore risk prioritization, agentic AI investigation
-- **SOAR Built-In** — playbook automation, auto-triggered responses, integrates with commercial SOAR platforms
+- **SOAR Built-In** — 16 action types (block_ip, isolate_host, disable_user, rate_limit, add_to_watchlist, collect_evidence, tag_entity, set_variable, run_script, api_call, query_logs, enrichment, send_notification, create_ticket, condition, wait), 5 built-in response templates, variable interpolation (`{{triggerData.sourceIp}}`), playbook import/export, and a real async execution engine with per-step retry, timeout, and on-failure branching
 
 ---
 
@@ -139,11 +139,11 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,310+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,617+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
-                    │    ├─ Correlation Engine (22 rules)          │
+                    │    ├─ Correlation Engine (42 rules)          │
   CEF / LEEF        │    ├─ AI Sampler → AI Models                │
   ──────────────────►    ├─ MITRE Pattern Matcher (60 techniques) │
                     │    ├─ Alert → SOAR Auto-Trigger             │
@@ -179,9 +179,9 @@ Navigate to **AI Analyst** and type a natural language query:
 | **AI Analyst** | Agentic natural language investigation |
 | **Log Search (ExQL)** | Splunk-style query language |
 | **Threat Intel** | IOC management, STIX/TAXII feeds |
-| **BLADE / UEBA** | Behavioral anomaly detection |
+| **BLADE / UEBA** | 22 behavioral anomaly detectors (Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access) |
 | **Network Hierarchy** | Asset and segment management |
-| **SOAR** | Playbook automation |
+| **SOAR** | Playbook automation, 16 action types, 5 built-in templates, import/export, real execution engine |
 | **Reports** | Compliance and executive reports |
 | **Settings** | AI models, notification channels, retention |
 
@@ -189,17 +189,17 @@ Navigate to **AI Analyst** and type a natural language query:
 
 ## Out-of-Box Detection
 
-**22 Correlation Rules**: brute force, password spray, lockout, sudo abuse, admin group add, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware, shadow copy deletion, data exfil, DNS tunneling, port scanning.
+**42 Correlation Rules** covering 9 MITRE ATT&CK tactics: brute force (low + critical threshold), password spray, account lockout, sudo/su abuse, admin group add, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV/security tool disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware, shadow copy deletion, data exfiltration, DNS tunneling, port scan — plus: Kerberos ticket attacks (pass-the-ticket, golden/silver ticket), DCOM lateral movement, SMB admin share abuse, LSASS dump, SAM/NTDS access, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, timestomping, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing link clicked, Active Directory enumeration (BloodHound/SharpHound), cloud storage public exposure, cloud IAM privilege escalation, suspicious cloud API activity, container escape.
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,310+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,617+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,310+ log parsers** built across **123 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,617+ log parsers** built across **235 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -260,6 +260,118 @@ All formats produce the same normalized output:
 | 121 | Azure/GCP cloud services (ACR, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner) |
 | 122 | SaaS/Collaboration (Mattermost, Notion, Trello, Asana, HubSpot) |
 | 123 | VoIP/Communications (Asterisk, FreeSWITCH, Kamailio, Twilio, Vonage) |
+| 124 | ITSM/Customer Support (Freshdesk, Intercom, Ivanti ITSM, Matrix42) |
+| 125 | Config Mgmt/ITSM (HashiCorp Consul, Puppet, Chef, SysAid, HaloITSM) |
+| 126 | OT/ICS Security (Dragos, Nozomi Networks, Claroty, Armis, Medigate) |
+| 127 | GRC/Compliance (ServiceNow GRC, MetricStream, Archer RSA, LogicGate, OneTrust) |
+| 128 | CASB/SSE (Netskope, Zscaler ZIA, McAfee MVISION Cloud, Symantec CloudSOC, MS Defender Cloud Apps) |
+| 129 | Email Security AI (Abnormal Security, Area 1, Agari, IRONSCALES, Vade Secure) |
+| 130 | NDR/Open XDR (Stamus Networks, Gatewatcher, Awake Security, Lastline, Stellar Cyber) |
+| 131 | ITSM Extended (Jira Service Management, Zendesk, Salesforce Service Cloud, SAP Solution Manager, ManageEngine ServiceDesk) |
+| 132 | MDM/UEM (Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron) |
+| 133 | Vulnerability Management (Rapid7 InsightVM, Tenable.sc, Qualys VMDR, OpenVAS/Greenbone, Axonius) |
+| 134 | SIEM Platforms (Devo, Exabeam, LogSentinel, AT&T USM Anywhere, FortiSIEM) |
+| 135 | Network Infrastructure (Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks) |
+| 136 | PAM/Secrets Extended (HashiCorp Vault extended, Senhasegura, Wallix Bastion, Arcon PAM, CyberArk PTA) |
+| 137 | Deception/Honeypot Extended (Attivo BotDefense, TrapX, Illusive Networks, Cymmetria, CounterCraft) |
+| 138 | SAST/Code Security (Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST) |
+| 139 | Backup/DR (Veeam, Cohesity, Rubrik, Commvault extended, Zerto) |
+| 140 | API Security (Salt Security, Noname Security, Traceable AI, Apigee, Cequence) |
+| 141 | Bot/Fraud Detection (DataDome, HUMAN Security, PerimeterX, Kount, Riskified) |
+| 142 | DLP Extended (Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID) |
+| 143 | SD-WAN / SASE (Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks) |
+| 144 | PKI / Certificate Management (Venafi, DigiCert, Sectigo, AppViewX, cert-manager) |
+| 145 | Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) |
+| 146 | Container/K8s Runtime Security (Falco ext, Sysdig, Aqua Security, Anchore, Snyk Container) |
+| 147 | Log Management / SIEM Aggregators (Logstash, Fluentd, Vector, Cribl Stream, Graylog ext) |
+| 148 | Zero Trust / Identity (BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio) |
+| 149 | Financial Services / PCI (Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch) |
+| 150 | Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) |
+| 151 | SCADA / Industrial Protocols (OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum) |
+| 152 | Cloud Security Posture Extended (Wiz ext, Orca ext, Lacework ext, Prisma Cloud ext, Aqua Wave) |
+| 153 | Observability / APM Extended (Datadog APM, New Relic ext, Dynatrace ext, AppDynamics, Elastic APM) |
+| 154 | Data Warehouse / Analytics Security (Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir) |
+| 155 | Security Awareness / Phishing (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) |
+| 156 | Supply Chain Security (SLSA, Sigstore, in-toto, FOSSA, Dependency-Track) |
+| 157 | Git / SCM Security (GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit) |
+| 158 | Messaging / Event Streaming (Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar) |
+| 159 | Service Mesh Security (Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh) |
+| 160 | Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly) |
+| 161 | CDN / Edge Security (Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN) |
+| 162 | Runtime Application Self-Protection (Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler) |
+| 163 | Browser / Endpoint Isolation (Menlo Security, Authentic8, Garrison, Ericom Shield, Symantec RBI) |
+| 164 | AI / ML Security (Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan) |
+| 165 | Quantum-Safe / PQC (IBM Quantum-Safe, Thales PQC, Entrust PQC, Palo Alto PQC, AWS KMS PQC) |
+| 166 | DevSecOps / Pipeline IaC Security (Snyk IaC, Checkov, KICS, Terrascan, tfsec) |
+| 167 | Runtime Security Extended (Tracee, Tetragon, KubeArmor ext, Sysdig Secure, Falcosidekick) |
+| 168 | Privileged Session Management (CyberArk PSM, BeyondTrust PSM, Wallix Session, Centrify, SSH Bastion) |
+| 169 | Network Traffic Analysis Extended (Corelight ext, ExtraHop ext, Gigamon, Plixer Scrutinizer, NetFlow) |
+| 170 | Satellite / IoT Extended (Iridium, Inmarsat, SpaceX Starlink, AWS IoT Core, Azure IoT Hub) |
+| 171 | SOAR Extended (Tines ext, Torq ext, Swimlane, Shuffle, D3 Security) |
+| 172 | DLP Extended (Symantec DLP ext, McAfee DLP ext, Zscaler DLP, Netskope DLP, Broadcom DLP) |
+| 173 | Cyber Threat Intelligence Extended (Recorded Future ext, Mandiant Advantage, ThreatQ ext, Anomali ext, Cyware) |
+| 174 | Retail / POS Security (Verifone, Ingenico, NCR, Toast POS, Square) |
+| 175 | Legal / eDiscovery (Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery) |
+| 176 | Energy / Utilities SCADA (GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge) |
+| 177 | Automotive / Connected Vehicle (Argus Cyber, GuardKnox, Upstream Security, C2A Security, AUTOCRYPT) |
+| 178 | Smart Building / BMS (Johnson Controls, Siemens Desigo CC, Honeywell BMS, Schneider BMS, Delta Controls) |
+| 179 | Gaming / Esports Security (Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Vanguard, Steam Guard) |
+| 180 | Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS ext) |
+| 181 | Database Activity Monitoring (Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect) |
+| 182 | Mainframe Security (IBM z/OS, IBM RACF ext, CA ACF2, CA Top Secret, Broadcom zSecure) |
+| 183 | Application Delivery Controller (Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks) |
+| 184 | Storage Security (NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum) |
+| 185 | Physical Security / Access Control (Lenel, Software House CCure, Genetec, Milestone XProtect, Bosch Video) |
+| 186 | HR / Insider Threat Platforms (Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems) |
+| 187 | Network Access Control Extended (Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse) |
+| 188 | Endpoint Detection Extended (Tanium ext, Carbon Black ext, Cybereason ext, ReaQta ext, Morphisec ext) |
+| 189 | Cloud Infrastructure Extended (Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext) |
+| 190 | Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) |
+| 191 | Threat Hunting Platforms (Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQ Hunt, MITRE Navigator) |
+| 192 | Security Ratings / Risk (BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard) |
+| 193 | Email Security Extended (Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext) |
+| 194 | Kubernetes Security Extended (kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno) |
+| 195 | Malware Detection Extended (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) |
+| 196 | Cloud Workload Protection Extended (Sysdig, Lacework, Prisma Cloud Compute, Aqua Wave, Orca) |
+| 197 | Backup / DR Extended (Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis) |
+| 198 | DNS Security (Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext) |
+| 199 | Vulnerability Intelligence (Vulners, VulnDB, NVD Feed, EPSS, AttackerKB) |
+| 200 | Extended Cloud SIEM (AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext) |
+| 201 | Extended IAM (Okta ext, Azure AD ext, Ping Identity ext, ForgeRock ext, OneLogin ext) |
+| 202 | Extended SIEM (IBM QRadar ext, Splunk ext, ArcSight ext, LogRhythm ext, Securonix ext) |
+| 203 | Mobile Security (Zimperium zIPS, Lookout, MobileIron/Ivanti, Wandera/Jamf, Ivanti Neurons MDM) |
+| 204 | Operational Risk / GRC Extended (ServiceNow GRC ext, MetricStream, RSA Archer ext, LogicGate, Riskonnect) |
+| 205 | Extended Network Security (Arbor/NETSCOUT DDoS, Radware DefensePro, A10 Networks, F5 AFM ext, Imperva WAF ext) |
+| 206 | Cloud Access Security Extended (Netskope ext, Skyhigh Security, McAfee MVISION CASB, Symantec CloudSOC, MS Defender Cloud Apps ext) |
+| 207 | Identity Analytics (Gurucul, Securonix UBA ext, Exabeam ext, Splunk UBA, Microsoft Entra ID Governance) |
+| 208 | Fraud Detection (TransUnion TruValidate, NICE Actimize, SAS Fraud Management, Featurespace ARIC, BioCatch) |
+| 209 | Industrial IoT / OT Extended (Honeywell Forge ext, Yokogawa OpreX, ABB Ability, Emerson DeltaV, Schneider EcoStruxure ext) |
+| 210 | Container Runtime Security (Falco ext, Aqua Runtime, Sysdig Falco, NeuVector, StackRox ext) |
+| 211 | Privileged Access Workstation / PAW (BeyondTrust EPM ext, CyberArk EPM ext, Ivanti App Control, Thycotic Secret Server ext, Centrify Privilege ext) |
+| 212 | Digital Risk Protection (Digital Shadows, Recorded Future Digital Risk, ZeroFox, IntSights/Rapid7, Terbium Labs) |
+| 213 | Asset Management / CMDB (ServiceNow CMDB, Axonius, Armis ext, Claroty ext, Forescout eyeControl ext) |
+| 214 | Security Chaos Engineering (Gremlin, Chaos Monkey, Netflix Chaos, LitmusChaos, Steadybit) |
+| 215 | Extended Endpoint (Tanium ext, BigFix/HCL, Workspace ONE ext, Microsoft Intune ext, Jamf Pro ext) |
+| 216 | Extended Cloud Workload (Wiz ext, Orca ext, Lacework ext, Prisma Cloud ext, Sysdig Cloud ext) |
+| 217 | Threat Intelligence Extended (VirusTotal Enterprise, Shodan Monitor, Censys, BinaryEdge, GreyNoise Intelligence) |
+| 218 | Extended WAF / Bot (Cloudflare WAF ext, AWS WAF ext, Akamai Kona ext, Fastly WAF, Signal Sciences ext) |
+| 219 | Security Metrics / KPI (Splunk ITSI, ServiceNow SecOps ext, Devo ext, Swimlane ext, Rapid7 InsightOps) |
+| 220 | Extended Authentication (Duo Security ext, RSA SecurID ext, HYPR, Secret Double Octopus, Beyond Identity) |
+| 221 | API Gateway Security (Kong Gateway, Apigee/Google, AWS API Gateway ext, Azure API Management, MuleSoft Anypoint) |
+| 222 | Database Activity Monitoring Extended (IBM Guardium ext, McAfee Database Security, Imperva Sonar, Trustwave DbProtect, DataSunrise) |
+| 223 | Extended Firewall (Palo Alto ext analytics, FortiGate ext, Check Point ext, Cisco Firepower ext, Juniper SRX ext) |
+| 224 | Security Orchestration Extended (Cortex XSOAR ext, Splunk SOAR ext, Microsoft Sentinel SOAR, IBM SOAR ext, ServiceNow ITSM Security) |
+| 225 | Extended Log Collection (Elastic Beats ext, Fluentd ext, Logstash ext, Vector/Datadog, OpenTelemetry Collector) |
+| 226 | Extended Network Detection (Corelight ext, ExtraHop Reveal(x) ext, Darktrace ext, Vectra AI ext, IronNet CyberDefense) |
+| 227 | Cloud Storage Security (Varonis ext, Digital Guardian ext, Nightfall AI, Polymer DLP, Elastica/Broadcom) |
+| 228 | Extended VPN / Remote Access (Cisco AnyConnect ext, GlobalProtect ext, Pulse Secure ext, Fortinet SSL-VPN ext, Citrix Gateway ext) |
+| 229 | HR / Workforce Systems (Workday Security, SAP SuccessFactors, Oracle HCM Cloud, ADP Workforce Now, UKG Pro) |
+| 230 | Extended Compliance (Qualys Policy Compliance ext, Tenable SC ext, Rapid7 Nexpose ext, Tripwire IP360 ext, Nessus Network Monitor ext) |
+| 231 | Cloud Security Posture Extended (Wiz CSPM ext, Orca CSPM ext, Tenable Cloud Security, Lacework CSPM ext, Prisma Cloud CSPM ext) |
+| 232 | Microsegmentation (Illumio ASP, Guardicore/Akamai, Cisco Tetration Analytics, ColorTokens Xshield, Edgewise Networks) |
+| 233 | Extended Email Security (Mimecast ext, Proofpoint ext, Abnormal Security ext, Barracuda Email Security ext, Ironscales) |
+| 234 | Extended Cloud Identity (Google Cloud Identity, AWS IAM ext, Azure Entra ext, Okta Workflows, JumpCloud ext) |
+| 235 | Industrial Control Systems (Siemens SINEC NMS, GE Digital APM, Honeywell OneWireless, Emerson Plantweb, Yokogawa CENTUM) |
 
 ### Platform Coverage by Category
 
@@ -267,7 +379,7 @@ All formats produce the same normalized output:
 Palo Alto Networks (PAN-OS), Cisco ASA / FTD / IOS / Meraki, Fortinet FortiGate, Juniper SRX / NetScreen, SonicWall, pfSense / OPNsense, Sophos XG / UTM, WatchGuard, F5 BIG-IP, Barracuda CloudGen, Netgate, Check Point, Stormshield, VMware NSX (micro-segmentation / distributed firewall)
 
 **IDS / IPS / NDR**
-Suricata, Snort, Zeek (Bro), Darktrace, ExtraHop Reveal(x), Vectra AI, Corelight, IronNet
+Suricata, Snort, Zeek (Bro), Darktrace, ExtraHop Reveal(x), Vectra AI, Corelight, IronNet, Stamus Networks, Gatewatcher, Awake Security (Arista), Lastline (VMware), Stellar Cyber Open XDR
 
 **Cloud Platforms**
 AWS (CloudTrail, VPC Flow Logs, GuardDuty, WAF, Security Hub, Config, Inspector), Azure (AD / Entra ID, Sentinel, Defender for Cloud, Activity Log, NSG Flow), GCP (Audit Logs, VPC Flow, Security Command Center, Cloud Armor), Cloudflare (Firewall, Access, Gateway, WAF), Fastly, Akamai, Alibaba Cloud, Oracle Cloud
@@ -279,16 +391,22 @@ CrowdStrike Falcon, Microsoft Defender (Endpoint/Identity/Office), SentinelOne, 
 Okta, Duo Security, Azure AD / Entra ID, Ping Identity, OneLogin, JumpCloud, Auth0, SailPoint, CyberArk, BeyondTrust, Delinea (Thycotic), ForgeRock, SecureAuth, RSA SecurID, Imprivata
 
 **Email & Web Security**
-Proofpoint, Mimecast, Barracuda Email Security, Microsoft 365 (Exchange Online, Defender for Office), Google Workspace, Zscaler (ZIA/ZPA), Netskope, Symantec Web Security, Blue Coat / Broadcom, Cisco Email Security, IronPort, Abnormal Security, Palo Alto Prisma Access (SASE/SSE)
+Proofpoint, Mimecast, Barracuda Email Security, Microsoft 365 (Exchange Online, Defender for Office), Google Workspace, Zscaler (ZIA/ZPA), Netskope, Symantec Web Security / CloudSOC, Blue Coat / Broadcom, Cisco Email Security, IronPort, Abnormal Security, Area 1 (Cloudflare Email Security), Agari Email Fraud Protection, IRONSCALES, Vade Secure, Microsoft Defender for Cloud Apps (CASB), McAfee MVISION Cloud, Palo Alto Prisma Access (SASE/SSE)
 
 **SIEM / Logging / Observability**
-Splunk Enterprise, IBM QRadar, LogRhythm, Elastic SIEM, Graylog, Datadog, New Relic, Dynatrace, Grafana / Loki, Sumo Logic, Humio / Falcon LogScale, Securonix, LogPoint, Microsoft Sentinel
+Splunk Enterprise, IBM QRadar, LogRhythm, Elastic SIEM, Graylog, Datadog, New Relic, Dynatrace, Grafana / Loki, Sumo Logic, Humio / Falcon LogScale, Securonix, LogPoint, Microsoft Sentinel, Devo, Exabeam, LogSentinel, AT&T USM Anywhere, FortiSIEM
 
 **SOAR & Incident Response**
-Palo Alto XSOAR (Demisto), Splunk SOAR (Phantom), IBM Resilient, Siemplify (Google SecOps), Tines, Torq, SwimLane, Shuffle SOAR, D3 Security SecureOps, TheHive, Cortex XSOAR, PagerDuty, VictorOps
+Palo Alto XSOAR (Demisto), Splunk SOAR (Phantom), IBM Resilient, Siemplify (Google SecOps), Tines, Torq, SwimLane, Shuffle SOAR, D3 Security SecureOps, TheHive, Cortex XSOAR, PagerDuty, VictorOps/Splunk On-Call, Google Chat, Slack, Microsoft Teams, Jira, ServiceNow, OpsGenie, Splunk HEC
 
 **DevOps / CI/CD / Cloud-Native**
 Docker, Kubernetes (API Server, kubelet, audit), AWS ECS, GitLab, GitHub Actions, Jenkins, Terraform Cloud, HashiCorp Vault / Consul, ArgoCD, Ansible Tower, Chef, Puppet, CircleCI, Travis CI, Rancher / Rancher Desktop, KubeArmor (runtime security), Security Onion (NSM), Elastic Packetbeat
+
+**ITSM & Service Management**
+Freshdesk, Intercom, Ivanti ITSM (Cherwell), Matrix42 Workspace Management, SysAid, HaloITSM, Jira Service Management, Zendesk, Salesforce Service Cloud, SAP Solution Manager, ManageEngine ServiceDesk Plus
+
+**MDM / UEM**
+Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron
 
 **Databases**
 PostgreSQL, MySQL, MongoDB, Redis, Elasticsearch, Apache Cassandra, Oracle DB, Microsoft SQL Server, Snowflake, BigQuery, ClickHouse, CockroachDB, Couchbase, Apache Druid
@@ -297,10 +415,16 @@ PostgreSQL, MySQL, MongoDB, Redis, Elasticsearch, Apache Cassandra, Oracle DB, M
 OWASP ZAP, Burp Suite Enterprise, Veracode, Checkmarx, SonarQube, Snyk, Qualys WAS, Rapid7 InsightAppSec, HCL AppScan, Brakeman, Semgrep, GitLeaks, TruffleHog
 
 **Vulnerability Management**
-Tenable (Nessus / Tenable.io), Qualys VMDR, Rapid7 InsightVM, OpenVAS / Greenbone, Microsoft Defender Vulnerability Management, Wiz, Orca Security, Lacework, Prisma Cloud, Aqua Security, Sysdig, Trivy
+Tenable (Nessus / Tenable.io / Tenable.sc), Qualys VMDR, Rapid7 InsightVM, OpenVAS / Greenbone, Microsoft Defender Vulnerability Management, Wiz, Orca Security, Lacework, Prisma Cloud, Aqua Security, Sysdig, Trivy, Axonius (asset intelligence)
+
+**Network Infrastructure / Switching**
+Cisco Nexus (NX-OS), Arista EOS, Juniper EX Series, HPE Aruba (ArubaOS-Switch), Extreme Networks (ExtremeXOS)
 
 **Industrial / OT / ICS**
-Claroty, Dragos, Nozomi Networks, Armis, Radiflow, Siemens SINEMA, Rockwell Automation, Honeywell Forge, Bayshore Networks, Indegy (Tenable OT), CyberX (Microsoft Defender for IoT), Medigate, Ordr, Zingbox
+Claroty, Dragos Platform, Nozomi Networks, Armis, Radiflow, Siemens SINEMA, Rockwell Automation, Honeywell Forge, Bayshore Networks, Indegy (Tenable OT), CyberX (Microsoft Defender for IoT), Medigate (Claroty Health), Ordr, Zingbox
+
+**GRC / Risk & Compliance**
+ServiceNow GRC, MetricStream, RSA Archer, LogicGate Risk Cloud, OneTrust
 
 **Compliance / DLP / Data Security**
 Forcepoint (DLP/UEBA), Digital Guardian, Varonis, Spirion (Identity Finder), BigID, OneTrust, Nightfall, Cyberhaven, Securiti.ai, Lookout
@@ -324,7 +448,253 @@ Alert Logic MDR, Secureworks, eSentire, Arctic Wolf, Expel, Rapid7 MDR
 Icinga 2, LogicMonitor, ManageEngine OpManager, AdRem NetCrunch, Observium, Nagios / Nagios XI, Zabbix, LibreNMS, PRTG Network Monitor, SolarWinds NPM, ntopng, Prometheus Alertmanager, WhatsUp Gold, SevOne NMS, Cisco Crosswork, Cisco ThousandEyes, Riverbed SteelCentral / AppResponse, Centreon, AppDynamics, Dynatrace, New Relic
 
 **Deception / Honeypot**
-OpenCanary (Thinkst), Attivo BotDefense, TrapX
+OpenCanary (Thinkst), Attivo BotDefense, TrapX, Illusive Networks, Cymmetria MazeHunter, CounterCraft Deception Director
+
+**API Security**
+Salt Security, Noname Security, Traceable AI, Google Apigee, Cequence Security
+
+**Bot / Fraud Detection**
+DataDome, HUMAN Security, PerimeterX (HUMAN), Kount (Equifax), Riskified
+
+**SD-WAN / SASE**
+Cisco Viptela (SD-WAN), VMware VeloCloud, Palo Alto Prisma SD-WAN (CloudGenix), Fortinet Secure SD-WAN, Cato Networks SASE
+
+**PKI / Certificate Management**
+Venafi TLS Protect, DigiCert CertCentral, Sectigo Certificate Manager, AppViewX CERT+, cert-manager (Kubernetes)
+
+**Wireless / WiFi Security**
+Cisco WLC (Wireless LAN Controller), Aruba ClearPass Policy Manager, Ruckus SmartZone, Juniper Mist AI, Fortinet FortiAP
+
+**Zero Trust / Identity Fabric**
+Google BeyondCorp Enterprise, Cloudflare Access / Gateway, Zscaler ZPA (Zero Trust Network Access), Netskope ZTNA, Illumio (micro-segmentation)
+
+**Log Management / Pipeline**
+Logstash (Elastic), Fluentd / Fluent Bit, Vector (Datadog), Cribl Stream, Graylog
+
+**Financial Services / Fraud**
+NICE Actimize, Bottomline Technologies, Featurespace ARIC, BioCatch (behavioral biometrics)
+
+**Healthcare / HIPAA**
+Epic EHR, Cerner PowerChart, Meditech Expanse, Imprivata OneSign, Nuance Dragon Medical
+
+**SCADA / Industrial DCS**
+OSIsoft PI Server, GE Proficy iFIX/Historian, Honeywell Experion PKS, Emerson DeltaV, Yokogawa CENTUM
+
+**Security Awareness / Phishing Simulation**
+KnowBe4, Proofpoint Security Awareness Training, Cofense PhishMe, Infosec IQ, Mimecast Awareness Training
+
+**Supply Chain Security**
+SLSA (Supply Chain Levels for Software Artifacts), Sigstore (cosign/rekor/fulcio), in-toto, FOSSA, OWASP Dependency-Track
+
+**Git / SCM Security**
+GitHub Advanced Security (GHAS), GitLab SAST/DAST, Bitbucket, Azure DevOps Pipelines, Gerrit Code Review
+
+**Messaging / Event Streaming**
+Apache Kafka, RabbitMQ, ActiveMQ, NATS Server, Apache Pulsar
+
+**Service Mesh Security**
+Istio, Envoy Proxy, Linkerd, Consul Connect, AWS App Mesh
+
+**Serverless / FaaS**
+AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute@Edge
+
+**CDN / Edge Security**
+Akamai (WAF/KSD), Fastly WAF (Signal Sciences), AWS CloudFront, Azure CDN, Imperva Incapsula CDN
+
+**Runtime Application Self-Protection (RASP)**
+Sqreen (Datadog), Contrast Security, Datadog Application Security Management, Signal Sciences (Fastly), Jscrambler
+
+**Browser / Remote Browser Isolation**
+Menlo Security, Authentic8 Silo, Garrison Technology, Ericom Shield, Symantec RBI
+
+**AI / ML Security**
+Protect AI (ML security), HiddenLayer (model protection), Robust Intelligence, CalypsoAI, ModelScan
+
+**Post-Quantum Cryptography (PQC)**
+IBM Quantum-Safe, Thales Luna PQC, Entrust PQC, Palo Alto Networks PQC, AWS KMS (ML-KEM/hybrid)
+
+**IaC / Pipeline Security**
+Snyk IaC, Bridgecrew Checkov, KICS (Keeping Infrastructure as Code Secure), Accurics Terrascan, tfsec (Aqua)
+
+**Privileged Session Management**
+CyberArk Privileged Session Manager, BeyondTrust PSM, Wallix Bastion Session Manager, Centrify, SSH jump hosts
+
+**Network Traffic Analysis / NPM**
+Corelight (Zeek-based), ExtraHop Reveal(x) 360, Gigamon ThreatINSIGHT, Plixer Scrutinizer, NetFlow/IPFIX
+
+**Satellite / IoT**
+Iridium satellite, Inmarsat BGAN, SpaceX Starlink, AWS IoT Core, Azure IoT Hub
+
+**Retail / POS Security**
+Verifone payment terminals, Ingenico (Worldline), NCR Aloha POS, Toast POS, Square (Block)
+
+**Legal / eDiscovery / Information Governance**
+Relativity (kCura), Nuix, Exterro FTK Connect, ZL Technologies eDiscovery, Veritas Enterprise Vault eDiscovery
+
+**Energy / Utilities SCADA**
+GE Grid Solutions (EMARK/PowerLink), Siemens Energy Management, Schneider Electric EcoStruxure, ABB Ability, Honeywell Forge Energy
+
+**Automotive / Connected Vehicle (V2X)**
+Argus Cyber Security, GuardKnox, Upstream Security, C2A Security, AUTOCRYPT V2X
+
+**Smart Building / Building Management Systems**
+Johnson Controls OpenBlue, Siemens Desigo CC, Honeywell Niagara/BMS, Schneider Electric SmartStruxure, Delta Controls ORCAview
+
+**Gaming / Esports**
+Akamai Game Shield, AWS GameLift, Cloudflare Gaming DDoS, Riot Games Vanguard anti-cheat, Valve Steam Guard
+
+**Telecommunications / OSS**
+Ericsson OSS/BSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS (extended)
+
+**Database Activity Monitoring (DAM)**
+Imperva SecureSphere DAM, IBM Guardium, Oracle Audit Vault and DB Firewall, McAfee DAM, Trustwave DbProtect
+
+**Mainframe Security**
+IBM z/OS (SMF records), IBM RACF, CA ACF2 (Broadcom), CA Top Secret (Broadcom), Broadcom zSecure
+
+**Application Delivery Controllers**
+Citrix ADC / NetScaler, F5 BIG-IP (ASM/APM/LTM), Radware Alteon/AppWall, A10 Thunder, VMware Avi Vantage
+
+**Storage Security**
+NetApp ONTAP, Pure Storage FlashArray, Dell PowerStore, HPE Nimble Storage, IBM Spectrum Protect/Scale
+
+**Physical Security / Video Surveillance**
+Lenel OnGuard (Carrier), Software House C•CURE 9000, Genetec Security Center, Milestone XProtect, Bosch VMS
+
+**HR / Insider Threat Monitoring**
+Veriato Cerebral, Teramind, Awareness Technologies ISPY, ObserveIT (Proofpoint), Dtex Systems InTERCEPT
+
+**Privacy / Consent Management**
+OneTrust, TrustArc, Privitar, BigID, Securiti.ai
+
+**Threat Hunting**
+Cyborg Security, EclecticIQ Platform, Recorded Future Threat Hunting, ThreatQuotient TDM, MITRE ATT&CK Navigator
+
+**Security Ratings / Third-Party Risk**
+BitSight Security Ratings, SecurityScorecard, RiskRecon (Mastercard), Panorays, UpGuard
+
+**Kubernetes / Cloud-Native Security**
+kube-bench (CIS), kube-hunter, Fairwinds Polaris, OPA Gatekeeper, Kyverno
+
+**Cloud Workload Protection Extended**
+Sysdig Secure (extended), Lacework Polygraph (extended), Prisma Cloud Compute, Aqua Wave, Orca Security Cloud
+
+**Backup / DR Extended**
+Veeam Backup (extended), Cohesity DataProtect (extended), Rubrik Security Cloud (extended), Druva inSync, Acronis Cyber Protect
+
+**DNS Security**
+Infoblox BloxOne (extended), BlueCat Networks DNS, Men&Mice Micetro, EfficientIP SOLIDserver, Cisco Umbrella (extended)
+
+**Vulnerability Intelligence**
+Vulners Vulnerability Database, Risk Based Security VulnDB, NIST NVD Feed, EPSS (Exploit Prediction Scoring System), AttackerKB
+
+**Extended Cloud SIEM**
+AWS Security Lake (OCSF), Azure Sentinel (extended analytics), Google Chronicle SIEM, Google Security Operations, Elastic Security (extended)
+
+**Extended IAM**
+Okta (extended), Azure Active Directory (extended), Ping Identity (extended), ForgeRock Identity Platform, OneLogin (extended)
+
+**Extended SIEM**
+IBM QRadar (extended), Splunk Enterprise (extended), ArcSight (extended), LogRhythm (extended), Securonix (extended)
+
+**Mobile Security**
+Zimperium zIPS, Lookout Mobile Security, MobileIron / Ivanti Endpoint Manager, Wandera (Jamf), Ivanti Neurons MDM
+
+**Operational Risk / GRC Extended**
+ServiceNow GRC (extended), MetricStream, RSA Archer (extended), LogicGate Risk Cloud, Riskonnect
+
+**Extended Network Security**
+Arbor / NETSCOUT DDoS Protection, Radware DefensePro, A10 Networks Thunder, F5 AFM (extended), Imperva WAF (extended)
+
+**Cloud Access Security Extended**
+Netskope (extended), Skyhigh Security, McAfee MVISION CASB, Symantec CloudSOC, Microsoft Defender for Cloud Apps (extended)
+
+**Identity Analytics**
+Gurucul UEBA, Securonix UBA (extended), Exabeam (extended), Splunk UBA, Microsoft Entra ID Governance
+
+**Fraud Detection**
+TransUnion TruValidate, NICE Actimize, SAS Fraud Management, Featurespace ARIC, BioCatch Behavioral Biometrics
+
+**Industrial IoT / OT Extended**
+Honeywell Forge (extended), Yokogawa OpreX, ABB Ability, Emerson DeltaV, Schneider EcoStruxure (extended)
+
+**Container Runtime Security**
+Falco (extended), Aqua Security Runtime, Sysdig Falco, NeuVector, StackRox / Red Hat ACS (extended)
+
+**Privileged Access Workstation / PAW**
+BeyondTrust EPM (extended), CyberArk EPM (extended), Ivanti Application Control, Thycotic Secret Server (extended), Centrify Privilege Service (extended)
+
+**Digital Risk Protection**
+Digital Shadows SearchLight, Recorded Future Digital Risk, ZeroFox, IntSights (Rapid7), Terbium Labs
+
+**Asset Management / CMDB**
+ServiceNow CMDB, Axonius Asset Intelligence, Armis (extended), Claroty (extended), Forescout eyeControl (extended)
+
+**Security Chaos Engineering**
+Gremlin, Chaos Monkey, Netflix Chaos Engineering, LitmusChaos, Steadybit
+
+**Extended Endpoint Management**
+Tanium (extended), BigFix / HCL BigFix, VMware Workspace ONE (extended), Microsoft Intune (extended), Jamf Pro (extended)
+
+**Extended Cloud Workload**
+Wiz (extended), Orca Security (extended), Lacework (extended), Prisma Cloud (extended), Sysdig Cloud (extended)
+
+**Threat Intelligence Extended**
+VirusTotal Enterprise, Shodan Monitor, Censys, BinaryEdge, GreyNoise Intelligence
+
+**Extended WAF / Bot**
+Cloudflare WAF (extended), AWS WAF (extended), Akamai Kona (extended), Fastly WAF, Signal Sciences (extended)
+
+**Security Metrics / KPI**
+Splunk ITSI, ServiceNow SecOps (extended), Devo (extended), Swimlane (extended), Rapid7 InsightOps
+
+**Extended Authentication**
+Duo Security (extended), RSA SecurID (extended), HYPR Passwordless, Secret Double Octopus, Beyond Identity
+
+**API Gateway Security**
+Kong Gateway, Apigee (Google Cloud), AWS API Gateway (extended), Azure API Management, MuleSoft Anypoint
+
+**Database Activity Monitoring Extended**
+IBM Guardium (extended), McAfee Database Security, Imperva Sonar, Trustwave DbProtect, DataSunrise
+
+**Extended Firewall**
+Palo Alto Networks (extended analytics), Fortinet FortiGate (extended), Check Point (extended), Cisco Firepower (extended), Juniper SRX (extended)
+
+**Security Orchestration Extended**
+Cortex XSOAR (extended), Splunk SOAR (extended), Microsoft Sentinel SOAR, IBM SOAR / Resilient (extended), ServiceNow ITSM Security
+
+**Extended Log Collection**
+Elastic Beats (extended), Fluentd (extended), Logstash (extended), Vector (Datadog), OpenTelemetry Collector
+
+**Extended Network Detection**
+Corelight (extended), ExtraHop Reveal(x) (extended), Darktrace (extended), Vectra AI (extended), IronNet CyberDefense
+
+**Cloud Storage Security**
+Varonis (extended), Digital Guardian (extended), Nightfall AI, Polymer DLP, Elastica (Broadcom)
+
+**Extended VPN / Remote Access**
+Cisco AnyConnect (extended), GlobalProtect (extended), Pulse Secure (extended), Fortinet SSL-VPN (extended), Citrix Gateway (extended)
+
+**HR / Workforce Systems**
+Workday Security, SAP SuccessFactors, Oracle HCM Cloud, ADP Workforce Now, UKG Pro
+
+**Extended Compliance**
+Qualys Policy Compliance (extended), Tenable SC (extended), Rapid7 Nexpose (extended), Tripwire IP360 (extended), Nessus Network Monitor (extended)
+
+**Cloud Security Posture Extended**
+Wiz CSPM (extended), Orca CSPM (extended), Tenable Cloud Security, Lacework CSPM (extended), Palo Alto Prisma Cloud CSPM (extended)
+
+**Microsegmentation**
+Illumio ASP, Guardicore (Akamai), Cisco Tetration Analytics, ColorTokens Xshield, Edgewise Networks
+
+**Extended Email Security**
+Mimecast (extended), Proofpoint (extended), Abnormal Security (extended), Barracuda Email Security (extended), Ironscales
+
+**Extended Cloud Identity**
+Google Cloud Identity, AWS IAM (extended), Azure Entra (extended), Okta Workflows, JumpCloud
+
+**Industrial Control Systems**
+Siemens SINEC NMS, GE Digital APM, Honeywell OneWireless, Emerson Plantweb, Yokogawa CENTUM VP
 
 ---
 

@@ -150,7 +150,7 @@ function parseExQL(rawQuery: string): ParsedQuery {
   }
 
   // ip:X shortcut
-  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/);
+  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d+)?)/);
   if (ipShortcut) {
     filters.push({ field: "sourceIp", operator: "=", value: ipShortcut[1] });
     filters.push({ field: "destinationIp", operator: "=", value: ipShortcut[1] });
@@ -160,6 +160,24 @@ function parseExQL(rawQuery: string): ParsedQuery {
   const userShortcut = baseSegment.match(/\buser:(\S+)/);
   if (userShortcut) {
     filters.push({ field: "user", operator: "=", value: userShortcut[1] });
+  }
+
+  // hostname:X shortcut
+  const hostShortcut = baseSegment.match(/\bhostname?:(\S+)/i);
+  if (hostShortcut) {
+    filters.push({ field: "hostname", operator: "contains", value: hostShortcut[1] });
+  }
+
+  // port:N shortcut
+  const portShortcut = baseSegment.match(/\bport:(\d+)/i);
+  if (portShortcut) {
+    filters.push({ field: "port", operator: "=", value: portShortcut[1] });
+  }
+
+  // hash:X shortcut (for IOC/file hash lookups)
+  const hashShortcut = baseSegment.match(/\bhash:([a-fA-F0-9]{32,64})/i);
+  if (hashShortcut) {
+    filters.push({ field: "message", operator: "contains", value: hashShortcut[1] });
   }
 
   // Parse key=value filters from base segment
@@ -172,16 +190,29 @@ function parseExQL(rawQuery: string): ParsedQuery {
   }
 
   // Keyword search (anything that's not a kv pair or shortcut)
+  // Supports OR: "ssh OR rdp" → two separate OR'd contains filters
   const keywordPart = baseSegment
     .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|mitre:T\d+)\b/gi, "")
     .replace(/\w+\s*[=!><]+\s*"?[^"\s|]+"?/g, "")
     .replace(/\bip:\S+/g, "")
     .replace(/\buser:\S+/g, "")
+    .replace(/\bhostname?:\S+/ig, "")
+    .replace(/\bport:\d+/g, "")
+    .replace(/\bhash:[a-fA-F0-9]+/g, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
     .trim();
 
   if (keywordPart.length > 1) {
-    filters.push({ field: "message", operator: "contains", value: keywordPart });
+    // Handle OR: "ssh OR rdp" => push an orKeywords filter (handled in executor)
+    if (/\bOR\b/i.test(keywordPart)) {
+      const terms = keywordPart.split(/\s+OR\s+/i).map(t => t.trim()).filter(Boolean);
+      filters.push({ field: "message", operator: "in", value: terms.join("|") });
+    } else if (/\bAND\b/i.test(keywordPart)) {
+      const terms = keywordPart.split(/\s+AND\s+/i).map(t => t.trim()).filter(Boolean);
+      for (const term of terms) filters.push({ field: "message", operator: "contains", value: term });
+    } else {
+      filters.push({ field: "message", operator: "contains", value: keywordPart });
+    }
   }
 
   // Parse pipes
@@ -192,9 +223,10 @@ function parseExQL(rawQuery: string): ParsedQuery {
 
     switch (cmd) {
       case "where": {
-        const whereMatch = seg.match(/where\s+(\w+)\s*(=|!=|>=|<=|>|<|contains|not_contains)\s*"?([^"]+)"?/i);
+        // Support: where field op value, where field regex "pattern", where field in "a,b,c"
+        const whereMatch = seg.match(/where\s+(\w+)\s*(=|!=|>=|<=|>|<|contains|not_contains|regex|in)\s*"?([^"]+)"?/i);
         if (whereMatch) {
-          pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2], value: whereMatch[3].trim() } });
+          pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[3].trim() } });
         }
         break;
       }
@@ -222,10 +254,37 @@ function parseExQL(rawQuery: string): ParsedQuery {
       case "dedup": pipes.push({ type: "dedup", args: { field: normalizeField(parts[1] || "message") } }); break;
       case "table": pipes.push({ type: "table", args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim()) } }); break;
       case "stats": {
-        const fn = parts[1] || "count";
+        // stats count by field / stats avg(field) by groupField / stats count,avg(score) by user
         const byIdx = parts.indexOf("by");
+        const fnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
         const field = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : "source";
-        pipes.push({ type: "stats", args: { fn, field } });
+        // Parse fn: "count", "avg(score)", "sum(bytes)", "min(score)", "max(score)", "distinct(user)"
+        const fnMatch = fnPart.match(/^(\w+)(?:\((\w+)\))?$/);
+        const fn = fnMatch?.[1] || "count";
+        const fnField = fnMatch?.[2] ? normalizeField(fnMatch[2]) : undefined;
+        pipes.push({ type: "stats", args: { fn, field, fnField } });
+        break;
+      }
+      case "eval": {
+        // eval newField=expression (computed fields — applied in post-processing)
+        const evalMatch = seg.match(/eval\s+(\w+)\s*=\s*(.+)/i);
+        if (evalMatch) {
+          pipes.push({ type: "eval" as any, args: { name: evalMatch[1], expression: evalMatch[2].trim() } });
+        }
+        break;
+      }
+      case "search": {
+        // search "keyword" — alias for global keyword filter applied to results
+        const searchTerm = parts.slice(1).join(" ").replace(/^"|"$/g, "");
+        if (searchTerm) pipes.push({ type: "where", args: { field: "message", operator: "contains", value: searchTerm } });
+        break;
+      }
+      case "rename": {
+        // rename oldField as newField
+        const renameMatch = seg.match(/rename\s+(\w+)\s+as\s+(\w+)/i);
+        if (renameMatch) {
+          pipes.push({ type: "eval" as any, args: { name: renameMatch[2], expression: renameMatch[1], rename: true } });
+        }
         break;
       }
     }
@@ -354,6 +413,26 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           });
         }
 
+        // Eval pipe (computed fields) — simple expression: literal, field reference, or field+literal
+        for (const pipe of parsed.pipes) {
+          if ((pipe.type as any) === "eval") {
+            if (pipe.args.rename) {
+              // rename oldField as newField
+              rows = rows.map(r => {
+                const out = { ...r, [pipe.args.name]: (r as any)[pipe.args.expression] };
+                delete out[pipe.args.expression];
+                return out;
+              });
+            } else {
+              // eval newField=expression — resolve simple field references or literals
+              rows = rows.map(r => {
+                let val: any = (r as any)[pipe.args.expression] ?? pipe.args.expression;
+                return { ...r, [pipe.args.name]: val };
+              });
+            }
+          }
+        }
+
         // Table pipe (field selection)
         const tablePipe = parsed.pipes.find(p => p.type === "table");
         if (tablePipe) {
@@ -463,6 +542,20 @@ function buildCondition(table: any, filter: Filter): any {
     case "<=": return sql`${col} <= ${filter.value}`;
     case "contains": return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
+    case "regex": {
+      // Validate regex to prevent injection — only allow safe regex chars
+      const safeRegex = filter.value.replace(/[;'"\\]/g, "");
+      return sql`${col} ~* ${safeRegex}`;
+    }
+    case "in": {
+      // value may be "a|b|c" (OR keyword search) or "a,b,c" (in-list)
+      const sep = filter.value.includes("|") ? "|" : ",";
+      const terms = filter.value.split(sep).map(t => t.trim()).filter(Boolean);
+      if (terms.length === 0) return sql`1=1`;
+      // Build OR ilike for each term
+      const orConditions = terms.map(term => ilike(col, `%${escapeLike(term)}%`));
+      return or(...orConditions);
+    }
     default: return eq(col, filter.value);
   }
 }
@@ -476,26 +569,40 @@ function buildAlertCondition(filter: Filter): any {
 }
 
 async function executeAggregation(query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number): Promise<ExQLResult> {
-  const field = safeField(pipe.args.field || "source", "source");
-  const limit = pipe.args.n || 20;
+  const groupField = safeField(pipe.args.field || "source", "source");
+  const aggFn: string = (pipe.args.fn || "count").toLowerCase();
+  const aggField = pipe.args.fnField ? safeField(pipe.args.fnField, groupField) : groupField;
+  const limit = pipe.args.n || 50;
+
+  // Build the aggregate expression based on the function
+  let aggExpr: any;
+  let aggLabel: string;
+  switch (aggFn) {
+    case "avg":   aggExpr = sql<number>`avg("${sql.raw(aggField)}")::numeric(10,2)`;  aggLabel = `avg_${aggField}`; break;
+    case "sum":   aggExpr = sql<number>`sum("${sql.raw(aggField)}")::bigint`;          aggLabel = `sum_${aggField}`; break;
+    case "min":   aggExpr = sql<number>`min("${sql.raw(aggField)}")`;                  aggLabel = `min_${aggField}`; break;
+    case "max":   aggExpr = sql<number>`max("${sql.raw(aggField)}")`;                  aggLabel = `max_${aggField}`; break;
+    case "distinct": aggExpr = sql<number>`count(distinct "${sql.raw(aggField)}")::int`; aggLabel = `distinct_${aggField}`; break;
+    default:      aggExpr = sql<number>`count(*)::int`;                                aggLabel = "count";
+  }
 
   const results = await db.select({
-    key: sql.raw(`"${field}"`),
-    count: sql<number>`count(*)::int`,
-  }).from(table).where(where).groupBy(sql.raw(`"${field}"`)).orderBy(desc(sql`count(*)`)).limit(limit);
+    key: sql.raw(`"${groupField}"`),
+    value: aggExpr,
+  }).from(table).where(where).groupBy(sql.raw(`"${groupField}"`)).orderBy(desc(aggExpr)).limit(limit);
 
   const values: Record<string, number> = {};
   for (const r of results) {
-    values[String((r as any).key || "null")] = (r as any).count;
+    values[String((r as any).key || "null")] = Number((r as any).value);
   }
 
   return {
     success: true, query,
-    rows: results.map((r: any) => ({ [field]: (r as any).key, count: (r as any).count })),
+    rows: results.map((r: any) => ({ [groupField]: (r as any).key, [aggLabel]: (r as any).value })),
     totalCount: results.length,
     executionMs: Date.now() - t0,
-    columns: [field, "count"],
-    aggregation: { groupBy: field, values },
+    columns: [groupField, aggLabel],
+    aggregation: { groupBy: groupField, values },
   };
 }
 
@@ -513,27 +620,49 @@ export const EXQL_SYNTAX_HELP = {
     { query: 'offenses status=open | sort riskScore desc', description: 'Open offenses by risk score' },
     { query: 'mitre:T1059 last 7d | count by user', description: 'Command execution technique by user' },
     { query: 'ssh OR rdp last 24h | dedup sourceIp | table sourceIp,user,timestamp', description: 'Unique remote access sessions' },
+    { query: 'level=error | stats avg(score) by source', description: 'Average risk score by log source' },
+    { query: 'hostname:web-server | where message regex "CVE-[0-9]+" | timeline', description: 'CVE exploit attempts on web servers' },
+    { query: 'port:22 | where level = error | count by sourceIp | head 10', description: 'Top SSH brute-force sources' },
+    { query: 'firewall AND blocked last 1h | sort timestamp desc', description: 'Recent firewall blocks' },
+    { query: 'user:admin | stats distinct(sourceIp) by user', description: 'Unique IPs accessing admin account' },
   ],
   pipes: [
-    { name: 'where', syntax: 'where <field> <op> <value>', description: 'Filter rows' },
+    { name: 'where', syntax: 'where <field> <op> <value>', description: 'Filter rows — ops: =, !=, >, <, >=, <=, contains, not_contains, regex, in' },
     { name: 'top', syntax: 'top N <field>', description: 'Top N by field frequency' },
     { name: 'count', syntax: 'count by <field>', description: 'Count grouped by field' },
+    { name: 'stats', syntax: 'stats [count|avg|sum|min|max|distinct](<field>) by <groupField>', description: 'Aggregate with function' },
     { name: 'sort', syntax: 'sort <field> [asc|desc]', description: 'Order results' },
     { name: 'head/tail', syntax: 'head N', description: 'First/last N results' },
     { name: 'timeline', syntax: 'timeline', description: 'Order by timestamp' },
     { name: 'dedup', syntax: 'dedup <field>', description: 'Deduplicate by field' },
     { name: 'table', syntax: 'table f1,f2,f3', description: 'Select specific fields' },
-    { name: 'stats', syntax: 'stats count by <field>', description: 'Aggregate statistics' },
+    { name: 'eval', syntax: 'eval newField=expression', description: 'Compute or copy a field' },
+    { name: 'rename', syntax: 'rename oldField as newField', description: 'Rename a field in output' },
+    { name: 'search', syntax: 'search "keyword"', description: 'Global keyword filter on results' },
     { name: 'enrich', syntax: 'enrich', description: 'Enrich IPs/users via BLADE' },
+  ],
+  operators: [
+    { op: '=', description: 'Exact match' },
+    { op: '!=', description: 'Not equal' },
+    { op: '> / < / >= / <=', description: 'Numeric/date comparison' },
+    { op: 'contains', description: 'Case-insensitive substring match' },
+    { op: 'not_contains', description: 'Does not contain substring' },
+    { op: 'regex', description: 'PostgreSQL case-insensitive regex (~*)' },
+    { op: 'in', description: 'Match any value from comma-separated list' },
   ],
   shortcuts: [
     { shortcut: 'ip:X.X.X.X', description: 'Filter by IP (source or destination)' },
     { shortcut: 'user:name', description: 'Filter by username' },
+    { shortcut: 'hostname:name', description: 'Filter by hostname (partial match)' },
+    { shortcut: 'port:N', description: 'Filter by port number' },
+    { shortcut: 'hash:MD5orSHA256', description: 'Search for file hash in log messages' },
     { shortcut: 'mitre:TXXXX', description: 'Filter by MITRE technique' },
     { shortcut: 'blade:anomalies', description: 'Query BLADE anomaly table' },
     { shortcut: 'blade:profiles', description: 'Query BLADE user profiles' },
     { shortcut: 'alerts', description: 'Query alerts table' },
     { shortcut: 'offenses', description: 'Query offenses table' },
+    { shortcut: 'A OR B', description: 'OR keyword search in log messages' },
+    { shortcut: 'A AND B', description: 'AND keyword search in log messages' },
     { shortcut: 'last Nh/Nd/Nw', description: 'Time range (hours/days/weeks)' },
   ],
 };

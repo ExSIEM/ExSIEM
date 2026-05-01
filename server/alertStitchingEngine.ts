@@ -58,13 +58,17 @@ interface SmartScoreFactors {
   severityWeight: number;
   alertCount: number;
   uniqueSources: number;
-  mitreProgression: number;  // How far along the kill chain
+  mitreProgression: number;  // How far along the kill chain (1-14)
   iocDensity: number;        // IOCs per alert
-  timeCompression: number;   // How fast events are happening
+  timeCompression: number;   // How fast events are happening (0-1)
   affectedAssets: number;
   hasCredentialAccess: boolean;
   hasLateralMovement: boolean;
   hasExfiltration: boolean;
+  hasPersistence?: boolean;
+  hasExecution?: boolean;
+  hasImpact?: boolean;
+  distinctTacticCount?: number;
 }
 
 function calculateSmartScore(factors: SmartScoreFactors): number {
@@ -76,8 +80,8 @@ function calculateSmartScore(factors: SmartScoreFactors): number {
   // Alert volume (0-15 points) — log scale
   score += Math.min(15, Math.log2(factors.alertCount + 1) * 3);
 
-  // MITRE progression (0-20 points) — further = worse
-  score += Math.min(20, factors.mitreProgression * 2);
+  // MITRE progression (0-20 points) — further along kill chain = higher risk
+  score += Math.min(20, factors.mitreProgression * 1.4);
 
   // Multi-source correlation (0-10 points)
   score += Math.min(10, factors.uniqueSources * 3);
@@ -88,10 +92,18 @@ function calculateSmartScore(factors: SmartScoreFactors): number {
   // Time compression — many events in short window (0-5 points)
   score += Math.min(5, factors.timeCompression * 2.5);
 
+  // Tactic breadth bonus — multiple tactics indicate sophisticated attack (0-5 points)
+  if (factors.distinctTacticCount && factors.distinctTacticCount > 2) {
+    score += Math.min(5, factors.distinctTacticCount * 1.5);
+  }
+
   // Critical technique bonuses
   if (factors.hasCredentialAccess) score += 5;
   if (factors.hasLateralMovement) score += 5;
   if (factors.hasExfiltration) score += 10;
+  if (factors.hasPersistence) score += 3;
+  if (factors.hasExecution) score += 2;
+  if (factors.hasImpact) score += 8; // ransomware/destruction = very high
 
   return Math.min(100, Math.round(score));
 }
@@ -142,6 +154,12 @@ function getStitchingKeys(alert: any): string[] {
   // Key 4: Same category
   if (alert.category) {
     keys.push(`${tenantId}:cat:${alert.category}`);
+  }
+
+  // Key 5: Same affected user (extracted from alert title/description)
+  const userMatch = (alert.title || alert.description || "").match(/\buser[:\s]+["']?(\w[\w.\-@]+)/i);
+  if (userMatch) {
+    keys.push(`${tenantId}:user:${userMatch[1].toLowerCase()}`);
   }
 
   return keys;
@@ -365,15 +383,26 @@ async function updateSmartScores(): Promise<number> {
       let hasCredAccess = false;
       let hasLateral = false;
       let hasExfil = false;
+      let hasPersistence = false;
+      let hasExecution = false;
+      let hasImpact = false;
 
       for (const alert of relatedAlerts) {
         // Collect MITRE techniques
         for (const t of (alert.mitreTechniqueIds || [])) {
           allTechniques.add(t);
-          // Check for critical techniques
-          if (t.startsWith("T1003") || t.startsWith("T1110") || t.startsWith("T1558")) hasCredAccess = true;
-          if (t.startsWith("T1021") || t.startsWith("T1550")) hasLateral = true;
-          if (t.startsWith("T1048") || t.startsWith("T1567")) hasExfil = true;
+          // Credential Access
+          if (t.startsWith("T1003") || t.startsWith("T1110") || t.startsWith("T1558") || t.startsWith("T1040")) hasCredAccess = true;
+          // Lateral Movement
+          if (t.startsWith("T1021") || t.startsWith("T1550") || t.startsWith("T1563")) hasLateral = true;
+          // Exfiltration
+          if (t.startsWith("T1048") || t.startsWith("T1567") || t.startsWith("T1537")) hasExfil = true;
+          // Persistence
+          if (t.startsWith("T1053") || t.startsWith("T1543") || t.startsWith("T1547") || t.startsWith("T1136")) hasPersistence = true;
+          // Execution
+          if (t.startsWith("T1059") || t.startsWith("T1047") || t.startsWith("T1055")) hasExecution = true;
+          // Impact
+          if (t.startsWith("T1486") || t.startsWith("T1485") || t.startsWith("T1496")) hasImpact = true;
         }
 
         // Collect source IPs from descriptions
@@ -384,19 +413,20 @@ async function updateSmartScores(): Promise<number> {
         if (alert.correlationRuleId) allSources.add(alert.correlationRuleId);
       }
 
-      // Calculate MITRE progression (how far along the kill chain)
+      // Calculate MITRE progression — use alert.mitreTactics arrays (accurate) with description fallback
       let maxTacticStage = 0;
-      for (const t of allTechniques) {
-        // Look up tactic for this technique (simplified — use first 2 chars of technique)
-        for (const [tacticId, stage] of Object.entries(TACTIC_ORDER)) {
-          if (stage > maxTacticStage) {
-            // Check if any alert mentioned this tactic
-            for (const alert of relatedAlerts) {
-              const desc = (alert.description || "").toLowerCase();
-              if (desc.includes(tacticId.toLowerCase())) {
-                maxTacticStage = Math.max(maxTacticStage, stage);
-              }
-            }
+      for (const alert of relatedAlerts) {
+        // Primary: use structured mitreTactics array
+        const tactics: string[] = Array.isArray(alert.mitreTactics) ? alert.mitreTactics : [];
+        for (const tacticId of tactics) {
+          const stage = TACTIC_ORDER[tacticId as keyof typeof TACTIC_ORDER];
+          if (stage) maxTacticStage = Math.max(maxTacticStage, stage);
+        }
+        // Fallback: scan description for tactic IDs if array not populated
+        if (tactics.length === 0) {
+          const desc = alert.description || "";
+          for (const [tacticId, stage] of Object.entries(TACTIC_ORDER)) {
+            if (desc.includes(tacticId)) maxTacticStage = Math.max(maxTacticStage, stage);
           }
         }
       }
@@ -406,6 +436,12 @@ async function updateSmartScores(): Promise<number> {
         ? Math.max(1, new Date(relatedAlerts[0].createdAt!).getTime() - new Date(relatedAlerts[relatedAlerts.length - 1].createdAt!).getTime())
         : STITCH_WINDOW_MS;
       const alertsPerMinute = relatedAlerts.length / (timeSpanMs / 60000);
+
+      // Count distinct tactics across all alerts
+      const allTactics = new Set<string>();
+      for (const alert of relatedAlerts) {
+        for (const tactic of (alert.mitreTactics || [])) allTactics.add(tactic);
+      }
 
       const score = calculateSmartScore({
         severityWeight: severityWeights[offense.severity] || 0.5,
@@ -418,6 +454,10 @@ async function updateSmartScores(): Promise<number> {
         hasCredentialAccess: hasCredAccess,
         hasLateralMovement: hasLateral,
         hasExfiltration: hasExfil,
+        hasPersistence,
+        hasExecution,
+        hasImpact,
+        distinctTacticCount: allTactics.size,
       });
 
       // Update offense with SmartScore

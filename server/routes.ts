@@ -46,6 +46,7 @@ import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
+import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
 import { seedDemoData } from './demoSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { kafka } from './kafkaClient';
@@ -1059,6 +1060,81 @@ async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, 
   
   return artifacts;
 }
+
+// ── Built-in SOAR playbook templates ─────────────────────────────────────────
+const SOAR_PLAYBOOK_TEMPLATES = [
+  {
+    id: "tpl_bruteforce",
+    name: "Brute-Force Response",
+    description: "Automatically block the source IP and notify the SOC team when a brute-force attack is detected.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "medium", eventTypes: ["brute_force", "authentication_failure"] },
+    tags: ["incident-response", "authentication"],
+    steps: [
+      { name: "Block source IP", actionType: "block_ip", stepOrder: 1, actionConfig: { ip: "{{triggerData.sourceIp}}", method: "internal_blocklist" }, onFailure: "continue" },
+      { name: "Notify SOC", actionType: "send_notification", stepOrder: 2, actionConfig: { channelType: "slack", title: "Brute-Force Blocked", message: "IP {{triggerData.sourceIp}} blocked after brute-force detection." }, onFailure: "continue" },
+      { name: "Create incident ticket", actionType: "create_ticket", stepOrder: 3, actionConfig: { title: "Brute-Force: {{triggerData.sourceIp}}", severity: "high", category: "authentication" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_malware",
+    name: "Malware Infection Response",
+    description: "Isolate the affected host, collect evidence, and open an incident when malware is detected.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "high", eventTypes: ["malware_detected", "ransomware", "trojan"] },
+    tags: ["incident-response", "malware"],
+    steps: [
+      { name: "Collect evidence", actionType: "collect_evidence", stepOrder: 1, actionConfig: { target: "{{triggerData.hostname}}", limit: 100 }, onFailure: "continue" },
+      { name: "Isolate host", actionType: "isolate_host", stepOrder: 2, actionConfig: { hostname: "{{triggerData.hostname}}" }, onFailure: "continue" },
+      { name: "Tag alert as malware", actionType: "tag_entity", stepOrder: 3, actionConfig: { entityType: "alert", tag: "malware-confirmed" }, onFailure: "continue" },
+      { name: "Notify SOC", actionType: "send_notification", stepOrder: 4, actionConfig: { channelType: "slack", title: "Malware Isolated", message: "Host {{triggerData.hostname}} isolated due to malware detection." }, onFailure: "continue" },
+      { name: "Create incident", actionType: "create_ticket", stepOrder: 5, actionConfig: { title: "Malware: {{triggerData.hostname}}", severity: "critical", category: "malware" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_data_exfil",
+    name: "Data Exfiltration Response",
+    description: "Rate-limit the suspect IP, collect logs, and escalate when potential data exfiltration is detected.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "high", eventTypes: ["data_exfiltration", "large_upload", "unusual_transfer"] },
+    tags: ["data-loss-prevention", "exfiltration"],
+    steps: [
+      { name: "Rate-limit suspect IP", actionType: "rate_limit", stepOrder: 1, actionConfig: { ip: "{{triggerData.sourceIp}}", requestsPerSecond: 5, durationMinutes: 120 }, onFailure: "continue" },
+      { name: "Collect evidence", actionType: "collect_evidence", stepOrder: 2, actionConfig: { target: "{{triggerData.sourceIp}}", limit: 200, windowHours: 48 }, onFailure: "continue" },
+      { name: "Add to watchlist", actionType: "add_to_watchlist", stepOrder: 3, actionConfig: { ioc: "{{triggerData.sourceIp}}", iocType: "ip" }, onFailure: "continue" },
+      { name: "Create incident", actionType: "create_ticket", stepOrder: 4, actionConfig: { title: "Data Exfil: {{triggerData.sourceIp}}", severity: "critical", category: "data_loss" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_insider_threat",
+    name: "Insider Threat — Account Disable",
+    description: "Disable a suspicious insider account, collect evidence, and notify management.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "critical", eventTypes: ["insider_threat", "privilege_abuse", "ueba_critical"] },
+    tags: ["insider-threat", "identity"],
+    steps: [
+      { name: "Collect user activity evidence", actionType: "collect_evidence", stepOrder: 1, actionConfig: { target: "{{triggerData.user}}", limit: 200 }, onFailure: "continue" },
+      { name: "Disable user account", actionType: "disable_user", stepOrder: 2, actionConfig: { username: "{{triggerData.user}}", reason: "Automated disable: insider threat detection" }, onFailure: "continue" },
+      { name: "Add user IOC to watchlist", actionType: "add_to_watchlist", stepOrder: 3, actionConfig: { ioc: "{{triggerData.user}}", iocType: "user" }, onFailure: "continue" },
+      { name: "Notify security management", actionType: "send_notification", stepOrder: 4, actionConfig: { channelType: "slack", title: "Insider Threat — Account Disabled", message: "User {{triggerData.user}} has been disabled due to insider threat indicators." }, onFailure: "continue" },
+      { name: "Create critical incident", actionType: "create_ticket", stepOrder: 5, actionConfig: { title: "Insider Threat: {{triggerData.user}}", severity: "critical", category: "insider_threat" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_ioc_enrichment",
+    name: "IOC Enrichment & Watchlist",
+    description: "Enrich an IOC from threat intel, add it to the watchlist, and query for related logs.",
+    triggerType: "manual",
+    triggerConditions: {},
+    tags: ["threat-intel", "enrichment"],
+    steps: [
+      { name: "Enrich IOC", actionType: "enrichment", stepOrder: 1, actionConfig: { ioc: "{{triggerData.sourceIp}}" }, onFailure: "continue" },
+      { name: "Query related logs", actionType: "query_logs", stepOrder: 2, actionConfig: { query: "{{triggerData.sourceIp}}", limit: 50 }, onFailure: "continue" },
+      { name: "Add to watchlist", actionType: "add_to_watchlist", stepOrder: 3, actionConfig: { ioc: "{{triggerData.sourceIp}}", iocType: "ip" }, onFailure: "continue" },
+      { name: "Notify analyst", actionType: "send_notification", stepOrder: 4, actionConfig: { channelType: "slack", title: "IOC Watchlisted", message: "IOC {{triggerData.sourceIp}} has been enriched and added to watchlist." }, onFailure: "continue" },
+    ],
+  },
+];
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Health check routes (before any middleware)
@@ -7733,33 +7809,39 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
       const { triggerSource, triggerEntityId, triggerEntityType, inputData } = req.body;
-      
+
       const playbook = await storage.getSoarPlaybook(req.params.id);
-      if (!playbook) {
-        return res.status(404).json({ message: "Playbook not found" });
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if ((playbook as any).tenantId !== tenantId) return res.status(403).json({ message: "Forbidden" });
+
+      if ((playbook as any).requiresApproval) {
+        // Create pending execution record — will run after approval via PATCH
+        const steps = await storage.getSoarPlaybookSteps(req.params.id);
+        const execution = await storage.createSoarPlaybookExecution({
+          playbookId: req.params.id,
+          triggeredBy: userId,
+          triggerSource: triggerSource || "manual",
+          triggerEntityId,
+          triggerEntityType,
+          status: "waiting_approval",
+          startedAt: new Date(),
+          totalSteps: steps.length,
+          inputData,
+          tenantId,
+        });
+        return res.status(201).json({ ...execution, message: "Execution queued pending approval" });
       }
 
-      const steps = await storage.getSoarPlaybookSteps(req.params.id);
-      
-      const execution = await storage.createSoarPlaybookExecution({
-        playbookId: req.params.id,
-        triggeredBy: userId,
-        triggerSource: triggerSource || "manual",
+      // Execute immediately — run async so HTTP responds quickly
+      res.status(202).json({ message: "Playbook execution started", playbookId: req.params.id });
+      executePlaybook(
+        req.params.id,
+        userId,
+        triggerSource || "manual",
         triggerEntityId,
         triggerEntityType,
-        status: playbook.requiresApproval ? "waiting_approval" : "running",
-        startedAt: new Date(),
-        totalSteps: steps.length,
         inputData,
-        tenantId
-      });
-
-      await storage.updateSoarPlaybook(req.params.id, {
-        executionCount: (playbook.executionCount || 0) + 1,
-        lastExecutedAt: new Date()
-      });
-
-      res.status(201).json(execution);
+      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err?.message }));
     } catch (error: any) {
       routeLog.error("Error executing playbook:", { error: error?.message });
       res.status(500).json({ message: "Failed to execute playbook" });
@@ -7814,19 +7896,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         
         if (matchesSeverity && matchesType) {
           routeLog.info(`Auto-triggering playbook ${playbook.name} for event ${eventType}`);
-          try {
-            await storage.createSoarPlaybookExecution({
-              playbookId: playbook.id,
-              tenantId,
-              status: 'running',
-              triggerSource: 'api',
-              triggerEntityType: eventType,
-              inputData: { eventType, severity, ...eventData, autoTriggered: true },
-              startedAt: new Date(),
-            });
-          } catch (execErr) {
-            routeLog.error(`Failed to auto-execute playbook ${playbook.name}:`, { error: (execErr as any)?.message });
-          }
+          executePlaybook(
+            playbook.id,
+            null,
+            "alert_based",
+            undefined,
+            eventType,
+            { eventType, severity, ...eventData, autoTriggered: true },
+          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}:`, { error: (err as any)?.message }));
         }
       }
     } catch (err) {
@@ -7843,6 +7920,116 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json({ message: "Trigger check completed" });
     } catch (error: any) {
       res.status(500).json({ message: "Failed to check triggers" });
+    }
+  });
+
+  // ── SOAR Metrics ─────────────────────────────────────────────────────────────
+  app.get("/api/soar/metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [playbooks, executions] = await Promise.all([
+        storage.getSoarPlaybooks(tenantId),
+        storage.getSoarPlaybookExecutions(undefined, tenantId),
+      ]);
+      const totalPlaybooks = playbooks.length;
+      const enabledPlaybooks = playbooks.filter((p: any) => p.isEnabled).length;
+      const totalExecutions = executions.length;
+      const successfulExecutions = executions.filter((e: any) => e.status === "completed").length;
+      const failedExecutions = executions.filter((e: any) => e.status === "failed").length;
+      const runningExecutions = executions.filter((e: any) => e.status === "running").length;
+      const avgDurationMs = executions.length > 0
+        ? executions.reduce((sum: number, e: any) => sum + (e.duration || 0), 0) / executions.length
+        : 0;
+      const actionTypeCounts: Record<string, number> = {};
+      for (const p of playbooks) {
+        const steps = await storage.getSoarPlaybookSteps(p.id);
+        for (const s of steps) actionTypeCounts[(s as any).actionType] = (actionTypeCounts[(s as any).actionType] || 0) + 1;
+      }
+      res.json({
+        totalPlaybooks, enabledPlaybooks, totalExecutions, successfulExecutions,
+        failedExecutions, runningExecutions, avgDurationMs: Math.round(avgDurationMs),
+        successRate: totalExecutions > 0 ? Math.round((successfulExecutions / totalExecutions) * 100) : 0,
+        actionTypeCounts,
+        recentExecutions: executions.slice(0, 10),
+      });
+    } catch (error: any) {
+      routeLog.error("Error fetching SOAR metrics:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch SOAR metrics" });
+    }
+  });
+
+  // ── SOAR Built-in Playbook Templates ────────────────────────────────────────
+  app.get("/api/soar/templates", apiLimiter, isAuthenticated, async (_req, res) => {
+    res.json(SOAR_PLAYBOOK_TEMPLATES);
+  });
+
+  // ── SOAR Playbook Export ─────────────────────────────────────────────────────
+  app.get("/api/soar/playbooks/:id/export", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook || (playbook as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Playbook not found" });
+      }
+      const steps = await storage.getSoarPlaybookSteps(req.params.id);
+      const exportData = {
+        exportVersion: "1.0",
+        exportedAt: new Date().toISOString(),
+        playbook: {
+          name: (playbook as any).name,
+          description: (playbook as any).description,
+          triggerType: (playbook as any).triggerType,
+          triggerConditions: (playbook as any).triggerConditions,
+          isEnabled: (playbook as any).isEnabled,
+          requiresApproval: (playbook as any).requiresApproval,
+          cooldownMinutes: (playbook as any).cooldownMinutes,
+          tags: (playbook as any).tags,
+        },
+        steps: steps.map((s: any) => ({
+          name: s.name,
+          description: s.description,
+          actionType: s.actionType,
+          actionConfig: s.actionConfig,
+          stepOrder: s.stepOrder,
+          onFailure: s.onFailure,
+          retryCount: s.retryCount,
+          retryDelaySeconds: s.retryDelaySeconds,
+          timeoutSeconds: s.timeoutSeconds,
+        })),
+      };
+      res.setHeader("Content-Disposition", `attachment; filename="playbook-${req.params.id}.json"`);
+      res.json(exportData);
+    } catch (error: any) {
+      routeLog.error("Error exporting playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to export playbook" });
+    }
+  });
+
+  // ── SOAR Playbook Import ─────────────────────────────────────────────────────
+  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      const { playbook: pbData, steps: stepsData } = req.body;
+      if (!pbData?.name) return res.status(400).json({ message: "Invalid import: playbook.name required" });
+      const newPlaybook = await storage.createSoarPlaybook({
+        ...pbData,
+        tenantId,
+        createdBy: userId,
+        isTemplate: false,
+        executionCount: 0,
+        successCount: 0,
+        failureCount: 0,
+      });
+      if (Array.isArray(stepsData) && stepsData.length > 0) {
+        for (let i = 0; i < stepsData.length; i++) {
+          await storage.createSoarPlaybookStep({ ...stepsData[i], playbookId: newPlaybook.id, stepOrder: i + 1 });
+        }
+      }
+      res.status(201).json({ message: "Playbook imported successfully", playbook: newPlaybook });
+    } catch (error: any) {
+      routeLog.error("Error importing playbook:", { error: error?.message });
+      res.status(400).json({ message: "Failed to import playbook" });
     }
   });
 
