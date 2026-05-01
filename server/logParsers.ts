@@ -5482,6 +5482,528 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 140 — API Security (Salt Security, Noname, Traceable AI, Apigee, Cequence) ────────────
+
+function parseSaltSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/salt-security|SALT-SECURITY/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Salt Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSaltSecuritySyslog",
+  };
+}
+
+function parseNonameSyslog(line: string): NormalizedLog | null {
+  if (!/\bnoname\b/i.test(line)) return null;
+  if (!/\b(?:api|attack|anomaly)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Noname Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNonameSyslog",
+  };
+}
+
+function parseTraceableSyslog(line: string): NormalizedLog | null {
+  if (!/\btraceable\b/i.test(line)) return null;
+  if (!/\b(?:api|threat|trace)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Traceable AI",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTraceableSyslog",
+  };
+}
+
+function parseApigeeSyslog(line: string): NormalizedLog | null {
+  if (!/\bapigee\b/i.test(line)) return null;
+  if (!/\b(?:api|proxy|quota|spike)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Apigee",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseApigeeSyslog",
+  };
+}
+
+function parseCequenceSyslog(line: string): NormalizedLog | null {
+  if (!/cequence|CEQUENCE/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cequence Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCequenceSyslog",
+  };
+}
+
+// ── Batch 139 — Backup/DR (Veeam, Cohesity, Rubrik, Commvault Extended, Zerto) ─────────────────
+
+function parseVeeamSyslog(line: string): NormalizedLog | null {
+  if (!/\bveeam\b/i.test(line)) return null;
+  if (!/\b(?:backup|restore|job|vm)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Veeam",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVeeamSyslog",
+  };
+}
+
+function parseCohesitySyslog(line: string): NormalizedLog | null {
+  if (!/cohesity|COHESITY/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cohesity",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCohesitySyslog",
+  };
+}
+
+function parseRubrikSyslog(line: string): NormalizedLog | null {
+  if (!/\brubrik\b/i.test(line)) return null;
+  if (!/\b(?:backup|snapshot|archive)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Rubrik",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRubrikSyslog",
+  };
+}
+
+function parseCommvaultExtSyslog(line: string): NormalizedLog | null {
+  if (!/\bcommvault\b/i.test(line)) return null;
+  if (!/\b(?:subclient|job|media|library)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Commvault",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCommvaultExtSyslog",
+  };
+}
+
+function parseZertoB139Syslog(line: string): NormalizedLog | null {
+  if (!/zerto|ZERTO-DR/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Zerto",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseZertoB139Syslog",
+  };
+}
+
+// ── Batch 138 — SAST/Code Security (Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST) ──
+
+function parseCheckmarxSastSyslog(line: string): NormalizedLog | null {
+  if (!/\bcheckmarx\b/i.test(line)) return null;
+  if (!/\b(?:sast|scan|vulnerability|high|critical)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Checkmarx SAST",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCheckmarxSastSyslog",
+  };
+}
+
+function parseVeracodeSyslog(line: string): NormalizedLog | null {
+  if (!/veracode|VERACODE/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Veracode",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVeracodeSyslog",
+  };
+}
+
+function parseSemgrepB138Syslog(line: string): NormalizedLog | null {
+  if (!/\bsemgrep\b/i.test(line)) return null;
+  if (!/\b(?:finding|rule|severity)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Semgrep",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSemgrepB138Syslog",
+  };
+}
+
+function parseGitGuardianSyslog(line: string): NormalizedLog | null {
+  if (!/gitguardian|GIT-GUARDIAN/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GitGuardian",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGitGuardianSyslog",
+  };
+}
+
+function parseSnykSastSyslog(line: string): NormalizedLog | null {
+  if (!/\bsnyk\b/i.test(line)) return null;
+  if (!/\b(?:sast|code|vulnerability)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Snyk SAST",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSnykSastSyslog",
+  };
+}
+
+// ── Batch 137 — Deception/Honeypot Extended (Attivo, TrapX, Illusive, Cymmetria, CounterCraft) ──
+
+function parseAttivoSyslog(line: string): NormalizedLog | null {
+  if (!/attivo|ATTIVO/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Attivo Networks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAttivoSyslog",
+  };
+}
+
+function parseTrapXSyslog(line: string): NormalizedLog | null {
+  if (!/trapx|TRAPX-DECEPTION/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "TrapX Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTrapXSyslog",
+  };
+}
+
+function parseIllusiveSyslog(line: string): NormalizedLog | null {
+  if (!/illusive|ILLUSIVE-NETWORKS/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Illusive Networks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIllusiveSyslog",
+  };
+}
+
+function parseCymmetriaSyslog(line: string): NormalizedLog | null {
+  if (!/cymmetria|MazeHunter/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cymmetria",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCymmetriaSyslog",
+  };
+}
+
+function parseCounterCraftSyslog(line: string): NormalizedLog | null {
+  if (!/countercraft|COUNTERCRAFT/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CounterCraft",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCounterCraftSyslog",
+  };
+}
+
+// ── Batch 136 — PAM/Secrets Extended (HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA) ──
+
+function parseVaultExtSyslog(line: string): NormalizedLog | null {
+  if (!/\bvault\b/i.test(line)) return null;
+  if (!/\b(?:secret|token|lease|auth)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "HashiCorp Vault",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVaultExtSyslog",
+  };
+}
+
+function parseSenhaseguraB136Syslog(line: string): NormalizedLog | null {
+  if (!/senhasegura|SENHASEGURA/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Senhasegura",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSenhaseguraB136Syslog",
+  };
+}
+
+function parseWallixSyslog(line: string): NormalizedLog | null {
+  if (!/wallix|WALLIX-BASTION/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Wallix Bastion",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseWallixSyslog",
+  };
+}
+
+function parseArconSyslog(line: string): NormalizedLog | null {
+  if (!/\barcon\b/i.test(line)) return null;
+  if (!/\b(?:pam|session|privilege)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Arcon PAM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseArconSyslog",
+  };
+}
+
+function parseCyberarkPtaSyslog(line: string): NormalizedLog | null {
+  if (!/\bcyberark\b/i.test(line)) return null;
+  if (!/\b(?:pta|threat|analytics)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CyberArk PTA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCyberarkPtaSyslog",
+  };
+}
+
 // ── Batch 135 — Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks ─────────────────
 
 // Cisco Nexus syslog
@@ -13327,6 +13849,516 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 140 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseSaltSecurityJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj['salt-security'] && !obj.salt_security && obj.vendor !== 'salt-security') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Salt Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSaltSecurityJson",
+    };
+  } catch { return null; }
+}
+
+function parseNonameJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.noname && obj.vendor !== 'noname') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Noname Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNonameJson",
+    };
+  } catch { return null; }
+}
+
+function parseTraceableJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.traceable && obj.vendor !== 'traceable') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Traceable AI",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTraceableJson",
+    };
+  } catch { return null; }
+}
+
+function parseApigeeJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.apigee && !obj.proxyName && !obj.apiProduct) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Apigee",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseApigeeJson",
+    };
+  } catch { return null; }
+}
+
+function parseCequenceJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cequence && obj.vendor !== 'cequence') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cequence Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCequenceJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 139 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseVeeamJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.veeam && obj.vendor !== 'veeam') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Veeam",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVeeamJson",
+    };
+  } catch { return null; }
+}
+
+function parseCohesityB139Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cohesity && obj.vendor !== 'cohesity') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cohesity",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCohesityB139Json",
+    };
+  } catch { return null; }
+}
+
+function parseRubrikJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.rubrik && obj.vendor !== 'rubrik') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Rubrik",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRubrikJson",
+    };
+  } catch { return null; }
+}
+
+function parseCommvaultExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.commvault && !obj.subclientName && !obj.mediaAgent) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Commvault",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCommvaultExtJson",
+    };
+  } catch { return null; }
+}
+
+function parseZertoB139Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.zerto && obj.vendor !== 'zerto') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Zerto",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseZertoB139Json",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 138 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseCheckmarxSastJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.checkmarx && !obj.sastScanId && !obj.queryId) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Checkmarx SAST",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCheckmarxSastJson",
+    };
+  } catch { return null; }
+}
+
+function parseVeracodeJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.veracode && !obj.app_id && obj.vendor !== 'veracode') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Veracode",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVeracodeJson",
+    };
+  } catch { return null; }
+}
+
+function parseSemgrepB138Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.semgrep && !obj.check_id && obj.vendor !== 'semgrep') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Semgrep",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSemgrepB138Json",
+    };
+  } catch { return null; }
+}
+
+function parseGitGuardianJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.gitguardian && !obj.incident_id && obj.vendor !== 'gitguardian') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GitGuardian",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGitGuardianJson",
+    };
+  } catch { return null; }
+}
+
+function parseSnykSastJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.snyk && !obj.issueId && obj.vendor !== 'snyk') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Snyk SAST",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSnykSastJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 137 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseAttivoJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.attivo && obj.vendor !== 'attivo') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Attivo Networks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAttivoJson",
+    };
+  } catch { return null; }
+}
+
+function parseTrapXJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.trapx && obj.vendor !== 'trapx') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "TrapX Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTrapXJson",
+    };
+  } catch { return null; }
+}
+
+function parseIllusiveJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.illusive && obj.vendor !== 'illusive') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Illusive Networks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseIllusiveJson",
+    };
+  } catch { return null; }
+}
+
+function parseCymmetriaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cymmetria && !obj.mazeHunter && obj.vendor !== 'cymmetria') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cymmetria",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCymmetriaJson",
+    };
+  } catch { return null; }
+}
+
+function parseCounterCraftJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.countercraft && obj.vendor !== 'countercraft') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CounterCraft",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCounterCraftJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 136 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseVaultExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.vault && !obj.lease_id && !obj.auth_token && obj.vendor !== 'vault') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "HashiCorp Vault",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVaultExtJson",
+    };
+  } catch { return null; }
+}
+
+function parseSenhaseguaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.senhasegura && obj.vendor !== 'senhasegura') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Senhasegura",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSenhaseguaJson",
+    };
+  } catch { return null; }
+}
+
+function parseWallixJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.wallix && obj.vendor !== 'wallix') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Wallix Bastion",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseWallixJson",
+    };
+  } catch { return null; }
+}
+
+function parseArconJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.arcon && obj.vendor !== 'arcon') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Arcon PAM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseArconJson",
+    };
+  } catch { return null; }
+}
+
+function parseCyberarkPtaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cyberark && !obj.pta_risk_score && obj.vendor !== 'cyberark-pta') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CyberArk PTA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip || obj.srcIp,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCyberarkPtaJson",
+    };
+  } catch { return null; }
 }
 
 // ── Batch 135 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -38096,6 +39128,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 140 JSON parsers — Salt Security, Noname, Traceable AI, Apigee, Cequence
+    const b140saltSecurityJ = parseSaltSecurityJson(line); if (b140saltSecurityJ) return b140saltSecurityJ;
+    const b140nonameJ = parseNonameJson(line); if (b140nonameJ) return b140nonameJ;
+    const b140traceableJ = parseTraceableJson(line); if (b140traceableJ) return b140traceableJ;
+    const b140apigeeJ = parseApigeeJson(line); if (b140apigeeJ) return b140apigeeJ;
+    const b140cequenceJ = parseCequenceJson(line); if (b140cequenceJ) return b140cequenceJ;
+
+    // ── Batch 139 JSON parsers — Veeam, Cohesity, Rubrik, Commvault Extended, Zerto
+    const b139veeamJ = parseVeeamJson(line); if (b139veeamJ) return b139veeamJ;
+    const b139cohesityJ = parseCohesityB139Json(line); if (b139cohesityJ) return b139cohesityJ;
+    const b139rubrikJ = parseRubrikJson(line); if (b139rubrikJ) return b139rubrikJ;
+    const b139commvaultExtJ = parseCommvaultExtJson(line); if (b139commvaultExtJ) return b139commvaultExtJ;
+    const b139zertoJ = parseZertoB139Json(line); if (b139zertoJ) return b139zertoJ;
+
+    // ── Batch 138 JSON parsers — Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST
+    const b138checkmarxSastJ = parseCheckmarxSastJson(line); if (b138checkmarxSastJ) return b138checkmarxSastJ;
+    const b138veracodeJ = parseVeracodeJson(line); if (b138veracodeJ) return b138veracodeJ;
+    const b138semgrepJ = parseSemgrepB138Json(line); if (b138semgrepJ) return b138semgrepJ;
+    const b138gitGuardianJ = parseGitGuardianJson(line); if (b138gitGuardianJ) return b138gitGuardianJ;
+    const b138snykSastJ = parseSnykSastJson(line); if (b138snykSastJ) return b138snykSastJ;
+
+    // ── Batch 137 JSON parsers — Attivo, TrapX, Illusive, Cymmetria, CounterCraft
+    const b137attivoJ = parseAttivoJson(line); if (b137attivoJ) return b137attivoJ;
+    const b137trapXJ = parseTrapXJson(line); if (b137trapXJ) return b137trapXJ;
+    const b137illusiveJ = parseIllusiveJson(line); if (b137illusiveJ) return b137illusiveJ;
+    const b137cymmetriaJ = parseCymmetriaJson(line); if (b137cymmetriaJ) return b137cymmetriaJ;
+    const b137counterCraftJ = parseCounterCraftJson(line); if (b137counterCraftJ) return b137counterCraftJ;
+
+    // ── Batch 136 JSON parsers — HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA
+    const b136vaultExtJ = parseVaultExtJson(line); if (b136vaultExtJ) return b136vaultExtJ;
+    const b136senhaseguaJ = parseSenhaseguaJson(line); if (b136senhaseguaJ) return b136senhaseguaJ;
+    const b136wallixJ = parseWallixJson(line); if (b136wallixJ) return b136wallixJ;
+    const b136arconJ = parseArconJson(line); if (b136arconJ) return b136arconJ;
+    const b136cyberarkPtaJ = parseCyberarkPtaJson(line); if (b136cyberarkPtaJ) return b136cyberarkPtaJ;
+
     // ── Batch 135 JSON parsers — Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks
     const ciscoNexusJ = parseCiscoNexusJson(obj); if (ciscoNexusJ) return ciscoNexusJ;
     const aristaEOSJ = parseAristaEOSJson(obj); if (aristaEOSJ) return aristaEOSJ;
@@ -42093,6 +43160,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 140 — API Security (Salt Security, Noname, Traceable AI, Apigee, Cequence) ────────────
+
+  // 886. Salt Security API protection event
+  if (/salt-security|SALT-SECURITY/i.test(trimmed)) {
+    const parsed = parseSaltSecuritySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 887. Noname Security API anomaly event
+  if (/\bnoname\b/i.test(trimmed) && /\b(?:api|attack|anomaly)\b/i.test(trimmed)) {
+    const parsed = parseNonameSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 888. Traceable AI API threat event
+  if (/\btraceable\b/i.test(trimmed) && /\b(?:api|threat|trace)\b/i.test(trimmed)) {
+    const parsed = parseTraceableSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 889. Apigee API gateway event
+  if (/\bapigee\b/i.test(trimmed) && /\b(?:api|proxy|quota|spike)\b/i.test(trimmed)) {
+    const parsed = parseApigeeSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 890. Cequence API security event
+  if (/cequence|CEQUENCE/i.test(trimmed)) {
+    const parsed = parseCequenceSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 139 — Backup/DR (Veeam, Cohesity, Rubrik, Commvault Extended, Zerto) ─────────────────
+
+  // 881. Veeam backup/restore job event
+  if (/\bveeam\b/i.test(trimmed) && /\b(?:backup|restore|job|vm)\b/i.test(trimmed)) {
+    const parsed = parseVeeamSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 882. Cohesity data protection event
+  if (/cohesity|COHESITY/i.test(trimmed)) {
+    const parsed = parseCohesitySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 883. Rubrik backup/snapshot event
+  if (/\brubrik\b/i.test(trimmed) && /\b(?:backup|snapshot|archive)\b/i.test(trimmed)) {
+    const parsed = parseRubrikSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 884. Commvault backup job/media event
+  if (/\bcommvault\b/i.test(trimmed) && /\b(?:subclient|job|media|library)\b/i.test(trimmed)) {
+    const parsed = parseCommvaultExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 885. Zerto disaster recovery event
+  if (/zerto|ZERTO-DR/i.test(trimmed)) {
+    const parsed = parseZertoB139Syslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 138 — SAST/Code Security (Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST) ──
+
+  // 876. Checkmarx SAST scan/vulnerability event
+  if (/\bcheckmarx\b/i.test(trimmed) && /\b(?:sast|scan|vulnerability|high|critical)\b/i.test(trimmed)) {
+    const parsed = parseCheckmarxSastSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 877. Veracode application security event
+  if (/veracode|VERACODE/i.test(trimmed)) {
+    const parsed = parseVeracodeSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 878. Semgrep SAST finding event
+  if (/\bsemgrep\b/i.test(trimmed) && /\b(?:finding|rule|severity)\b/i.test(trimmed)) {
+    const parsed = parseSemgrepB138Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 879. GitGuardian secrets detection event
+  if (/gitguardian|GIT-GUARDIAN/i.test(trimmed)) {
+    const parsed = parseGitGuardianSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 880. Snyk SAST code vulnerability event
+  if (/\bsnyk\b/i.test(trimmed) && /\b(?:sast|code|vulnerability)\b/i.test(trimmed)) {
+    const parsed = parseSnykSastSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 137 — Deception/Honeypot Extended (Attivo, TrapX, Illusive, Cymmetria, CounterCraft) ──
+
+  // 871. Attivo Networks deception event
+  if (/attivo|ATTIVO/i.test(trimmed)) {
+    const parsed = parseAttivoSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 872. TrapX deception platform event
+  if (/trapx|TRAPX-DECEPTION/i.test(trimmed)) {
+    const parsed = parseTrapXSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 873. Illusive Networks deception event
+  if (/illusive|ILLUSIVE-NETWORKS/i.test(trimmed)) {
+    const parsed = parseIllusiveSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 874. Cymmetria MazeHunter deception event
+  if (/cymmetria|MazeHunter/i.test(trimmed)) {
+    const parsed = parseCymmetriaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 875. CounterCraft deception platform event
+  if (/countercraft|COUNTERCRAFT/i.test(trimmed)) {
+    const parsed = parseCounterCraftSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 136 — PAM/Secrets Extended (HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA) ──
+
+  // 866. HashiCorp Vault secrets/token event
+  if (/\bvault\b/i.test(trimmed) && /\b(?:secret|token|lease|auth)\b/i.test(trimmed)) {
+    const parsed = parseVaultExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 867. Senhasegura PAM event
+  if (/senhasegura|SENHASEGURA/i.test(trimmed)) {
+    const parsed = parseSenhaseguraB136Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 868. Wallix Bastion PAM event
+  if (/wallix|WALLIX-BASTION/i.test(trimmed)) {
+    const parsed = parseWallixSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 869. Arcon PAM privileged session event
+  if (/\barcon\b/i.test(trimmed) && /\b(?:pam|session|privilege)\b/i.test(trimmed)) {
+    const parsed = parseArconSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 870. CyberArk PTA threat analytics event
+  if (/\bcyberark\b/i.test(trimmed) && /\b(?:pta|threat|analytics)\b/i.test(trimmed)) {
+    const parsed = parseCyberarkPtaSyslog(trimmed); if (parsed) return parsed;
+  }
+
   // ── Batch 135 — Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks ─────────────────
 
   // 837. Cisco Nexus data center switch event
@@ -46083,6 +47265,66 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 140: Salt Security, Noname, Traceable AI, Apigee, Cequence ────────────────────────────
+  { name: "Salt Security (syslog)", format: "Syslog/Text", vendors: "Salt Security API Protection Platform syslog", detector: "salt-security|SALT-SECURITY keyword in syslog" },
+  { name: "Noname Security (syslog)", format: "Syslog/Text", vendors: "Noname Security API security syslog", detector: "noname keyword with api|attack|anomaly keyword in syslog" },
+  { name: "Traceable AI (syslog)", format: "Syslog/Text", vendors: "Traceable AI API security platform syslog", detector: "traceable keyword with api|threat|trace keyword in syslog" },
+  { name: "Apigee (syslog)", format: "Syslog/Text", vendors: "Google Apigee API gateway syslog", detector: "apigee keyword with api|proxy|quota|spike keyword in syslog" },
+  { name: "Cequence Security (syslog)", format: "Syslog/Text", vendors: "Cequence Security API protection syslog", detector: "cequence|CEQUENCE keyword in syslog" },
+  { name: "Salt Security (JSON)", format: "JSON", vendors: "Salt Security API Protection Platform JSON event", detector: "salt-security|salt_security field or vendor=salt-security in JSON" },
+  { name: "Noname Security (JSON)", format: "JSON", vendors: "Noname Security API anomaly/attack JSON event", detector: "noname field or vendor=noname in JSON" },
+  { name: "Traceable AI (JSON)", format: "JSON", vendors: "Traceable AI API threat JSON event", detector: "traceable field or vendor=traceable in JSON" },
+  { name: "Apigee (JSON)", format: "JSON", vendors: "Google Apigee API gateway JSON event", detector: "apigee|proxyName|apiProduct field in JSON" },
+  { name: "Cequence Security (JSON)", format: "JSON", vendors: "Cequence Security API protection JSON event", detector: "cequence field or vendor=cequence in JSON" },
+
+  // ── Batch 139: Veeam, Cohesity, Rubrik, Commvault Extended, Zerto ────────────────────────────────
+  { name: "Veeam (syslog)", format: "Syslog/Text", vendors: "Veeam Backup & Replication syslog", detector: "veeam keyword with backup|restore|job|vm keyword in syslog" },
+  { name: "Cohesity (syslog)", format: "Syslog/Text", vendors: "Cohesity DataProtect syslog", detector: "cohesity|COHESITY keyword in syslog" },
+  { name: "Rubrik (syslog)", format: "Syslog/Text", vendors: "Rubrik Cloud Data Management syslog", detector: "rubrik keyword with backup|snapshot|archive keyword in syslog" },
+  { name: "Commvault Extended (syslog)", format: "Syslog/Text", vendors: "Commvault Complete Data Protection extended syslog", detector: "commvault keyword with subclient|job|media|library keyword in syslog" },
+  { name: "Zerto (syslog)", format: "Syslog/Text", vendors: "Zerto disaster recovery / continuous replication syslog", detector: "zerto|ZERTO-DR keyword in syslog" },
+  { name: "Veeam (JSON)", format: "JSON", vendors: "Veeam Backup & Replication JSON event", detector: "veeam field or vendor=veeam in JSON" },
+  { name: "Cohesity (JSON)", format: "JSON", vendors: "Cohesity DataProtect JSON event", detector: "cohesity field or vendor=cohesity in JSON" },
+  { name: "Rubrik (JSON)", format: "JSON", vendors: "Rubrik Cloud Data Management JSON event", detector: "rubrik field or vendor=rubrik in JSON" },
+  { name: "Commvault Extended (JSON)", format: "JSON", vendors: "Commvault Complete Data Protection JSON event", detector: "commvault|subclientName|mediaAgent field in JSON" },
+  { name: "Zerto (JSON)", format: "JSON", vendors: "Zerto disaster recovery JSON event", detector: "zerto field or vendor=zerto in JSON" },
+
+  // ── Batch 138: Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST ──────────────────────────
+  { name: "Checkmarx SAST (syslog)", format: "Syslog/Text", vendors: "Checkmarx SAST code scanning syslog", detector: "checkmarx keyword with sast|scan|vulnerability|high|critical keyword in syslog" },
+  { name: "Veracode (syslog)", format: "Syslog/Text", vendors: "Veracode application security testing syslog", detector: "veracode|VERACODE keyword in syslog" },
+  { name: "Semgrep (syslog)", format: "Syslog/Text", vendors: "Semgrep SAST findings syslog", detector: "semgrep keyword with finding|rule|severity keyword in syslog" },
+  { name: "GitGuardian (syslog)", format: "Syslog/Text", vendors: "GitGuardian secrets detection syslog", detector: "gitguardian|GIT-GUARDIAN keyword in syslog" },
+  { name: "Snyk SAST (syslog)", format: "Syslog/Text", vendors: "Snyk Code SAST vulnerability syslog", detector: "snyk keyword with sast|code|vulnerability keyword in syslog" },
+  { name: "Checkmarx SAST (JSON)", format: "JSON", vendors: "Checkmarx SAST JSON scan result", detector: "checkmarx|sastScanId|queryId field in JSON" },
+  { name: "Veracode (JSON)", format: "JSON", vendors: "Veracode application security JSON event", detector: "veracode|app_id field or vendor=veracode in JSON" },
+  { name: "Semgrep (JSON)", format: "JSON", vendors: "Semgrep SAST finding JSON event", detector: "semgrep|check_id field or vendor=semgrep in JSON" },
+  { name: "GitGuardian (JSON)", format: "JSON", vendors: "GitGuardian secrets incident JSON event", detector: "gitguardian|incident_id field or vendor=gitguardian in JSON" },
+  { name: "Snyk SAST (JSON)", format: "JSON", vendors: "Snyk Code SAST JSON vulnerability event", detector: "snyk|issueId field or vendor=snyk in JSON" },
+
+  // ── Batch 137: Attivo, TrapX, Illusive, Cymmetria, CounterCraft ──────────────────────────────────
+  { name: "Attivo Networks (syslog)", format: "Syslog/Text", vendors: "Attivo Networks deception platform syslog", detector: "attivo|ATTIVO keyword in syslog" },
+  { name: "TrapX Security (syslog)", format: "Syslog/Text", vendors: "TrapX DeceptionGrid deception platform syslog", detector: "trapx|TRAPX-DECEPTION keyword in syslog" },
+  { name: "Illusive Networks (syslog)", format: "Syslog/Text", vendors: "Illusive Networks deception-based detection syslog", detector: "illusive|ILLUSIVE-NETWORKS keyword in syslog" },
+  { name: "Cymmetria (syslog)", format: "Syslog/Text", vendors: "Cymmetria MazeHunter deception platform syslog", detector: "cymmetria|MazeHunter keyword in syslog" },
+  { name: "CounterCraft (syslog)", format: "Syslog/Text", vendors: "CounterCraft Cyber Deception Platform syslog", detector: "countercraft|COUNTERCRAFT keyword in syslog" },
+  { name: "Attivo Networks (JSON)", format: "JSON", vendors: "Attivo Networks deception JSON event", detector: "attivo field or vendor=attivo in JSON" },
+  { name: "TrapX Security (JSON)", format: "JSON", vendors: "TrapX Security deception JSON event", detector: "trapx field or vendor=trapx in JSON" },
+  { name: "Illusive Networks (JSON)", format: "JSON", vendors: "Illusive Networks deception JSON event", detector: "illusive field or vendor=illusive in JSON" },
+  { name: "Cymmetria (JSON)", format: "JSON", vendors: "Cymmetria MazeHunter JSON event", detector: "cymmetria|mazeHunter field or vendor=cymmetria in JSON" },
+  { name: "CounterCraft (JSON)", format: "JSON", vendors: "CounterCraft Cyber Deception JSON event", detector: "countercraft field or vendor=countercraft in JSON" },
+
+  // ── Batch 136: HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA ──────────────────────
+  { name: "HashiCorp Vault Extended (syslog)", format: "Syslog/Text", vendors: "HashiCorp Vault secrets management syslog", detector: "vault keyword with secret|token|lease|auth keyword in syslog" },
+  { name: "Senhasegura (syslog)", format: "Syslog/Text", vendors: "Senhasegura PAM solution syslog", detector: "senhasegura|SENHASEGURA keyword in syslog" },
+  { name: "Wallix Bastion (syslog)", format: "Syslog/Text", vendors: "Wallix Bastion privileged access management syslog", detector: "wallix|WALLIX-BASTION keyword in syslog" },
+  { name: "Arcon PAM (syslog)", format: "Syslog/Text", vendors: "Arcon Privileged Access Management syslog", detector: "arcon keyword with pam|session|privilege keyword in syslog" },
+  { name: "CyberArk PTA (syslog)", format: "Syslog/Text", vendors: "CyberArk Privileged Threat Analytics syslog", detector: "cyberark keyword with pta|threat|analytics keyword in syslog" },
+  { name: "HashiCorp Vault Extended (JSON)", format: "JSON", vendors: "HashiCorp Vault secrets JSON event", detector: "vault|lease_id|auth_token field or vendor=vault in JSON" },
+  { name: "Senhasegura (JSON)", format: "JSON", vendors: "Senhasegura PAM JSON event", detector: "senhasegura field or vendor=senhasegura in JSON" },
+  { name: "Wallix Bastion (JSON)", format: "JSON", vendors: "Wallix Bastion PAM JSON event", detector: "wallix field or vendor=wallix in JSON" },
+  { name: "Arcon PAM (JSON)", format: "JSON", vendors: "Arcon Privileged Access Management JSON event", detector: "arcon field or vendor=arcon in JSON" },
+  { name: "CyberArk PTA (JSON)", format: "JSON", vendors: "CyberArk Privileged Threat Analytics JSON event", detector: "cyberark|pta_risk_score field or vendor=cyberark-pta in JSON" },
 
   // ── Batch 135: Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks ─────────────────
   { name: "Cisco Nexus (syslog)", format: "Syslog/Text", vendors: "Cisco Nexus data center switch NX-OS syslog", detector: "cisco-nexus|nexus-switch|nxos-agent keyword with nxos_version=|vpc_id=|interface=Eth fields" },
