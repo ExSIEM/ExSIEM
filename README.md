@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.1.4** | Free & Open Source | Enterprise-Grade Security | **2,967+ Log Parsers (270 Batches)**
+**Version 1.2.0** | Free & Open Source | Enterprise-Grade Security | **3,017+ Log Parsers (275 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,967+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,017+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,967+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,017+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,967+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,017+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,967+ log parsers** built across **270 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,017+ log parsers** built across **275 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -407,6 +407,11 @@ All formats produce the same normalized output:
 | 268 | Cloud Cost / FinOps Security (Cloudability/Apptio, Spot.io, Densify, ProsperOps, Vantage Cloud Cost) |
 | 269 | Extended Endpoint Forensics (KAPE/Kroll, Velociraptor/Rapid7, Volatility Foundation, Plaso/log2timeline, Autopsy/Sleuth Kit) |
 | 270 | Cloud Service Mesh Security (Istio ext, Linkerd ext, Consul Connect ext, AWS App Mesh, Open Service Mesh) |
+| 271 | Operational Technology Asset (Tenable Nessus OT, Claroty CTD ext, Nozomi Networks Vantage, Dragos OT Watch, SCADAfence) |
+| 272 | Extended Memory Forensics (Volatility 3, Memoryze/FireEye, Rekall, MemPro Comae/Magnet, VolDiff) |
+| 273 | Distributed Tracing Security (Jaeger Tracing, Zipkin, AWS X-Ray, Azure Application Insights Tracing, Lightstep/ServiceNow) |
+| 274 | Extended IoT Device Management (Azure IoT Hub Security, AWS IoT Device Defender, GCP IoT Core, Cisco Kinetic IoT, IBM Watson IoT Platform) |
+| 275 | Cloud Backup Security (AWS Backup, Azure Backup, GCP Backup and DR, Veeam for AWS, Druva CloudRanger) |
 
 ### Platform Coverage by Category
 
@@ -835,6 +840,21 @@ KAPE (Kroll Artifact Parser), Velociraptor (Rapid7), Volatility Foundation, Plas
 
 **Cloud Service Mesh Security**
 Istio (extended), Linkerd (extended), Consul Connect (extended), AWS App Mesh, Open Service Mesh
+
+**Operational Technology Asset**
+Tenable Nessus OT, Claroty CTD (extended), Nozomi Networks Vantage, Dragos OT Watch, SCADAfence
+
+**Extended Memory Forensics**
+Volatility 3, Memoryze (FireEye), Rekall, MemPro Comae (Magnet Forensics), VolDiff
+
+**Distributed Tracing Security**
+Jaeger Tracing, Zipkin, AWS X-Ray, Azure Application Insights Tracing, Lightstep (ServiceNow)
+
+**Extended IoT Device Management**
+Azure IoT Hub Security, AWS IoT Device Defender, GCP IoT Core, Cisco Kinetic IoT, IBM Watson IoT Platform
+
+**Cloud Backup Security**
+AWS Backup, Azure Backup, GCP Backup and DR, Veeam for AWS, Druva CloudRanger
 
 ---
 
