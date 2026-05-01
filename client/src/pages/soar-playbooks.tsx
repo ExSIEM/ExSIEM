@@ -114,7 +114,17 @@ const triggerTypes = [
 
 export default function SoarPlaybooksPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isEditOpen, setIsEditOpen] = useState(false);
   const [selectedPlaybook, setSelectedPlaybook] = useState<Playbook | null>(null);
+  const [editPlaybook, setEditPlaybook] = useState({
+    name: "",
+    description: "",
+    category: "incident_response",
+    triggerType: "manual",
+    isEnabled: true,
+    requiresApproval: false,
+    priority: 5,
+  });
   const [newPlaybook, setNewPlaybook] = useState({
     name: "",
     description: "",
@@ -176,6 +186,19 @@ export default function SoarPlaybooksPage() {
     onSuccess: () => {
       toast({ title: "Playbook Deleted" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: typeof editPlaybook }) =>
+      apiJson(`/api/soar/playbooks/${id}`, "PATCH", data),
+    onSuccess: () => {
+      toast({ title: "Playbook Updated", description: "Playbook saved successfully" });
+      queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+      setIsEditOpen(false);
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
     },
   });
 
@@ -318,6 +341,93 @@ export default function SoarPlaybooksPage() {
           </Dialog>
         </div>
 
+        {/* Edit Playbook Dialog */}
+        <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>Edit Playbook</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4 mt-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Playbook Name</Label>
+                  <Input
+                    placeholder="e.g., Block Malicious IP"
+                    value={editPlaybook.name}
+                    onChange={(e) => setEditPlaybook({ ...editPlaybook, name: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Category</Label>
+                  <Select value={editPlaybook.category} onValueChange={(v) => setEditPlaybook({ ...editPlaybook, category: v })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {playbookCategories.map((cat) => (
+                        <SelectItem key={cat.value} value={cat.value}>{cat.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label>Description</Label>
+                <Textarea
+                  placeholder="Describe what this playbook does..."
+                  value={editPlaybook.description}
+                  onChange={(e) => setEditPlaybook({ ...editPlaybook, description: e.target.value })}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Trigger Type</Label>
+                  <Select value={editPlaybook.triggerType} onValueChange={(v) => setEditPlaybook({ ...editPlaybook, triggerType: v })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {triggerTypes.map((t) => (
+                        <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Priority (1-10)</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={editPlaybook.priority}
+                    onChange={(e) => setEditPlaybook({ ...editPlaybook, priority: parseInt(e.target.value) })}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center space-x-4">
+                <div className="flex items-center space-x-2">
+                  <Switch
+                    checked={editPlaybook.isEnabled}
+                    onCheckedChange={(v) => setEditPlaybook({ ...editPlaybook, isEnabled: v })}
+                  />
+                  <Label>Enabled</Label>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <Switch
+                    checked={editPlaybook.requiresApproval}
+                    onCheckedChange={(v) => setEditPlaybook({ ...editPlaybook, requiresApproval: v })}
+                  />
+                  <Label>Require Approval</Label>
+                </div>
+              </div>
+              <Button
+                onClick={() => selectedPlaybook && updateMutation.mutate({ id: selectedPlaybook.id, data: editPlaybook })}
+                disabled={!editPlaybook.name || updateMutation.isPending}
+                className="w-full"
+              >
+                {updateMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Edit className="h-4 w-4 mr-2" />}
+                Save Changes
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
           <Card>
             <CardContent className="p-4">
@@ -444,7 +554,23 @@ export default function SoarPlaybooksPage() {
                             <Play className="h-4 w-4 mr-1" />
                             Run
                           </Button>
-                          <Button variant="ghost" size="sm">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setEditPlaybook({
+                                name: playbook.name,
+                                description: playbook.description || "",
+                                category: playbook.category,
+                                triggerType: playbook.triggerType,
+                                isEnabled: playbook.isEnabled,
+                                requiresApproval: playbook.requiresApproval || false,
+                                priority: playbook.priority || 5,
+                              });
+                              setSelectedPlaybook(playbook);
+                              setIsEditOpen(true);
+                            }}
+                          >
                             <Edit className="h-4 w-4" />
                           </Button>
                           <Button 

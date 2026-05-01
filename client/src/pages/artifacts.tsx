@@ -261,12 +261,10 @@ export default function ArtifactsPage() {
       <div className="container mx-auto p-6">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-4">
-            <Link href="/">
-              <Button variant="outline" size="sm" data-testid="button-back-home">
-                <ArrowLeft className="h-4 w-4 mr-2" />
-                Back
-              </Button>
-            </Link>
+            <Button variant="outline" size="sm" data-testid="button-back-home" onClick={() => window.history.back()}>
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              Back
+            </Button>
             <div>
               <h1 className="text-3xl font-bold">Artifact Management</h1>
               <p className="text-muted-foreground">View, edit, and manage digital artifacts across all offenses</p>
@@ -628,12 +626,10 @@ export default function ArtifactsPage() {
                               </div>
                             )}
                           </div>
-                          <Link href={`/offenses?id=${offense.id}`}>
-                            <Button variant="outline" size="sm" data-testid={`button-view-offense-${offense.id}`}>
-                              <ExternalLink className="h-4 w-4 mr-1" />
-                              View
-                            </Button>
-                          </Link>
+                          <Button variant="outline" size="sm" data-testid={`button-view-offense-${offense.id}`} onClick={() => window.location.href = `/offenses?id=${offense.id}`}>
+                            <ExternalLink className="h-4 w-4 mr-1" />
+                            View
+                          </Button>
                         </div>
                       </div>
                     ))

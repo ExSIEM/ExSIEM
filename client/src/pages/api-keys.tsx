@@ -130,12 +130,10 @@ export default function ApiKeys() {
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
       <div className="border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900/80 backdrop-blur">
         <div className="container mx-auto px-6 py-4 flex items-center gap-4">
-          <Link href="/">
-            <Button variant="ghost" size="sm" className="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">
-              <ArrowLeft className="h-4 w-4 mr-2" />
-              Back
-            </Button>
-          </Link>
+          <Button variant="ghost" size="sm" className="text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" onClick={() => window.history.back()}>
+            <ArrowLeft className="h-4 w-4 mr-2" />
+            Back
+          </Button>
           <div className="flex items-center gap-3">
             <Key className="h-6 w-6 text-cyan-500" />
             <h1 className="text-xl font-bold text-gray-900 dark:text-white">API Key Management</h1>

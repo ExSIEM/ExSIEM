@@ -466,12 +466,10 @@ export default function AiTaskAssignmentsPage() {
       <div className="container mx-auto px-4 py-8">
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-4">
-            <Link href="/ai-models">
-              <Button variant="ghost" size="sm" data-testid="button-back">
-                <ArrowLeft className="h-4 w-4 mr-2" />
-                AI Models
-              </Button>
-            </Link>
+            <Button variant="ghost" size="sm" data-testid="button-back" onClick={() => window.history.back()}>
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              AI Models
+            </Button>
             <div>
               <h1 className="text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
                 <Brain className="h-8 w-8 text-purple-600" />

@@ -388,12 +388,10 @@ export default function AiModelsPage() {
         icon={Brain}
         backTo="/"
       >
-        <Link href="/ai-task-assignments">
-          <Button variant="outline" className="mr-2" data-testid="button-task-assignments">
-            <Settings className="h-4 w-4 mr-2" />
-            Task Assignments
-          </Button>
-        </Link>
+        <Button variant="outline" className="mr-2" data-testid="button-task-assignments" onClick={() => window.location.href = "/ai-task-assignments"}>
+          <Settings className="h-4 w-4 mr-2" />
+          Task Assignments
+        </Button>
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             <Button>

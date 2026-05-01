@@ -246,11 +246,9 @@ function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
         </div>
         {threatEvents.length > 0 && (
           <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
-            <Link href="/offenses">
-              <Button variant="outline" size="sm" className="w-full" data-testid="button-view-all-offenses">
-                View All Offenses ({stats?.totalOffenses || 0})
-              </Button>
-            </Link>
+            <Button variant="outline" size="sm" className="w-full" data-testid="button-view-all-offenses" onClick={() => window.location.href = "/offenses"}>
+              View All Offenses ({stats?.totalOffenses || 0})
+            </Button>
           </div>
         )}
       </CardContent>
@@ -909,12 +907,10 @@ export default function Dashboard() {
         <div className="mx-auto px-6 py-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-4">
-              <Link href="/">
-                <Button variant="ghost" size="sm" className="mr-4">
-                  <ArrowLeft className="h-4 w-4 mr-2" />
-                  Back to Home
-                </Button>
-              </Link>
+              <Button variant="ghost" size="sm" className="mr-4" onClick={() => window.history.back()}>
+                <ArrowLeft className="h-4 w-4 mr-2" />
+                Back to Home
+              </Button>
               <div className="flex items-center space-x-3">
                 <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
                   <Brain className="text-primary-foreground text-sm" />

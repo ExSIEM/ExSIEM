@@ -95,6 +95,8 @@ export default function IOCManagement() {
   const [selectedAttributes, setSelectedAttributes] = useState<string[]>([]);
   const [editingIOC, setEditingIOC] = useState<IOCEntry | null>(null);
   const [editingRefSet, setEditingRefSet] = useState<RefSet | null>(null);
+  const [viewingRefSet, setViewingRefSet] = useState<RefSet | null>(null);
+  const [showViewRefSet, setShowViewRefSet] = useState(false);
 
   // Redirect if not authenticated
   useEffect(() => {
@@ -475,12 +477,10 @@ export default function IOCManagement() {
       <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
           <div className="flex items-center space-x-4">
-            <Link href="/">
-              <Button variant="ghost" size="sm">
-                <ArrowLeft className="h-4 w-4 mr-2" />
-                Back to Dashboard
-              </Button>
-            </Link>
+            <Button variant="ghost" size="sm" onClick={() => window.history.back()}>
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              Back to Dashboard
+            </Button>
             <div className="flex items-center space-x-2">
               <Target className="h-8 w-8 text-red-600" />
               <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
@@ -912,7 +912,12 @@ export default function IOCManagement() {
                       </div>
                       
                       <div className="flex space-x-2 pt-2">
-                        <Button size="sm" variant="outline" className="flex-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="flex-1"
+                          onClick={() => { setViewingRefSet(refSet); setShowViewRefSet(true); }}
+                        >
                           <Eye className="h-3 w-3 mr-1" />
                           View
                         </Button>
@@ -1099,6 +1104,58 @@ export default function IOCManagement() {
                 {editingIOC ? "Update IOC" : "Add IOC"}
               </Button>
             </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* View Reference Set Modal */}
+        <Dialog open={showViewRefSet} onOpenChange={setShowViewRefSet}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Eye className="h-5 w-5" />
+                {viewingRefSet?.name}
+              </DialogTitle>
+            </DialogHeader>
+            {viewingRefSet && (
+              <div className="space-y-4 mt-2">
+                <p className="text-sm text-muted-foreground">{viewingRefSet.description}</p>
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div><span className="font-medium">Category:</span> <Badge variant="outline">{viewingRefSet.category}</Badge></div>
+                  <div><span className="font-medium">Visibility:</span> {viewingRefSet.isPublic ? "Public" : "Private"}</div>
+                  <div><span className="font-medium">IOC Count:</span> {viewingRefSet.iocCount}</div>
+                  <div><span className="font-medium">Subscribers:</span> {viewingRefSet.subscriberCount}</div>
+                  <div><span className="font-medium">Owner:</span> {viewingRefSet.owner}</div>
+                  <div><span className="font-medium">Updated:</span> {viewingRefSet.updatedAt.toLocaleDateString()}</div>
+                </div>
+                {viewingRefSet.tags.length > 0 && (
+                  <div>
+                    <p className="text-sm font-medium mb-2">Tags</p>
+                    <div className="flex flex-wrap gap-1">
+                      {viewingRefSet.tags.map((tag) => (
+                        <Badge key={tag} variant="secondary" className="text-xs">{tag}</Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="flex gap-2 pt-2">
+                  <Button
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => {
+                      setEditingRefSet(viewingRefSet);
+                      setShowViewRefSet(false);
+                      setShowAddRefSet(true);
+                    }}
+                  >
+                    <Edit className="h-4 w-4 mr-2" />
+                    Edit
+                  </Button>
+                  <Button variant="outline" onClick={() => setShowViewRefSet(false)}>
+                    Close
+                  </Button>
+                </div>
+              </div>
+            )}
           </DialogContent>
         </Dialog>
 
