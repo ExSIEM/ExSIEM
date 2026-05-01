@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.9** | Free & Open Source | Enterprise-Grade Security | **3,717+ Log Parsers (345 Batches)**
+**Version 1.4.0** | Free & Open Source | Enterprise-Grade Security | **3,767+ Log Parsers (350 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,717+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,767+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,717+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,767+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,717+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,767+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,717+ log parsers** built across **345 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,767+ log parsers** built across **350 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -482,6 +482,11 @@ All formats produce the same normalized output:
 | 343 | Extended GDPR / DPIA Tools (OneTrust Privacy Assessment ext, TrustArc DPIA, BigID DPIA, Privya DPIA, IAPP Privacy Templates) |
 | 344 | Extended OT Asset Management (Tenable OT Asset Management, Claroty xDome Asset Inventory, Nozomi Networks Asset Intelligence, Forescout Asset Inventory OT, Armis OT Asset Discovery) |
 | 345 | Extended Encryption-at-Rest (Bitlocker Audit, FileVault Audit, LUKS Audit, VMware vSAN Encryption Audit, Azure Disk Encryption Audit) |
+| 346 | Extended Threat Detection (Vectra AI Detect ext, Darktrace Antigena ext, CrowdStrike Falcon Insight ext, Microsoft Sentinel Detect, Cortex XDR Detect ext) |
+| 347 | Extended Cloud Container Network (Cilium NetworkPolicy Audit ext, Calico Cloud/Tigera, AWS App Mesh Control Plane, Azure Service Fabric Mesh, GCP Cloud Service Mesh) |
+| 348 | Extended Application Performance Security (New Relic Vulnerability Mgmt, Datadog ASM ext, AppDynamics Cisco Secure, Dynatrace AppSec ext, Sumo Logic Application Observability) |
+| 349 | Extended Cloud Multi-Cloud Posture (Wiz Multi-Cloud ext, Orca Multi-Cloud ext, Lacework Multi-Cloud ext, Prisma Cloud Multi-Cloud ext, CrowdStrike Falcon Cloud Security ext) |
+| 350 | Universal Coverage Final Pass (Open Source SIEM Federation, Cross-Cloud Audit Aggregation, Unified Identity Risk Score, Universal Asset Telemetry, Federated Threat Intelligence Mesh) |
 
 ### Platform Coverage by Category
 
@@ -1135,6 +1140,21 @@ Tenable OT Security Asset Management, Claroty xDome Asset Inventory, Nozomi Netw
 
 **Extended Encryption-at-Rest**
 Bitlocker Audit (Microsoft), FileVault Audit (Apple), LUKS Audit (Linux), VMware vSAN Encryption Audit, Azure Disk Encryption Audit
+
+**Extended Threat Detection**
+Vectra AI Detect (extended), Darktrace Antigena (extended), CrowdStrike Falcon Insight (extended), Microsoft Sentinel Detect, Cortex XDR Detect (extended)
+
+**Extended Cloud Container Network**
+Cilium NetworkPolicy Audit (extended), Calico Cloud (Tigera), AWS App Mesh Control Plane, Azure Service Fabric Mesh, GCP Cloud Service Mesh
+
+**Extended Application Performance Security**
+New Relic Vulnerability Management, Datadog ASM (extended), AppDynamics (Cisco Secure), Dynatrace AppSec (extended), Sumo Logic Application Observability
+
+**Extended Cloud Multi-Cloud Posture**
+Wiz Multi-Cloud (extended), Orca Multi-Cloud (extended), Lacework Multi-Cloud (extended), Prisma Cloud Multi-Cloud (extended), CrowdStrike Falcon Cloud Security (extended)
+
+**Universal Coverage Final Pass**
+Open Source SIEM Federation, Cross-Cloud Audit Aggregation, Unified Identity Risk Score, Universal Asset Telemetry, Federated Threat Intelligence Mesh
 
 ---
 

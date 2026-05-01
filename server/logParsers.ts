@@ -83692,6 +83692,1016 @@ function parseAzureDiskEncryptionJson(line: string): NormalizedLog | null {
   } catch { return null; }
 }
 
+// ── Batch 346: Extended Threat Detection ─────────────────────────────────────
+
+function parseVectraDetectSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("VectraDetect") && !line.includes("Vectra Detect")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "VectraDetect",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVectraDetectSyslog",
+  } as any;
+}
+
+function parseVectraDetectJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.vectra_detect && obj.product !== "VectraDetect") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "VectraDetect",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVectraDetectJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseDarktraceAntigenaSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("DarktraceAntigena") && !line.includes("Darktrace Antigena")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DarktraceAntigena",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDarktraceAntigenaSyslog",
+  } as any;
+}
+
+function parseDarktraceAntigenaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.darktrace_antigena && obj.product !== "DarktraceAntigena") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DarktraceAntigena",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDarktraceAntigenaJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCrowdStrikeFalconInsightSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CrowdStrikeFalconInsight") && !line.includes("CrowdStrike Falcon Insight")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CrowdStrikeFalconInsight",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCrowdStrikeFalconInsightSyslog",
+  } as any;
+}
+
+function parseCrowdStrikeFalconInsightJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.crowdstrike_falcon_insight && obj.product !== "CrowdStrikeFalconInsight") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CrowdStrikeFalconInsight",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCrowdStrikeFalconInsightJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseMicrosoftSentinelDetectSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("MicrosoftSentinelDetect") && !line.includes("Microsoft Sentinel Detect")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "MicrosoftSentinelDetect",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMicrosoftSentinelDetectSyslog",
+  } as any;
+}
+
+function parseMicrosoftSentinelDetectJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.microsoft_sentinel_detect && obj.product !== "MicrosoftSentinelDetect") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "MicrosoftSentinelDetect",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMicrosoftSentinelDetectJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCortexXDRDetectSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CortexXDRDetect") && !line.includes("Cortex XDR Detect")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CortexXDRDetect",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCortexXDRDetectSyslog",
+  } as any;
+}
+
+function parseCortexXDRDetectJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cortex_xdr_detect && obj.product !== "CortexXDRDetect") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CortexXDRDetect",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCortexXDRDetectJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 347: Extended Cloud Container Network ──────────────────────────────
+
+function parseCiliumNetworkPolicyAuditSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CiliumNetworkPolicyAudit") && !line.includes("Cilium NetworkPolicy Audit")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CiliumNetworkPolicyAudit",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCiliumNetworkPolicyAuditSyslog",
+  } as any;
+}
+
+function parseCiliumNetworkPolicyAuditJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cilium_network_policy_audit && obj.product !== "CiliumNetworkPolicyAudit") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CiliumNetworkPolicyAudit",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCiliumNetworkPolicyAuditJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCalicoCloudSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CalicoCloud") && !line.includes("Calico Cloud")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CalicoCloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCalicoCloudSyslog",
+  } as any;
+}
+
+function parseCalicoCloudJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.calico_cloud && obj.product !== "CalicoCloud") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CalicoCloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCalicoCloudJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseAWSAppMeshControlPlaneSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("AWSAppMeshControlPlane") && !line.includes("AWS App Mesh Control Plane")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWSAppMeshControlPlane",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAWSAppMeshControlPlaneSyslog",
+  } as any;
+}
+
+function parseAWSAppMeshControlPlaneJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.aws_app_mesh_control_plane && obj.product !== "AWSAppMeshControlPlane") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWSAppMeshControlPlane",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAWSAppMeshControlPlaneJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseAzureServiceFabricMeshSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("AzureServiceFabricMesh") && !line.includes("Azure Service Fabric Mesh")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AzureServiceFabricMesh",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureServiceFabricMeshSyslog",
+  } as any;
+}
+
+function parseAzureServiceFabricMeshJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.azure_service_fabric_mesh && obj.product !== "AzureServiceFabricMesh") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AzureServiceFabricMesh",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureServiceFabricMeshJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseGCPCloudServiceMeshSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("GCPCloudServiceMesh") && !line.includes("GCP Cloud Service Mesh")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GCPCloudServiceMesh",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGCPCloudServiceMeshSyslog",
+  } as any;
+}
+
+function parseGCPCloudServiceMeshJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.gcp_cloud_service_mesh && obj.product !== "GCPCloudServiceMesh") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GCPCloudServiceMesh",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGCPCloudServiceMeshJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 348: Extended Application Performance Security ─────────────────────
+
+function parseNewRelicVulnMgmtSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("NewRelicVulnMgmt") && !line.includes("New Relic Vulnerability Management")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NewRelicVulnMgmt",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNewRelicVulnMgmtSyslog",
+  } as any;
+}
+
+function parseNewRelicVulnMgmtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.newrelic_vuln_mgmt && obj.product !== "NewRelicVulnMgmt") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NewRelicVulnMgmt",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNewRelicVulnMgmtJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseDatadogASMSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("DatadogASM") && !line.includes("Datadog ASM")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DatadogASM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDatadogASMSyslog",
+  } as any;
+}
+
+function parseDatadogASMJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.datadog_asm && obj.product !== "DatadogASM") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DatadogASM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDatadogASMJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseAppDynamicsCiscoSecureSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("AppDynamicsCiscoSecure") && !line.includes("AppDynamics Cisco Secure")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AppDynamicsCiscoSecure",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAppDynamicsCiscoSecureSyslog",
+  } as any;
+}
+
+function parseAppDynamicsCiscoSecureJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.appdynamics_cisco_secure && obj.product !== "AppDynamicsCiscoSecure") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AppDynamicsCiscoSecure",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAppDynamicsCiscoSecureJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseDynatraceAppSecSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("DynatraceAppSec") && !line.includes("Dynatrace AppSec")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DynatraceAppSec",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDynatraceAppSecSyslog",
+  } as any;
+}
+
+function parseDynatraceAppSecJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.dynatrace_appsec && obj.product !== "DynatraceAppSec") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DynatraceAppSec",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDynatraceAppSecJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseSumoLogicAppObsSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("SumoLogicAppObs") && !line.includes("Sumo Logic Application Observability")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SumoLogicAppObs",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSumoLogicAppObsSyslog",
+  } as any;
+}
+
+function parseSumoLogicAppObsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sumologic_app_obs && obj.product !== "SumoLogicAppObs") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SumoLogicAppObs",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSumoLogicAppObsJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 349: Extended Cloud Multi-Cloud Posture ────────────────────────────
+
+function parseWizMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("WizMultiCloud") && !line.includes("Wiz Multi-Cloud")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "WizMultiCloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseWizMultiCloudSyslog",
+  } as any;
+}
+
+function parseWizMultiCloudJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.wiz_multicloud && obj.product !== "WizMultiCloud") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "WizMultiCloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseWizMultiCloudJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseOrcaMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("OrcaMultiCloud") && !line.includes("Orca Multi-Cloud")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OrcaMultiCloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOrcaMultiCloudSyslog",
+  } as any;
+}
+
+function parseOrcaMultiCloudJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.orca_multicloud && obj.product !== "OrcaMultiCloud") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OrcaMultiCloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOrcaMultiCloudJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseLaceworkMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("LaceworkMultiCloud") && !line.includes("Lacework Multi-Cloud")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "LaceworkMultiCloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLaceworkMultiCloudSyslog",
+  } as any;
+}
+
+function parseLaceworkMultiCloudJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.lacework_multicloud && obj.product !== "LaceworkMultiCloud") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "LaceworkMultiCloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLaceworkMultiCloudJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parsePrismaCloudMultiCloudSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("PrismaCloudMultiCloud") && !line.includes("Prisma Cloud Multi-Cloud")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "PrismaCloudMultiCloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePrismaCloudMultiCloudSyslog",
+  } as any;
+}
+
+function parsePrismaCloudMultiCloudJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.prisma_cloud_multicloud && obj.product !== "PrismaCloudMultiCloud") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "PrismaCloudMultiCloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePrismaCloudMultiCloudJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCrowdStrikeFalconCloudSecSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CrowdStrikeFalconCloudSec") && !line.includes("CrowdStrike Falcon Cloud Security")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CrowdStrikeFalconCloudSec",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCrowdStrikeFalconCloudSecSyslog",
+  } as any;
+}
+
+function parseCrowdStrikeFalconCloudSecJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.crowdstrike_falcon_cloud_sec && obj.product !== "CrowdStrikeFalconCloudSec") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CrowdStrikeFalconCloudSec",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCrowdStrikeFalconCloudSecJson",
+    } as any;
+  } catch { return null; }
+}
+
+// ── Batch 350: Universal Coverage Final Pass (MILESTONE) ─────────────────────
+
+function parseOpenSourceSIEMFedSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("OpenSourceSIEMFed") && !line.includes("Open Source SIEM Federation")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OpenSourceSIEMFed",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOpenSourceSIEMFedSyslog",
+  } as any;
+}
+
+function parseOpenSourceSIEMFedJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.open_source_siem_fed && obj.product !== "OpenSourceSIEMFed") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OpenSourceSIEMFed",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOpenSourceSIEMFedJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseCrossCloudAuditAggSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("CrossCloudAuditAgg") && !line.includes("Cross-Cloud Audit Aggregation")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CrossCloudAuditAgg",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCrossCloudAuditAggSyslog",
+  } as any;
+}
+
+function parseCrossCloudAuditAggJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cross_cloud_audit_agg && obj.product !== "CrossCloudAuditAgg") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CrossCloudAuditAgg",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCrossCloudAuditAggJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseUnifiedIdentityRiskSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("UnifiedIdentityRisk") && !line.includes("Unified Identity Risk Score")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "UnifiedIdentityRisk",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseUnifiedIdentityRiskSyslog",
+  } as any;
+}
+
+function parseUnifiedIdentityRiskJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.unified_identity_risk && obj.product !== "UnifiedIdentityRisk") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "UnifiedIdentityRisk",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseUnifiedIdentityRiskJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseUniversalAssetTelemetrySyslog(line: string): NormalizedLog | null {
+  if (!line.includes("UniversalAssetTelemetry") && !line.includes("Universal Asset Telemetry")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "UniversalAssetTelemetry",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseUniversalAssetTelemetrySyslog",
+  } as any;
+}
+
+function parseUniversalAssetTelemetryJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.universal_asset_telemetry && obj.product !== "UniversalAssetTelemetry") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "UniversalAssetTelemetry",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseUniversalAssetTelemetryJson",
+    } as any;
+  } catch { return null; }
+}
+
+function parseFederatedThreatIntelSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("FederatedThreatIntel") && !line.includes("Federated Threat Intelligence Mesh")) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "FederatedThreatIntel",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFederatedThreatIntelSyslog",
+  } as any;
+}
+
+function parseFederatedThreatIntelJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.federated_threat_intel && obj.product !== "FederatedThreatIntel") return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "FederatedThreatIntel",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFederatedThreatIntelJson",
+    } as any;
+  } catch { return null; }
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // MASTER PARSER — tries all formats in priority order
 // Custom parsers (user-defined) are tried FIRST, then built-in parsers.
