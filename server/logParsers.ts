@@ -5379,6 +5379,140 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
+
+// AWS Bedrock syslog
+//   aws-bedrock-gateway: account_id=BDR-acct001 user=dev@corp.com model_id=anthropic.claude-3-sonnet input_tokens=800 output_tokens=400 latency_ms=1200 status=200 bedrock_version=2024-02 bedrock_alert=0
+function parseAWSBedrockSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]bedrock[.\-]gateway|aws[.\-]bedrock[.\-]proxy|aws[.\-]bedrock[.\-]audit|bedrock[.\-]runtime)\b/i.test(line)) return null;
+  if (!/\b(?:account_id=BDR-|bedrock_alert=|model_id=anthropic\.|model_id=amazon\.|model_id=meta\.|input_tokens=|bedrock_version=|status=429|status=403)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const accountId = line.match(/account_id=(BDR-\S+)/)?.[1] ?? line.match(/account_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const modelId = line.match(/model_id=(\S+)/)?.[1];
+  const inputTokens = line.match(/input_tokens=(\d+)/)?.[1];
+  const outputTokens = line.match(/output_tokens=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "aws-bedrock",
+    level,
+    category: "ai-platform",
+    message: `AWSBedrock: account=${accountId ?? "?"}${user ? ` user=${user}` : ""}${modelId ? ` model=${modelId}` : ""}${inputTokens ? ` in=${inputTokens}tok` : ""}${outputTokens ? ` out=${outputTokens}tok` : ""}${latency ? ` lat=${latency}ms` : ""} status=${status ?? "?"}`,
+    user,
+    rawLine: line,
+    parserUsed: "aws-bedrock-syslog",
+  };
+}
+
+// Azure OpenAI syslog
+//   azure-openai-gateway: resource_id=AOA-res001 user=engineer@corp.com deployment=gpt-4o-prod model=gpt-4o tokens_used=1500 region=eastus status=200 aoai_version=2024-02 azure_openai_alert=0
+function parseAzureOpenAISyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]openai[.\-]gateway|azure[.\-]openai[.\-]proxy|azure[.\-]openai[.\-]audit|aoai[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:resource_id=AOA-|azure_openai_alert=|deployment=|aoai_version=|tokens_used=|region=eastus|region=westus|status=429)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const resourceId = line.match(/resource_id=(AOA-\S+)/)?.[1] ?? line.match(/resource_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const deployment = line.match(/deployment=(\S+)/)?.[1];
+  const model = line.match(/model=(\S+)/)?.[1];
+  const tokens = line.match(/tokens_used=(\d+)/)?.[1];
+  const region = line.match(/region=(\S+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "azure-openai",
+    level,
+    category: "ai-platform",
+    message: `AzureOpenAI: resource=${resourceId ?? "?"}${user ? ` user=${user}` : ""}${deployment ? ` deploy=${deployment}` : ""}${model ? ` model=${model}` : ""}${tokens ? ` tokens=${tokens}` : ""}${region ? ` region=${region}` : ""} status=${status ?? "?"}`,
+    user,
+    rawLine: line,
+    parserUsed: "azure-openai-syslog",
+  };
+}
+
+// Google Vertex AI syslog
+//   vertex-ai-gateway: project_id=VAI-proj001 user=ml@corp.com model=gemini-1.5-pro input_tokens=600 output_tokens=200 latency_ms=900 region=us-central1 status=200 vertex_version=v1 vertex_alert=0
+function parseVertexAISyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vertex[.\-]ai[.\-]gateway|vertex[.\-]ai[.\-]proxy|vertex[.\-]ai[.\-]audit|vertexai[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:project_id=VAI-|vertex_alert=|model=gemini|model=text-bison|model=chat-bison|vertex_version=|input_tokens=|region=us-central)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const projectId = line.match(/project_id=(VAI-\S+)/)?.[1] ?? line.match(/project_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const model = line.match(/model=(\S+)/)?.[1];
+  const inputTokens = line.match(/input_tokens=(\d+)/)?.[1];
+  const outputTokens = line.match(/output_tokens=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const region = line.match(/region=(\S+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "vertex-ai",
+    level,
+    category: "ai-platform",
+    message: `VertexAI: project=${projectId ?? "?"}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens ? ` in=${inputTokens}tok` : ""}${outputTokens ? ` out=${outputTokens}tok` : ""}${latency ? ` lat=${latency}ms` : ""}${region ? ` region=${region}` : ""} status=${status ?? "?"}`,
+    user,
+    rawLine: line,
+    parserUsed: "vertex-ai-syslog",
+  };
+}
+
+// Hugging Face Inference API syslog
+//   huggingface-inference: org_id=HF-org001 user=researcher@corp.com model=mistralai/Mistral-7B-Instruct input_tokens=400 latency_ms=2100 endpoint=dedicated status=200 hf_version=2024-01 huggingface_alert=0
+function parseHuggingFaceSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:huggingface[.\-]inference|huggingface[.\-]api|hf[.\-]inference[.\-]server|huggingface[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:org_id=HF-|huggingface_alert=|model=mistralai\/|model=meta-llama\/|endpoint=dedicated|hf_version=|input_tokens=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const orgId = line.match(/org_id=(HF-\S+)/)?.[1] ?? line.match(/org_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const model = line.match(/model=(\S+)/)?.[1];
+  const inputTokens = line.match(/input_tokens=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const endpoint = line.match(/endpoint=(\S+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "huggingface",
+    level,
+    category: "ai-platform",
+    message: `HuggingFace: org=${orgId ?? "?"}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens ? ` in=${inputTokens}tok` : ""}${latency ? ` lat=${latency}ms` : ""}${endpoint ? ` endpoint=${endpoint}` : ""} status=${status ?? "?"}`,
+    user,
+    rawLine: line,
+    parserUsed: "huggingface-syslog",
+  };
+}
+
+// Cohere API syslog
+//   cohere-api-gateway: org_id=COH-org001 user=nlp@corp.com model=command-r-plus input_tokens=500 output_tokens=250 latency_ms=800 endpoint=chat status=200 cohere_version=2024-02 cohere_alert=0
+function parseCohereSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cohere[.\-]api[.\-]gateway|cohere[.\-]proxy|cohere[.\-]inference|cohere[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:org_id=COH-|cohere_alert=|model=command-r|model=command-light|endpoint=chat|endpoint=embed|cohere_version=|input_tokens=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const orgId = line.match(/org_id=(COH-\S+)/)?.[1] ?? line.match(/org_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const model = line.match(/model=(\S+)/)?.[1];
+  const inputTokens = line.match(/input_tokens=(\d+)/)?.[1];
+  const outputTokens = line.match(/output_tokens=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const endpoint = line.match(/endpoint=(\S+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "cohere",
+    level,
+    category: "ai-platform",
+    message: `Cohere: org=${orgId ?? "?"}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens ? ` in=${inputTokens}tok` : ""}${outputTokens ? ` out=${outputTokens}tok` : ""}${latency ? ` lat=${latency}ms` : ""}${endpoint ? ` endpoint=${endpoint}` : ""} status=${status ?? "?"}`,
+    user,
+    rawLine: line,
+    parserUsed: "cohere-syslog",
+  };
+}
+
 // ── Batch 100 — OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant ────────────────────────────────
 
 // OpenAI API Gateway syslog
@@ -9890,6 +10024,115 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 101 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// AWS Bedrock JSON event
+//   { "account_id": "BDR-acct001", "user": "dev@corp.com", "model_id": "anthropic.claude-3-sonnet", "input_tokens": 800, "output_tokens": 400, "latency_ms": 1200, "status": 200, "bedrock_version": "2024-02" }
+function parseAWSBedrockJson(obj: any): NormalizedLog | null {
+  if (!obj?.account_id || !/^BDR-/i.test(obj.account_id)) return null;
+  if (!obj?.model_id || !obj?.bedrock_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const accountId = obj.account_id;
+  const user = obj.user;
+  const modelId = obj.model_id;
+  const inputTokens = obj.input_tokens;
+  const outputTokens = obj.output_tokens;
+  const latency = obj.latency_ms;
+  const status = obj.status;
+  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts, source: "aws-bedrock", level, category: "ai-platform",
+    message: `AWSBedrock: account=${accountId}${user ? ` user=${user}` : ""}${modelId ? ` model=${modelId}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${outputTokens !== undefined ? ` out=${outputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""} status=${status ?? "?"}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "aws-bedrock-json",
+  };
+}
+
+// Azure OpenAI JSON event
+//   { "resource_id": "AOA-res001", "user": "engineer@corp.com", "deployment": "gpt-4o-prod", "model": "gpt-4o", "tokens_used": 1500, "region": "eastus", "status": 200, "aoai_version": "2024-02" }
+function parseAzureOpenAIJson(obj: any): NormalizedLog | null {
+  if (!obj?.resource_id || !/^AOA-/i.test(obj.resource_id)) return null;
+  if (!obj?.aoai_version && !obj?.deployment) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const resourceId = obj.resource_id;
+  const user = obj.user;
+  const deployment = obj.deployment;
+  const model = obj.model;
+  const tokens = obj.tokens_used;
+  const region = obj.region;
+  const status = obj.status;
+  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts, source: "azure-openai", level, category: "ai-platform",
+    message: `AzureOpenAI: resource=${resourceId}${user ? ` user=${user}` : ""}${deployment ? ` deploy=${deployment}` : ""}${model ? ` model=${model}` : ""}${tokens !== undefined ? ` tokens=${tokens}` : ""}${region ? ` region=${region}` : ""} status=${status ?? "?"}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "azure-openai-json",
+  };
+}
+
+// Google Vertex AI JSON event
+//   { "project_id": "VAI-proj001", "user": "ml@corp.com", "model": "gemini-1.5-pro", "input_tokens": 600, "output_tokens": 200, "latency_ms": 900, "region": "us-central1", "vertex_version": "v1" }
+function parseVertexAIJson(obj: any): NormalizedLog | null {
+  if (!obj?.project_id || !/^VAI-/i.test(obj.project_id)) return null;
+  if (!obj?.model && !obj?.vertex_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const projectId = obj.project_id;
+  const user = obj.user;
+  const model = obj.model;
+  const inputTokens = obj.input_tokens;
+  const outputTokens = obj.output_tokens;
+  const latency = obj.latency_ms;
+  const region = obj.region;
+  const status = obj.status;
+  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts, source: "vertex-ai", level, category: "ai-platform",
+    message: `VertexAI: project=${projectId}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${outputTokens !== undefined ? ` out=${outputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${region ? ` region=${region}` : ""} status=${status ?? "?"}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "vertex-ai-json",
+  };
+}
+
+// Hugging Face Inference JSON event
+//   { "org_id": "HF-org001", "user": "researcher@corp.com", "model": "mistralai/Mistral-7B-Instruct", "input_tokens": 400, "latency_ms": 2100, "endpoint": "dedicated", "status": 200, "hf_version": "2024-01" }
+function parseHuggingFaceJson(obj: any): NormalizedLog | null {
+  if (!obj?.org_id || !/^HF-/i.test(obj.org_id)) return null;
+  if (!obj?.model && !obj?.hf_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const orgId = obj.org_id;
+  const user = obj.user;
+  const model = obj.model;
+  const inputTokens = obj.input_tokens;
+  const latency = obj.latency_ms;
+  const endpoint = obj.endpoint;
+  const status = obj.status;
+  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts, source: "huggingface", level, category: "ai-platform",
+    message: `HuggingFace: org=${orgId}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${endpoint ? ` endpoint=${endpoint}` : ""} status=${status ?? "?"}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "huggingface-json",
+  };
+}
+
+// Cohere API JSON event
+//   { "org_id": "COH-org001", "user": "nlp@corp.com", "model": "command-r-plus", "input_tokens": 500, "output_tokens": 250, "latency_ms": 800, "endpoint": "chat", "status": 200, "cohere_version": "2024-02" }
+function parseCohereJson(obj: any): NormalizedLog | null {
+  if (!obj?.org_id || !/^COH-/i.test(obj.org_id)) return null;
+  if (!obj?.model && !obj?.cohere_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const orgId = obj.org_id;
+  const user = obj.user;
+  const model = obj.model;
+  const inputTokens = obj.input_tokens;
+  const outputTokens = obj.output_tokens;
+  const latency = obj.latency_ms;
+  const endpoint = obj.endpoint;
+  const status = obj.status;
+  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts, source: "cohere", level, category: "ai-platform",
+    message: `Cohere: org=${orgId}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${outputTokens !== undefined ? ` out=${outputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${endpoint ? ` endpoint=${endpoint}` : ""} status=${status ?? "?"}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "cohere-json",
   };
 }
 
@@ -32221,6 +32464,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 101 JSON parsers — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere
+    const awsBedrockJ = parseAWSBedrockJson(obj); if (awsBedrockJ) return awsBedrockJ;
+    const azureOpenAIJ = parseAzureOpenAIJson(obj); if (azureOpenAIJ) return azureOpenAIJ;
+    const vertexAIJ = parseVertexAIJson(obj); if (vertexAIJ) return vertexAIJ;
+    const huggingFaceJ = parseHuggingFaceJson(obj); if (huggingFaceJ) return huggingFaceJ;
+    const cohereJ = parseCohereJson(obj); if (cohereJ) return cohereJ;
+
     // ── Batch 100 JSON parsers — OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant
     const openaiAPIJ = parseOpenAIAPIJson(obj); if (openaiAPIJ) return openaiAPIJ;
     const langsmithJ = parseLangSmithJson(obj); if (langsmithJ) return langsmithJ;
@@ -35974,6 +36224,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
+
+  // 652. AWS Bedrock
+  if (/\b(?:aws[.\-]bedrock[.\-]gateway|aws[.\-]bedrock[.\-]proxy|aws[.\-]bedrock[.\-]audit|bedrock[.\-]runtime)\b/i.test(trimmed) && /\b(?:account_id=BDR-|bedrock_alert=|model_id=anthropic\.|model_id=amazon\.|input_tokens=|bedrock_version=)\b/i.test(trimmed)) {
+    const parsed = parseAWSBedrockSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 653. Azure OpenAI
+  if (/\b(?:azure[.\-]openai[.\-]gateway|azure[.\-]openai[.\-]proxy|azure[.\-]openai[.\-]audit|aoai[.\-]server)\b/i.test(trimmed) && /\b(?:resource_id=AOA-|azure_openai_alert=|deployment=|aoai_version=|tokens_used=|region=eastus|region=westus)\b/i.test(trimmed)) {
+    const parsed = parseAzureOpenAISyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 654. Google Vertex AI
+  if (/\b(?:vertex[.\-]ai[.\-]gateway|vertex[.\-]ai[.\-]proxy|vertex[.\-]ai[.\-]audit|vertexai[.\-]server)\b/i.test(trimmed) && /\b(?:project_id=VAI-|vertex_alert=|model=gemini|model=text-bison|vertex_version=|input_tokens=)\b/i.test(trimmed)) {
+    const parsed = parseVertexAISyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 655. Hugging Face Inference
+  if (/\b(?:huggingface[.\-]inference|huggingface[.\-]api|hf[.\-]inference[.\-]server|huggingface[.\-]proxy)\b/i.test(trimmed) && /\b(?:org_id=HF-|huggingface_alert=|model=mistralai\/|model=meta-llama\/|endpoint=dedicated|hf_version=)\b/i.test(trimmed)) {
+    const parsed = parseHuggingFaceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 656. Cohere
+  if (/\b(?:cohere[.\-]api[.\-]gateway|cohere[.\-]proxy|cohere[.\-]inference|cohere[.\-]server)\b/i.test(trimmed) && /\b(?:org_id=COH-|cohere_alert=|model=command-r|endpoint=chat|endpoint=embed|cohere_version=)\b/i.test(trimmed)) {
+    const parsed = parseCohereSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 100 — OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant ───────────────────────────────
 
   // 647. OpenAI API Gateway
@@ -38992,6 +39274,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 101: AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ──────────────────────────────
+  { name: "AWS Bedrock (syslog)", format: "Syslog/Text", vendors: "AWS Bedrock AI gateway / audit syslog", detector: "aws-bedrock-gateway|bedrock-runtime keyword with account_id=BDR-|bedrock_alert=|model_id=anthropic.|input_tokens= fields" },
+  { name: "Azure OpenAI (syslog)", format: "Syslog/Text", vendors: "Azure OpenAI Service gateway syslog", detector: "azure-openai-gateway|aoai-server keyword with resource_id=AOA-|azure_openai_alert=|deployment=|aoai_version= fields" },
+  { name: "Google Vertex AI (syslog)", format: "Syslog/Text", vendors: "Google Vertex AI gateway / audit syslog", detector: "vertex-ai-gateway|vertexai-server keyword with project_id=VAI-|vertex_alert=|model=gemini|vertex_version= fields" },
+  { name: "Hugging Face Inference (syslog)", format: "Syslog/Text", vendors: "Hugging Face Inference API gateway syslog", detector: "huggingface-inference|hf-inference-server keyword with org_id=HF-|huggingface_alert=|model=mistralai/|endpoint=dedicated fields" },
+  { name: "Cohere API (syslog)", format: "Syslog/Text", vendors: "Cohere AI API gateway syslog", detector: "cohere-api-gateway|cohere-inference keyword with org_id=COH-|cohere_alert=|model=command-r|endpoint=chat|cohere_version= fields" },
+  { name: "AWS Bedrock (JSON)", format: "JSON", vendors: "AWS Bedrock JSON event", detector: "account_id (BDR-*) + model_id + input_tokens + output_tokens + bedrock_version in JSON" },
+  { name: "Azure OpenAI (JSON)", format: "JSON", vendors: "Azure OpenAI JSON event", detector: "resource_id (AOA-*) + deployment + model + tokens_used + aoai_version in JSON" },
+  { name: "Google Vertex AI (JSON)", format: "JSON", vendors: "Google Vertex AI JSON event", detector: "project_id (VAI-*) + model + input_tokens + region + vertex_version in JSON" },
+  { name: "Hugging Face Inference (JSON)", format: "JSON", vendors: "Hugging Face Inference JSON event", detector: "org_id (HF-*) + model + input_tokens + endpoint + hf_version in JSON" },
+  { name: "Cohere API (JSON)", format: "JSON", vendors: "Cohere API JSON event", detector: "org_id (COH-*) + model + input_tokens + endpoint + cohere_version in JSON" },
 
   // ── Batch 100: OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant ────────────────────────────────────────────
   { name: "OpenAI API Gateway (syslog)", format: "Syslog/Text", vendors: "OpenAI API proxy / gateway / audit log syslog", detector: "openai-api-gateway|openai-proxy keyword with org_id=OAI-|openai_alert=|model=gpt-|tokens_used=|status=429 fields" },
