@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.8** | Free & Open Source | Enterprise-Grade Security | **2,667+ Log Parsers (240 Batches)**
+**Version 1.0.9** | Free & Open Source | Enterprise-Grade Security | **2,717+ Log Parsers (245 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,667+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,717+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,667+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,717+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,667+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,717+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,667+ log parsers** built across **240 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,717+ log parsers** built across **245 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -377,6 +377,11 @@ All formats produce the same normalized output:
 | 238 | Vulnerability Prioritization (Vulcan Cyber, NopSec, Kenna Security/Cisco, RiskSense, Brinqa) |
 | 239 | Extended IDS/IPS (Snort ext, Suricata ext, Cisco IDS ext, TippingPoint ext, Palo Alto NGFW IPS ext) |
 | 240 | Attack Surface Management (CyCognito, RiskIQ/Microsoft, Censys ASM, Mandiant Attack Surface, BitDiscovery) |
+| 241 | Cloud-Native EDR (CrowdStrike Falcon Cloud, SentinelOne Singularity Cloud, Microsoft Defender XDR Cloud, Cortex XDR Cloud, Trend Micro Cloud One Workload Security) |
+| 242 | Extended SIEM Aggregation (Devo Platform ext, Sumo Logic Cloud SIEM ext, Securonix SNYPR ext, Hunters XDR, Panther Labs) |
+| 243 | SaaS Security Posture (AppOmni, Adaptive Shield, Obsidian Security ext, Valence Security, Grip Security) |
+| 244 | Extended Cloud Forensics (Cado Security, Magnet AXIOM Cyber, EnCase eDiscovery, AWS GuardDuty Forensics, Sumo Logic Cloud SIEM Forensics) |
+| 245 | Extended Container Security (Snyk Container ext, Aqua Trivy ext, Anchore Enterprise ext, Twistlock/Prisma ext, Sysdig Secure ext) |
 
 ### Platform Coverage by Category
 
@@ -715,6 +720,21 @@ Snort (extended), Suricata (extended), Cisco IDS (extended), TippingPoint (exten
 
 **Attack Surface Management**
 CyCognito, RiskIQ (Microsoft), Censys ASM, Mandiant Attack Surface Management, BitDiscovery
+
+**Cloud-Native EDR**
+CrowdStrike Falcon Cloud, SentinelOne Singularity Cloud, Microsoft Defender XDR Cloud, Palo Alto Cortex XDR Cloud, Trend Micro Cloud One Workload Security
+
+**Extended SIEM Aggregation**
+Devo Platform (extended), Sumo Logic Cloud SIEM (extended), Securonix SNYPR (extended), Hunters XDR, Panther Labs
+
+**SaaS Security Posture**
+AppOmni, Adaptive Shield, Obsidian Security (extended), Valence Security, Grip Security
+
+**Extended Cloud Forensics**
+Cado Security, Magnet AXIOM Cyber, EnCase eDiscovery, AWS GuardDuty Forensics, Sumo Logic Cloud SIEM Forensics
+
+**Extended Container Security**
+Snyk Container (extended), Aqua Trivy (extended), Anchore Enterprise (extended), Twistlock/Prisma (extended), Sysdig Secure (extended)
 
 ---
 
