@@ -5482,6 +5482,103 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 120 — AWS Glue, AWS ElastiCache, AWS SNS, AWS SQS, AWS Kinesis ─────────────────────────
+
+// AWS Glue ETL job syslog
+//   aws-glue: job=etl-customer-sync run=jr_abc123 state=FAILED error="Exceeded memory limit" glue_version=4.0 duration_s=1245
+function parseAWSGlueSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]glue|glue[.\-]job[.\-]log|aws[.\-]glue[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:glue_version=|job=|run=jr_|state=FAILED|state=SUCCEEDED|state=RUNNING|error=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const job = line.match(/job=(\S+)/i)?.[1];
+  const run = line.match(/run=(jr_\S+)/i)?.[1];
+  const state = line.match(/state=(\w+)/i)?.[1];
+  const error = line.match(/error="([^"]+)"/i)?.[1] ?? line.match(/error=(\S+)/i)?.[1];
+  const duration = line.match(/duration_s=(\d+)/i)?.[1];
+  const level = state === "FAILED" ? "error" : state === "RUNNING" ? "info" : "info";
+  return {
+    timestamp: ts, source: "aws-glue", level, category: "cloud",
+    message: `AWS Glue: job=${job ?? "?"}${run ? ` run=${run}` : ""} state=${state ?? "?"}${duration ? ` duration=${duration}s` : ""}${error ? ` error=${error}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseAWSGlueSyslog",
+  };
+}
+
+// AWS ElastiCache syslog
+//   aws-elasticache: cluster=cache-prod-01 node=cache-prod-01-0001-001 event=FailoverComplete engine=redis version=7.0.7 elasticache_version=2024.1
+function parseAWSElastiCacheSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]elasticache|elasticache[.\-]agent|aws[.\-]elasticache[.\-]log)\b/i.test(line)) return null;
+  if (!/\b(?:elasticache_version=|cluster=|event=FailoverComplete|event=NodeReplacement|event=SlowLog|engine=redis|engine=memcached)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const cluster = line.match(/cluster=(\S+)/i)?.[1];
+  const node = line.match(/node=(\S+)/i)?.[1];
+  const event = line.match(/event=(\S+)/i)?.[1];
+  const engine = line.match(/engine=(\S+)/i)?.[1];
+  const level = event === "FailoverComplete" || event === "NodeReplacement" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "aws-elasticache", level, category: "cloud",
+    message: `AWS ElastiCache: cluster=${cluster ?? "?"} engine=${engine ?? "?"} event=${event ?? "?"}${node ? ` node=${node}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseAWSElastiCacheSyslog",
+  };
+}
+
+// AWS SNS notification syslog
+//   aws-sns: topic=SecurityAlerts message_id=msg-abc123 status=Delivered endpoint=https://webhook.corp.com protocol=https sns_version=2024.1
+function parseAWSSNSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]sns|sns[.\-]agent|aws[.\-]sns[.\-]log)\b/i.test(line)) return null;
+  if (!/\b(?:sns_version=|topic=|message_id=msg-|status=Delivered|status=Failed|protocol=https|protocol=sqs)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const topic = line.match(/topic=(\S+)/i)?.[1];
+  const msgId = line.match(/message_id=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const proto = line.match(/protocol=(\S+)/i)?.[1];
+  const level = status === "Failed" ? "error" : "info";
+  return {
+    timestamp: ts, source: "aws-sns", level, category: "cloud",
+    message: `AWS SNS: topic=${topic ?? "?"} status=${status ?? "?"}${msgId ? ` msg=${msgId}` : ""}${proto ? ` protocol=${proto}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseAWSSNSSyslog",
+  };
+}
+
+// AWS SQS syslog
+//   aws-sqs: queue=security-events-dlq sender=arn:aws:iam::123456789012:role/SecurityRole messages=47 oldest_age_s=86400 sqs_version=2024.1
+function parseAWSSQSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]sqs|sqs[.\-]agent|aws[.\-]sqs[.\-]log)\b/i.test(line)) return null;
+  if (!/\b(?:sqs_version=|queue=|sender=arn:|messages=|oldest_age_s=|ApproximateNumberOfMessagesNotVisible=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const queue = line.match(/queue=(\S+)/i)?.[1];
+  const messages = line.match(/messages=(\d+)/i)?.[1];
+  const oldestAge = line.match(/oldest_age_s=(\d+)/i)?.[1];
+  const level = Number(oldestAge) > 3600 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "aws-sqs", level, category: "cloud",
+    message: `AWS SQS: queue=${queue ?? "?"}${messages ? ` messages=${messages}` : ""}${oldestAge ? ` oldest=${oldestAge}s` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseAWSSQSSyslog",
+  };
+}
+
+// AWS Kinesis Data Streams syslog
+//   aws-kinesis: stream=security-events shard=shardId-000000000001 iterator_age_ms=45000 status=ThrottlingException kinesis_version=2024.1
+function parseAWSKinesisSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]kinesis|kinesis[.\-]agent|aws[.\-]kinesis[.\-]log)\b/i.test(line)) return null;
+  if (!/\b(?:kinesis_version=|stream=|shard=shardId|iterator_age_ms=|status=ThrottlingException|status=ProvisionedThroughputExceeded)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const stream = line.match(/stream=(\S+)/i)?.[1];
+  const shard = line.match(/shard=(\S+)/i)?.[1];
+  const iterAge = line.match(/iterator_age_ms=(\d+)/i)?.[1];
+  const status = line.match(/status=(\S+)/i)?.[1];
+  const level = status?.includes("Exception") || status?.includes("Exceeded") ? "error" : "info";
+  return {
+    timestamp: ts, source: "aws-kinesis", level, category: "cloud",
+    message: `AWS Kinesis: stream=${stream ?? "?"}${shard ? ` shard=${shard}` : ""}${iterAge ? ` iter_age=${iterAge}ms` : ""} status=${status ?? "OK"}`,
+    hostname: host, rawLine: line, parserUsed: "parseAWSKinesisSyslog",
+  };
+}
+
 // ── Batch 119 — AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift ──────────────────────────
 
 // AWS Lambda function log syslog
@@ -11848,6 +11945,75 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 120 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseAWSGlueJson(obj: any): NormalizedLog | null {
+  if (!obj?.glue_version && !(obj?.job && obj?.state)) return null;
+  if (!(obj?.job || obj?.jobName) || !obj?.state) return null;
+  const job = obj.job ?? obj.jobName;
+  const level = obj.state === "FAILED" ? "error" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.startedOn ?? new Date().toISOString(),
+    source: "aws-glue", level, category: "cloud",
+    message: `AWS Glue: job=${job} run=${obj.run ?? obj.id ?? "?"} state=${obj.state}${obj.errorMessage ? ` error=${obj.errorMessage}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAWSGlueJson",
+  };
+}
+
+function parseAWSElastiCacheJson(obj: any): NormalizedLog | null {
+  if (!obj?.elasticache_version && !(obj?.cluster && obj?.event)) return null;
+  if (!(obj?.cluster || obj?.CacheClusterId) || !obj?.event) return null;
+  const cluster = obj.cluster ?? obj.CacheClusterId;
+  const level = obj.event === "FailoverComplete" || obj.event === "NodeReplacement" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.Date ?? new Date().toISOString(),
+    source: "aws-elasticache", level, category: "cloud",
+    message: `AWS ElastiCache: cluster=${cluster} engine=${obj.engine ?? "?"} event=${obj.event}${obj.message ? ` msg=${obj.message}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAWSElastiCacheJson",
+  };
+}
+
+function parseAWSSNSJson(obj: any): NormalizedLog | null {
+  if (!obj?.sns_version && !(obj?.topic && obj?.status && obj?.message_id)) return null;
+  if (!(obj?.topic || obj?.TopicArn) || !(obj?.status || obj?.Status)) return null;
+  const topic = obj.topic ?? obj.TopicArn;
+  const status = obj.status ?? obj.Status;
+  const level = status === "Failed" || status === "FAILED" ? "error" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "aws-sns", level, category: "cloud",
+    message: `AWS SNS: topic=${topic} status=${status}${obj.message_id ? ` msg=${obj.message_id}` : ""}${obj.protocol ? ` protocol=${obj.protocol}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAWSSNSJson",
+  };
+}
+
+function parseAWSSQSJson(obj: any): NormalizedLog | null {
+  if (!obj?.sqs_version && !(obj?.queue && obj?.messages !== undefined)) return null;
+  if (!(obj?.queue || obj?.QueueUrl) || obj?.messages === undefined) return null;
+  const queue = obj.queue ?? obj.QueueUrl;
+  const level = (obj.oldest_age_s ?? 0) > 3600 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "aws-sqs", level, category: "cloud",
+    message: `AWS SQS: queue=${queue} messages=${obj.messages ?? 0}${obj.oldest_age_s ? ` oldest=${obj.oldest_age_s}s` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAWSSQSJson",
+  };
+}
+
+function parseAWSKinesisJson(obj: any): NormalizedLog | null {
+  if (!obj?.kinesis_version && !(obj?.stream && obj?.shard)) return null;
+  if (!(obj?.stream || obj?.StreamName) || !(obj?.shard || obj?.ShardId)) return null;
+  const stream = obj.stream ?? obj.StreamName;
+  const status = obj.status ?? obj.Status;
+  const level = status?.includes?.("Exception") || status?.includes?.("Exceeded") ? "error" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "aws-kinesis", level, category: "cloud",
+    message: `AWS Kinesis: stream=${stream}${obj.shard ? ` shard=${obj.shard}` : ""}${obj.iterator_age_ms ? ` iter_age=${obj.iterator_age_ms}ms` : ""} status=${status ?? "OK"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAWSKinesisJson",
   };
 }
 
@@ -35473,6 +35639,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 120 JSON parsers — AWS Glue, ElastiCache, SNS, SQS, Kinesis
+    const awsGlueJ = parseAWSGlueJson(obj); if (awsGlueJ) return awsGlueJ;
+    const awsElastiCacheJ = parseAWSElastiCacheJson(obj); if (awsElastiCacheJ) return awsElastiCacheJ;
+    const awsSNSJ = parseAWSSNSJson(obj); if (awsSNSJ) return awsSNSJ;
+    const awsSQSJ = parseAWSSQSJson(obj); if (awsSQSJ) return awsSQSJ;
+    const awsKinesisJ = parseAWSKinesisJson(obj); if (awsKinesisJ) return awsKinesisJ;
+
     // ── Batch 119 JSON parsers — AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift
     const awsLambdaJ = parseAWSLambdaJson(obj); if (awsLambdaJ) return awsLambdaJ;
     const awsRDSJ = parseAWSRDSJson(obj); if (awsRDSJ) return awsRDSJ;
@@ -39359,6 +39532,29 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 120 — AWS Glue, AWS ElastiCache, AWS SNS, AWS SQS, AWS Kinesis ─────────────────────────
+
+  // 752. AWS Glue ETL job
+  if (/\b(?:aws[.\-]glue|glue[.\-]job[.\-]log|aws[.\-]glue[.\-]agent)\b/i.test(trimmed) && /\b(?:glue_version=|job=|run=jr_|state=FAILED|state=SUCCEEDED)\b/i.test(trimmed)) {
+    const parsed = parseAWSGlueSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 753. AWS ElastiCache event
+  if (/\b(?:aws[.\-]elasticache|elasticache[.\-]agent)\b/i.test(trimmed) && /\b(?:elasticache_version=|cluster=|event=FailoverComplete|engine=redis)\b/i.test(trimmed)) {
+    const parsed = parseAWSElastiCacheSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 754. AWS SNS notification
+  if (/\b(?:aws[.\-]sns|sns[.\-]agent)\b/i.test(trimmed) && /\b(?:sns_version=|topic=|message_id=msg-|status=Delivered|status=Failed)\b/i.test(trimmed)) {
+    const parsed = parseAWSSNSSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 755. AWS SQS queue event
+  if (/\b(?:aws[.\-]sqs|sqs[.\-]agent)\b/i.test(trimmed) && /\b(?:sqs_version=|queue=|sender=arn:|messages=|oldest_age_s=)\b/i.test(trimmed)) {
+    const parsed = parseAWSSQSSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 756. AWS Kinesis stream event
+  if (/\b(?:aws[.\-]kinesis|kinesis[.\-]agent)\b/i.test(trimmed) && /\b(?:kinesis_version=|stream=|shard=shardId|iterator_age_ms=)\b/i.test(trimmed)) {
+    const parsed = parseAWSKinesisSyslog(trimmed); if (parsed) return parsed;
+  }
+
   // ── Batch 119 — AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift ──────────────────────────
 
   // 747. AWS Lambda function log
@@ -42985,6 +43181,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 120: AWS Glue, AWS ElastiCache, AWS SNS, AWS SQS, AWS Kinesis ─────────────────────────────
+  { name: "AWS Glue (syslog)", format: "Syslog/Text", vendors: "AWS Glue ETL job execution log syslog", detector: "aws-glue keyword with glue_version=|job=|run=jr_|state=FAILED fields" },
+  { name: "AWS ElastiCache (syslog)", format: "Syslog/Text", vendors: "AWS ElastiCache Redis/Memcached event syslog", detector: "aws-elasticache keyword with elasticache_version=|cluster=|event=FailoverComplete|engine=redis fields" },
+  { name: "AWS SNS (syslog)", format: "Syslog/Text", vendors: "AWS Simple Notification Service delivery syslog", detector: "aws-sns keyword with sns_version=|topic=|status=Delivered|status=Failed fields" },
+  { name: "AWS SQS (syslog)", format: "Syslog/Text", vendors: "AWS Simple Queue Service queue event syslog", detector: "aws-sqs keyword with sqs_version=|queue=|messages=|oldest_age_s= fields" },
+  { name: "AWS Kinesis (syslog)", format: "Syslog/Text", vendors: "AWS Kinesis Data Streams shard event syslog", detector: "aws-kinesis keyword with kinesis_version=|stream=|shard=shardId|iterator_age_ms= fields" },
+  { name: "AWS Glue (JSON)", format: "JSON", vendors: "AWS Glue JSON ETL job event", detector: "job/jobName + state + run/id + glue_version in JSON" },
+  { name: "AWS ElastiCache (JSON)", format: "JSON", vendors: "AWS ElastiCache JSON cluster event", detector: "cluster/CacheClusterId + event + engine + elasticache_version in JSON" },
+  { name: "AWS SNS (JSON)", format: "JSON", vendors: "AWS SNS JSON delivery status event", detector: "topic/TopicArn + status + message_id + sns_version in JSON" },
+  { name: "AWS SQS (JSON)", format: "JSON", vendors: "AWS SQS JSON queue metrics event", detector: "queue/QueueUrl + messages + oldest_age_s + sqs_version in JSON" },
+  { name: "AWS Kinesis (JSON)", format: "JSON", vendors: "AWS Kinesis JSON stream shard event", detector: "stream/StreamName + shard/ShardId + iterator_age_ms + kinesis_version in JSON" },
 
   // ── Batch 119: AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift ──────────────────────────────
   { name: "AWS Lambda (syslog)", format: "Syslog/Text", vendors: "AWS Lambda serverless function execution log syslog", detector: "aws-lambda|lambda-agent keyword with lambda_version=|function=|duration_ms= fields" },
