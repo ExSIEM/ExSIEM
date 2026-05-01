@@ -5379,6 +5379,128 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 100 — OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant ────────────────────────────────
+
+// OpenAI API Gateway syslog
+//   openai-api-gateway: org_id=OAI-org001 user=alice@corp.com model=gpt-4o tokens_used=2500 cost_usd=0.05 status=200 error=none openai_version=2024-01 openai_alert=0
+function parseOpenAIAPISyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:openai[.\-]api[.\-]gateway|openai[.\-]proxy|openai[.\-]audit|openai[.\-]router)\b/i.test(line)) return null;
+  if (!/\b(?:org_id=OAI-|openai_alert=|model=gpt-|model=text-|tokens_used=|openai_version=|status=429|status=401)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const orgId = line.match(/org_id=(OAI-\S+)/)?.[1] ?? line.match(/org_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const model = line.match(/model=(\S+)/)?.[1];
+  const tokens = line.match(/tokens_used=(\d+)/)?.[1];
+  const cost = line.match(/cost_usd=([\d.]+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /429|401|403/i.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "openai-api",
+    level,
+    category: "ai-platform",
+    message: `OpenAI: org=${orgId ?? "?"}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${tokens ? ` tokens=${tokens}` : ""}${cost ? ` cost=$${cost}` : ""} status=${status ?? "?"}`,
+    user,
+    rawLine: line,
+    parserUsed: "openai-api-syslog",
+  };
+}
+
+// LangSmith (LangChain) syslog
+//   langsmith-server: run_id=LSM-run001 project=customer-support chain=qa-chain model=gpt-4o latency_ms=1250 tokens=1800 feedback_score=0.85 langsmith_version=0.1 langsmith_alert=0
+function parseLangSmithSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:langsmith[.\-]server|langsmith[.\-]api|langchain[.\-]server|langsmith[.\-]tracer)\b/i.test(line)) return null;
+  if (!/\b(?:run_id=LSM-|langsmith_alert=|project=|chain=|feedback_score=|langsmith_version=|latency_ms=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const runId = line.match(/run_id=(LSM-\S+)/)?.[1] ?? line.match(/run_id=(\S+)/)?.[1];
+  const project = line.match(/project=(\S+)/)?.[1];
+  const chain = line.match(/chain=(\S+)/)?.[1];
+  const model = line.match(/model=(\S+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const tokens = line.match(/tokens=(\d+)/)?.[1];
+  const feedbackScore = line.match(/feedback_score=([\d.]+)/)?.[1];
+  return {
+    timestamp: ts,
+    source: "langsmith",
+    level: "info",
+    category: "ai-platform",
+    message: `LangSmith: project=${project ?? "?"}${chain ? ` chain=${chain}` : ""}${model ? ` model=${model}` : ""}${latency ? ` lat=${latency}ms` : ""}${tokens ? ` tokens=${tokens}` : ""}${feedbackScore ? ` score=${feedbackScore}` : ""}${runId ? ` run=${runId}` : ""}`,
+    rawLine: line,
+    parserUsed: "langsmith-syslog",
+  };
+}
+
+// Pinecone Vector DB syslog
+//   pinecone-server: index_id=PIN-idx001 index_name=embeddings-prod namespace=default operation=upsert vectors_count=1000 latency_ms=120 api_key_prefix=pc-abc pinecone_version=3.0 pinecone_alert=0
+function parsePineconeSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:pinecone[.\-]server|pinecone[.\-]api|pinecone[.\-]index|pinecone[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:index_id=PIN-|pinecone_alert=|operation=upsert|operation=query|operation=delete|pinecone_version=|api_key_prefix=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const indexId = line.match(/index_id=(PIN-\S+)/)?.[1] ?? line.match(/index_id=(\S+)/)?.[1];
+  const indexName = line.match(/index_name=(\S+)/)?.[1];
+  const namespace = line.match(/namespace=(\S+)/)?.[1];
+  const operation = line.match(/operation=(\S+)/)?.[1];
+  const vectorsCount = line.match(/vectors_count=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  return {
+    timestamp: ts,
+    source: "pinecone",
+    level: "info",
+    category: "vector-database",
+    message: `Pinecone: index=${indexName ?? indexId ?? "?"}${namespace ? ` ns=${namespace}` : ""} op=${operation ?? "?"}${vectorsCount ? ` vectors=${vectorsCount}` : ""}${latency ? ` lat=${latency}ms` : ""}`,
+    rawLine: line,
+    parserUsed: "pinecone-syslog",
+  };
+}
+
+// Weaviate Vector DB syslog
+//   weaviate-server: class=Document operation=batch_import objects_count=500 latency_ms=300 src_ip=10.2.3.4 auth_required=true weaviate_version=1.23 weaviate_alert=0
+function parseWeaviateSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:weaviate[.\-]server|weaviate[.\-]node|weaviate[.\-]cluster|weaviate[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:weaviate_alert=|operation=batch_import|operation=graphql|operation=near_vector|weaviate_version=|auth_required=|objects_count=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const weaviateClass = line.match(/class=(\S+)/)?.[1];
+  const operation = line.match(/operation=(\S+)/)?.[1];
+  const objectsCount = line.match(/objects_count=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const authRequired = line.match(/auth_required=(\S+)/)?.[1];
+  return {
+    timestamp: ts,
+    source: "weaviate",
+    level: "info",
+    category: "vector-database",
+    message: `Weaviate: class=${weaviateClass ?? "?"}${operation ? ` op=${operation}` : ""}${objectsCount ? ` objects=${objectsCount}` : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""}${authRequired ? ` auth=${authRequired}` : ""}`,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "weaviate-syslog",
+  };
+}
+
+// Qdrant Vector DB syslog
+//   qdrant-server: collection=QDR-col001 operation=search top_k=10 filter_applied=true latency_ms=45 src_ip=10.3.4.5 api_key_used=true qdrant_version=1.7 qdrant_alert=0
+function parseQdrantSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:qdrant[.\-]server|qdrant[.\-]node|qdrant[.\-]cluster|qdrant[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:collection=QDR-|qdrant_alert=|operation=search|operation=upsert|operation=delete|qdrant_version=|top_k=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const collection = line.match(/collection=(QDR-\S+)/)?.[1] ?? line.match(/collection=(\S+)/)?.[1];
+  const operation = line.match(/operation=(\S+)/)?.[1];
+  const topK = line.match(/top_k=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const filterApplied = /filter_applied=true/i.test(line);
+  return {
+    timestamp: ts,
+    source: "qdrant",
+    level: "info",
+    category: "vector-database",
+    message: `Qdrant: collection=${collection ?? "?"}${operation ? ` op=${operation}` : ""}${topK ? ` top_k=${topK}` : ""}${filterApplied ? " filtered" : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp,
+    rawLine: line,
+    parserUsed: "qdrant-syslog",
+  };
+}
+
 // ── Batch 99 — ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB ──────────────────────────────────
 
 // ProxySQL syslog
@@ -9768,6 +9890,130 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 100 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// OpenAI API JSON event
+//   { "org_id": "OAI-org001", "user": "alice@corp.com", "model": "gpt-4o", "tokens_used": 2500, "cost_usd": 0.05, "status": 200, "openai_version": "2024-01" }
+function parseOpenAIAPIJson(obj: any): NormalizedLog | null {
+  if (!obj?.org_id || !/^OAI-/i.test(obj.org_id)) return null;
+  if (!obj?.model || !/^(?:gpt-|text-|davinci|babbage|claude|o1|o3)/i.test(obj.model)) return null;
+  if (!obj?.tokens_used && !obj?.openai_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const orgId = obj.org_id;
+  const user = obj.user;
+  const model = obj.model;
+  const tokens = obj.tokens_used;
+  const cost = obj.cost_usd;
+  const status = obj.status;
+  const level = /429|401|403/.test(String(status ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "openai-api",
+    level,
+    category: "ai-platform",
+    message: `OpenAI: org=${orgId}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${tokens !== undefined ? ` tokens=${tokens}` : ""}${cost !== undefined ? ` cost=$${cost}` : ""} status=${status ?? "?"}`,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "openai-api-json",
+  };
+}
+
+// LangSmith JSON event
+//   { "run_id": "LSM-run001", "project": "customer-support", "chain": "qa-chain", "model": "gpt-4o", "latency_ms": 1250, "tokens": 1800, "feedback_score": 0.85, "langsmith_version": "0.1" }
+function parseLangSmithJson(obj: any): NormalizedLog | null {
+  if (!obj?.run_id || !/^LSM-/i.test(obj.run_id)) return null;
+  if (!obj?.project && !obj?.langsmith_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const runId = obj.run_id;
+  const project = obj.project;
+  const chain = obj.chain;
+  const model = obj.model;
+  const latency = obj.latency_ms;
+  const tokens = obj.tokens;
+  const feedbackScore = obj.feedback_score;
+  return {
+    timestamp: ts,
+    source: "langsmith",
+    level: "info",
+    category: "ai-platform",
+    message: `LangSmith: project=${project ?? "?"}${chain ? ` chain=${chain}` : ""}${model ? ` model=${model}` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${tokens !== undefined ? ` tokens=${tokens}` : ""}${feedbackScore !== undefined ? ` score=${feedbackScore}` : ""} run=${runId}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "langsmith-json",
+  };
+}
+
+// Pinecone JSON event
+//   { "index_id": "PIN-idx001", "index_name": "embeddings-prod", "namespace": "default", "operation": "upsert", "vectors_count": 1000, "latency_ms": 120, "pinecone_version": "3.0" }
+function parsePineconeJson(obj: any): NormalizedLog | null {
+  if (!obj?.index_id || !/^PIN-/i.test(obj.index_id)) return null;
+  if (!obj?.operation && !obj?.pinecone_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const indexId = obj.index_id;
+  const indexName = obj.index_name;
+  const namespace = obj.namespace;
+  const operation = obj.operation;
+  const vectorsCount = obj.vectors_count;
+  const latency = obj.latency_ms;
+  return {
+    timestamp: ts,
+    source: "pinecone",
+    level: "info",
+    category: "vector-database",
+    message: `Pinecone: index=${indexName ?? indexId}${namespace ? ` ns=${namespace}` : ""} op=${operation ?? "?"}${vectorsCount !== undefined ? ` vectors=${vectorsCount}` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "pinecone-json",
+  };
+}
+
+// Weaviate JSON event
+//   { "class": "Document", "operation": "batch_import", "objects_count": 500, "latency_ms": 300, "src_ip": "10.2.3.4", "auth_required": true, "weaviate_version": "1.23" }
+function parseWeaviateJson(obj: any): NormalizedLog | null {
+  if (!obj?.weaviate_version && !obj?.operation) return null;
+  if (!obj?.class && !obj?.objects_count) return null;
+  if (!obj?.latency_ms && !obj?.src_ip) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const weaviateClass = obj.class;
+  const operation = obj.operation;
+  const objectsCount = obj.objects_count;
+  const latency = obj.latency_ms;
+  const srcIp = obj.src_ip;
+  const authRequired = obj.auth_required;
+  return {
+    timestamp: ts,
+    source: "weaviate",
+    level: "info",
+    category: "vector-database",
+    message: `Weaviate: class=${weaviateClass ?? "?"}${operation ? ` op=${operation}` : ""}${objectsCount !== undefined ? ` objects=${objectsCount}` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""}${authRequired !== undefined ? ` auth=${authRequired}` : ""}`,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "weaviate-json",
+  };
+}
+
+// Qdrant JSON event
+//   { "collection": "QDR-col001", "operation": "search", "top_k": 10, "filter_applied": true, "latency_ms": 45, "src_ip": "10.3.4.5", "api_key_used": true, "qdrant_version": "1.7" }
+function parseQdrantJson(obj: any): NormalizedLog | null {
+  if (!obj?.collection || !/^QDR-/i.test(obj.collection)) return null;
+  if (!obj?.operation && !obj?.qdrant_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const collection = obj.collection;
+  const operation = obj.operation;
+  const topK = obj.top_k;
+  const latency = obj.latency_ms;
+  const srcIp = obj.src_ip;
+  const filterApplied = obj.filter_applied;
+  return {
+    timestamp: ts,
+    source: "qdrant",
+    level: "info",
+    category: "vector-database",
+    message: `Qdrant: collection=${collection}${operation ? ` op=${operation}` : ""}${topK !== undefined ? ` top_k=${topK}` : ""}${filterApplied ? " filtered" : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "qdrant-json",
   };
 }
 
@@ -31975,6 +32221,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 100 JSON parsers — OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant
+    const openaiAPIJ = parseOpenAIAPIJson(obj); if (openaiAPIJ) return openaiAPIJ;
+    const langsmithJ = parseLangSmithJson(obj); if (langsmithJ) return langsmithJ;
+    const pineconeJ = parsePineconeJson(obj); if (pineconeJ) return pineconeJ;
+    const weaviateJ = parseWeaviateJson(obj); if (weaviateJ) return weaviateJ;
+    const qdrantJ = parseQdrantJson(obj); if (qdrantJ) return qdrantJ;
+
     // ── Batch 99 JSON parsers — ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB
     const proxysqlJ = parseProxySQLJson(obj); if (proxysqlJ) return proxysqlJ;
     const pgbouncerJ = parsePgBouncerJson(obj); if (pgbouncerJ) return pgbouncerJ;
@@ -35721,6 +35974,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 100 — OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant ───────────────────────────────
+
+  // 647. OpenAI API Gateway
+  if (/\b(?:openai[.\-]api[.\-]gateway|openai[.\-]proxy|openai[.\-]audit|openai[.\-]router)\b/i.test(trimmed) && /\b(?:org_id=OAI-|openai_alert=|model=gpt-|model=text-|tokens_used=|openai_version=|status=429|status=401)\b/i.test(trimmed)) {
+    const parsed = parseOpenAIAPISyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 648. LangSmith
+  if (/\b(?:langsmith[.\-]server|langsmith[.\-]api|langchain[.\-]server|langsmith[.\-]tracer)\b/i.test(trimmed) && /\b(?:run_id=LSM-|langsmith_alert=|project=|chain=|feedback_score=|langsmith_version=)\b/i.test(trimmed)) {
+    const parsed = parseLangSmithSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 649. Pinecone
+  if (/\b(?:pinecone[.\-]server|pinecone[.\-]api|pinecone[.\-]index|pinecone[.\-]proxy)\b/i.test(trimmed) && /\b(?:index_id=PIN-|pinecone_alert=|operation=upsert|operation=query|pinecone_version=|api_key_prefix=)\b/i.test(trimmed)) {
+    const parsed = parsePineconeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 650. Weaviate
+  if (/\b(?:weaviate[.\-]server|weaviate[.\-]node|weaviate[.\-]cluster|weaviate[.\-]proxy)\b/i.test(trimmed) && /\b(?:weaviate_alert=|operation=batch_import|operation=graphql|operation=near_vector|weaviate_version=|objects_count=)\b/i.test(trimmed)) {
+    const parsed = parseWeaviateSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 651. Qdrant
+  if (/\b(?:qdrant[.\-]server|qdrant[.\-]node|qdrant[.\-]cluster|qdrant[.\-]proxy)\b/i.test(trimmed) && /\b(?:collection=QDR-|qdrant_alert=|operation=search|operation=upsert|qdrant_version=|top_k=)\b/i.test(trimmed)) {
+    const parsed = parseQdrantSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 99 — ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB ──────────────────────────────────
 
   // 642. ProxySQL
@@ -38707,6 +38992,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 100: OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant ────────────────────────────────────────────
+  { name: "OpenAI API Gateway (syslog)", format: "Syslog/Text", vendors: "OpenAI API proxy / gateway / audit log syslog", detector: "openai-api-gateway|openai-proxy keyword with org_id=OAI-|openai_alert=|model=gpt-|tokens_used=|status=429 fields" },
+  { name: "LangSmith / LangChain (syslog)", format: "Syslog/Text", vendors: "LangSmith LLM tracing server syslog", detector: "langsmith-server|langchain-server keyword with run_id=LSM-|langsmith_alert=|project=|chain=|feedback_score= fields" },
+  { name: "Pinecone Vector DB (syslog)", format: "Syslog/Text", vendors: "Pinecone vector database syslog", detector: "pinecone-server|pinecone-api keyword with index_id=PIN-|pinecone_alert=|operation=upsert|operation=query|pinecone_version= fields" },
+  { name: "Weaviate Vector DB (syslog)", format: "Syslog/Text", vendors: "Weaviate vector database syslog", detector: "weaviate-server|weaviate-node keyword with weaviate_alert=|operation=batch_import|operation=near_vector|weaviate_version= fields" },
+  { name: "Qdrant Vector DB (syslog)", format: "Syslog/Text", vendors: "Qdrant vector database syslog", detector: "qdrant-server|qdrant-node keyword with collection=QDR-|qdrant_alert=|operation=search|operation=upsert|qdrant_version= fields" },
+  { name: "OpenAI API Gateway (JSON)", format: "JSON", vendors: "OpenAI API JSON event", detector: "org_id (OAI-*) + model (gpt-*/text-*) + tokens_used + cost_usd + openai_version in JSON" },
+  { name: "LangSmith / LangChain (JSON)", format: "JSON", vendors: "LangSmith JSON run event", detector: "run_id (LSM-*) + project + chain + model + latency_ms + langsmith_version in JSON" },
+  { name: "Pinecone Vector DB (JSON)", format: "JSON", vendors: "Pinecone JSON event", detector: "index_id (PIN-*) + operation + namespace + vectors_count + pinecone_version in JSON" },
+  { name: "Weaviate Vector DB (JSON)", format: "JSON", vendors: "Weaviate JSON event", detector: "class + operation + objects_count + latency_ms + weaviate_version in JSON" },
+  { name: "Qdrant Vector DB (JSON)", format: "JSON", vendors: "Qdrant JSON event", detector: "collection (QDR-*) + operation + top_k + latency_ms + qdrant_version in JSON" },
 
   // ── Batch 99: ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB ──────────────────────────────────────────────
   { name: "ProxySQL (syslog)", format: "Syslog/Text", vendors: "ProxySQL MySQL proxy syslog", detector: "proxysql-admin|proxysql-server keyword with proxysql_alert=|query_digest=|hostgroup=|error=1045|proxysql_version= fields" },
