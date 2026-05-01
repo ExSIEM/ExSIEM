@@ -81,6 +81,9 @@ export interface NotificationPayload {
   timestamp: string;
   metadata?: Record<string, any>;
   link?: string;
+  sourceIp?: string;
+  mitreTechnique?: string;
+  category?: string;
 }
 
 interface IntegrationResult {

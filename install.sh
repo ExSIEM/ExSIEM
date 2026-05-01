@@ -463,7 +463,7 @@ EOF
         systemctl enable exsiem-mock-ai
         systemctl start exsiem-mock-ai
         # Wait for it to be ready
-        for i in $(seq 1 10); do
+        for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 && break
             sleep 1
         done
@@ -477,7 +477,7 @@ EOF
         sudo -u "$SERVICE_USER" nohup "$node_bin" "$mock_src" \
             > /var/log/exsiem/mock-ai.log 2>&1 &
         # Give it up to 10 seconds to start
-        for i in $(seq 1 10); do
+        for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:11435/v1/models >/dev/null 2>&1 && break
             sleep 1
         done

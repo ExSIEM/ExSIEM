@@ -56,9 +56,9 @@
 // ── Shared Types ─────────────────────────────────────────────────────────────
 
 export interface NormalizedLog {
-  timestamp: Date;
+  timestamp: Date | string;
   source: string;
-  level: "error" | "warn" | "info" | "debug";
+  level: "error" | "warn" | "info" | "debug" | string;
   category: string;
   message: string;
   sourceIp?: string;
@@ -92,6 +92,56 @@ function parseSeverityFromPRI(pri: number): { facility: number; severity: number
   const facility = pri >> 3;
   const level = severity <= 3 ? "error" : severity <= 5 ? "warn" : severity === 7 ? "debug" : "info";
   return { facility, severity, level };
+}
+
+// ── Helpers used by extended parsers (batches 136+) ──────────────────────────
+
+function extractTimestamp(line: string): string {
+  const iso = line.match(/\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\b/);
+  if (iso) return new Date(iso[1]).toISOString();
+  const rfc3164 = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
+  if (rfc3164) {
+    const d = new Date(`${rfc3164[1]} ${new Date().getFullYear()}`);
+    if (!isNaN(d.getTime())) return d.toISOString();
+  }
+  const epochMs = line.match(/\b(1[5-9]\d{11}|2\d{12})\b/);
+  if (epochMs) return new Date(parseInt(epochMs[1], 10)).toISOString();
+  const epochS = line.match(/\b(1[5-9]\d{8}|2\d{9})\b/);
+  if (epochS) return new Date(parseInt(epochS[1], 10) * 1000).toISOString();
+  return new Date().toISOString();
+}
+
+function extractHostname(line: string): string | undefined {
+  const m = line.match(/\bhost(?:name)?[=:]\s*"?([A-Za-z0-9_.\-]+)"?/i);
+  if (m) return m[1];
+  const rfc3164 = line.match(/^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+([A-Za-z0-9_.\-]+)\s/);
+  if (rfc3164) return rfc3164[1];
+  return undefined;
+}
+
+function mapSeverity(s: string | undefined | null): "error" | "warn" | "info" | "debug" {
+  if (s == null) return "info";
+  return normalizeLevel(String(s));
+}
+
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { current += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { current += ch; }
+    } else {
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { fields.push(current.trim()); current = ''; }
+      else { current += ch; }
+    }
+  }
+  fields.push(current.trim());
+  return fields;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -5411,7 +5461,7 @@ function parseMeilisearchSyslog(line: string): NormalizedLog | null {
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const srcIp = line.match(/src_ip=(\S+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /4\d{2}|5\d{2}/.test(status ?? "") ? "warning" : "info";
+  const level = /4\d{2}|5\d{2}/.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts, source: "meilisearch", level, category: "search-engine",
     message: `Meilisearch: index=${index ?? "?"}${operation ? ` op=${operation}` : ""}${hits ? ` hits=${hits}` : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""} status=${status ?? "?"}`,
@@ -5431,7 +5481,7 @@ function parseTypesenseSyslog(line: string): NormalizedLog | null {
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const srcIp = line.match(/src_ip=(\S+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /4\d{2}|5\d{2}/.test(status ?? "") ? "warning" : "info";
+  const level = /4\d{2}|5\d{2}/.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts, source: "typesense", level, category: "search-engine",
     message: `Typesense: collection=${collection ?? "?"}${operation ? ` op=${operation}` : ""}${results ? ` results=${results}` : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""} status=${status ?? "?"}`,
@@ -5453,7 +5503,7 @@ function parseClickHouseSyslog(line: string): NormalizedLog | null {
   const rowsRead = line.match(/rows_read=(\d+)/)?.[1];
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const error = line.match(/error=(\S+)/)?.[1];
-  const level = error ? "warning" : "info";
+  const level = error ? "warn" : "info";
   return {
     timestamp: ts, source: "clickhouse", level, category: "database",
     message: `ClickHouse: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${database ? ` db=${database}` : ""}${table ? `.${table}` : ""}${queryKind ? ` kind=${queryKind}` : ""}${rowsRead ? ` rows=${rowsRead}` : ""}${latency ? ` lat=${latency}ms` : ""}${error ? ` err=${error}` : ""}`,
@@ -5474,7 +5524,7 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const rowsScanned = line.match(/rows_scanned=(\d+)/)?.[1];
   const error = line.match(/error=(\S+)/)?.[1];
-  const level = error ? "warning" : "info";
+  const level = error ? "warn" : "info";
   return {
     timestamp: ts, source: "apache-druid", level, category: "analytics-database",
     message: `ApacheDruid: datasource=${datasource ?? "?"}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${queryType ? ` type=${queryType}` : ""}${rowsScanned ? ` rows=${rowsScanned}` : ""}${latency ? ` lat=${latency}ms` : ""}${error ? ` err=${error}` : ""}`,
@@ -15220,7 +15270,7 @@ function parseAWSBedrockSyslog(line: string): NormalizedLog | null {
   const outputTokens = line.match(/output_tokens=(\d+)/)?.[1];
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  const level = /429|403|401/.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "aws-bedrock",
@@ -15246,7 +15296,7 @@ function parseAzureOpenAISyslog(line: string): NormalizedLog | null {
   const tokens = line.match(/tokens_used=(\d+)/)?.[1];
   const region = line.match(/region=(\S+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  const level = /429|403|401/.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "azure-openai",
@@ -15273,7 +15323,7 @@ function parseVertexAISyslog(line: string): NormalizedLog | null {
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const region = line.match(/region=(\S+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  const level = /429|403|401/.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "vertex-ai",
@@ -15299,7 +15349,7 @@ function parseHuggingFaceSyslog(line: string): NormalizedLog | null {
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const endpoint = line.match(/endpoint=(\S+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  const level = /429|403|401/.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "huggingface",
@@ -15326,7 +15376,7 @@ function parseCohereSyslog(line: string): NormalizedLog | null {
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const endpoint = line.match(/endpoint=(\S+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /429|403|401/.test(status ?? "") ? "warning" : "info";
+  const level = /429|403|401/.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "cohere",
@@ -15353,7 +15403,7 @@ function parseOpenAIAPISyslog(line: string): NormalizedLog | null {
   const tokens = line.match(/tokens_used=(\d+)/)?.[1];
   const cost = line.match(/cost_usd=([\d.]+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
-  const level = /429|401|403/i.test(status ?? "") ? "warning" : "info";
+  const level = /429|401|403/i.test(status ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "openai-api",
@@ -15475,7 +15525,7 @@ function parseProxySQLSyslog(line: string): NormalizedLog | null {
   const queryTime = line.match(/query_time_ms=(\d+)/)?.[1];
   const hostgroup = line.match(/hostgroup=(\d+)/)?.[1];
   const error = line.match(/error=(\d+)/)?.[1];
-  const level = error === "1045" || /access_denied/i.test(line) ? "warning" : "info";
+  const level = error === "1045" || /access_denied/i.test(line) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "proxysql",
@@ -15501,7 +15551,7 @@ function parsePgBouncerSyslog(line: string): NormalizedLog | null {
   const poolMode = line.match(/pool_mode=(\S+)/)?.[1];
   const reason = line.match(/reason=(\S+)/)?.[1];
   const loginFailed = /login_failed=yes/i.test(line);
-  const level = loginFailed ? "warning" : "info";
+  const level = loginFailed ? "warn" : "info";
   return {
     timestamp: ts,
     source: "pgbouncer",
@@ -15527,7 +15577,7 @@ function parseCockroachDBSyslog(line: string): NormalizedLog | null {
   const eventType = line.match(/event_type=(\S+)/)?.[1] ?? "unknown";
   const reason = line.match(/reason=(\S+)/)?.[1];
   const database = line.match(/database=(\S+)/)?.[1];
-  const level = /failed|invalid/i.test(eventType + (reason ?? "")) ? "warning" : "info";
+  const level = /failed|invalid/i.test(eventType + (reason ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "cockroachdb",
@@ -15553,7 +15603,7 @@ function parseTiDBSyslog(line: string): NormalizedLog | null {
   const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
   const duration = line.match(/duration_ms=(\d+)/)?.[1];
   const db = line.match(/\bdb=(\S+)/)?.[1];
-  const level = /auth_failed|slow_query/i.test(event) ? "warning" : "info";
+  const level = /auth_failed|slow_query/i.test(event) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "tidb",
@@ -15580,7 +15630,7 @@ function parseScyllaDBSyslog(line: string): NormalizedLog | null {
   const latency = line.match(/latency_ms=(\d+)/)?.[1];
   const srcIp = line.match(/src_ip=(\S+)/)?.[1];
   const error = line.match(/error=(\S+)/)?.[1];
-  const level = error ? "warning" : "info";
+  const level = error ? "warn" : "info";
   return {
     timestamp: ts,
     source: "scylladb",
@@ -15702,7 +15752,7 @@ function parseRobustaSyslog(line: string): NormalizedLog | null {
   const pod = line.match(/pod=(\S+)/)?.[1];
   const severity = line.match(/severity=(\S+)/)?.[1];
   const fingerprint = line.match(/fingerprint=(ROB-\S+)/)?.[1] ?? line.match(/fingerprint=(\S+)/)?.[1];
-  const level = /critical|error/i.test(severity ?? "") ? "error" : "warning";
+  const level = /critical|error/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "robusta",
@@ -15728,7 +15778,7 @@ function parseMenloSecuritySyslog(line: string): NormalizedLog | null {
   const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
   const threat = line.match(/threat=(\S+)/)?.[1];
   const isolationMode = line.match(/isolation_mode=(\S+)/)?.[1];
-  const level = /blocked|threat/i.test(action) ? "warning" : "info";
+  const level = /blocked|threat/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "menlo-security",
@@ -15779,7 +15829,7 @@ function parseAppgateSyslog(line: string): NormalizedLog | null {
   const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
   const policy = line.match(/policy=(\S+)/)?.[1];
   const deviceId = line.match(/device_id=(AG-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
-  const level = /denied/i.test(action) ? "warning" : "info";
+  const level = /denied/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "appgate-sdp",
@@ -15807,7 +15857,7 @@ function parseVersaNetworksSyslog(line: string): NormalizedLog | null {
   const dstIp = line.match(/dst_ip=(\S+)/)?.[1];
   const app = line.match(/app=(\S+)/)?.[1];
   const category = line.match(/category=(\S+)/)?.[1];
-  const level = /deny|block/i.test(action) ? "warning" : "info";
+  const level = /deny|block/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "versa-networks",
@@ -15835,7 +15885,7 @@ function parseAkamaiETPSyslog(line: string): NormalizedLog | null {
   const threatType = line.match(/threat_type=(\S+)/)?.[1];
   const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
   const confidence = line.match(/confidence=(\S+)/)?.[1];
-  const level = /blocked|botnet|phishing/i.test(action + (threatType ?? "")) ? "warning" : "info";
+  const level = /blocked|botnet|phishing/i.test(action + (threatType ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "akamai-etp",
@@ -15862,7 +15912,7 @@ function parseFleetDMSyslog(line: string): NormalizedLog | null {
   const policy = line.match(/policy_name=(\S+)/)?.[1] ?? "unknown";
   const result = line.match(/policy_result=(\S+)/)?.[1] ?? "unknown";
   const platform = line.match(/platform=(\S+)/)?.[1];
-  const level = /fail/i.test(result) ? "warning" : "info";
+  const level = /fail/i.test(result) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "fleetdm",
@@ -15886,7 +15936,7 @@ function parseMobileIronSyslog(line: string): NormalizedLog | null {
   const user = line.match(/user=(\S+)/)?.[1];
   const violation = line.match(/policy_violation=(\S+)/)?.[1];
   const action = line.match(/action=(\S+)/)?.[1];
-  const level = /quarantine|wipe|non_compliant/i.test(line) ? "warning" : "info";
+  const level = /quarantine|wipe|non_compliant/i.test(line) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "mobileiron",
@@ -15911,7 +15961,7 @@ function parseWorkspaceONESyslog(line: string): NormalizedLog | null {
   const eventType = line.match(/event_type=(\S+)/)?.[1];
   const complianceStatus = line.match(/compliance_status=(\S+)/)?.[1];
   const action = line.match(/action=(\S+)/)?.[1];
-  const level = /non_compliant|enterprise_wipe/i.test(line) ? "warning" : "info";
+  const level = /non_compliant|enterprise_wipe/i.test(line) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "workspace-one",
@@ -15936,7 +15986,7 @@ function parseMaaS360Syslog(line: string): NormalizedLog | null {
   const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
   const policy = line.match(/policy=(\S+)/)?.[1];
   const severity = line.match(/severity=(\S+)/)?.[1];
-  const level = /high|critical|wipe/i.test(line) ? "warning" : "info";
+  const level = /high|critical|wipe/i.test(line) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "ibm-maas360",
@@ -15951,7 +16001,7 @@ function parseMaaS360Syslog(line: string): NormalizedLog | null {
 
 // BlackBerry UEM syslog
 //   blackberry-uem: device_id=BB-dev004 user=exec@corp.com os=BlackBerry event=activation_failed reason=auth_failure bbpolicy=Good_for_Enterprise uem_version=12.19 blackberry_alert=1
-function parseBlackBerryUEMSyslog(line: string): NormalizedLog | null {
+function parseBlackBerryUEMSyslogDup16004(line: string): NormalizedLog | null {
   if (!/\b(?:blackberry[.\-]uem|blackberry[.\-]uem[.\-]core|blackberry[.\-]work|bes12[.\-]server)\b/i.test(line)) return null;
   if (!/\b(?:device_id=BB-|blackberry_alert=|event=activation_failed|event=device_blocked|bbpolicy=|uem_version=|reason=auth_failure)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -15960,7 +16010,7 @@ function parseBlackBerryUEMSyslog(line: string): NormalizedLog | null {
   const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
   const reason = line.match(/reason=(\S+)/)?.[1];
   const policy = line.match(/bbpolicy=(\S+)/)?.[1];
-  const level = /failed|blocked|violation/i.test(event) ? "warning" : "info";
+  const level = /failed|blocked|violation/i.test(event) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "blackberry-uem",
@@ -15987,7 +16037,7 @@ function parseCodeQLSyslog(line: string): NormalizedLog | null {
   const ruleId = line.match(/rule_id=(\S+)/)?.[1];
   const severity = line.match(/severity=(\S+)/)?.[1];
   const status = line.match(/status=(\S+)/)?.[1];
-  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "codeql",
@@ -16012,7 +16062,7 @@ function parseGHASSyslog(line: string): NormalizedLog | null {
   const severity = line.match(/severity=(\S+)/)?.[1];
   const alertNum = line.match(/alert_number=(\d+)/)?.[1];
   const state = line.match(/state=(\S+)/)?.[1];
-  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "github-advanced-security",
@@ -16036,7 +16086,7 @@ function parseHorusecSyslog(line: string): NormalizedLog | null {
   const ruleId = line.match(/rule_id=(\S+)/)?.[1];
   const filePath = line.match(/file_path=(\S+)/)?.[1];
   const lineNum = line.match(/line=(\d+)/)?.[1];
-  const level = /CRITICAL|HIGH/i.test(severity ?? "") ? "error" : "warning";
+  const level = /CRITICAL|HIGH/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "horusec",
@@ -16060,7 +16110,7 @@ function parseGosecSyslog(line: string): NormalizedLog | null {
   const severity = line.match(/severity=(\S+)/)?.[1];
   const issue = line.match(/issue=(\S+)/)?.[1];
   const confidence = line.match(/confidence=(\S+)/)?.[1];
-  const level = /HIGH/i.test(severity ?? "") ? "warning" : "info";
+  const level = /HIGH/i.test(severity ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "gosec",
@@ -16084,7 +16134,7 @@ function parseBrakemanSyslog(line: string): NormalizedLog | null {
   const lineNum = line.match(/line=(\d+)/)?.[1];
   const confidence = line.match(/confidence=(\S+)/)?.[1];
   const checkName = line.match(/check_name=(\S+)/)?.[1];
-  const level = /High/i.test(confidence ?? "") ? "warning" : "info";
+  const level = /High/i.test(confidence ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "brakeman",
@@ -16109,7 +16159,7 @@ function parseSyftSyslog(line: string): NormalizedLog | null {
   const pkgCount = line.match(/packages_count=(\d+)/)?.[1];
   const vulnCount = line.match(/vuln_count=(\d+)/)?.[1];
   const status = line.match(/scan_status=(\S+)/)?.[1] ?? "unknown";
-  const level = vulnCount && parseInt(vulnCount) > 0 ? "warning" : "info";
+  const level = vulnCount && parseInt(vulnCount) > 0 ? "warn" : "info";
   return {
     timestamp: ts,
     source: "syft",
@@ -16132,7 +16182,7 @@ function parseCosignSyslog(line: string): NormalizedLog | null {
   const issuer = line.match(/issuer=(\S+)/)?.[1];
   const subject = line.match(/subject=(\S+)/)?.[1];
   const keyless = /keyless=true/i.test(line);
-  const level = /failed|unverified/i.test(sigStatus) ? "warning" : "info";
+  const level = /failed|unverified/i.test(sigStatus) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "cosign",
@@ -16155,7 +16205,7 @@ function parseInTotoSyslog(line: string): NormalizedLog | null {
   const functionary = line.match(/functionary=(\S+)/)?.[1];
   const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
   const threshold = line.match(/threshold=(\d+)/)?.[1];
-  const level = /FAIL/i.test(status) ? "warning" : "info";
+  const level = /FAIL/i.test(status) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "in-toto",
@@ -16202,7 +16252,7 @@ function parseChainguardEnforceSyslog(line: string): NormalizedLog | null {
   const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
   const reason = line.match(/reason=(\S+)/)?.[1];
   const severity = line.match(/severity=(\S+)/)?.[1];
-  const level = /VIOLATION/i.test(status) ? "warning" : "info";
+  const level = /VIOLATION/i.test(status) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "chainguard-enforce",
@@ -16275,7 +16325,7 @@ function parseOpenShiftSyslog(line: string): NormalizedLog | null {
   const resource = line.match(/resource=(\S+)/)?.[1];
   const status = line.match(/status=(\d+)/)?.[1];
   const reason = line.match(/reason=(\S+)/)?.[1];
-  const level = /403|401|Forbidden|Unauthorized/i.test(line) ? "warning" : "info";
+  const level = /403|401|Forbidden|Unauthorized/i.test(line) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "openshift",
@@ -16290,7 +16340,7 @@ function parseOpenShiftSyslog(line: string): NormalizedLog | null {
 
 // Rancher syslog
 //   rancher-server: cluster=prod-cluster user=admin@corp.com action=delete resource=namespace name=staging reason=decommission rancher_alert=1
-function parseRancherSyslog(line: string): NormalizedLog | null {
+function parseRancherSyslogDup16343(line: string): NormalizedLog | null {
   if (!/\b(?:rancher[.\-]server|rancher[.\-]agent|rancher[.\-]management|cattle[.\-]cluster)\b/i.test(line)) return null;
   if (!/\b(?:rancher_alert=|cluster=|action=delete|action=create|action=provision|cattle_cluster|rancher_user=|reason=decommission)\b/i.test(line)) return null;
   const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
@@ -16608,7 +16658,7 @@ function parseRSAArcherSyslog(line: string): NormalizedLog | null {
 
 // MetricStream GRC syslog
 //   metricstream-grc: issue_id=MS-5592 framework=SOC2 control=CC6.1 status=Deficient risk_score=High owner=compliance_team audit_period=Q1-2024 metricstream_alert=true
-function parseMetricStreamSyslog(line: string): NormalizedLog | null {
+function parseMetricStreamSyslogDup16661(line: string): NormalizedLog | null {
   if (!/\b(?:metricstream[.\-]grc|metricstream[.\-]platform|metricstream[.\-]esg)\b/i.test(line)) return null;
   if (!/\b(?:issue_id=MS-|framework=|control=|metricstream_alert=|risk_score=High|status=Deficient|metricstream_action=)\b/i.test(line)) return null;
   const issueId = line.match(/\bissue_id=([^\s,]+)/i)?.[1];
@@ -16756,7 +16806,7 @@ function parseCywareSyslog(line: string): NormalizedLog | null {
 
 // LogPoint SIEM syslog
 //   logpoint-siem: alert_id=LP-9928 rule=Brute_Force_Login source_host=auth01 event_count=50 timeframe=5min user=root logpoint_severity=High action=block logpoint_policy=Auth_Policy
-function parseLogPointSyslog(line: string): NormalizedLog | null {
+function parseLogPointSyslogDup16809(line: string): NormalizedLog | null {
   if (!/\b(?:logpoint[.\-]siem|logpoint[.\-]platform|logpoint[.\-]alert)\b/i.test(line)) return null;
   if (!/\b(?:alert_id=LP-|rule=|logpoint_severity=|logpoint_action=|event_count=\d|logpoint_policy=|logpoint_alert=)\b/i.test(line)) return null;
   const alertId = line.match(/\balert_id=([^\s,]+)/i)?.[1];
@@ -17009,7 +17059,7 @@ function parseBroadcomEmailSyslog(line: string): NormalizedLog | null {
 
 // Vade Secure (Hornetsecurity) email security syslog
 //   vade-secure: message_id=VS-55432 from=spam@example.com to=user@company.com category=Phishing confidence=99 action=QUARANTINED vade_policy=Phish_Block
-function parseVadeSecureSyslog(line: string): NormalizedLog | null {
+function parseVadeSecureSyslogDup17062(line: string): NormalizedLog | null {
   if (!/\b(?:vade[.\-]secure|vade[.\-]cloud|vade[.\-]retro|hornetsecurity[.\-]vade)\b/i.test(line)) return null;
   if (!/\b(?:message_id=VS-|category=Phishing|category=Malware|action=QUARANTINED|vade_policy=|vade_action=|confidence=\d)\b/i.test(line)) return null;
   const msgId = line.match(/\bmessage_id=([^\s,]+)/i)?.[1];
@@ -18724,7 +18774,7 @@ function parseBlueVoyantSyslog(line: string): NormalizedLog | null {
 
 // Stellar Cyber Open XDR platform syslog
 //   stellar-xdr: alert_id=SC-12345 stage=Lateral_Movement score=92 src_ip=10.1.1.5 dst_ip=10.2.2.6 tactic=Discovery
-function parseStellarCyberSyslog(line: string): NormalizedLog | null {
+function parseStellarCyberSyslogDup18777(line: string): NormalizedLog | null {
   if (!/\b(?:stellar[.\-]cyber|stellar[.\-]xdr|starlight\.stellar)\b/i.test(line)) return null;
   if (!/\b(?:alert_id=SC-|xdr_kill_chain=|stage=|tactic=|interflow=)\b/i.test(line)) return null;
   const alertId = line.match(/\balert_id=(SC-\S+)/i)?.[1];
@@ -18864,7 +18914,7 @@ function parseSplunkESSyslog(line: string): NormalizedLog | null {
   const host = /\bhost=([\w.\-]+)/i.exec(line)?.[1] ?? "";
   const user = /\buser=([\w\\@.\-]+)/i.exec(line)?.[1] ?? "";
   const score = parseInt(riskScore);
-  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  const level = score >= 80 ? "error" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
     source: "splunk-es",
@@ -18996,7 +19046,7 @@ function parseIBMQRadarSyslog(line: string): NormalizedLog | null {
   const category = /\bcategory=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
   const srcIp = /\b(?:source_ip|offense_source)=([\d.]+)/i.exec(line)?.[1] ?? "";
   const mag = parseInt(magnitude);
-  const level = mag >= 8 ? "critical" : mag >= 6 ? "error" : mag >= 4 ? "warn" : "info";
+  const level = mag >= 8 ? "error" : mag >= 6 ? "error" : mag >= 4 ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
     source: "qradar",
@@ -19035,7 +19085,7 @@ function parseLogRhythmSyslog(line: string): NormalizedLog | null {
 
 // Exabeam SIEM/UEBA syslog
 //   exabeam: session_id=EXA-20241201-001 user=jdoe risk_score=87 rule=RareCountryLogin asset=LAPTOP-01 session_type=VPN
-function parseExabeamSyslog(line: string): NormalizedLog | null {
+function parseExabeamSyslogDup19088(line: string): NormalizedLog | null {
   if (!/\bexabeam\b/i.test(line)) return null;
   if (!/\b(?:session_id=EXA-|risk_score=\d|rule=\w|SmartTimeline|exabeam)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -19045,7 +19095,7 @@ function parseExabeamSyslog(line: string): NormalizedLog | null {
   const rule = /\brule=([\w_.\-]+)/i.exec(line)?.[1] ?? "ExabeamEvent";
   const asset = /\basset=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
   const score = parseInt(riskScore);
-  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  const level = score >= 80 ? "error" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
     source: "exabeam",
@@ -19071,7 +19121,7 @@ function parseSecuronixSyslog(line: string): NormalizedLog | null {
   const ip = /\bviolator_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
   const policy = /\bpolicy=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
   const score = parseInt(riskScore);
-  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  const level = score >= 80 ? "error" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
   return {
     timestamp: ts ?? new Date(),
     source: "securonix",
@@ -19324,7 +19374,7 @@ function parseCiscoIOSSyslog(line: string): NormalizedLog | null {
 // Arista EOS network OS syslog
 //   Arista: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet1/1, changed state to up
 //   Arista: %BGP-5-ADJCHANGE: neighbor 10.0.0.1 Up
-function parseAristaEOSSyslog(line: string): NormalizedLog | null {
+function parseAristaEOSSyslogDup19377(line: string): NormalizedLog | null {
   if (!/\b(?:arista|eos)\b/i.test(line)) return null;
   if (!/^.*%[A-Z_]+-\d-[A-Z_]+/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -19477,7 +19527,7 @@ function parseNutanixSyslog(line: string): NormalizedLog | null {
 
 // HPE Aruba networking (ClearPass / ArubaOS-CX) syslog
 //   aruba: event=RadiusAuthSuccess user=jdoe@corp.com mac=AA:BB:CC:DD:EE:FF nas_ip=10.1.1.1 vlan=100 role=employee ssid=CORP-WIFI
-function parseHPEArubaSyslog(line: string): NormalizedLog | null {
+function parseHPEArubaSyslogDup19530(line: string): NormalizedLog | null {
   if (!/\b(?:aruba|clearpass|arubaos)\b/i.test(line)) return null;
   if (!/\b(?:RadiusAuth|nas_ip=|ssid=|role=employee|vlan=\d|ClearPass)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -19504,7 +19554,7 @@ function parseHPEArubaSyslog(line: string): NormalizedLog | null {
 
 // Extreme Networks ExtremeCloud IQ / EXOS syslog
 //   extreme: ap_serial=17301234567 event=ClientAssociation client_mac=AA:BB:CC:DD:EE:FF ssid=GUEST_WIFI channel=6 snr=28 vlan=200
-function parseExtremeNetworksSyslog(line: string): NormalizedLog | null {
+function parseExtremeNetworksSyslogDup19557(line: string): NormalizedLog | null {
   if (!/\b(?:extreme[.\-]networks|extremecloud|extremexos|EXOS)\b/i.test(line)) return null;
   if (!/\b(?:ap_serial=|ClientAssociation|snr=\d|ExtremeXOS|slot=\d+)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -28614,7 +28664,7 @@ function parseAWSBedrockJson(obj: any): NormalizedLog | null {
   const outputTokens = obj.output_tokens;
   const latency = obj.latency_ms;
   const status = obj.status;
-  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  const level = /429|403|401/.test(String(status ?? "")) ? "warn" : "info";
   return {
     timestamp: ts, source: "aws-bedrock", level, category: "ai-platform",
     message: `AWSBedrock: account=${accountId}${user ? ` user=${user}` : ""}${modelId ? ` model=${modelId}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${outputTokens !== undefined ? ` out=${outputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""} status=${status ?? "?"}`,
@@ -28635,7 +28685,7 @@ function parseAzureOpenAIJson(obj: any): NormalizedLog | null {
   const tokens = obj.tokens_used;
   const region = obj.region;
   const status = obj.status;
-  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  const level = /429|403|401/.test(String(status ?? "")) ? "warn" : "info";
   return {
     timestamp: ts, source: "azure-openai", level, category: "ai-platform",
     message: `AzureOpenAI: resource=${resourceId}${user ? ` user=${user}` : ""}${deployment ? ` deploy=${deployment}` : ""}${model ? ` model=${model}` : ""}${tokens !== undefined ? ` tokens=${tokens}` : ""}${region ? ` region=${region}` : ""} status=${status ?? "?"}`,
@@ -28657,7 +28707,7 @@ function parseVertexAIJson(obj: any): NormalizedLog | null {
   const latency = obj.latency_ms;
   const region = obj.region;
   const status = obj.status;
-  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  const level = /429|403|401/.test(String(status ?? "")) ? "warn" : "info";
   return {
     timestamp: ts, source: "vertex-ai", level, category: "ai-platform",
     message: `VertexAI: project=${projectId}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${outputTokens !== undefined ? ` out=${outputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${region ? ` region=${region}` : ""} status=${status ?? "?"}`,
@@ -28678,7 +28728,7 @@ function parseHuggingFaceJson(obj: any): NormalizedLog | null {
   const latency = obj.latency_ms;
   const endpoint = obj.endpoint;
   const status = obj.status;
-  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  const level = /429|403|401/.test(String(status ?? "")) ? "warn" : "info";
   return {
     timestamp: ts, source: "huggingface", level, category: "ai-platform",
     message: `HuggingFace: org=${orgId}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${endpoint ? ` endpoint=${endpoint}` : ""} status=${status ?? "?"}`,
@@ -28700,7 +28750,7 @@ function parseCohereJson(obj: any): NormalizedLog | null {
   const latency = obj.latency_ms;
   const endpoint = obj.endpoint;
   const status = obj.status;
-  const level = /429|403|401/.test(String(status ?? "")) ? "warning" : "info";
+  const level = /429|403|401/.test(String(status ?? "")) ? "warn" : "info";
   return {
     timestamp: ts, source: "cohere", level, category: "ai-platform",
     message: `Cohere: org=${orgId}${user ? ` user=${user}` : ""}${model ? ` model=${model}` : ""}${inputTokens !== undefined ? ` in=${inputTokens}tok` : ""}${outputTokens !== undefined ? ` out=${outputTokens}tok` : ""}${latency !== undefined ? ` lat=${latency}ms` : ""}${endpoint ? ` endpoint=${endpoint}` : ""} status=${status ?? "?"}`,
@@ -28723,7 +28773,7 @@ function parseOpenAIAPIJson(obj: any): NormalizedLog | null {
   const tokens = obj.tokens_used;
   const cost = obj.cost_usd;
   const status = obj.status;
-  const level = /429|401|403/.test(String(status ?? "")) ? "warning" : "info";
+  const level = /429|401|403/.test(String(status ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "openai-api",
@@ -28847,7 +28897,7 @@ function parseProxySQLJson(obj: any): NormalizedLog | null {
   const queryTime = obj.query_time_ms;
   const hostgroup = obj.hostgroup;
   const error = obj.error;
-  const level = error === 1045 || obj.access_denied ? "warning" : "info";
+  const level = error === 1045 || obj.access_denied ? "warn" : "info";
   return {
     timestamp: ts,
     source: "proxysql",
@@ -28873,7 +28923,7 @@ function parsePgBouncerJson(obj: any): NormalizedLog | null {
   const poolMode = obj.pool_mode;
   const reason = obj.reason;
   const loginFailed = obj.login_failed;
-  const level = loginFailed ? "warning" : "info";
+  const level = loginFailed ? "warn" : "info";
   return {
     timestamp: ts,
     source: "pgbouncer",
@@ -28899,7 +28949,7 @@ function parseCockroachDBJson(obj: any): NormalizedLog | null {
   const eventType = obj.event_type ?? "unknown";
   const reason = obj.reason;
   const database = obj.database;
-  const level = /failed|invalid/i.test(eventType + (reason ?? "")) ? "warning" : "info";
+  const level = /failed|invalid/i.test(eventType + (reason ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "cockroachdb",
@@ -28925,7 +28975,7 @@ function parseTiDBJson(obj: any): NormalizedLog | null {
   const event = obj.event ?? "unknown";
   const duration = obj.duration_ms;
   const db = obj.db;
-  const level = /auth_failed|slow_query/i.test(event) ? "warning" : "info";
+  const level = /auth_failed|slow_query/i.test(event) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "tidb",
@@ -28952,7 +29002,7 @@ function parseScyllaDBJson(obj: any): NormalizedLog | null {
   const latency = obj.latency_ms;
   const srcIp = obj.src_ip;
   const error = obj.error;
-  const level = error ? "warning" : "info";
+  const level = error ? "warn" : "info";
   return {
     timestamp: ts,
     source: "scylladb",
@@ -29074,7 +29124,7 @@ function parseRobustaJson(obj: any): NormalizedLog | null {
   const pod = obj.pod;
   const severity = obj.severity;
   const fingerprint = obj.fingerprint;
-  const level = /critical|error/i.test(severity ?? "") ? "error" : "warning";
+  const level = /critical|error/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "robusta",
@@ -29100,7 +29150,7 @@ function parseMenloSecurityJson(obj: any): NormalizedLog | null {
   const action = obj.action ?? "unknown";
   const threat = obj.threat;
   const isolationMode = obj.isolation_mode;
-  const level = /blocked|threat/i.test(action) ? "warning" : "info";
+  const level = /blocked|threat/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "menlo-security",
@@ -29151,7 +29201,7 @@ function parseAppgateJson(obj: any): NormalizedLog | null {
   const action = obj.action ?? "unknown";
   const policy = obj.policy;
   const deviceId = obj.device_id;
-  const level = /denied/i.test(action) ? "warning" : "info";
+  const level = /denied/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "appgate-sdp",
@@ -29180,7 +29230,7 @@ function parseVersaNetworksJson(obj: any): NormalizedLog | null {
   const dstIp = obj.dst_ip;
   const app = obj.app;
   const category = obj.category;
-  const level = /deny|block/i.test(action) ? "warning" : "info";
+  const level = /deny|block/i.test(action) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "versa-networks",
@@ -29208,7 +29258,7 @@ function parseAkamaiETPJson(obj: any): NormalizedLog | null {
   const threatType = obj.threat_type;
   const action = obj.action ?? "unknown";
   const confidence = obj.confidence;
-  const level = /blocked|botnet|phishing/i.test(action + (threatType ?? "")) ? "warning" : "info";
+  const level = /blocked|botnet|phishing/i.test(action + (threatType ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "akamai-etp",
@@ -29235,7 +29285,7 @@ function parseFleetDMJson(obj: any): NormalizedLog | null {
   const policy = obj.policy_name ?? "unknown";
   const result = obj.policy_result ?? "unknown";
   const platform = obj.platform;
-  const level = /fail/i.test(result) ? "warning" : "info";
+  const level = /fail/i.test(result) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "fleetdm",
@@ -29259,7 +29309,7 @@ function parseMobileIronJson(obj: any): NormalizedLog | null {
   const user = obj.user;
   const violation = obj.policy_violation;
   const action = obj.action;
-  const level = /quarantine|wipe|non_compliant/i.test(String(violation ?? action ?? "")) ? "warning" : "info";
+  const level = /quarantine|wipe|non_compliant/i.test(String(violation ?? action ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "mobileiron",
@@ -29284,7 +29334,7 @@ function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
   const eventType = obj.event_type;
   const complianceStatus = obj.compliance_status;
   const action = obj.action;
-  const level = /non_compliant|enterprise_wipe/i.test(String(complianceStatus ?? action ?? "")) ? "warning" : "info";
+  const level = /non_compliant|enterprise_wipe/i.test(String(complianceStatus ?? action ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "workspace-one",
@@ -29309,7 +29359,7 @@ function parseMaaS360Json(obj: any): NormalizedLog | null {
   const event = obj.event ?? "unknown";
   const policy = obj.policy;
   const severity = obj.severity;
-  const level = /high|critical|wipe/i.test(String(severity ?? event ?? "")) ? "warning" : "info";
+  const level = /high|critical|wipe/i.test(String(severity ?? event ?? "")) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "ibm-maas360",
@@ -29324,7 +29374,7 @@ function parseMaaS360Json(obj: any): NormalizedLog | null {
 
 // BlackBerry UEM JSON event
 //   { "device_id": "BB-dev004", "user": "exec@corp.com", "os": "BlackBerry", "event": "activation_failed", "reason": "auth_failure", "bbpolicy": "Good_for_Enterprise", "uem_version": "12.19" }
-function parseBlackBerryUEMJson(obj: any): NormalizedLog | null {
+function parseBlackBerryUEMJsonDup29377(obj: any): NormalizedLog | null {
   if (!obj?.device_id || !/^BB-/i.test(obj.device_id)) return null;
   if (!obj?.bbpolicy && !obj?.uem_version) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
@@ -29333,7 +29383,7 @@ function parseBlackBerryUEMJson(obj: any): NormalizedLog | null {
   const event = obj.event ?? "unknown";
   const reason = obj.reason;
   const policy = obj.bbpolicy;
-  const level = /failed|blocked|violation/i.test(event) ? "warning" : "info";
+  const level = /failed|blocked|violation/i.test(event) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "blackberry-uem",
@@ -29360,7 +29410,7 @@ function parseCodeQLJson(obj: any): NormalizedLog | null {
   const ruleId = obj.rule_id;
   const severity = obj.severity;
   const status = obj.status;
-  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "codeql",
@@ -29386,7 +29436,7 @@ function parseGHASJson(obj: any): NormalizedLog | null {
   const severity = obj.severity;
   const alertNum = obj.alert_number;
   const state = obj.state;
-  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "github-advanced-security",
@@ -29410,7 +29460,7 @@ function parseHorusecJson(obj: any): NormalizedLog | null {
   const ruleId = obj.rule_id;
   const filePath = obj.file_path;
   const lineNum = obj.line;
-  const level = /CRITICAL|HIGH/i.test(severity ?? "") ? "error" : "warning";
+  const level = /CRITICAL|HIGH/i.test(severity ?? "") ? "error" : "warn";
   return {
     timestamp: ts,
     source: "horusec",
@@ -29434,7 +29484,7 @@ function parseGosecJson(obj: any): NormalizedLog | null {
   const severity = obj.severity;
   const issue = obj.issue;
   const confidence = obj.confidence;
-  const level = /HIGH/i.test(severity ?? "") ? "warning" : "info";
+  const level = /HIGH/i.test(severity ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "gosec",
@@ -29459,7 +29509,7 @@ function parseBrakemanFlatJson(obj: any): NormalizedLog | null {
   const lineNum = obj.line;
   const confidence = obj.confidence;
   const checkName = obj.check_name;
-  const level = /High/i.test(confidence ?? "") ? "warning" : "info";
+  const level = /High/i.test(confidence ?? "") ? "warn" : "info";
   return {
     timestamp: ts,
     source: "brakeman",
@@ -29484,7 +29534,7 @@ function parseSyftJson(obj: any): NormalizedLog | null {
   const pkgCount = obj.packages_count;
   const vulnCount = obj.vuln_count;
   const status = obj.scan_status ?? "unknown";
-  const level = vulnCount && vulnCount > 0 ? "warning" : "info";
+  const level = vulnCount && vulnCount > 0 ? "warn" : "info";
   return {
     timestamp: ts,
     source: "syft",
@@ -29508,7 +29558,7 @@ function parseCosignJson(obj: any): NormalizedLog | null {
   const issuer = obj.issuer;
   const subject = obj.subject;
   const keyless = obj.keyless;
-  const level = /failed|unverified/i.test(sigStatus) ? "warning" : "info";
+  const level = /failed|unverified/i.test(sigStatus) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "cosign",
@@ -29532,7 +29582,7 @@ function parseInTotoJson(obj: any): NormalizedLog | null {
   const functionary = obj.functionary;
   const status = obj.status;
   const threshold = obj.threshold;
-  const level = /FAIL/i.test(status) ? "warning" : "info";
+  const level = /FAIL/i.test(status) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "in-toto",
@@ -29580,7 +29630,7 @@ function parseChainguardEnforceJson(obj: any): NormalizedLog | null {
   const status = obj.status;
   const reason = obj.reason;
   const severity = obj.severity;
-  const level = /VIOLATION/i.test(status) ? "warning" : "info";
+  const level = /VIOLATION/i.test(status) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "chainguard-enforce",
@@ -29656,7 +29706,7 @@ function parseOpenShiftJson(obj: any): NormalizedLog | null {
   const name = obj.name ?? obj.objectRef?.name;
   const status = obj.status ?? obj.responseStatus?.code;
   const reason = obj.reason ?? obj.responseStatus?.reason;
-  const level = /403|401|Forbidden|Unauthorized/i.test(String(status)) ? "warning" : "info";
+  const level = /403|401|Forbidden|Unauthorized/i.test(String(status)) ? "warn" : "info";
   return {
     timestamp: ts,
     source: "openshift",
@@ -29671,7 +29721,7 @@ function parseOpenShiftJson(obj: any): NormalizedLog | null {
 
 // Rancher JSON event
 //   { "cluster": "prod-cluster", "user": "admin@corp.com", "action": "delete", "resource": "namespace", "name": "staging", "rancher_version": "2.8", "reason": "decommission" }
-function parseRancherJson(obj: any): NormalizedLog | null {
+function parseRancherJsonDup29724(obj: any): NormalizedLog | null {
   if (!obj?.cluster || !obj?.action) return null;
   if (!obj?.rancher_version && !obj?.cattle_cluster_id) return null;
   const ts = obj.timestamp ?? new Date().toISOString();
@@ -29985,7 +30035,7 @@ function parseRSAArcherJson(obj: any): NormalizedLog | null {
 
 // MetricStream GRC JSON event
 //   { "issue_id": "MS-5592", "framework": "SOC2", "control": "CC6.1", "status": "Deficient", "risk_score": "High", "owner": "compliance_team" }
-function parseMetricStreamJson(obj: any): NormalizedLog | null {
+function parseMetricStreamJsonDup30038(obj: any): NormalizedLog | null {
   if (!obj?.issue_id && !obj?.metricstream_issue) return null;
   if (!String(obj.issue_id || "").startsWith("MS-") && !obj.metricstream_issue) return null;
   if (!obj?.framework && !obj?.metricstream_framework) return null;
@@ -30130,7 +30180,7 @@ function parseCywareJson(obj: any): NormalizedLog | null {
 
 // LogPoint SIEM JSON event
 //   { "alert_id": "LP-9928", "rule": "Brute_Force_Login", "source_host": "auth01", "event_count": 50, "user": "root", "logpoint_severity": "High" }
-function parseLogPointJson(obj: any): NormalizedLog | null {
+function parseLogPointJsonDup30183(obj: any): NormalizedLog | null {
   if (!obj?.alert_id && !obj?.logpoint_alert) return null;
   if (!String(obj.alert_id || "").startsWith("LP-") && !obj.logpoint_alert) return null;
   if (!obj?.rule && !obj?.logpoint_rule) return null;
@@ -30380,7 +30430,7 @@ function parseBroadcomEmailJson(obj: any): NormalizedLog | null {
 
 // Vade Secure JSON event
 //   { "message_id": "VS-55432", "from": "spam@example.com", "to": "user@company.com", "category": "Phishing", "confidence": 99, "action": "QUARANTINED" }
-function parseVadeSecureJson(obj: any): NormalizedLog | null {
+function parseVadeSecureJsonDup30433(obj: any): NormalizedLog | null {
   if (!obj?.message_id && !obj?.vade_id) return null;
   if (!String(obj.message_id || "").startsWith("VS-") && !obj.vade_id) return null;
   if (!obj?.category && !obj?.vade_category) return null;
@@ -31967,7 +32017,7 @@ function parseBlueVoyantJson(obj: any): NormalizedLog | null {
 // Stellar Cyber Open XDR alert JSON
 //   { "alert_id": "SC-12345", "xdr_kill_chain": "Lateral Movement", "score": 92, "tactic": "Discovery",
 //     "src_ip": "10.1.1.5", "dst_ip": "10.2.2.6", "asset": "server01" }
-function parseStellarCyberJson(obj: any): NormalizedLog | null {
+function parseStellarCyberJsonDup32020(obj: any): NormalizedLog | null {
   if (!obj?.alert_id?.toString().startsWith("SC-") && !obj?.xdr_kill_chain) return null;
   if (!obj?.score && !obj?.tactic) return null;
   const score = typeof obj.score === "number" ? obj.score : parseInt(obj.score || "0");
@@ -32090,7 +32140,7 @@ function parseSplunkESJson(obj: any): NormalizedLog | null {
   if (!searchName || !notableId) return null;
   if (!/\b(?:SA-ThreatIntel|splunk.*es|notable|risk_score|SplunkES)\b/i.test(String(notableId) + String(obj.source ?? "") + String(searchName))) return null;
   const score = typeof riskScore === "number" ? riskScore : parseInt(String(riskScore), 10);
-  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  const level = score >= 80 ? "error" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "splunk-es",
@@ -32196,7 +32246,7 @@ function parseIBMQRadarJson(obj: any): NormalizedLog | null {
   if (!magnitude && !categories) return null;
   if (!/\b(?:QRadar|qradar|offense|magnitude|source_address)\b/i.test(String(obj.source ?? "") + String(description) + String(Object.keys(obj).join(",")))) return null;
   const mag = typeof magnitude === "number" ? magnitude : parseInt(String(magnitude), 10);
-  const level = mag >= 8 ? "critical" : mag >= 6 ? "error" : mag >= 4 ? "warn" : "info";
+  const level = mag >= 8 ? "error" : mag >= 6 ? "error" : mag >= 4 ? "warn" : "info";
   return {
     timestamp: obj.start_time ? new Date(obj.start_time) : new Date(),
     source: "qradar",
@@ -32222,7 +32272,7 @@ function parseSecuronixJson(obj: any): NormalizedLog | null {
   if (!threatModel || !user) return null;
   if (!/^SEC-/i.test(String(spotterId)) && !policy && !riskScore) return null;
   const score = typeof riskScore === "number" ? riskScore : parseInt(String(riskScore), 10);
-  const level = score >= 80 ? "critical" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
+  const level = score >= 80 ? "error" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: "securonix",
@@ -32346,7 +32396,7 @@ function parseCiscoIOSJson(obj: any): NormalizedLog | null {
 
 // Arista EOS JSON (CloudVision telemetry / event export)
 //   { "facility": "BGP", "severity": 5, "mnemonic": "ADJCHANGE", "description": "neighbor 10.0.0.1 Up", "device": "spine-01" }
-function parseAristaEOSJson(obj: any): NormalizedLog | null {
+function parseAristaEOSJsonDup32399(obj: any): NormalizedLog | null {
   if (!obj) return null;
   const facility = obj.facility ?? obj.Facility ?? "";
   const severityNum = obj.severity ?? obj.Severity ?? 0;
@@ -32451,7 +32501,7 @@ function parseVMwarevSphereJson(obj: any): NormalizedLog | null {
 
 // HPE Aruba / ClearPass JSON
 //   { "event": "RadiusAuthSuccess", "user": "jdoe@corp.com", "mac": "AA:BB:CC:DD:EE:FF", "nas_ip": "10.1.1.1", "ssid": "CORP-WIFI", "role": "employee" }
-function parseHPEArubaJson(obj: any): NormalizedLog | null {
+function parseHPEArubaJsonDup32504(obj: any): NormalizedLog | null {
   if (!obj) return null;
   const event = obj.event ?? obj.type ?? "";
   const user = obj.user ?? obj.username ?? "";
@@ -33076,7 +33126,7 @@ function parseRedshiftSyslog(line: string): NormalizedLog | null {
 
 // Zendesk support/security audit syslog
 //   zendesk: event=TicketCreated ticket_id=TKT-12345 requester=alice@corp.com priority=high assignee=support-team subject="Security incident report" brand=corporate
-function parseZendeskSyslog(line: string): NormalizedLog | null {
+function parseZendeskSyslogDup33129(line: string): NormalizedLog | null {
   if (!/\bzendesk\b/i.test(line)) return null;
   if (!/\b(?:ticket_id=|TicketCreated|UserLogin|AgentLogin|requester=|brand=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -33211,7 +33261,7 @@ function parseZoomSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 61 JSON parsers — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ───────────────────────
 
-function parseZendeskJson(obj: any): NormalizedLog | null {
+function parseZendeskJsonDup33264(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Zendesk JSON: ticket.id + requester.email + priority + status + subject
   const ticketId = obj.ticket?.id ?? obj.ticket_id ?? obj.id ?? "";
@@ -33889,7 +33939,7 @@ function parseCriblSyslog(line: string): NormalizedLog | null {
 
 // Devo (formerly Logtrust) SIEM platform syslog
 //   devo: domain=security.ips table=ips.alerts event_type=BlockedAttack srcIp=203.0.113.5 dstIp=10.0.0.1 port=443 protocol=TCP country=CN score=92
-function parseDevoSyslog(line: string): NormalizedLog | null {
+function parseDevoSyslogDup33942(line: string): NormalizedLog | null {
   if (!/\b(?:devo|logtrust)\b/i.test(line)) return null;
   if (!/\b(?:domain=|table=|BlockedAttack|devo.*alert|score=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -34057,7 +34107,7 @@ function parseAbsoluteSecuritySyslog(line: string): NormalizedLog | null {
 
 // Tenable.sc (SecurityCenter) on-premises vulnerability management syslog
 //   tenable-sc: scan_id=SC-1234 scan_name="Weekly Full Scan" severity=Critical vuln_count=42 target=192.168.1.0/24 plugin_id=99999 status=completed
-function parseTenableSCSyslog(line: string): NormalizedLog | null {
+function parseTenableSCSyslogDup34110(line: string): NormalizedLog | null {
   if (!/\b(?:tenable[.\-]sc|securitycenter)\b/i.test(line)) return null;
   if (!/\b(?:scan_id=|scan_name=|vuln_count=|plugin_id=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -34083,7 +34133,7 @@ function parseTenableSCSyslog(line: string): NormalizedLog | null {
 
 // Qualys VMDR (Vulnerability Management Detection & Response) syslog
 //   qualys-vmdr: QID=91345 Title="OpenSSL Heap Overflow" Severity=5 IP=10.0.1.5 OS="Windows 10" CVE=CVE-2022-0778 CVSS=9.8 Status=Active
-function parseQualysVMDRSyslog(line: string): NormalizedLog | null {
+function parseQualysVMDRSyslogDup34136(line: string): NormalizedLog | null {
   if (!/\b(?:qualys[.\-]vmdr|qualys.*vmdr)\b/i.test(line)) return null;
   if (!/\b(?:QID=|Severity=|CVE=|CVSS=)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -35095,7 +35145,7 @@ function parseMSEntraIDSyslog(line: string): NormalizedLog | null {
 
 // Netskope CASB / SSE syslog
 //   netskope: user=bob@corp.com app=Dropbox category=CloudStorage action=upload file=budget.xlsx risk_level=high dlp_profile=PII
-function parseNetskopeSSESyslog(line: string): NormalizedLog | null {
+function parseNetskopeSSESyslogDup35148(line: string): NormalizedLog | null {
   if (!/\bnetskope\b/i.test(line)) return null;
   if (!/\b(?:app=|risk_level=|dlp_profile=|category=Cloud)\b/i.test(line)) return null;
   const ts = extractTimestamp(line);
@@ -39696,7 +39746,7 @@ function parseGraylogJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseDevoJson(obj: any): NormalizedLog | null {
+function parseDevoJsonDup39749(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Devo (Logtrust) JSON: domain + table + srcIp/dstIp + score/category
   const domain = obj.domain ?? obj.sourceDomain ?? "";
@@ -39859,7 +39909,7 @@ function parseAbsoluteSecurityJson(obj: any): NormalizedLog | null {
 
 // ── Batch 56 JSON parsers — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ─────────────
 
-function parseTenableSCJson(obj: any): NormalizedLog | null {
+function parseTenableSCJsonDup39912(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Tenable.sc JSON: scanId + scanName + severity + vulnCount + ipAddress
   const scanId = obj.scanId ?? obj.scan_id ?? obj.id ?? "";
@@ -39885,7 +39935,7 @@ function parseTenableSCJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseQualysVMDRJson(obj: any): NormalizedLog | null {
+function parseQualysVMDRJsonDup39938(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Qualys VMDR JSON: QID + Severity + IP/HostAssetId + CVE + Status
   const qid = obj.QID ?? obj.qid ?? obj.id ?? "";
@@ -40282,7 +40332,7 @@ function parseFortiNACJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseExabeamJson(obj: any): NormalizedLog | null {
+function parseExabeamJsonDup40335(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Exabeam SIEM / Advanced Analytics: riskScore + ruleId + userName + session
   const riskScore = obj.riskScore ?? obj.risk_score ?? obj.score ?? -1;
@@ -40777,7 +40827,7 @@ function parseMSEntraIDJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseNetskopeSSEJson(obj: any): NormalizedLog | null {
+function parseNetskopeSSEJsonDup40830(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Netskope CASB / SWG event: appcategory + user + app + type
   const appCat = obj.appcategory ?? obj.app_category ?? "";
@@ -41043,7 +41093,7 @@ function parseTenableIOJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseRapid7InsightVMJson(obj: any): NormalizedLog | null {
+function parseRapid7InsightVMJsonDup41096(obj: any): NormalizedLog | null {
   if (!obj) return null;
   // Rapid7 InsightVM / Nexpose: vulnerabilities[] + assets[].hostName or asset.hostName
   const vulnId = obj.vulnerability_id ?? obj.id ?? obj.vulnerabilityId ?? "";
@@ -44570,7 +44620,7 @@ function parseBitsightJson(obj: any): NormalizedLog | null {
 // Axonius Asset Management policy violation / device alert JSON
 //   { "adapter_count": 3, "name": "...", "asset_type": "Device", "os": "Windows 10",
 //     "compliance_status": "non_compliant", "policy_name": "...", "severity": "High" }
-function parseAxoniusJson(obj: any): NormalizedLog | null {
+function parseAxoniusJsonDup44623(obj: any): NormalizedLog | null {
   if (!obj?.compliance_status && !obj?.policy_name) return null;
   if (!obj?.asset_type && !obj?.name) return null;
   if (!obj?.adapter_count && !obj?.os && !obj?.severity) return null;
@@ -45246,7 +45296,7 @@ function parseCofenseJson(obj: any): NormalizedLog | null {
 
 // Ironscales API incident JSON
 //   { "incident_id": "...", "threat_type": "Phishing", "mailbox": "user@company.com", "severity": "High", "status": "Auto-Remediated" }
-function parseIronscalesJson(obj: any): NormalizedLog | null {
+function parseIronscalesJsonDup45299(obj: any): NormalizedLog | null {
   if (!obj?.incident_id || !obj?.threat_type) return null;
   if (!obj?.mailbox && !obj?.recipient) return null;
   const incidentId = obj.incident_id;
@@ -45648,7 +45698,7 @@ function parseGrafanaLokiJson(obj: any): NormalizedLog | null {
   const level = stream.level || stream.severity || (logLine.match(/\blevel[=:\s]+(\w+)/i)?.[1] || "info");
   const isError = /error|critical/i.test(level);
   return {
-    timestamp: values[0][0] ? new Date(Number(BigInt(values[0][0]) / 1000000n)) : new Date(),
+    timestamp: values[0][0] ? new Date(Number(BigInt(values[0][0]) / BigInt(1000000))) : new Date(),
     source: "loki",
     level: isError ? "error" : /warn/i.test(level) ? "warn" : "info",
     category: "application",
@@ -45673,7 +45723,7 @@ function parseOpenTelemetryJson(obj: any): NormalizedLog | null {
   const statusCode = span.status?.code;
   const isError = statusCode === 2 || statusCode === "STATUS_CODE_ERROR";
   return {
-    timestamp: span.endTimeUnixNano ? new Date(Number(BigInt(span.endTimeUnixNano) / 1000000n)) : new Date(),
+    timestamp: span.endTimeUnixNano ? new Date(Number(BigInt(span.endTimeUnixNano) / BigInt(1000000))) : new Date(),
     source: "opentelemetry",
     level: isError ? "error" : "info",
     category: "application",
@@ -46203,7 +46253,7 @@ function parsePulsedive(obj: any): NormalizedLog | null {
 // FortiSIEM correlation incident JSON (REST API export)
 //   { "incidentId": 12345, "ruleName": "...", "status": "active|cleared",
 //     "eventSeverity": 10, "srcIpAddr": "...", "dstIpAddr": "...", "category": "..." }
-function parseFortiSIEMJson(obj: any): NormalizedLog | null {
+function parseFortiSIEMJsonDup46256(obj: any): NormalizedLog | null {
   if (!obj?.incidentId || !obj?.ruleName) return null;
   if (!obj?.eventSeverity === undefined && !obj?.incidentRiskScore === undefined) return null;
   if (!obj?.status || !/active|cleared|closed/i.test(obj.status)) return null;
@@ -47366,7 +47416,7 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
 
 // OpenVAS / GVM vulnerability scan (text export)
 //   openvas: host=... port=... nvt_name=... cvss=... severity=...
-function parseOpenVASSyslog(line: string): NormalizedLog | null {
+function parseOpenVASSyslogDup47419(line: string): NormalizedLog | null {
   if (!/openvas|OpenVAS|GVM\b|Greenbone/i.test(line)) return null;
   if (!/nvt|host=|cvss/i.test(line)) return null;
   const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
@@ -51788,7 +51838,7 @@ function parseJSON(line: string): NormalizedLog | null {
     const fluxCDJ = parseFluxCDJson(obj); if (fluxCDJ) return fluxCDJ;
     const argoRolloutsJ = parseArgoRolloutsJson(obj); if (argoRolloutsJ) return argoRolloutsJ;
     const openShiftJ = parseOpenShiftJson(obj); if (openShiftJ) return openShiftJ;
-    const rancherJ = parseRancherJson(obj); if (rancherJ) return rancherJ;
+    const rancherJB51841 = parseRancherJson(obj); if (rancherJB51841) return rancherJB51841;
     const crossplaneJ = parseCrossplaneJson(obj); if (crossplaneJ) return crossplaneJ;
 
     // ── Batch 92 JSON parsers — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow
@@ -51812,8 +51862,8 @@ function parseJSON(line: string): NormalizedLog | null {
     if (rsaArcherJ) return rsaArcherJ;
 
     // MetricStream GRC — needs issue_id (MS-*) + framework + control + status
-    const metricStreamJ = parseMetricStreamJson(obj);
-    if (metricStreamJ) return metricStreamJ;
+    const metricStreamJB51865 = parseMetricStreamJson(obj);
+    if (metricStreamJB51865) return metricStreamJB51865;
 
     // Styra DAS / OPA — needs decision_id (SDA-*) + result (deny|allow) + policy
     const stryadasJ = parseStyradasJson(obj);
@@ -51838,8 +51888,8 @@ function parseJSON(line: string): NormalizedLog | null {
     if (cywareJ) return cywareJ;
 
     // LogPoint SIEM — needs alert_id (LP-*) + rule + severity
-    const logPointJ = parseLogPointJson(obj);
-    if (logPointJ) return logPointJ;
+    const logPointJB51891 = parseLogPointJson(obj);
+    if (logPointJB51891) return logPointJB51891;
 
     // Randori ASM — needs target_id (RAN-*) + exposure + service
     const randoriJ = parseRandoriJson(obj);
@@ -51882,8 +51932,8 @@ function parseJSON(line: string): NormalizedLog | null {
     if (broadcomEmailJ) return broadcomEmailJ;
 
     // Vade Secure — needs message_id (VS-*) + category (Phishing|Malware) + action
-    const vadeSecureJ = parseVadeSecureJson(obj);
-    if (vadeSecureJ) return vadeSecureJ;
+    const vadeSecureJB51935 = parseVadeSecureJson(obj);
+    if (vadeSecureJB51935) return vadeSecureJB51935;
 
     // Avanan — needs event_id (AV-*) + verdict (malicious) + type (BEC|Phishing)
     const avananJ = parseAvananJson(obj);
@@ -52182,8 +52232,8 @@ function parseJSON(line: string): NormalizedLog | null {
     // ── Batch 73 JSON parsers — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf
 
     // Stellar Cyber Open XDR — needs alert_id (SC-*) + xdr_kill_chain + score + tactic
-    const stellarCyberJ = parseStellarCyberJson(obj);
-    if (stellarCyberJ) return stellarCyberJ;
+    const stellarCyberJB52235 = parseStellarCyberJson(obj);
+    if (stellarCyberJB52235) return stellarCyberJB52235;
 
     // Hunters.ai SOC Platform — needs lead_id (HNT-*) + rule + severity + entity
     const huntersJ = parseHuntersJson(obj);
@@ -52230,8 +52280,8 @@ function parseJSON(line: string): NormalizedLog | null {
     if (qradarJ) return qradarJ;
 
     // Exabeam UEBA — needs rule + user + risk_score + session_id (EXA-)
-    const exabeamJ = parseExabeamJson(obj);
-    if (exabeamJ) return exabeamJ;
+    const exabeamJB52283 = parseExabeamJson(obj);
+    if (exabeamJB52283) return exabeamJB52283;
 
     // Securonix UEBA — needs threat_model + user + risk_score + spotter_id (SEC-)
     const securonixJ = parseSecuronixJson(obj);
@@ -52276,8 +52326,8 @@ function parseJSON(line: string): NormalizedLog | null {
     if (ciscoIOSJ) return ciscoIOSJ;
 
     // Arista EOS — needs facility + mnemonic + arista/eos/CVP context
-    const aristaEOSJ = parseAristaEOSJson(obj);
-    if (aristaEOSJ) return aristaEOSJ;
+    const aristaEOSJB52329 = parseAristaEOSJson(obj);
+    if (aristaEOSJB52329) return aristaEOSJB52329;
 
     // Dell EMC PowerScale — needs audit_type + event + path=/ifs/ + client_ip
     const powerScaleJ = parseDellEMCPowerScaleJson(obj);
@@ -52378,8 +52428,8 @@ function parseJSON(line: string): NormalizedLog | null {
     // ── Batch 61 JSON parsers — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ────────────────────
 
     // Zendesk — needs ticket.id + requester.email + priority + subject
-    const zendeskJ = parseZendeskJson(obj);
-    if (zendeskJ) return zendeskJ;
+    const zendeskJB52431 = parseZendeskJson(obj);
+    if (zendeskJB52431) return zendeskJB52431;
 
     // Confluence — needs type/eventType + author + spaceKey + page/content
     const confluenceJ = parseConfluenceJson(obj);
@@ -52448,8 +52498,8 @@ function parseJSON(line: string): NormalizedLog | null {
     if (graylogJ) return graylogJ;
 
     // Devo — needs domain + table + srcIp/eventdate + score
-    const devoJ = parseDevoJson(obj);
-    if (devoJ) return devoJ;
+    const devoJB52501 = parseDevoJson(obj);
+    if (devoJB52501) return devoJB52501;
 
     // ── Batch 57 JSON parsers — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──
 
@@ -54278,7 +54328,7 @@ function parseSecuronixB202Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.datetime ?? obj.timestamp ?? new Date().toISOString(),
       source: "Securonix",
-      level: mapSeverity(obj.riskscore > 75 ? "critical" : obj.riskscore > 50 ? "high" : "medium"),
+      level: mapSeverity(obj.riskscore > 75 ? "error" : obj.riskscore > 50 ? "high" : "medium"),
       category: "security",
       message: obj.violationname || obj.threatname || obj.policyname || "",
       sourceIp: obj.ipaddress || obj.src_ip,
@@ -59068,7 +59118,7 @@ function parseExtraHopB226Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.start_time || obj.timestamp || new Date().toISOString(),
       source: "ExtraHop Reveal(x)",
-      level: mapSeverity(obj.risk_score >= 80 ? "critical" : obj.risk_score >= 50 ? "high" : obj.severity || "info"),
+      level: mapSeverity(obj.risk_score >= 80 ? "error" : obj.risk_score >= 50 ? "high" : obj.severity || "info"),
       category: "security",
       message: obj.title || obj.message || obj.description || "",
       sourceIp: obj.participants?.[0]?.object_value || obj.src_ip,
@@ -59108,7 +59158,7 @@ function parseDarktraceB226Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.time || obj.timestamp || new Date().toISOString(),
       source: "Darktrace",
-      level: mapSeverity(obj.score >= 0.8 ? "critical" : obj.score >= 0.5 ? "high" : obj.severity || "info"),
+      level: mapSeverity(obj.score >= 0.8 ? "error" : obj.score >= 0.5 ? "high" : obj.severity || "info"),
       category: "security",
       message: obj.model?.name || obj.message || obj.description || "",
       sourceIp: obj.device?.ip || obj.src_ip,
@@ -59148,7 +59198,7 @@ function parseVectraB226Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp || obj.last_timestamp || new Date().toISOString(),
       source: "Vectra AI",
-      level: mapSeverity(obj.threat_score >= 80 ? "critical" : obj.threat_score >= 50 ? "high" : obj.severity || "info"),
+      level: mapSeverity(obj.threat_score >= 80 ? "error" : obj.threat_score >= 50 ? "high" : obj.severity || "info"),
       category: "security",
       message: obj.detection_type || obj.message || obj.description || "",
       sourceIp: obj.src_ip || obj.source_ip,
@@ -59549,7 +59599,7 @@ function parseFortinetSslVpnSyslog(line: string): NormalizedLog | null {
 function parseFortinetSslVpnJson(line: string): NormalizedLog | null {
   try {
     const obj = JSON.parse(line);
-    if (!obj.type === "vpn" && !obj.subtype === "sslvpn" && !obj.ssl_vpn_tunnel) return null;
+    if (obj.type !== "vpn" && obj.subtype !== "sslvpn" && !obj.ssl_vpn_tunnel) return null;
     if (!obj.devname && !obj.fortigate_sn) return null;
     return {
       timestamp: obj.eventtime || obj.timestamp || new Date().toISOString(),
@@ -59881,7 +59931,7 @@ function parseTenableSCB230Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp || obj.firstSeen || new Date().toISOString(),
       source: "Tenable SC",
-      level: mapSeverity(obj.severity === "4" || obj.severity === "critical" ? "critical" :
+      level: mapSeverity(obj.severity === "4" || obj.severity === "critical" ? "error" :
              obj.severity === "3" || obj.severity === "high" ? "high" :
              obj.severity === "2" ? "medium" : "info"),
       category: "security",
@@ -59923,7 +59973,7 @@ function parseRapid7NexposeJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp || obj.last_modified || new Date().toISOString(),
       source: "Rapid7 Nexpose",
-      level: mapSeverity(obj.severity || obj.risk_score >= 9 ? "critical" :
+      level: mapSeverity(obj.severity || obj.risk_score >= 9 ? "error" :
              obj.risk_score >= 7 ? "high" : obj.severity || "info"),
       category: "security",
       message: obj.title || obj.vulnerability_title || obj.message || "",
@@ -60006,7 +60056,7 @@ function parseNessusNetworkMonitorJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp || obj.first_seen || new Date().toISOString(),
       source: "Nessus Network Monitor",
-      level: mapSeverity(obj.severity === "Critical" ? "critical" :
+      level: mapSeverity(obj.severity === "Critical" ? "error" :
              obj.severity === "High" ? "high" :
              obj.severity === "Medium" ? "medium" : "info"),
       category: "security",

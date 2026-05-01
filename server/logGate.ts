@@ -33,7 +33,7 @@ const DEDUP_HIGH_SCORE = 6;
 export interface GateResult {
   action: 'store' | 'drop';
   reason: string;
-  level: 'error' | 'warn' | 'info' | 'debug';
+  level: 'error' | 'warn' | 'info' | 'debug' | string;
   category: string;
   message: string;
   parsedFields: {

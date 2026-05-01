@@ -89,7 +89,7 @@ async function refreshIocCache(): Promise<void> {
       tenantId: iocEntries.tenantId,
     }).from(iocEntries)
       .where(inArray(iocEntries.type, ["IP", "Domain"]));
-    iocCache = rows.map(r => ({
+    iocCache = rows.map((r: any) => ({
       value: (r.value || "").toLowerCase(),
       severity: (r.threatLevel as string) || "medium",
       description: r.description,
@@ -150,7 +150,7 @@ function safeRegex(pattern: string): RegExp | undefined {
 
 // Unused after DB-backed threshold counting replaced per-worker Map.
 // Kept as an empty stub so any future hot-path optimisation can reference it.
-const ruleCounters = new Map<string, never>();
+const ruleCounters = new Map<string, { windowStart: number }>();
 
 // DB-backed threshold check — atomic across all cluster workers.
 // Uses UPDATE...WHERE with a subquery count so only one worker fires per window.
