@@ -5379,6 +5379,124 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 94 — Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce ───────────────────
+
+// Syft SBOM syslog
+//   syft-scanner: image=nginx:1.25.3 sbom_format=spdx packages_count=142 vuln_count=3 syft_version=1.1 scan_status=completed syft_alert=1
+function parseSyftSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:syft[.\-]scanner|syft[.\-]sbom|anchore[.\-]syft|syft[.\-]cli)\b/i.test(line)) return null;
+  if (!/\b(?:sbom_format=|packages_count=|syft_alert=|scan_status=|syft_version=|vuln_count=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const image = line.match(/image=(\S+)/)?.[1] ?? "unknown";
+  const sbomFormat = line.match(/sbom_format=(\S+)/)?.[1] ?? "unknown";
+  const pkgCount = line.match(/packages_count=(\d+)/)?.[1];
+  const vulnCount = line.match(/vuln_count=(\d+)/)?.[1];
+  const status = line.match(/scan_status=(\S+)/)?.[1] ?? "unknown";
+  const level = vulnCount && parseInt(vulnCount) > 0 ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "syft",
+    level,
+    category: "supply-chain-security",
+    message: `Syft SBOM: image=${image} format=${sbomFormat} status=${status}${pkgCount ? ` packages=${pkgCount}` : ""}${vulnCount ? ` vulns=${vulnCount}` : ""}`,
+    rawLine: line,
+    parserUsed: "syft-syslog",
+  };
+}
+
+// Cosign/Sigstore syslog
+//   cosign-verify: image=registry.corp.com/app:v1.2.3@sha256:abc123 signature_status=verified keyless=true issuer=https://token.actions.githubusercontent.com subject=repo:myorg/myapp cosign_alert=0
+function parseCosignSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cosign[.\-]verify|cosign[.\-]sign|sigstore[.\-]verify|cosign[.\-]cli)\b/i.test(line)) return null;
+  if (!/\b(?:signature_status=|cosign_alert=|keyless=|issuer=https|subject=repo:|verification_failed|cosign_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const image = line.match(/image=(\S+)/)?.[1] ?? "unknown";
+  const sigStatus = line.match(/signature_status=(\S+)/)?.[1] ?? "unknown";
+  const issuer = line.match(/issuer=(\S+)/)?.[1];
+  const subject = line.match(/subject=(\S+)/)?.[1];
+  const keyless = /keyless=true/i.test(line);
+  const level = /failed|unverified/i.test(sigStatus) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "cosign",
+    level,
+    category: "supply-chain-security",
+    message: `Cosign: image=${image} sig=${sigStatus}${keyless ? " keyless=true" : ""}${issuer ? ` issuer=${issuer}` : ""}${subject ? ` subject=${subject}` : ""}`,
+    rawLine: line,
+    parserUsed: "cosign-syslog",
+  };
+}
+
+// In-Toto syslog
+//   in-toto-verify: layout=root.layout link_name=build-product functionary=alice@corp.com status=PASS threshold=1 intoto_alert=0
+function parseInTotoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:in[.\-]toto[.\-]verify|in[.\-]toto[.\-]run|intoto[.\-]cli|in[.\-]toto[.\-]record)\b/i.test(line)) return null;
+  if (!/\b(?:layout=|link_name=|intoto_alert=|functionary=|threshold=|status=PASS|status=FAIL|in_toto_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const layout = line.match(/layout=(\S+)/)?.[1] ?? "unknown";
+  const linkName = line.match(/link_name=(\S+)/)?.[1];
+  const functionary = line.match(/functionary=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const threshold = line.match(/threshold=(\d+)/)?.[1];
+  const level = /FAIL/i.test(status) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "in-toto",
+    level,
+    category: "supply-chain-security",
+    message: `In-Toto: layout=${layout}${linkName ? ` link=${linkName}` : ""} status=${status}${functionary ? ` by=${functionary}` : ""}${threshold ? ` threshold=${threshold}` : ""}`,
+    user: functionary,
+    rawLine: line,
+    parserUsed: "in-toto-syslog",
+  };
+}
+
+// Rekor Transparency Log syslog
+//   rekor-server: log_id=REK-abc123 artifact_type=hashedrekord status=entry_added entry_index=12345678 artifact_hash=sha256:def456 rekor_alert=0
+function parseRekorSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:rekor[.\-]server|rekor[.\-]cli|sigstore[.\-]rekor|rekor[.\-]transparency)\b/i.test(line)) return null;
+  if (!/\b(?:log_id=REK-|artifact_type=|rekor_alert=|status=entry_added|entry_index=|artifact_hash=sha256:|rekor_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const logId = line.match(/log_id=(REK-\S+)/)?.[1] ?? line.match(/log_id=(\S+)/)?.[1];
+  const artifactType = line.match(/artifact_type=(\S+)/)?.[1] ?? "unknown";
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const entryIndex = line.match(/entry_index=(\d+)/)?.[1];
+  const hash = line.match(/artifact_hash=(\S+)/)?.[1];
+  return {
+    timestamp: ts,
+    source: "rekor",
+    level: "info",
+    category: "supply-chain-security",
+    message: `Rekor: type=${artifactType} status=${status}${entryIndex ? ` index=${entryIndex}` : ""}${logId ? ` id=${logId}` : ""}${hash ? ` hash=${hash.slice(0, 20)}...` : ""}`,
+    rawLine: line,
+    parserUsed: "rekor-syslog",
+  };
+}
+
+// Chainguard Enforce syslog
+//   chainguard-enforce: cluster=prod-cluster policy=require-signed-images image=nginx:1.25 status=VIOLATION reason=unsigned_image severity=high chainguard_alert=1
+function parseChainguardEnforceSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:chainguard[.\-]enforce|chainguard[.\-]agent|chainctl[.\-]enforce|chainguard[.\-]policy)\b/i.test(line)) return null;
+  if (!/\b(?:chainguard_alert=|policy=require|status=VIOLATION|status=PASS|reason=unsigned|reason=unverified|chainguard_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const cluster = line.match(/cluster=(\S+)/)?.[1] ?? "unknown";
+  const policy = line.match(/policy=(\S+)/)?.[1] ?? "unknown";
+  const image = line.match(/image=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1] ?? "unknown";
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const severity = line.match(/severity=(\S+)/)?.[1];
+  const level = /VIOLATION/i.test(status) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "chainguard-enforce",
+    level,
+    category: "supply-chain-security",
+    message: `Chainguard: cluster=${cluster} policy=${policy} status=${status}${image ? ` image=${image}` : ""}${reason ? ` reason=${reason}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    rawLine: line,
+    parserUsed: "chainguard-enforce-syslog",
+  };
+}
+
 // ── Batch 93 — Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane ────────────────────────────
 
 // Flux CD syslog
@@ -9015,6 +9133,127 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 94 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// Syft SBOM JSON event
+//   { "image": "nginx:1.25.3", "sbom_format": "spdx", "packages_count": 142, "vuln_count": 3, "scan_status": "completed", "syft_version": "1.1" }
+function parseSyftJson(obj: any): NormalizedLog | null {
+  if (!obj?.sbom_format || !obj?.packages_count) return null;
+  if (!obj?.image && !obj?.syft_version) return null;
+  const ts = obj.timestamp ?? obj.scan_time ?? new Date().toISOString();
+  const image = obj.image ?? "unknown";
+  const sbomFormat = obj.sbom_format;
+  const pkgCount = obj.packages_count;
+  const vulnCount = obj.vuln_count;
+  const status = obj.scan_status ?? "unknown";
+  const level = vulnCount && vulnCount > 0 ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "syft",
+    level,
+    category: "supply-chain-security",
+    message: `Syft SBOM: image=${image} format=${sbomFormat} status=${status}${pkgCount !== undefined ? ` packages=${pkgCount}` : ""}${vulnCount !== undefined ? ` vulns=${vulnCount}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "syft-json",
+  };
+}
+
+// Cosign/Sigstore JSON event
+//   { "image": "registry.corp.com/app:v1.2.3@sha256:abc123", "signature_status": "verified", "keyless": true, "issuer": "https://token.actions.githubusercontent.com", "subject": "repo:myorg/myapp" }
+function parseCosignJson(obj: any): NormalizedLog | null {
+  if (!obj?.signature_status) return null;
+  if (!obj?.keyless && !obj?.cosign_version) return null;
+  if (!obj?.image) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const image = obj.image;
+  const sigStatus = obj.signature_status;
+  const issuer = obj.issuer;
+  const subject = obj.subject;
+  const keyless = obj.keyless;
+  const level = /failed|unverified/i.test(sigStatus) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "cosign",
+    level,
+    category: "supply-chain-security",
+    message: `Cosign: image=${image} sig=${sigStatus}${keyless ? " keyless=true" : ""}${issuer ? ` issuer=${issuer}` : ""}${subject ? ` subject=${subject}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "cosign-json",
+  };
+}
+
+// In-Toto JSON event
+//   { "layout": "root.layout", "link_name": "build-product", "functionary": "alice@corp.com", "status": "PASS", "threshold": 1, "in_toto_version": "2.0" }
+function parseInTotoJson(obj: any): NormalizedLog | null {
+  if (!obj?.layout || !obj?.link_name) return null;
+  if (!obj?.in_toto_version && !obj?.threshold) return null;
+  if (!obj?.status) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const layout = obj.layout;
+  const linkName = obj.link_name;
+  const functionary = obj.functionary;
+  const status = obj.status;
+  const threshold = obj.threshold;
+  const level = /FAIL/i.test(status) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "in-toto",
+    level,
+    category: "supply-chain-security",
+    message: `In-Toto: layout=${layout} link=${linkName} status=${status}${functionary ? ` by=${functionary}` : ""}${threshold !== undefined ? ` threshold=${threshold}` : ""}`,
+    user: functionary,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "in-toto-json",
+  };
+}
+
+// Rekor Transparency Log JSON event
+//   { "log_id": "REK-abc123", "artifact_type": "hashedrekord", "status": "entry_added", "entry_index": 12345678, "artifact_hash": "sha256:def456", "rekor_version": "1.3" }
+function parseRekorJson(obj: any): NormalizedLog | null {
+  if (!obj?.log_id || !/^REK-/i.test(obj.log_id)) return null;
+  if (!obj?.artifact_type && !obj?.rekor_version) return null;
+  const ts = obj.timestamp ?? obj.integrated_time ?? new Date().toISOString();
+  const logId = obj.log_id;
+  const artifactType = obj.artifact_type ?? "unknown";
+  const status = obj.status ?? "unknown";
+  const entryIndex = obj.entry_index;
+  const hash = obj.artifact_hash;
+  return {
+    timestamp: ts,
+    source: "rekor",
+    level: "info",
+    category: "supply-chain-security",
+    message: `Rekor: type=${artifactType} status=${status}${entryIndex !== undefined ? ` index=${entryIndex}` : ""} id=${logId}${hash ? ` hash=${String(hash).slice(0, 20)}...` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "rekor-json",
+  };
+}
+
+// Chainguard Enforce JSON event
+//   { "cluster": "prod-cluster", "policy": "require-signed-images", "image": "nginx:1.25", "status": "VIOLATION", "reason": "unsigned_image", "severity": "high", "chainguard_version": "0.1" }
+function parseChainguardEnforceJson(obj: any): NormalizedLog | null {
+  if (!obj?.cluster || !obj?.policy) return null;
+  if (!obj?.chainguard_version && !obj?.status) return null;
+  if (!obj?.status || !/^(?:VIOLATION|PASS|WARN)$/i.test(obj.status)) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const cluster = obj.cluster;
+  const policy = obj.policy;
+  const image = obj.image;
+  const status = obj.status;
+  const reason = obj.reason;
+  const severity = obj.severity;
+  const level = /VIOLATION/i.test(status) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "chainguard-enforce",
+    level,
+    category: "supply-chain-security",
+    message: `Chainguard: cluster=${cluster} policy=${policy} status=${status}${image ? ` image=${image}` : ""}${reason ? ` reason=${reason}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "chainguard-enforce-json",
   };
 }
 
@@ -30462,6 +30701,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 94 JSON parsers — Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce
+    const syftJ = parseSyftJson(obj); if (syftJ) return syftJ;
+    const cosignJ = parseCosignJson(obj); if (cosignJ) return cosignJ;
+    const inTotoJ = parseInTotoJson(obj); if (inTotoJ) return inTotoJ;
+    const rekorJ = parseRekorJson(obj); if (rekorJ) return rekorJ;
+    const chainguardEnforceJ = parseChainguardEnforceJson(obj); if (chainguardEnforceJ) return chainguardEnforceJ;
+
     // ── Batch 93 JSON parsers — Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane
     const fluxCDJ = parseFluxCDJson(obj); if (fluxCDJ) return fluxCDJ;
     const argoRolloutsJ = parseArgoRolloutsJson(obj); if (argoRolloutsJ) return argoRolloutsJ;
@@ -34166,6 +34412,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 94 — Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce ───────────────────
+
+  // 617. Syft SBOM
+  if (/\b(?:syft[.\-]scanner|syft[.\-]sbom|anchore[.\-]syft|syft[.\-]cli)\b/i.test(trimmed) && /\b(?:sbom_format=|packages_count=|syft_alert=|scan_status=|syft_version=)\b/i.test(trimmed)) {
+    const parsed = parseSyftSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 618. Cosign/Sigstore
+  if (/\b(?:cosign[.\-]verify|cosign[.\-]sign|sigstore[.\-]verify|cosign[.\-]cli)\b/i.test(trimmed) && /\b(?:signature_status=|cosign_alert=|keyless=|issuer=https|subject=repo:|verification_failed)\b/i.test(trimmed)) {
+    const parsed = parseCosignSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 619. In-Toto
+  if (/\b(?:in[.\-]toto[.\-]verify|in[.\-]toto[.\-]run|intoto[.\-]cli|in[.\-]toto[.\-]record)\b/i.test(trimmed) && /\b(?:layout=|link_name=|intoto_alert=|functionary=|threshold=|status=PASS|status=FAIL)\b/i.test(trimmed)) {
+    const parsed = parseInTotoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 620. Rekor Transparency Log
+  if (/\b(?:rekor[.\-]server|rekor[.\-]cli|sigstore[.\-]rekor|rekor[.\-]transparency)\b/i.test(trimmed) && /\b(?:log_id=REK-|artifact_type=|rekor_alert=|status=entry_added|entry_index=|artifact_hash=sha256:)\b/i.test(trimmed)) {
+    const parsed = parseRekorSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 621. Chainguard Enforce
+  if (/\b(?:chainguard[.\-]enforce|chainguard[.\-]agent|chainctl[.\-]enforce|chainguard[.\-]policy)\b/i.test(trimmed) && /\b(?:chainguard_alert=|policy=require|status=VIOLATION|status=PASS|reason=unsigned|reason=unverified)\b/i.test(trimmed)) {
+    const parsed = parseChainguardEnforceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 93 — Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane ────────────────────────────
 
   // 612. Flux CD
@@ -36960,6 +37238,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 94: Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce ──────────────────────────────
+  { name: "Syft SBOM (syslog)", format: "Syslog/Text", vendors: "Anchore Syft SBOM scanner syslog", detector: "syft-scanner|anchore-syft keyword with sbom_format=|packages_count=|syft_alert=|scan_status= fields" },
+  { name: "Cosign/Sigstore (syslog)", format: "Syslog/Text", vendors: "Cosign / Sigstore signature verification syslog", detector: "cosign-verify|sigstore-verify keyword with signature_status=|cosign_alert=|keyless=|issuer=https fields" },
+  { name: "In-Toto (syslog)", format: "Syslog/Text", vendors: "In-Toto software supply chain framework syslog", detector: "in-toto-verify|intoto-cli keyword with layout=|link_name=|intoto_alert=|functionary=|threshold= fields" },
+  { name: "Rekor Transparency Log (syslog)", format: "Syslog/Text", vendors: "Sigstore Rekor transparency log server syslog", detector: "rekor-server|sigstore-rekor keyword with log_id=REK-|artifact_type=|rekor_alert=|entry_index= fields" },
+  { name: "Chainguard Enforce (syslog)", format: "Syslog/Text", vendors: "Chainguard Enforce policy enforcement syslog", detector: "chainguard-enforce|chainctl-enforce keyword with chainguard_alert=|policy=require|status=VIOLATION|reason=unsigned fields" },
+  { name: "Syft SBOM (JSON)", format: "JSON", vendors: "Anchore Syft SBOM scanner JSON event", detector: "sbom_format + packages_count + image + scan_status + syft_version in JSON" },
+  { name: "Cosign/Sigstore (JSON)", format: "JSON", vendors: "Cosign / Sigstore JSON event", detector: "signature_status + keyless + image + issuer + subject in JSON" },
+  { name: "In-Toto (JSON)", format: "JSON", vendors: "In-Toto software supply chain JSON event", detector: "layout + link_name + functionary + status + threshold + in_toto_version in JSON" },
+  { name: "Rekor Transparency Log (JSON)", format: "JSON", vendors: "Sigstore Rekor JSON event", detector: "log_id (REK-*) + artifact_type + entry_index + artifact_hash in JSON" },
+  { name: "Chainguard Enforce (JSON)", format: "JSON", vendors: "Chainguard Enforce JSON policy event", detector: "cluster + policy + status (VIOLATION/PASS/WARN) + chainguard_version in JSON" },
 
   // ── Batch 93: Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane ────────────────────────────────────
   { name: "Flux CD (syslog)", format: "Syslog/Text", vendors: "Flux CD source/kustomize/helm/notification controller syslog", detector: "flux-source-controller|flux-kustomize-controller keyword with flux_alert=|revision=|kind=Kustomization|kind=HelmRelease fields" },
