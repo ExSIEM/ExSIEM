@@ -7097,6 +7097,491 @@ function parseSquareSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 180 — Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended) ──────────────────────────────────────────────
+function parseEricssonOssSyslog(line: string): NormalizedLog | null {
+  if (!(/ericsson/i.test(line) && /oss|bss|alarm|network/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Ericsson OSS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEricssonOssSyslog",
+  };
+}
+function parseNokiaNetActSyslog(line: string): NormalizedLog | null {
+  if (!(/nokia/i.test(line) && /netact|network|alarm|bts/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Nokia NetAct",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNokiaNetActSyslog",
+  };
+}
+function parseHuaweiU2000Syslog(line: string): NormalizedLog | null {
+  if (!(/huawei/i.test(line) && /u2000|oss|ne|alarm/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Huawei U2000",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHuaweiU2000Syslog",
+  };
+}
+function parseCiscoIosXrSyslog(line: string): NormalizedLog | null {
+  if (!(/iosxr/i.test(line) || (/ios-xr/i.test(line) && /alarm|syslog|ospf|bgp/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cisco IOS XR",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCiscoIosXrSyslog",
+  };
+}
+function parseJunosExtSyslog(line: string): NormalizedLog | null {
+  if (!(/junos/i.test(line) && /alarm|commit|interface|bgp/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Juniper JunOS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseJunosExtSyslog",
+  };
+}
+
+// ── Batch 179 — Gaming / Esports Security (Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Games Vanguard, Steam Guard) ──────────────────────────────────────────────
+function parseGameShieldSyslog(line: string): NormalizedLog | null {
+  if (!(/game-shield/i.test(line) || (/akamai/i.test(line) && /game|ddos|gaming/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Akamai Game Shield",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGameShieldSyslog",
+  };
+}
+function parseGameLiftSyslog(line: string): NormalizedLog | null {
+  if (!(/gamelift/i.test(line) && /session|fleet|player|game/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWS GameLift",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGameLiftSyslog",
+  };
+}
+function parseCfGamingSyslog(line: string): NormalizedLog | null {
+  if (!(/cloudflare/i.test(line) && /gaming|spectral|ddos|game/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cloudflare Gaming",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCfGamingSyslog",
+  };
+}
+function parseVanguardSyslog(line: string): NormalizedLog | null {
+  if (!(/vanguard/i.test(line) && /anti-cheat|kernel|driver|detect/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Riot Games Vanguard",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVanguardSyslog",
+  };
+}
+function parseSteamGuardSyslog(line: string): NormalizedLog | null {
+  if (!(/steam/i.test(line) && /guard|auth|trade|account/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Steam Guard",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSteamGuardSyslog",
+  };
+}
+
+// ── Batch 178 — Smart Building / BMS (Johnson Controls, Siemens Desigo, Honeywell BMS, Schneider BMS, Delta Controls) ──────────────────────────────────────────────
+function parseJohnsonCtrlSyslog(line: string): NormalizedLog | null {
+  if (!(/johnson-controls/i.test(line) || (/johnsoncontrols/i.test(line) && /building|hvac|access|alarm/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Johnson Controls",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseJohnsonCtrlSyslog",
+  };
+}
+function parseSiemensDesigoSyslog(line: string): NormalizedLog | null {
+  if (!(/desigo/i.test(line) && /cc|building|hvac|trend/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Siemens Desigo",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSiemensDesigoSyslog",
+  };
+}
+function parseHoneywellBmsSyslog(line: string): NormalizedLog | null {
+  if (!(/honeywell/i.test(line) && /bms|building|hvac|niagara/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Honeywell BMS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHoneywellBmsSyslog",
+  };
+}
+function parseSchneiderBmsSyslog(line: string): NormalizedLog | null {
+  if (!(/schneider/i.test(line) && /bms|building|smartstruxure|niagara/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Schneider BMS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSchneiderBmsSyslog",
+  };
+}
+function parseDeltaControlsSyslog(line: string): NormalizedLog | null {
+  if (!(/delta-controls/i.test(line) || (/deltacontrols/i.test(line) && /bms|building|hvac/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Delta Controls",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDeltaControlsSyslog",
+  };
+}
+
+// ── Batch 177 — Automotive / Connected Vehicle (Argus Cyber, GuardKnox, Upstream, C2A Security, AUTOCRYPT) ──────────────────────────────────────────────
+function parseArgusCyberSyslog(line: string): NormalizedLog | null {
+  if (!(/argus-cyber/i.test(line) || /ARGUS-CYBER/.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Argus Cyber",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseArgusCyberSyslog",
+  };
+}
+function parseGuardKnoxSyslog(line: string): NormalizedLog | null {
+  if (!(/guardknox/i.test(line) && /vehicle|ecu|network|attack/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GuardKnox",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGuardKnoxSyslog",
+  };
+}
+function parseUpstreamSyslog(line: string): NormalizedLog | null {
+  if (!(/upstream/i.test(line) && /vehicle|fleet|anomaly|cyber/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Upstream",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseUpstreamSyslog",
+  };
+}
+function parseC2ASecuritySyslog(line: string): NormalizedLog | null {
+  if (!(/c2a-security/i.test(line) || /C2A-SECURITY/.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "C2A Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseC2ASecuritySyslog",
+  };
+}
+function parseAutocryptSyslog(line: string): NormalizedLog | null {
+  if (!(/autocrypt/i.test(line) && /v2x|vehicle|tls|cert/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AUTOCRYPT",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAutocryptSyslog",
+  };
+}
+
+// ── Batch 176 — Energy / Utilities SCADA (GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge Energy) ──────────────────────────────────────────────
+function parseGeGridSyslog(line: string): NormalizedLog | null {
+  if (!(/ge-grid/i.test(line) || (/emark|powerlink|grid/i.test(line) && /ge/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GE Grid Solutions",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGeGridSyslog",
+  };
+}
+function parseSiemensEnergySyslog(line: string): NormalizedLog | null {
+  if (!(/siemens/i.test(line) && /energy|grid|substation|scada/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Siemens Energy",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSiemensEnergySyslog",
+  };
+}
+function parseSchneiderElecSyslog(line: string): NormalizedLog | null {
+  if (!(/schneider/i.test(line) && /electric|ecostruxure|modbus|scada/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Schneider Electric",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSchneiderElecSyslog",
+  };
+}
+function parseAbbSyslog(line: string): NormalizedLog | null {
+  if (!(/abb/i.test(line) && /ability|scada|substation|event/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ABB",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAbbSyslog",
+  };
+}
+function parseHoneywellEnergySyslog(line: string): NormalizedLog | null {
+  if (!(/honeywell/i.test(line) && /forge|energy|grid|pmax/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Honeywell Forge Energy",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHoneywellEnergySyslog",
+  };
+}
+
 // ── Batch 175 — Legal / eDiscovery / Compliance (Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery) ──────────────────────────────────────────────
 function parseRelativitySyslog(line: string): NormalizedLog | null {
   if (!(/relativity/i.test(line) && /matter|workspace|user|audit/i.test(line))) return null;
@@ -19015,6 +19500,491 @@ function parseSquareJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseSquareJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 180 JSON parsers — Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended ──────────────────────────
+function parseEricssonOssJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ericsson_oss && obj.source !== 'ericsson-oss' && obj.source !== 'ericsson') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Ericsson OSS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEricssonOssJson",
+    };
+  } catch { return null; }
+}
+function parseNokiaNetActJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nokia_netact && obj.source !== 'nokia-netact' && obj.source !== 'nokia') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Nokia NetAct",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNokiaNetActJson",
+    };
+  } catch { return null; }
+}
+function parseHuaweiU2000Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.huawei_u2000 && obj.source !== 'huawei-u2000' && obj.source !== 'u2000') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Huawei U2000",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHuaweiU2000Json",
+    };
+  } catch { return null; }
+}
+function parseCiscoIosXrJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cisco_iosxr && obj.source !== 'iosxr' && obj.source !== 'ios-xr') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cisco IOS XR",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCiscoIosXrJson",
+    };
+  } catch { return null; }
+}
+function parseJunosExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.junos_ext && obj.source !== 'junos-ext' && obj.source !== 'junos') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Juniper JunOS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseJunosExtJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 179 JSON parsers — Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Games Vanguard, Steam Guard ──────────────────────────
+function parseGameShieldJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.game_shield && obj.source !== 'game-shield' && obj.source !== 'akamai-game') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Akamai Game Shield",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGameShieldJson",
+    };
+  } catch { return null; }
+}
+function parseGameLiftJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.gamelift && obj.source !== 'gamelift' && obj.source !== 'aws-gamelift') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWS GameLift",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGameLiftJson",
+    };
+  } catch { return null; }
+}
+function parseCfGamingJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cf_gaming && obj.source !== 'cloudflare-gaming') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cloudflare Gaming",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCfGamingJson",
+    };
+  } catch { return null; }
+}
+function parseVanguardJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.vanguard && obj.source !== 'vanguard' && obj.source !== 'riot-vanguard') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Riot Games Vanguard",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVanguardJson",
+    };
+  } catch { return null; }
+}
+function parseSteamGuardJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.steam_guard && obj.source !== 'steam-guard' && obj.source !== 'steam') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Steam Guard",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSteamGuardJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 178 JSON parsers — Johnson Controls, Siemens Desigo, Honeywell BMS, Schneider BMS, Delta Controls ──────────────────────────
+function parseJohnsonCtrlJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.johnson_controls && obj.source !== 'johnson-controls' && obj.source !== 'johnsoncontrols') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Johnson Controls",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseJohnsonCtrlJson",
+    };
+  } catch { return null; }
+}
+function parseSiemensDesigoJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.desigo && obj.source !== 'desigo' && obj.source !== 'siemens-desigo') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Siemens Desigo",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSiemensDesigoJson",
+    };
+  } catch { return null; }
+}
+function parseHoneywellBmsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.honeywell_bms && obj.source !== 'honeywell-bms') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Honeywell BMS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHoneywellBmsJson",
+    };
+  } catch { return null; }
+}
+function parseSchneiderBmsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.schneider_bms && obj.source !== 'schneider-bms') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Schneider BMS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSchneiderBmsJson",
+    };
+  } catch { return null; }
+}
+function parseDeltaControlsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.delta_controls && obj.source !== 'delta-controls' && obj.source !== 'deltacontrols') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Delta Controls",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDeltaControlsJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 177 JSON parsers — Argus Cyber, GuardKnox, Upstream, C2A Security, AUTOCRYPT ──────────────────────────
+function parseArgusCyberJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.argus_cyber && obj.source !== 'argus-cyber') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Argus Cyber",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseArgusCyberJson",
+    };
+  } catch { return null; }
+}
+function parseGuardKnoxJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.guardknox && obj.source !== 'guardknox') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GuardKnox",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGuardKnoxJson",
+    };
+  } catch { return null; }
+}
+function parseUpstreamJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.upstream && obj.source !== 'upstream-security') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Upstream",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseUpstreamJson",
+    };
+  } catch { return null; }
+}
+function parseC2ASecurityJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.c2a_security && obj.source !== 'c2a-security') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "C2A Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseC2ASecurityJson",
+    };
+  } catch { return null; }
+}
+function parseAutocryptJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.autocrypt && obj.source !== 'autocrypt') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AUTOCRYPT",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAutocryptJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 176 JSON parsers — GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge Energy ──────────────────────────
+function parseGeGridJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ge_grid && obj.source !== 'ge-grid') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GE Grid Solutions",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGeGridJson",
+    };
+  } catch { return null; }
+}
+function parseSiemensEnergyJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.siemens_energy && obj.source !== 'siemens-energy') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Siemens Energy",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSiemensEnergyJson",
+    };
+  } catch { return null; }
+}
+function parseSchneiderElecJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.schneider_elec && obj.source !== 'schneider-electric') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Schneider Electric",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSchneiderElecJson",
+    };
+  } catch { return null; }
+}
+function parseAbbJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.abb && obj.source !== 'abb') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ABB",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAbbJson",
+    };
+  } catch { return null; }
+}
+function parseHoneywellEnergyJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.honeywell_energy && obj.source !== 'honeywell-forge' && obj.source !== 'honeywell-energy') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Honeywell Forge Energy",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHoneywellEnergyJson",
     };
   } catch { return null; }
 }
@@ -46270,6 +47240,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const b174toastPosJ = parseToastPosJson(line); if (b174toastPosJ) return b174toastPosJ;
     const b174squareJ = parseSquareJson(line); if (b174squareJ) return b174squareJ;
 
+    // ── Batch 180 JSON parsers — Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended
+    const b180ericssonOssJ = parseEricssonOssJson(line); if (b180ericssonOssJ) return b180ericssonOssJ;
+    const b180nokiaNetActJ = parseNokiaNetActJson(line); if (b180nokiaNetActJ) return b180nokiaNetActJ;
+    const b180huaweiU2000J = parseHuaweiU2000Json(line); if (b180huaweiU2000J) return b180huaweiU2000J;
+    const b180ciscoIosXrJ = parseCiscoIosXrJson(line); if (b180ciscoIosXrJ) return b180ciscoIosXrJ;
+    const b180junosExtJ = parseJunosExtJson(line); if (b180junosExtJ) return b180junosExtJ;
+
+    // ── Batch 179 JSON parsers — Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Games Vanguard, Steam Guard
+    const b179gameShieldJ = parseGameShieldJson(line); if (b179gameShieldJ) return b179gameShieldJ;
+    const b179gameLiftJ = parseGameLiftJson(line); if (b179gameLiftJ) return b179gameLiftJ;
+    const b179cfGamingJ = parseCfGamingJson(line); if (b179cfGamingJ) return b179cfGamingJ;
+    const b179vanguardJ = parseVanguardJson(line); if (b179vanguardJ) return b179vanguardJ;
+    const b179steamGuardJ = parseSteamGuardJson(line); if (b179steamGuardJ) return b179steamGuardJ;
+
+    // ── Batch 178 JSON parsers — Johnson Controls, Siemens Desigo, Honeywell BMS, Schneider BMS, Delta Controls
+    const b178johnsonCtrlJ = parseJohnsonCtrlJson(line); if (b178johnsonCtrlJ) return b178johnsonCtrlJ;
+    const b178siemensDesigoJ = parseSiemensDesigoJson(line); if (b178siemensDesigoJ) return b178siemensDesigoJ;
+    const b178honeywellBmsJ = parseHoneywellBmsJson(line); if (b178honeywellBmsJ) return b178honeywellBmsJ;
+    const b178schneiderBmsJ = parseSchneiderBmsJson(line); if (b178schneiderBmsJ) return b178schneiderBmsJ;
+    const b178deltaControlsJ = parseDeltaControlsJson(line); if (b178deltaControlsJ) return b178deltaControlsJ;
+
+    // ── Batch 177 JSON parsers — Argus Cyber, GuardKnox, Upstream, C2A Security, AUTOCRYPT
+    const b177argusCyberJ = parseArgusCyberJson(line); if (b177argusCyberJ) return b177argusCyberJ;
+    const b177guardKnoxJ = parseGuardKnoxJson(line); if (b177guardKnoxJ) return b177guardKnoxJ;
+    const b177upstreamJ = parseUpstreamJson(line); if (b177upstreamJ) return b177upstreamJ;
+    const b177c2aSecurityJ = parseC2ASecurityJson(line); if (b177c2aSecurityJ) return b177c2aSecurityJ;
+    const b177autocryptJ = parseAutocryptJson(line); if (b177autocryptJ) return b177autocryptJ;
+
+    // ── Batch 176 JSON parsers — GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge Energy
+    const b176geGridJ = parseGeGridJson(line); if (b176geGridJ) return b176geGridJ;
+    const b176siemensEnergyJ = parseSiemensEnergyJson(line); if (b176siemensEnergyJ) return b176siemensEnergyJ;
+    const b176schneiderElecJ = parseSchneiderElecJson(line); if (b176schneiderElecJ) return b176schneiderElecJ;
+    const b176abbJ = parseAbbJson(line); if (b176abbJ) return b176abbJ;
+    const b176honeywellEnergyJ = parseHoneywellEnergyJson(line); if (b176honeywellEnergyJ) return b176honeywellEnergyJ;
+
     // ── Batch 175 JSON parsers — Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery
     const b175relativityJ = parseRelativityJson(line); if (b175relativityJ) return b175relativityJ;
     const b175nuixJ = parseNuixJson(line); if (b175nuixJ) return b175nuixJ;
@@ -50737,6 +51742,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   // 1100. Square payment/transaction/pos/reader event
   if (/\bsquare\b/i.test(trimmed) && /payment|transaction|pos|reader/i.test(trimmed)) {
     const parsed = parseSquareSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 180 — Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended) ──
+
+  // 1106. Ericsson OSS oss/bss/alarm/network event
+  if (/ericsson/i.test(trimmed) && /oss|bss|alarm|network/i.test(trimmed)) {
+    const parsed = parseEricssonOssSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1107. Nokia NetAct netact/network/alarm/bts event
+  if (/nokia/i.test(trimmed) && /netact|network|alarm|bts/i.test(trimmed)) {
+    const parsed = parseNokiaNetActSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1108. Huawei U2000 u2000/oss/ne/alarm event
+  if (/huawei/i.test(trimmed) && /u2000|oss|ne|alarm/i.test(trimmed)) {
+    const parsed = parseHuaweiU2000Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1109. Cisco IOS XR iosxr or ios-xr alarm/syslog/ospf/bgp event
+  if (/iosxr/i.test(trimmed) || (/ios-xr/i.test(trimmed) && /alarm|syslog|ospf|bgp/i.test(trimmed))) {
+    const parsed = parseCiscoIosXrSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1110. Juniper JunOS extended junos alarm/commit/interface/bgp event
+  if (/junos/i.test(trimmed) && /alarm|commit|interface|bgp/i.test(trimmed)) {
+    const parsed = parseJunosExtSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 179 — Gaming / Esports Security (Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Games Vanguard, Steam Guard) ──
+
+  // 1111. Akamai Game Shield game-shield or akamai game/ddos/gaming event
+  if (/game-shield/i.test(trimmed) || (/akamai/i.test(trimmed) && /game|ddos|gaming/i.test(trimmed))) {
+    const parsed = parseGameShieldSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1112. AWS GameLift gamelift session/fleet/player/game event
+  if (/gamelift/i.test(trimmed) && /session|fleet|player|game/i.test(trimmed)) {
+    const parsed = parseGameLiftSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1113. Cloudflare Gaming cloudflare gaming/spectral/ddos/game event
+  if (/cloudflare/i.test(trimmed) && /gaming|spectral|ddos|game/i.test(trimmed)) {
+    const parsed = parseCfGamingSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1114. Riot Vanguard vanguard anti-cheat/kernel/driver/detect event
+  if (/vanguard/i.test(trimmed) && /anti-cheat|kernel|driver|detect/i.test(trimmed)) {
+    const parsed = parseVanguardSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1115. Steam Guard steam guard/auth/trade/account event
+  if (/steam/i.test(trimmed) && /guard|auth|trade|account/i.test(trimmed)) {
+    const parsed = parseSteamGuardSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 178 — Smart Building / BMS (Johnson Controls, Siemens Desigo, Honeywell BMS, Schneider BMS, Delta Controls) ──
+
+  // 1116. Johnson Controls johnson-controls or johnsoncontrols building/hvac/access/alarm event
+  if (/johnson-controls/i.test(trimmed) || (/johnsoncontrols/i.test(trimmed) && /building|hvac|access|alarm/i.test(trimmed))) {
+    const parsed = parseJohnsonCtrlSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1117. Siemens Desigo desigo cc/building/hvac/trend event
+  if (/desigo/i.test(trimmed) && /cc|building|hvac|trend/i.test(trimmed)) {
+    const parsed = parseSiemensDesigoSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1118. Honeywell BMS honeywell bms/building/hvac/niagara event
+  if (/honeywell/i.test(trimmed) && /bms|building|hvac|niagara/i.test(trimmed)) {
+    const parsed = parseHoneywellBmsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1119. Schneider BMS schneider bms/building/smartstruxure/niagara event
+  if (/schneider/i.test(trimmed) && /bms|building|smartstruxure|niagara/i.test(trimmed)) {
+    const parsed = parseSchneiderBmsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1120. Delta Controls delta-controls or deltacontrols bms/building/hvac event
+  if (/delta-controls/i.test(trimmed) || (/deltacontrols/i.test(trimmed) && /bms|building|hvac/i.test(trimmed))) {
+    const parsed = parseDeltaControlsSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 177 — Automotive / Connected Vehicle (Argus Cyber, GuardKnox, Upstream, C2A Security, AUTOCRYPT) ──
+
+  // 1121. Argus Cyber argus-cyber or ARGUS-CYBER event
+  if (/argus-cyber/i.test(trimmed) || /ARGUS-CYBER/.test(trimmed)) {
+    const parsed = parseArgusCyberSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1122. GuardKnox guardknox vehicle/ecu/network/attack event
+  if (/guardknox/i.test(trimmed) && /vehicle|ecu|network|attack/i.test(trimmed)) {
+    const parsed = parseGuardKnoxSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1123. Upstream upstream vehicle/fleet/anomaly/cyber event
+  if (/upstream/i.test(trimmed) && /vehicle|fleet|anomaly|cyber/i.test(trimmed)) {
+    const parsed = parseUpstreamSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1124. C2A Security c2a-security or C2A-SECURITY event
+  if (/c2a-security/i.test(trimmed) || /C2A-SECURITY/.test(trimmed)) {
+    const parsed = parseC2ASecuritySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1125. AUTOCRYPT autocrypt v2x/vehicle/tls/cert event
+  if (/autocrypt/i.test(trimmed) && /v2x|vehicle|tls|cert/i.test(trimmed)) {
+    const parsed = parseAutocryptSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 176 — Energy / Utilities SCADA (GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge Energy) ──
+
+  // 1126. GE Grid Solutions ge-grid or emark/powerlink/grid + ge event
+  if (/ge-grid/i.test(trimmed) || (/emark|powerlink|grid/i.test(trimmed) && /ge/i.test(trimmed))) {
+    const parsed = parseGeGridSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1127. Siemens Energy siemens energy/grid/substation/scada event
+  if (/siemens/i.test(trimmed) && /energy|grid|substation|scada/i.test(trimmed)) {
+    const parsed = parseSiemensEnergySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1128. Schneider Electric schneider electric/ecostruxure/modbus/scada event
+  if (/schneider/i.test(trimmed) && /electric|ecostruxure|modbus|scada/i.test(trimmed)) {
+    const parsed = parseSchneiderElecSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1129. ABB abb ability/scada/substation/event event
+  if (/abb/i.test(trimmed) && /ability|scada|substation|event/i.test(trimmed)) {
+    const parsed = parseAbbSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1130. Honeywell Forge Energy honeywell forge/energy/grid/pmax event
+  if (/honeywell/i.test(trimmed) && /forge|energy|grid|pmax/i.test(trimmed)) {
+    const parsed = parseHoneywellEnergySyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 175 — Legal / eDiscovery / Compliance (Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery) ──

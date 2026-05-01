@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.9.1** | Free & Open Source | Enterprise-Grade Security | **2,017+ Log Parsers (175 Batches)**
+**Version 0.9.2** | Free & Open Source | Enterprise-Grade Security | **2,067+ Log Parsers (180 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,017+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,067+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,017+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,067+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,017+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,067+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,017+ log parsers** built across **175 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,067+ log parsers** built across **180 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -312,6 +312,11 @@ All formats produce the same normalized output:
 | 173 | Cyber Threat Intelligence Extended (Recorded Future ext, Mandiant Advantage, ThreatQ ext, Anomali ext, Cyware) |
 | 174 | Retail / POS Security (Verifone, Ingenico, NCR, Toast POS, Square) |
 | 175 | Legal / eDiscovery (Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery) |
+| 176 | Energy / Utilities SCADA (GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge) |
+| 177 | Automotive / Connected Vehicle (Argus Cyber, GuardKnox, Upstream Security, C2A Security, AUTOCRYPT) |
+| 178 | Smart Building / BMS (Johnson Controls, Siemens Desigo CC, Honeywell BMS, Schneider BMS, Delta Controls) |
+| 179 | Gaming / Esports Security (Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Vanguard, Steam Guard) |
+| 180 | Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS ext) |
 
 ### Platform Coverage by Category
 
@@ -470,6 +475,21 @@ Verifone payment terminals, Ingenico (Worldline), NCR Aloha POS, Toast POS, Squa
 
 **Legal / eDiscovery / Information Governance**
 Relativity (kCura), Nuix, Exterro FTK Connect, ZL Technologies eDiscovery, Veritas Enterprise Vault eDiscovery
+
+**Energy / Utilities SCADA**
+GE Grid Solutions (EMARK/PowerLink), Siemens Energy Management, Schneider Electric EcoStruxure, ABB Ability, Honeywell Forge Energy
+
+**Automotive / Connected Vehicle (V2X)**
+Argus Cyber Security, GuardKnox, Upstream Security, C2A Security, AUTOCRYPT V2X
+
+**Smart Building / Building Management Systems**
+Johnson Controls OpenBlue, Siemens Desigo CC, Honeywell Niagara/BMS, Schneider Electric SmartStruxure, Delta Controls ORCAview
+
+**Gaming / Esports**
+Akamai Game Shield, AWS GameLift, Cloudflare Gaming DDoS, Riot Games Vanguard anti-cheat, Valve Steam Guard
+
+**Telecommunications / OSS**
+Ericsson OSS/BSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS (extended)
 
 ---
 
