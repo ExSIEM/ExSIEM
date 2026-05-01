@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.9.4** | Free & Open Source | Enterprise-Grade Security | **2,167+ Log Parsers (190 Batches)**
+**Version 0.9.5** | Free & Open Source | Enterprise-Grade Security | **2,217+ Log Parsers (195 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,167+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,217+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,167+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,217+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,167+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,217+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,167+ log parsers** built across **190 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,217+ log parsers** built across **195 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -327,6 +327,11 @@ All formats produce the same normalized output:
 | 188 | Endpoint Detection Extended (Tanium ext, Carbon Black ext, Cybereason ext, ReaQta ext, Morphisec ext) |
 | 189 | Cloud Infrastructure Extended (Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext) |
 | 190 | Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) |
+| 191 | Threat Hunting Platforms (Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQ Hunt, MITRE Navigator) |
+| 192 | Security Ratings / Risk (BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard) |
+| 193 | Email Security Extended (Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext) |
+| 194 | Kubernetes Security Extended (kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno) |
+| 195 | Malware Detection Extended (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) |
 
 ### Platform Coverage by Category
 
@@ -521,6 +526,15 @@ Veriato Cerebral, Teramind, Awareness Technologies ISPY, ObserveIT (Proofpoint),
 
 **Privacy / Consent Management**
 OneTrust, TrustArc, Privitar, BigID, Securiti.ai
+
+**Threat Hunting**
+Cyborg Security, EclecticIQ Platform, Recorded Future Threat Hunting, ThreatQuotient TDM, MITRE ATT&CK Navigator
+
+**Security Ratings / Third-Party Risk**
+BitSight Security Ratings, SecurityScorecard, RiskRecon (Mastercard), Panorays, UpGuard
+
+**Kubernetes / Cloud-Native Security**
+kube-bench (CIS), kube-hunter, Fairwinds Polaris, OPA Gatekeeper, Kyverno
 
 ---
 

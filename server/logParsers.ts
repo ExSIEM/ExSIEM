@@ -7485,6 +7485,491 @@ function parseAnsibleTowerExtSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 191 — Threat Hunting Platforms (Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE ATT&CK Navigator) ──────────────────────────────────────────────
+function parseCyborgSecuritySyslog(line: string): NormalizedLog | null {
+  if (!/cyborg-security|CYBORG-SECURITY/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CyborgSecurity",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCyborgSecuritySyslog",
+  };
+}
+function parseEclecticIqSyslog(line: string): NormalizedLog | null {
+  if (!(/eclecticiq/i.test(line) && /intel|indicator|hunt|sighting/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "EclecticIQ",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEclecticIqSyslog",
+  };
+}
+function parseRfHuntSyslog(line: string): NormalizedLog | null {
+  if (!(/recorded-future/i.test(line) && /hunt|detection|rule|yara/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "RecordedFutureHunt",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRfHuntSyslog",
+  };
+}
+function parseTqHuntSyslog(line: string): NormalizedLog | null {
+  if (!(/threatq/i.test(line) && /hunt|rule|sigma|yara/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ThreatQuotientHunt",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTqHuntSyslog",
+  };
+}
+function parseMitreNavSyslog(line: string): NormalizedLog | null {
+  if (!/attack-navigator|MITRE-NAV/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "MITRENavigator",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMitreNavSyslog",
+  };
+}
+
+// ── Batch 192 — Security Ratings / Risk (BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard) ──────────────────────────────────────────────
+function parseBitSightSyslog(line: string): NormalizedLog | null {
+  if (!(/bitsight/i.test(line) && /rating|risk|finding|alert/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BitSight",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBitSightSyslog",
+  };
+}
+function parseSecurityScorecardB192Syslog(line: string): NormalizedLog | null {
+  if (!(/securityscorecard/i.test(line) && /score|finding|issue|grade/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SecurityScorecard",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSecurityScorecardB192Syslog",
+  };
+}
+function parseRiskReconB192Syslog(line: string): NormalizedLog | null {
+  if (!(/riskrecon/i.test(line) && /finding|risk|vendor|issue/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "RiskRecon",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRiskReconB192Syslog",
+  };
+}
+function parsePanoraysSyslog(line: string): NormalizedLog | null {
+  if (!(/panorays/i.test(line) && /vendor|risk|questionnaire|score/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Panorays",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePanoraysSyslog",
+  };
+}
+function parseUpGuardSyslog(line: string): NormalizedLog | null {
+  if (!(/upguard/i.test(line) && /risk|breach|finding|vendor/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "UpGuard",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseUpGuardSyslog",
+  };
+}
+
+// ── Batch 193 — Email Security Extended (Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext) ──────────────────────────────────────────────
+function parseProofpointTapExtSyslog(line: string): NormalizedLog | null {
+  if (!(/proofpoint/i.test(line) && /tap|click|message|campaign/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ProofpointTAP",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseProofpointTapExtSyslog",
+  };
+}
+function parseMimecastExtSyslog(line: string): NormalizedLog | null {
+  if (!(/mimecast/i.test(line) && /ttp|url|attachment|impersonation/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Mimecast",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMimecastExtSyslog",
+  };
+}
+function parseBarracudaEmailExtSyslog(line: string): NormalizedLog | null {
+  if (!(/barracuda/i.test(line) && /email|spam|phish|quarantine/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BarracudaEmail",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBarracudaEmailExtSyslog",
+  };
+}
+function parseCiscoEmailExtSyslog(line: string): NormalizedLog | null {
+  if (!(/ironport/i.test(line) || (/cisco/i.test(line) && /email|asyncos|spam|quarantine/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CiscoEmail",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCiscoEmailExtSyslog",
+  };
+}
+function parseAgariExtSyslog(line: string): NormalizedLog | null {
+  if (!(/agari/i.test(line) && /dmarc|spf|dkim|brand/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Agari",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAgariExtSyslog",
+  };
+}
+
+// ── Batch 194 — Kubernetes Security Extended (kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno) ──────────────────────────────────────────────
+function parseKubeBenchSyslog(line: string): NormalizedLog | null {
+  if (!(/kube-bench/i.test(line) && /check|test|cis|benchmark/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "KubeBench",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKubeBenchSyslog",
+  };
+}
+function parseKubeHunterB194Syslog(line: string): NormalizedLog | null {
+  if (!(/kube-hunter/i.test(line) && /vulnerability|test|hunter|cluster/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "KubeHunter",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKubeHunterB194Syslog",
+  };
+}
+function parsePolarisSyslog(line: string): NormalizedLog | null {
+  if (!(/polaris/i.test(line) && /check|score|workload|policy/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Polaris",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePolarisSyslog",
+  };
+}
+function parseOpaGatekeeperSyslog(line: string): NormalizedLog | null {
+  if (!(/gatekeeper/i.test(line) && /constraint|violation|policy|audit/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OPAGatekeeper",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOpaGatekeeperSyslog",
+  };
+}
+function parseKyvernoB194Syslog(line: string): NormalizedLog | null {
+  if (!(/kyverno/i.test(line) && /policy|validate|mutate|generate/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Kyverno",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKyvernoB194Syslog",
+  };
+}
+
+// ── Batch 195 — Cryptomining / Malware Detection (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) ──────────────────────────────────────────────
+function parseMinervaLabsSyslog(line: string): NormalizedLog | null {
+  if (!(/minerva/i.test(line) && /threat|process|prevent|vaccinate/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "MinervaLabs",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMinervaLabsSyslog",
+  };
+}
+function parseDeepInstinctExtSyslog(line: string): NormalizedLog | null {
+  if (!(/deepinstinct/i.test(line) && /prediction|malware|ransomware|file/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DeepInstinct",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDeepInstinctExtSyslog",
+  };
+}
+function parseMalwarebytesExtSyslog(line: string): NormalizedLog | null {
+  if (!(/malwarebytes/i.test(line) && /detection|quarantine|threat|block/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Malwarebytes",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMalwarebytesExtSyslog",
+  };
+}
+function parseBitdefenderExtSyslog(line: string): NormalizedLog | null {
+  if (!(/bitdefender/i.test(line) && /detection|quarantine|threat|event/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Bitdefender",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBitdefenderExtSyslog",
+  };
+}
+function parseGridinSoftSyslog(line: string): NormalizedLog | null {
+  if (!(/gridinsoft/i.test(line) && /threat|detect|malware|trojan/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GridinSoft",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGridinSoftSyslog",
+  };
+}
+
 // ── Batch 190 — Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) ──────────────────────────────────────────────
 function parseOneTrustExtSyslog(line: string): NormalizedLog | null {
   if (!(/onetrust/i.test(line) && /consent|dsar|privacy|cookie/i.test(line))) return null;
@@ -20858,6 +21343,491 @@ function parseAnsibleTowerExtJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseAnsibleTowerExtJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 191 JSON parsers — Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE Navigator ──────────────────────────
+function parseCyborgSecurityJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj["cyborg-security"] && obj.source !== "cyborg-security" && !/cyborg-security|CYBORG-SECURITY/i.test(obj.source || "")) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CyborgSecurity",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCyborgSecurityJson",
+    };
+  } catch { return null; }
+}
+function parseEclecticIqJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/eclecticiq/i.test(obj.source || "") || obj.eclecticiq)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "EclecticIQ",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEclecticIqJson",
+    };
+  } catch { return null; }
+}
+function parseRfHuntJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/recorded-future/i.test(obj.source || "") || obj["recorded-future"])) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "RecordedFutureHunt",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRfHuntJson",
+    };
+  } catch { return null; }
+}
+function parseTqHuntJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/threatq/i.test(obj.source || "") || obj.threatq)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ThreatQuotientHunt",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTqHuntJson",
+    };
+  } catch { return null; }
+}
+function parseMitreNavJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/attack-navigator|MITRE-NAV/i.test(obj.source || "") || obj["attack-navigator"])) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "MITRENavigator",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMitreNavJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 192 JSON parsers — BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard ──────────────────────────
+function parseBitSightJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/bitsight/i.test(obj.source || "") || obj.bitsight)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BitSight",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBitSightJson",
+    };
+  } catch { return null; }
+}
+function parseSecurityScorecardB192Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/securityscorecard/i.test(obj.source || "") || obj.securityscorecard)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SecurityScorecard",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSecurityScorecardB192Json",
+    };
+  } catch { return null; }
+}
+function parseRiskReconB192Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/riskrecon/i.test(obj.source || "") || obj.riskrecon)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "RiskRecon",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRiskReconB192Json",
+    };
+  } catch { return null; }
+}
+function parsePanoraysJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/panorays/i.test(obj.source || "") || obj.panorays)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Panorays",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePanoraysJson",
+    };
+  } catch { return null; }
+}
+function parseUpGuardJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/upguard/i.test(obj.source || "") || obj.upguard)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "UpGuard",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseUpGuardJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 193 JSON parsers — Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext ──────────────────────────
+function parseProofpointTapExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/proofpoint/i.test(obj.source || "") || obj.proofpoint)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ProofpointTAP",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseProofpointTapExtJson",
+    };
+  } catch { return null; }
+}
+function parseMimecastExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/mimecast/i.test(obj.source || "") || obj.mimecast)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Mimecast",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMimecastExtJson",
+    };
+  } catch { return null; }
+}
+function parseBarracudaEmailExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/barracuda/i.test(obj.source || "") || obj.barracuda)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BarracudaEmail",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBarracudaEmailExtJson",
+    };
+  } catch { return null; }
+}
+function parseCiscoEmailExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/ironport/i.test(obj.source || "") || (/cisco/i.test(obj.source || "") && /email|asyncos|spam|quarantine/i.test(obj.type || obj.category || "")))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CiscoEmail",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCiscoEmailExtJson",
+    };
+  } catch { return null; }
+}
+function parseAgariExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/agari/i.test(obj.source || "") || obj.agari)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Agari",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAgariExtJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 194 JSON parsers — kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno ──────────────────────────
+function parseKubeBenchB194Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/kube-bench/i.test(obj.source || "") || obj["kube-bench"] || obj.kubebench)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "KubeBench",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKubeBenchB194Json",
+    };
+  } catch { return null; }
+}
+function parseKubeHunterB194Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/kube-hunter/i.test(obj.source || "") || obj["kube-hunter"] || obj.kubehunter)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "KubeHunter",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKubeHunterB194Json",
+    };
+  } catch { return null; }
+}
+function parsePolarisJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/polaris/i.test(obj.source || "") || obj.polaris)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Polaris",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePolarisJson",
+    };
+  } catch { return null; }
+}
+function parseOpaGatekeeperJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/gatekeeper/i.test(obj.source || "") || obj.gatekeeper)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OPAGatekeeper",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOpaGatekeeperJson",
+    };
+  } catch { return null; }
+}
+function parseKyvernoB194Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/kyverno/i.test(obj.source || "") || obj.kyverno)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Kyverno",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKyvernoB194Json",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 195 JSON parsers — Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft ──────────────────────────
+function parseMinervaLabsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/minerva/i.test(obj.source || "") || obj.minerva)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "MinervaLabs",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMinervaLabsJson",
+    };
+  } catch { return null; }
+}
+function parseDeepInstinctExtB195Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/deepinstinct/i.test(obj.source || "") || obj.deepinstinct)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DeepInstinct",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDeepInstinctExtB195Json",
+    };
+  } catch { return null; }
+}
+function parseMalwarebytesExtB195Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/malwarebytes/i.test(obj.source || "") || obj.malwarebytes)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Malwarebytes",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMalwarebytesExtB195Json",
+    };
+  } catch { return null; }
+}
+function parseBitdefenderExtB195Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/bitdefender/i.test(obj.source || "") || obj.bitdefender)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Bitdefender",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBitdefenderExtB195Json",
+    };
+  } catch { return null; }
+}
+function parseGridinSoftJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!(/gridinsoft/i.test(obj.source || "") || obj.gridinsoft)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GridinSoft",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGridinSoftJson",
     };
   } catch { return null; }
 }
@@ -49208,6 +50178,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const b189crossplaneJ = parseCrossplaneB189Json(line); if (b189crossplaneJ) return b189crossplaneJ;
     const b189ansibleTowerExtJ = parseAnsibleTowerExtJson(line); if (b189ansibleTowerExtJ) return b189ansibleTowerExtJ;
 
+    // ── Batch 191 JSON parsers — Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE Navigator
+    const b191cyborgSecurityJ = parseCyborgSecurityJson(line); if (b191cyborgSecurityJ) return b191cyborgSecurityJ;
+    const b191eclecticIqJ = parseEclecticIqJson(line); if (b191eclecticIqJ) return b191eclecticIqJ;
+    const b191rfHuntJ = parseRfHuntJson(line); if (b191rfHuntJ) return b191rfHuntJ;
+    const b191tqHuntJ = parseTqHuntJson(line); if (b191tqHuntJ) return b191tqHuntJ;
+    const b191mitreNavJ = parseMitreNavJson(line); if (b191mitreNavJ) return b191mitreNavJ;
+
+    // ── Batch 192 JSON parsers — BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard
+    const b192bitSightJ = parseBitSightJson(line); if (b192bitSightJ) return b192bitSightJ;
+    const b192securityScorecardJ = parseSecurityScorecardB192Json(line); if (b192securityScorecardJ) return b192securityScorecardJ;
+    const b192riskReconJ = parseRiskReconB192Json(line); if (b192riskReconJ) return b192riskReconJ;
+    const b192panoraysJ = parsePanoraysJson(line); if (b192panoraysJ) return b192panoraysJ;
+    const b192upGuardJ = parseUpGuardJson(line); if (b192upGuardJ) return b192upGuardJ;
+
+    // ── Batch 193 JSON parsers — Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext
+    const b193proofpointTapExtJ = parseProofpointTapExtJson(line); if (b193proofpointTapExtJ) return b193proofpointTapExtJ;
+    const b193mimecastExtJ = parseMimecastExtJson(line); if (b193mimecastExtJ) return b193mimecastExtJ;
+    const b193barracudaEmailExtJ = parseBarracudaEmailExtJson(line); if (b193barracudaEmailExtJ) return b193barracudaEmailExtJ;
+    const b193ciscoEmailExtJ = parseCiscoEmailExtJson(line); if (b193ciscoEmailExtJ) return b193ciscoEmailExtJ;
+    const b193agariExtJ = parseAgariExtJson(line); if (b193agariExtJ) return b193agariExtJ;
+
+    // ── Batch 194 JSON parsers — kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno
+    const b194kubeBenchJ = parseKubeBenchB194Json(line); if (b194kubeBenchJ) return b194kubeBenchJ;
+    const b194kubeHunterJ = parseKubeHunterB194Json(line); if (b194kubeHunterJ) return b194kubeHunterJ;
+    const b194polarisJ = parsePolarisJson(line); if (b194polarisJ) return b194polarisJ;
+    const b194opaGatekeeperJ = parseOpaGatekeeperJson(line); if (b194opaGatekeeperJ) return b194opaGatekeeperJ;
+    const b194kyvernoJ = parseKyvernoB194Json(line); if (b194kyvernoJ) return b194kyvernoJ;
+
+    // ── Batch 195 JSON parsers — Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft
+    const b195minervaLabsJ = parseMinervaLabsJson(line); if (b195minervaLabsJ) return b195minervaLabsJ;
+    const b195deepInstinctExtJ = parseDeepInstinctExtB195Json(line); if (b195deepInstinctExtJ) return b195deepInstinctExtJ;
+    const b195malwarebytesExtJ = parseMalwarebytesExtB195Json(line); if (b195malwarebytesExtJ) return b195malwarebytesExtJ;
+    const b195bitdefenderExtJ = parseBitdefenderExtB195Json(line); if (b195bitdefenderExtJ) return b195bitdefenderExtJ;
+    const b195gridinSoftJ = parseGridinSoftJson(line); if (b195gridinSoftJ) return b195gridinSoftJ;
+
     // ── Batch 190 JSON parsers — OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext
     const b190oneTrustExtJ = parseOneTrustExtJson(line); if (b190oneTrustExtJ) return b190oneTrustExtJ;
     const b190trustArcJ = parseTrustArcJson(line); if (b190trustArcJ) return b190trustArcJ;
@@ -53844,6 +54849,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   // 1120b. Ansible Tower extended awx or ansible tower/job/playbook/inventory event
   if (/\bawx\b/i.test(trimmed) || (/ansible/i.test(trimmed) && /tower|job|playbook|inventory/i.test(trimmed))) {
     const parsed = parseAnsibleTowerExtSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 191 — Threat Hunting Platforms (Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE ATT&CK Navigator) ──
+
+  // 1131. Cyborg Security cyborg-security event
+  if (/cyborg-security|CYBORG-SECURITY/i.test(trimmed)) {
+    const parsed = parseCyborgSecuritySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1132. EclecticIQ eclecticiq intel/indicator/hunt/sighting event
+  if (/eclecticiq/i.test(trimmed) && /intel|indicator|hunt|sighting/i.test(trimmed)) {
+    const parsed = parseEclecticIqSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1133. Recorded Future Hunt recorded-future hunt/detection/rule/yara event
+  if (/recorded-future/i.test(trimmed) && /hunt|detection|rule|yara/i.test(trimmed)) {
+    const parsed = parseRfHuntSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1134. ThreatQuotient Hunt threatq hunt/rule/sigma/yara event
+  if (/threatq/i.test(trimmed) && /hunt|rule|sigma|yara/i.test(trimmed)) {
+    const parsed = parseTqHuntSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1135. MITRE Navigator attack-navigator or MITRE-NAV event
+  if (/attack-navigator|MITRE-NAV/i.test(trimmed)) {
+    const parsed = parseMitreNavSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 192 — Security Ratings / Risk (BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard) ──
+
+  // 1136. BitSight bitsight rating/risk/finding/alert event
+  if (/bitsight/i.test(trimmed) && /rating|risk|finding|alert/i.test(trimmed)) {
+    const parsed = parseBitSightSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1137. SecurityScorecard securityscorecard score/finding/issue/grade event
+  if (/securityscorecard/i.test(trimmed) && /score|finding|issue|grade/i.test(trimmed)) {
+    const parsed = parseSecurityScorecardB192Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1138. RiskRecon riskrecon finding/risk/vendor/issue event
+  if (/riskrecon/i.test(trimmed) && /finding|risk|vendor|issue/i.test(trimmed)) {
+    const parsed = parseRiskReconB192Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1139. Panorays panorays vendor/risk/questionnaire/score event
+  if (/panorays/i.test(trimmed) && /vendor|risk|questionnaire|score/i.test(trimmed)) {
+    const parsed = parsePanoraysSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1140. UpGuard upguard risk/breach/finding/vendor event
+  if (/upguard/i.test(trimmed) && /risk|breach|finding|vendor/i.test(trimmed)) {
+    const parsed = parseUpGuardSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 193 — Email Security Extended (Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext) ──
+
+  // 1141. Proofpoint TAP extended proofpoint tap/click/message/campaign event
+  if (/proofpoint/i.test(trimmed) && /tap|click|message|campaign/i.test(trimmed)) {
+    const parsed = parseProofpointTapExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1142. Mimecast extended mimecast ttp/url/attachment/impersonation event
+  if (/mimecast/i.test(trimmed) && /ttp|url|attachment|impersonation/i.test(trimmed)) {
+    const parsed = parseMimecastExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1143. Barracuda Email extended barracuda email/spam/phish/quarantine event
+  if (/barracuda/i.test(trimmed) && /email|spam|phish|quarantine/i.test(trimmed)) {
+    const parsed = parseBarracudaEmailExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1144. Cisco Email extended ironport or cisco email/asyncos/spam/quarantine event
+  if (/ironport/i.test(trimmed) || (/cisco/i.test(trimmed) && /email|asyncos|spam|quarantine/i.test(trimmed))) {
+    const parsed = parseCiscoEmailExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1145. Agari extended agari dmarc/spf/dkim/brand event
+  if (/agari/i.test(trimmed) && /dmarc|spf|dkim|brand/i.test(trimmed)) {
+    const parsed = parseAgariExtSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 194 — Kubernetes Security Extended (kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno) ──
+
+  // 1146. kube-bench kube-bench check/test/cis/benchmark event
+  if (/kube-bench/i.test(trimmed) && /check|test|cis|benchmark/i.test(trimmed)) {
+    const parsed = parseKubeBenchSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1147. kube-hunter kube-hunter vulnerability/test/hunter/cluster event
+  if (/kube-hunter/i.test(trimmed) && /vulnerability|test|hunter|cluster/i.test(trimmed)) {
+    const parsed = parseKubeHunterB194Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1148. Polaris polaris check/score/workload/policy event
+  if (/polaris/i.test(trimmed) && /check|score|workload|policy/i.test(trimmed)) {
+    const parsed = parsePolarisSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1149. OPA Gatekeeper gatekeeper constraint/violation/policy/audit event
+  if (/gatekeeper/i.test(trimmed) && /constraint|violation|policy|audit/i.test(trimmed)) {
+    const parsed = parseOpaGatekeeperSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1150. Kyverno kyverno policy/validate/mutate/generate event
+  if (/kyverno/i.test(trimmed) && /policy|validate|mutate|generate/i.test(trimmed)) {
+    const parsed = parseKyvernoB194Syslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 195 — Cryptomining / Malware Detection (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) ──
+
+  // 1151. Minerva Labs minerva threat/process/prevent/vaccinate event
+  if (/minerva/i.test(trimmed) && /threat|process|prevent|vaccinate/i.test(trimmed)) {
+    const parsed = parseMinervaLabsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1152. Deep Instinct extended deepinstinct prediction/malware/ransomware/file event
+  if (/deepinstinct/i.test(trimmed) && /prediction|malware|ransomware|file/i.test(trimmed)) {
+    const parsed = parseDeepInstinctExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1153. Malwarebytes extended malwarebytes detection/quarantine/threat/block event
+  if (/malwarebytes/i.test(trimmed) && /detection|quarantine|threat|block/i.test(trimmed)) {
+    const parsed = parseMalwarebytesExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1154. Bitdefender extended bitdefender detection/quarantine/threat/event event
+  if (/bitdefender/i.test(trimmed) && /detection|quarantine|threat|event/i.test(trimmed)) {
+    const parsed = parseBitdefenderExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1155. GridinSoft gridinsoft threat/detect/malware/trojan event
+  if (/gridinsoft/i.test(trimmed) && /threat|detect|malware|trojan/i.test(trimmed)) {
+    const parsed = parseGridinSoftSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 190 — Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) ──
