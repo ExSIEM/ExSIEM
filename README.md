@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.3** | Free & Open Source | Enterprise-Grade Security | **2,417+ Log Parsers (215 Batches)**
+**Version 1.0.4** | Free & Open Source | Enterprise-Grade Security | **2,467+ Log Parsers (220 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,417+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,467+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,417+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,467+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,417+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,467+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,417+ log parsers** built across **215 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,467+ log parsers** built across **220 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -352,6 +352,11 @@ All formats produce the same normalized output:
 | 213 | Asset Management / CMDB (ServiceNow CMDB, Axonius, Armis ext, Claroty ext, Forescout eyeControl ext) |
 | 214 | Security Chaos Engineering (Gremlin, Chaos Monkey, Netflix Chaos, LitmusChaos, Steadybit) |
 | 215 | Extended Endpoint (Tanium ext, BigFix/HCL, Workspace ONE ext, Microsoft Intune ext, Jamf Pro ext) |
+| 216 | Extended Cloud Workload (Wiz ext, Orca ext, Lacework ext, Prisma Cloud ext, Sysdig Cloud ext) |
+| 217 | Threat Intelligence Extended (VirusTotal Enterprise, Shodan Monitor, Censys, BinaryEdge, GreyNoise Intelligence) |
+| 218 | Extended WAF / Bot (Cloudflare WAF ext, AWS WAF ext, Akamai Kona ext, Fastly WAF, Signal Sciences ext) |
+| 219 | Security Metrics / KPI (Splunk ITSI, ServiceNow SecOps ext, Devo ext, Swimlane ext, Rapid7 InsightOps) |
+| 220 | Extended Authentication (Duo Security ext, RSA SecurID ext, HYPR, Secret Double Octopus, Beyond Identity) |
 
 ### Platform Coverage by Category
 
@@ -615,6 +620,21 @@ Gremlin, Chaos Monkey, Netflix Chaos Engineering, LitmusChaos, Steadybit
 
 **Extended Endpoint Management**
 Tanium (extended), BigFix / HCL BigFix, VMware Workspace ONE (extended), Microsoft Intune (extended), Jamf Pro (extended)
+
+**Extended Cloud Workload**
+Wiz (extended), Orca Security (extended), Lacework (extended), Prisma Cloud (extended), Sysdig Cloud (extended)
+
+**Threat Intelligence Extended**
+VirusTotal Enterprise, Shodan Monitor, Censys, BinaryEdge, GreyNoise Intelligence
+
+**Extended WAF / Bot**
+Cloudflare WAF (extended), AWS WAF (extended), Akamai Kona (extended), Fastly WAF, Signal Sciences (extended)
+
+**Security Metrics / KPI**
+Splunk ITSI, ServiceNow SecOps (extended), Devo (extended), Swimlane (extended), Rapid7 InsightOps
+
+**Extended Authentication**
+Duo Security (extended), RSA SecurID (extended), HYPR Passwordless, Secret Double Octopus, Beyond Identity
 
 ---
 
