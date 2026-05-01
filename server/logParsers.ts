@@ -5482,6 +5482,104 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 111 — Medigate, Ordr, CyberX, Indegy, Zingbox/Palo Alto IoT Security ──────────────────
+
+// Medigate healthcare IoT security syslog
+//   medigate-server: device=MDG-infusion-pump-001 src_ip=10.1.2.3 dst_ip=10.4.5.6 risk_score=85 alert=unauthorized_access medigate_version=3.4.0
+function parseMedigateSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:medigate[.\-]server|medigate[.\-]sensor|medigate[.\-]proxy|medigate[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:device=MDG-|medigate_alert=|risk_score=|medigate_version=|protocol=HL7|protocol=DICOM|device_type=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const device = line.match(/device=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const riskScore = line.match(/risk_score=(\d+)/i)?.[1];
+  const alert = line.match(/alert=([\w_]+)/i)?.[1];
+  const lvl = alert ? "warn" : "info";
+  return {
+    timestamp: ts, source: "medigate", level: lvl, category: "iot-security",
+    message: `Medigate: device=${device ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${riskScore ? ` risk=${riskScore}` : ""}${alert ? ` alert=${alert}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, rawLine: line, parserUsed: "medigate-syslog",
+  };
+}
+
+// Ordr IoT security syslog
+//   ordr-server: device=ORD-camera-lobby src_ip=10.2.3.4 dst_ip=10.5.6.7 classification=IoT-Camera risk=HIGH ordr_version=7.2.0
+function parseOrdrSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ordr[.\-]server|ordr[.\-]sensor|ordr[.\-]proxy|ordr[.\-]fabric)\b/i.test(line)) return null;
+  if (!/\b(?:device=ORD-|ordr_alert=|classification=|ordr_version=|risk=HIGH|risk=CRITICAL|flow_score=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const device = line.match(/device=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const classification = line.match(/classification=([\w.\-]+)/i)?.[1];
+  const risk = line.match(/risk=([\w]+)/i)?.[1];
+  const lvl = risk === "CRITICAL" || risk === "HIGH" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "ordr", level: lvl, category: "iot-security",
+    message: `Ordr: device=${device ?? "?"}${classification ? ` class=${classification}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${risk ? ` risk=${risk}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, rawLine: line, parserUsed: "ordr-syslog",
+  };
+}
+
+// CyberX industrial security (now Microsoft Defender for IoT) syslog
+//   cyberx-server: asset=CXS-plc-line1 src_ip=10.3.4.5 dst_ip=10.6.7.8 protocol=Modbus alert=PLC_programming_download cyberx_version=22.1.3
+function parseCyberXSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cyberx[.\-]server|cyberx[.\-]sensor|cyberx[.\-]proxy|defender[.\-]iot)\b/i.test(line)) return null;
+  if (!/\b(?:asset=CXS-|cyberx_alert=|protocol=Modbus|protocol=DNP3|protocol=S7|cyberx_version=|alert=PLC|firmware_change=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const asset = line.match(/asset=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const protocol = line.match(/protocol=([\w]+)/i)?.[1];
+  const alert = line.match(/(?:cyberx_alert|alert)=([\w_]+)/i)?.[1];
+  const lvl = alert ? "warn" : "info";
+  return {
+    timestamp: ts, source: "cyberx", level: lvl, category: "ics-security",
+    message: `CyberX: asset=${asset ?? "?"}${protocol ? ` proto=${protocol}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${alert ? ` alert=${alert}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, protocol, rawLine: line, parserUsed: "cyberx-syslog",
+  };
+}
+
+// Indegy / Tenable OT Security syslog
+//   indegy-server: device=IDG-hmi-control src_ip=10.4.5.6 dst_ip=10.7.8.9 protocol=EtherNet/IP event=config_change severity=HIGH indegy_version=3.8.0
+function parseIndegySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:indegy[.\-]server|indegy[.\-]sensor|tenable[.\-]ot|indegy[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:device=IDG-|indegy_alert=|protocol=EtherNet\/IP|protocol=Profinet|indegy_version=|event=config_change|severity=HIGH)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const device = line.match(/device=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const protocol = line.match(/protocol=([\w\/.]+)/i)?.[1];
+  const event = line.match(/event=([\w_]+)/i)?.[1];
+  const severity = line.match(/severity=([\w]+)/i)?.[1];
+  const lvl = severity === "HIGH" || severity === "CRITICAL" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "indegy", level: lvl, category: "ics-security",
+    message: `Indegy: device=${device ?? "?"}${protocol ? ` proto=${protocol}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${event ? ` event=${event}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, protocol, rawLine: line, parserUsed: "indegy-syslog",
+  };
+}
+
+// Zingbox / Palo Alto IoT Security syslog
+//   zingbox-server: device=ZBX-smart-tv-conf src_ip=10.5.6.7 dst_ip=10.8.9.0 category=smart-device threat=lateral_movement zingbox_version=21.1.0
+function parseZingboxSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zingbox[.\-]server|zingbox[.\-]sensor|palo[.\-]alto[.\-]iot|iot[.\-]security[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:device=ZBX-|zingbox_alert=|category=smart|category=medical|zingbox_version=|threat=|anomaly_score=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const device = line.match(/device=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const category = line.match(/category=([\w.\-]+)/i)?.[1];
+  const threat = line.match(/threat=([\w_]+)/i)?.[1];
+  const lvl = threat ? "warn" : "info";
+  return {
+    timestamp: ts, source: "zingbox", level: lvl, category: "iot-security",
+    message: `Zingbox: device=${device ?? "?"}${category ? ` cat=${category}` : ""}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${threat ? ` threat=${threat}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, rawLine: line, parserUsed: "zingbox-syslog",
+  };
+}
+
 // ── Batch 110 — FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone ──────────
 
 // FreeRADIUS syslog
@@ -10934,6 +11032,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 111 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Medigate healthcare IoT JSON event
+//   { "device": "MDG-infusion-pump-001", "src_ip": "10.1.2.3", "risk_score": 85, "alert": "unauthorized_access", "medigate_version": "3.4.0" }
+function parseMedigateJson(obj: any): NormalizedLog | null {
+  if (!obj?.device || !/^MDG-/i.test(obj.device)) return null;
+  if (!obj?.medigate_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.alert ? "warn" : "info");
+  const msg = obj.message ?? `Medigate device=${obj.device} risk=${obj.risk_score ?? "?"} alert=${obj.alert ?? "none"}`;
+  return { timestamp: ts, source: "medigate", level: lvl, category: "iot-security", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, rawLine: JSON.stringify(obj), parserUsed: "medigate-json" };
+}
+
+// Ordr IoT security JSON event
+//   { "device": "ORD-camera-lobby", "classification": "IoT-Camera", "risk": "HIGH", "src_ip": "10.2.3.4", "ordr_version": "7.2.0" }
+function parseOrdrJson(obj: any): NormalizedLog | null {
+  if (!obj?.device || !/^ORD-/i.test(obj.device)) return null;
+  if (!obj?.ordr_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.risk === "CRITICAL" || obj.risk === "HIGH" ? "warn" : "info");
+  const msg = obj.message ?? `Ordr device=${obj.device} class=${obj.classification ?? "?"} risk=${obj.risk ?? "?"}`;
+  return { timestamp: ts, source: "ordr", level: lvl, category: "iot-security", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, rawLine: JSON.stringify(obj), parserUsed: "ordr-json" };
+}
+
+// CyberX / Microsoft Defender for IoT JSON event
+//   { "asset": "CXS-plc-line1", "protocol": "Modbus", "alert": "PLC_programming_download", "cyberx_version": "22.1.3" }
+function parseCyberXJson(obj: any): NormalizedLog | null {
+  if (!obj?.asset || !/^CXS-/i.test(obj.asset)) return null;
+  if (!obj?.cyberx_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.alert ? "warn" : "info");
+  const msg = obj.message ?? `CyberX asset=${obj.asset} proto=${obj.protocol ?? "?"} alert=${obj.alert ?? "none"}`;
+  return { timestamp: ts, source: "cyberx", level: lvl, category: "ics-security", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, protocol: obj.protocol, rawLine: JSON.stringify(obj), parserUsed: "cyberx-json" };
+}
+
+// Indegy / Tenable OT Security JSON event
+//   { "device": "IDG-hmi-control", "protocol": "EtherNet/IP", "event": "config_change", "severity": "HIGH", "indegy_version": "3.8.0" }
+function parseIndegyJson(obj: any): NormalizedLog | null {
+  if (!obj?.device || !/^IDG-/i.test(obj.device)) return null;
+  if (!obj?.indegy_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.severity === "HIGH" || obj.severity === "CRITICAL" ? "warn" : "info");
+  const msg = obj.message ?? `Indegy device=${obj.device} proto=${obj.protocol ?? "?"} event=${obj.event ?? "?"} severity=${obj.severity ?? "?"}`;
+  return { timestamp: ts, source: "indegy", level: lvl, category: "ics-security", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, protocol: obj.protocol, rawLine: JSON.stringify(obj), parserUsed: "indegy-json" };
+}
+
+// Zingbox / Palo Alto IoT Security JSON event
+//   { "device": "ZBX-smart-tv-conf", "category": "smart-device", "threat": "lateral_movement", "zingbox_version": "21.1.0" }
+function parseZingboxJson(obj: any): NormalizedLog | null {
+  if (!obj?.device || !/^ZBX-/i.test(obj.device)) return null;
+  if (!obj?.zingbox_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.threat ? "warn" : "info");
+  const msg = obj.message ?? `Zingbox device=${obj.device} cat=${obj.category ?? "?"} threat=${obj.threat ?? "none"}`;
+  return { timestamp: ts, source: "zingbox", level: lvl, category: "iot-security", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, rawLine: JSON.stringify(obj), parserUsed: "zingbox-json" };
 }
 
 // ── Batch 110 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -33891,6 +34046,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 111 JSON parsers — Medigate, Ordr, CyberX, Indegy, Zingbox
+    const medigateJ = parseMedigateJson(obj); if (medigateJ) return medigateJ;
+    const ordrJ = parseOrdrJson(obj); if (ordrJ) return ordrJ;
+    const cyberXJ = parseCyberXJson(obj); if (cyberXJ) return cyberXJ;
+    const indegyJ = parseIndegyJson(obj); if (indegyJ) return indegyJ;
+    const zingboxJ = parseZingboxJson(obj); if (zingboxJ) return zingboxJ;
+
     // ── Batch 110 JSON parsers — FreeRADIUS, PacketFence, Cisco WLC, Microsoft NPS, Ruckus SmartZone
     const freeRadiusJ = parseFreeRADIUSJson(obj); if (freeRadiusJ) return freeRadiusJ;
     const packetFenceJ = parsePacketFenceJson(obj); if (packetFenceJ) return packetFenceJ;
@@ -37714,6 +37876,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 111 — Medigate, Ordr, CyberX, Indegy, Zingbox/Palo Alto IoT Security ──────────────────
+
+  // 702. Medigate healthcare IoT
+  if (/\b(?:medigate[.\-]server|medigate[.\-]sensor|medigate[.\-]proxy|medigate[.\-]cloud)\b/i.test(trimmed) && /\b(?:device=MDG-|medigate_alert=|risk_score=|medigate_version=|protocol=HL7|protocol=DICOM|device_type=)\b/i.test(trimmed)) {
+    const parsed = parseMedigateSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 703. Ordr IoT security
+  if (/\b(?:ordr[.\-]server|ordr[.\-]sensor|ordr[.\-]proxy|ordr[.\-]fabric)\b/i.test(trimmed) && /\b(?:device=ORD-|ordr_alert=|classification=|ordr_version=|risk=HIGH|risk=CRITICAL|flow_score=)\b/i.test(trimmed)) {
+    const parsed = parseOrdrSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 704. CyberX / Microsoft Defender for IoT
+  if (/\b(?:cyberx[.\-]server|cyberx[.\-]sensor|cyberx[.\-]proxy|defender[.\-]iot)\b/i.test(trimmed) && /\b(?:asset=CXS-|cyberx_alert=|protocol=Modbus|protocol=DNP3|protocol=S7|cyberx_version=|alert=PLC|firmware_change=)\b/i.test(trimmed)) {
+    const parsed = parseCyberXSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 705. Indegy / Tenable OT Security
+  if (/\b(?:indegy[.\-]server|indegy[.\-]sensor|tenable[.\-]ot|indegy[.\-]proxy)\b/i.test(trimmed) && /\b(?:device=IDG-|indegy_alert=|protocol=EtherNet\/IP|protocol=Profinet|indegy_version=|event=config_change|severity=HIGH)\b/i.test(trimmed)) {
+    const parsed = parseIndegySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 706. Zingbox / Palo Alto IoT Security
+  if (/\b(?:zingbox[.\-]server|zingbox[.\-]sensor|palo[.\-]alto[.\-]iot|iot[.\-]security[.\-]server)\b/i.test(trimmed) && /\b(?:device=ZBX-|zingbox_alert=|category=smart|category=medical|zingbox_version=|threat=|anomaly_score=)\b/i.test(trimmed)) {
+    const parsed = parseZingboxSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 110 — FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone ──────────
 
   // 697. FreeRADIUS
@@ -41052,6 +41246,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 111: Medigate, Ordr, CyberX, Indegy, Zingbox/Palo Alto IoT Security ───────────────────
+  { name: "Medigate (syslog)", format: "Syslog/Text", vendors: "Medigate healthcare IoT security platform syslog", detector: "medigate-server|medigate-sensor keyword with device=MDG-|medigate_version=|risk_score=|protocol=HL7 fields" },
+  { name: "Ordr IoT (syslog)", format: "Syslog/Text", vendors: "Ordr connected device security platform syslog", detector: "ordr-server|ordr-sensor keyword with device=ORD-|ordr_version=|classification=|risk=HIGH fields" },
+  { name: "CyberX / MS Defender IoT (syslog)", format: "Syslog/Text", vendors: "CyberX / Microsoft Defender for IoT syslog", detector: "cyberx-server|defender-iot keyword with asset=CXS-|cyberx_version=|protocol=Modbus|alert=PLC fields" },
+  { name: "Indegy / Tenable OT (syslog)", format: "Syslog/Text", vendors: "Indegy / Tenable OT Security syslog", detector: "indegy-server|tenable-ot keyword with device=IDG-|indegy_version=|protocol=EtherNet/IP|event=config_change fields" },
+  { name: "Zingbox / PA IoT Security (syslog)", format: "Syslog/Text", vendors: "Zingbox / Palo Alto IoT Security syslog", detector: "zingbox-server|palo-alto-iot keyword with device=ZBX-|zingbox_version=|category=smart|threat= fields" },
+  { name: "Medigate (JSON)", format: "JSON", vendors: "Medigate healthcare IoT JSON event", detector: "device (MDG-*) + risk_score + alert + medigate_version in JSON" },
+  { name: "Ordr IoT (JSON)", format: "JSON", vendors: "Ordr connected device security JSON event", detector: "device (ORD-*) + classification + risk + ordr_version in JSON" },
+  { name: "CyberX / MS Defender IoT (JSON)", format: "JSON", vendors: "CyberX / Microsoft Defender for IoT JSON event", detector: "asset (CXS-*) + protocol + alert + cyberx_version in JSON" },
+  { name: "Indegy / Tenable OT (JSON)", format: "JSON", vendors: "Indegy / Tenable OT Security JSON event", detector: "device (IDG-*) + protocol + event + severity + indegy_version in JSON" },
+  { name: "Zingbox / PA IoT Security (JSON)", format: "JSON", vendors: "Zingbox / Palo Alto IoT Security JSON event", detector: "device (ZBX-*) + category + threat + zingbox_version in JSON" },
 
   // ── Batch 110: FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone ───────────
   { name: "FreeRADIUS (syslog)", format: "Syslog/Text", vendors: "FreeRADIUS authentication server syslog", detector: "freeradius-server|radiusd keyword with user=FRD-|freeradius_version=|auth_result=Access-Accept|realm= fields" },
