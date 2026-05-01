@@ -5482,6 +5482,103 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 112 — Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome ────────────────────────
+
+// Featurespace ARIC fraud detection syslog
+//   featurespace-server: entity=FSP-customer-001 src_ip=10.1.2.3 event=payment risk_score=0.92 action=block featurespace_version=8.2.0
+function parseFeaturespaceSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:featurespace[.\-]server|featurespace[.\-]proxy|aric[.\-]server|featurespace[.\-]engine)\b/i.test(line)) return null;
+  if (!/\b(?:entity=FSP-|featurespace_alert=|risk_score=|featurespace_version=|event=payment|event=login|action=block)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const entity = line.match(/entity=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const event = line.match(/event=([\w_]+)/i)?.[1];
+  const riskScore = line.match(/risk_score=([\d.]+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1];
+  const lvl = action === "block" || (riskScore && parseFloat(riskScore) > 0.8) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "featurespace", level: lvl, category: "fraud-detection",
+    message: `Featurespace: entity=${entity ?? "?"}${event ? ` event=${event}` : ""}${srcIp ? ` src=${srcIp}` : ""}${riskScore ? ` risk=${riskScore}` : ""}${action ? ` action=${action}` : ""}`,
+    sourceIp: srcIp, action, rawLine: line, parserUsed: "featurespace-syslog",
+  };
+}
+
+// NICE Actimize financial crime syslog
+//   actimize-server: account=ACT-acct-001 user=customer src_ip=10.2.3.4 alert_type=AML_suspicious amount=50000 actimize_version=9.3.0
+function parseActimizeSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:actimize[.\-]server|actimize[.\-]proxy|nice[.\-]actimize|actimize[.\-]engine)\b/i.test(line)) return null;
+  if (!/\b(?:account=ACT-|actimize_alert=|alert_type=AML|alert_type=SAR|actimize_version=|amount=|case_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const account = line.match(/account=([\w.\-/]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const alertType = line.match(/alert_type=([\w_]+)/i)?.[1];
+  const amount = line.match(/amount=(\d+)/i)?.[1];
+  const caseId = line.match(/case_id=([\w.\-]+)/i)?.[1];
+  const lvl = alertType ? "warn" : "info";
+  return {
+    timestamp: ts, source: "actimize", level: lvl, category: "financial-crime",
+    message: `Actimize: account=${account ?? "?"}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${alertType ? ` alert=${alertType}` : ""}${amount ? ` amount=${amount}` : ""}${caseId ? ` case=${caseId}` : ""}`,
+    sourceIp: srcIp, user, rawLine: line, parserUsed: "actimize-syslog",
+  };
+}
+
+// Jumio identity verification syslog
+//   jumio-server: transaction=JUM-tx-001 user=JUM-user@corp.com src_ip=10.3.4.5 doc_type=passport result=APPROVED jumio_version=4.2.0
+function parseJumioSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:jumio[.\-]server|jumio[.\-]proxy|jumio[.\-]netverify|jumio[.\-]api)\b/i.test(line)) return null;
+  if (!/\b(?:transaction=JUM-|jumio_alert=|doc_type=|jumio_version=|result=APPROVED|result=REJECTED|result=WARNING)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const transaction = line.match(/transaction=([\w.\-/]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const docType = line.match(/doc_type=([\w]+)/i)?.[1];
+  const result = line.match(/result=([\w]+)/i)?.[1];
+  const lvl = result === "REJECTED" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "jumio", level: lvl, category: "identity-verification",
+    message: `Jumio: tx=${transaction ?? "?"}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${docType ? ` doc=${docType}` : ""}${result ? ` result=${result}` : ""}`,
+    sourceIp: srcIp, user, action: result, rawLine: line, parserUsed: "jumio-syslog",
+  };
+}
+
+// Sumsub KYC/AML verification syslog
+//   sumsub-server: applicant=SMB-applicant-001 src_ip=10.4.5.6 check_type=KYC result=GREEN level=basic sumsub_version=1.8.0
+function parseSumsubSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sumsub[.\-]server|sumsub[.\-]proxy|sumsub[.\-]api|sumsub[.\-]webhook)\b/i.test(line)) return null;
+  if (!/\b(?:applicant=SMB-|sumsub_alert=|check_type=KYC|check_type=AML|sumsub_version=|result=GREEN|result=RED|result=YELLOW)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const applicant = line.match(/applicant=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const checkType = line.match(/check_type=([\w]+)/i)?.[1];
+  const result = line.match(/result=([\w]+)/i)?.[1];
+  const lvl = result === "RED" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "sumsub", level: lvl, category: "kyc-aml",
+    message: `Sumsub: applicant=${applicant ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${checkType ? ` check=${checkType}` : ""}${result ? ` result=${result}` : ""}`,
+    sourceIp: srcIp, action: result, rawLine: line, parserUsed: "sumsub-syslog",
+  };
+}
+
+// DataDome bot protection syslog
+//   datadome-server: endpoint=DDM-/api/login src_ip=10.5.6.7 bot_score=0.95 action=block bot_type=credential_stuffing datadome_version=3.8.0
+function parseDataDomeSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:datadome[.\-]server|datadome[.\-]proxy|datadome[.\-]agent|datadome[.\-]module)\b/i.test(line)) return null;
+  if (!/\b(?:endpoint=DDM-|datadome_alert=|bot_score=|datadome_version=|action=block|bot_type=|action=challenge)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const endpoint = line.match(/endpoint=([\w.\-/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const botScore = line.match(/bot_score=([\d.]+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1];
+  const botType = line.match(/bot_type=([\w_]+)/i)?.[1];
+  const lvl = action === "block" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "datadome", level: lvl, category: "bot-protection",
+    message: `DataDome: endpoint=${endpoint ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${botScore ? ` score=${botScore}` : ""}${botType ? ` type=${botType}` : ""}${action ? ` action=${action}` : ""}`,
+    sourceIp: srcIp, action, rawLine: line, parserUsed: "datadome-syslog",
+  };
+}
+
 // ── Batch 111 — Medigate, Ordr, CyberX, Indegy, Zingbox/Palo Alto IoT Security ──────────────────
 
 // Medigate healthcare IoT security syslog
@@ -11032,6 +11129,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 112 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Featurespace ARIC JSON event
+//   { "entity": "FSP-customer-001", "event": "payment", "risk_score": 0.92, "action": "block", "featurespace_version": "8.2.0" }
+function parseFeaturespaceJson(obj: any): NormalizedLog | null {
+  if (!obj?.entity || !/^FSP-/i.test(obj.entity)) return null;
+  if (!obj?.featurespace_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.action === "block" || (obj.risk_score && obj.risk_score > 0.8) ? "warn" : "info");
+  const msg = obj.message ?? `Featurespace entity=${obj.entity} event=${obj.event ?? "?"} risk=${obj.risk_score ?? "?"} action=${obj.action ?? "?"}`;
+  return { timestamp: ts, source: "featurespace", level: lvl, category: "fraud-detection", message: msg, sourceIp: obj.src_ip, action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "featurespace-json" };
+}
+
+// NICE Actimize JSON event
+//   { "account": "ACT-acct-001", "user": "customer", "alert_type": "AML_suspicious", "amount": 50000, "actimize_version": "9.3.0" }
+function parseActimizeJson(obj: any): NormalizedLog | null {
+  if (!obj?.account || !/^ACT-/i.test(obj.account)) return null;
+  if (!obj?.actimize_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.alert_type ? "warn" : "info");
+  const msg = obj.message ?? `Actimize account=${obj.account} alert=${obj.alert_type ?? "none"} amount=${obj.amount ?? "?"} case=${obj.case_id ?? "?"}`;
+  return { timestamp: ts, source: "actimize", level: lvl, category: "financial-crime", message: msg, sourceIp: obj.src_ip, user: obj.user, rawLine: JSON.stringify(obj), parserUsed: "actimize-json" };
+}
+
+// Jumio identity verification JSON event
+//   { "transaction": "JUM-tx-001", "doc_type": "passport", "result": "APPROVED", "jumio_version": "4.2.0" }
+function parseJumioJson(obj: any): NormalizedLog | null {
+  if (!obj?.transaction || !/^JUM-/i.test(obj.transaction)) return null;
+  if (!obj?.jumio_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.result === "REJECTED" ? "warn" : "info");
+  const msg = obj.message ?? `Jumio tx=${obj.transaction} doc=${obj.doc_type ?? "?"} result=${obj.result ?? "?"}`;
+  return { timestamp: ts, source: "jumio", level: lvl, category: "identity-verification", message: msg, sourceIp: obj.src_ip, user: obj.user, action: obj.result, rawLine: JSON.stringify(obj), parserUsed: "jumio-json" };
+}
+
+// Sumsub KYC/AML JSON event
+//   { "applicant": "SMB-applicant-001", "check_type": "KYC", "result": "GREEN", "sumsub_version": "1.8.0" }
+function parseSumsubJson(obj: any): NormalizedLog | null {
+  if (!obj?.applicant || !/^SMB-/i.test(obj.applicant)) return null;
+  if (!obj?.sumsub_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.result === "RED" ? "warn" : "info");
+  const msg = obj.message ?? `Sumsub applicant=${obj.applicant} check=${obj.check_type ?? "?"} result=${obj.result ?? "?"}`;
+  return { timestamp: ts, source: "sumsub", level: lvl, category: "kyc-aml", message: msg, sourceIp: obj.src_ip, action: obj.result, rawLine: JSON.stringify(obj), parserUsed: "sumsub-json" };
+}
+
+// DataDome bot protection JSON event
+//   { "endpoint": "DDM-/api/login", "bot_score": 0.95, "action": "block", "bot_type": "credential_stuffing", "datadome_version": "3.8.0" }
+function parseDataDomeJson(obj: any): NormalizedLog | null {
+  if (!obj?.endpoint || !/^DDM-/i.test(obj.endpoint)) return null;
+  if (!obj?.datadome_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.action === "block" ? "warn" : "info");
+  const msg = obj.message ?? `DataDome endpoint=${obj.endpoint} score=${obj.bot_score ?? "?"} type=${obj.bot_type ?? "?"} action=${obj.action ?? "?"}`;
+  return { timestamp: ts, source: "datadome", level: lvl, category: "bot-protection", message: msg, sourceIp: obj.src_ip, action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "datadome-json" };
 }
 
 // ── Batch 111 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -34046,6 +34200,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 112 JSON parsers — Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome
+    const featurespaceJ = parseFeaturespaceJson(obj); if (featurespaceJ) return featurespaceJ;
+    const actimizeJ = parseActimizeJson(obj); if (actimizeJ) return actimizeJ;
+    const jumioJ = parseJumioJson(obj); if (jumioJ) return jumioJ;
+    const sumsubJ = parseSumsubJson(obj); if (sumsubJ) return sumsubJ;
+    const dataDomeJ = parseDataDomeJson(obj); if (dataDomeJ) return dataDomeJ;
+
     // ── Batch 111 JSON parsers — Medigate, Ordr, CyberX, Indegy, Zingbox
     const medigateJ = parseMedigateJson(obj); if (medigateJ) return medigateJ;
     const ordrJ = parseOrdrJson(obj); if (ordrJ) return ordrJ;
@@ -37876,6 +38037,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 112 — Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome ────────────────────────
+
+  // 707. Featurespace ARIC fraud detection
+  if (/\b(?:featurespace[.\-]server|featurespace[.\-]proxy|aric[.\-]server|featurespace[.\-]engine)\b/i.test(trimmed) && /\b(?:entity=FSP-|featurespace_alert=|risk_score=|featurespace_version=|event=payment|event=login|action=block)\b/i.test(trimmed)) {
+    const parsed = parseFeaturespaceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 708. NICE Actimize financial crime
+  if (/\b(?:actimize[.\-]server|actimize[.\-]proxy|nice[.\-]actimize|actimize[.\-]engine)\b/i.test(trimmed) && /\b(?:account=ACT-|actimize_alert=|alert_type=AML|alert_type=SAR|actimize_version=|amount=|case_id=)\b/i.test(trimmed)) {
+    const parsed = parseActimizeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 709. Jumio identity verification
+  if (/\b(?:jumio[.\-]server|jumio[.\-]proxy|jumio[.\-]netverify|jumio[.\-]api)\b/i.test(trimmed) && /\b(?:transaction=JUM-|jumio_alert=|doc_type=|jumio_version=|result=APPROVED|result=REJECTED|result=WARNING)\b/i.test(trimmed)) {
+    const parsed = parseJumioSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 710. Sumsub KYC/AML
+  if (/\b(?:sumsub[.\-]server|sumsub[.\-]proxy|sumsub[.\-]api|sumsub[.\-]webhook)\b/i.test(trimmed) && /\b(?:applicant=SMB-|sumsub_alert=|check_type=KYC|check_type=AML|sumsub_version=|result=GREEN|result=RED)\b/i.test(trimmed)) {
+    const parsed = parseSumsubSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 711. DataDome bot protection
+  if (/\b(?:datadome[.\-]server|datadome[.\-]proxy|datadome[.\-]agent|datadome[.\-]module)\b/i.test(trimmed) && /\b(?:endpoint=DDM-|datadome_alert=|bot_score=|datadome_version=|action=block|bot_type=|action=challenge)\b/i.test(trimmed)) {
+    const parsed = parseDataDomeSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 111 — Medigate, Ordr, CyberX, Indegy, Zingbox/Palo Alto IoT Security ──────────────────
 
   // 702. Medigate healthcare IoT
@@ -41246,6 +41439,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 112: Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome ─────────────────────────
+  { name: "Featurespace ARIC (syslog)", format: "Syslog/Text", vendors: "Featurespace ARIC adaptive fraud detection syslog", detector: "featurespace-server|aric-server keyword with entity=FSP-|featurespace_version=|risk_score=|action=block fields" },
+  { name: "NICE Actimize (syslog)", format: "Syslog/Text", vendors: "NICE Actimize financial crime management syslog", detector: "actimize-server|nice-actimize keyword with account=ACT-|actimize_version=|alert_type=AML|amount= fields" },
+  { name: "Jumio (syslog)", format: "Syslog/Text", vendors: "Jumio identity verification platform syslog", detector: "jumio-server|jumio-netverify keyword with transaction=JUM-|jumio_version=|doc_type=|result=APPROVED fields" },
+  { name: "Sumsub (syslog)", format: "Syslog/Text", vendors: "Sumsub KYC/AML verification platform syslog", detector: "sumsub-server|sumsub-api keyword with applicant=SMB-|sumsub_version=|check_type=KYC|result=GREEN fields" },
+  { name: "DataDome (syslog)", format: "Syslog/Text", vendors: "DataDome bot protection platform syslog", detector: "datadome-server|datadome-agent keyword with endpoint=DDM-|datadome_version=|bot_score=|bot_type= fields" },
+  { name: "Featurespace ARIC (JSON)", format: "JSON", vendors: "Featurespace ARIC fraud detection JSON event", detector: "entity (FSP-*) + event + risk_score + action + featurespace_version in JSON" },
+  { name: "NICE Actimize (JSON)", format: "JSON", vendors: "NICE Actimize financial crime JSON event", detector: "account (ACT-*) + alert_type + amount + actimize_version in JSON" },
+  { name: "Jumio (JSON)", format: "JSON", vendors: "Jumio identity verification JSON event", detector: "transaction (JUM-*) + doc_type + result + jumio_version in JSON" },
+  { name: "Sumsub (JSON)", format: "JSON", vendors: "Sumsub KYC/AML verification JSON event", detector: "applicant (SMB-*) + check_type + result + sumsub_version in JSON" },
+  { name: "DataDome (JSON)", format: "JSON", vendors: "DataDome bot protection JSON event", detector: "endpoint (DDM-*) + bot_score + bot_type + action + datadome_version in JSON" },
 
   // ── Batch 111: Medigate, Ordr, CyberX, Indegy, Zingbox/Palo Alto IoT Security ───────────────────
   { name: "Medigate (syslog)", format: "Syslog/Text", vendors: "Medigate healthcare IoT security platform syslog", detector: "medigate-server|medigate-sensor keyword with device=MDG-|medigate_version=|risk_score=|protocol=HL7 fields" },
