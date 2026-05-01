@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.4.0** | Free & Open Source | Enterprise-Grade Security | **3,767+ Log Parsers (350 Batches)**
+**Version 1.4.1** | Free & Open Source | Enterprise-Grade Security | **3,817+ Log Parsers (355 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,767+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,817+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,767+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,817+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,767+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,817+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,767+ log parsers** built across **350 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,817+ log parsers** built across **355 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -487,6 +487,11 @@ All formats produce the same normalized output:
 | 348 | Extended Application Performance Security (New Relic Vulnerability Mgmt, Datadog ASM ext, AppDynamics Cisco Secure, Dynatrace AppSec ext, Sumo Logic Application Observability) |
 | 349 | Extended Cloud Multi-Cloud Posture (Wiz Multi-Cloud ext, Orca Multi-Cloud ext, Lacework Multi-Cloud ext, Prisma Cloud Multi-Cloud ext, CrowdStrike Falcon Cloud Security ext) |
 | 350 | Universal Coverage Final Pass (Open Source SIEM Federation, Cross-Cloud Audit Aggregation, Unified Identity Risk Score, Universal Asset Telemetry, Federated Threat Intelligence Mesh) |
+| 351 | Quantum Resistant Cryptography Telemetry (NIST PQC Algorithm Audit/Kyber-Dilithium, CRYSTALS-Kyber Key Exchange, FALCON Signature Audit, SPHINCS+ Hash-Based Signature, BIKE/HQC Code-Based Crypto Audit) |
+| 352 | Distributed Ledger Audit (Hyperledger Fabric Audit, R3 Corda Audit, Ethereum Enterprise Audit, Quorum/ConsenSys Audit, Hedera Hashgraph Audit) |
+| 353 | Confidential Computing Audit (Intel SGX Attestation, AMD SEV-SNP Audit, Azure Confidential VMs Audit, AWS Nitro Enclaves Audit, GCP Confidential VMs Audit) |
+| 354 | Extended Industrial Cybersecurity (TXOne Networks, Otorio RAM2, Mission Secure, OPSWAT Industrial, Owl Cyber Defense Diodes) |
+| 355 | Edge Computing Security (AWS IoT Greengrass, Azure IoT Edge, Google Distributed Cloud Edge, Cisco Edge Intelligence, Cloudflare Workers Audit) |
 
 ### Platform Coverage by Category
 
@@ -1155,6 +1160,21 @@ Wiz Multi-Cloud (extended), Orca Multi-Cloud (extended), Lacework Multi-Cloud (e
 
 **Universal Coverage Final Pass**
 Open Source SIEM Federation, Cross-Cloud Audit Aggregation, Unified Identity Risk Score, Universal Asset Telemetry, Federated Threat Intelligence Mesh
+
+**Quantum Resistant Cryptography Telemetry**
+NIST PQC Algorithm Audit (Kyber/Dilithium), CRYSTALS-Kyber Key Exchange, FALCON Signature Audit, SPHINCS+ Hash-Based Signature Audit, BIKE / HQC Code-Based Crypto Audit
+
+**Distributed Ledger Audit**
+Hyperledger Fabric Audit, R3 Corda Audit, Ethereum Enterprise Audit, Quorum (ConsenSys) Audit, Hedera Hashgraph Audit
+
+**Confidential Computing Audit**
+Intel SGX Attestation, AMD SEV-SNP Audit, Azure Confidential VMs Audit, AWS Nitro Enclaves Audit, GCP Confidential VMs Audit
+
+**Extended Industrial Cybersecurity**
+TXOne Networks, Otorio RAM2, Mission Secure, OPSWAT Industrial, Owl Cyber Defense (Data Diodes)
+
+**Edge Computing Security**
+AWS IoT Greengrass, Azure IoT Edge, Google Distributed Cloud Edge, Cisco Edge Intelligence, Cloudflare Workers Audit
 
 ---
 
