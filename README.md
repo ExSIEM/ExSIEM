@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.5** | Free & Open Source | Enterprise-Grade Security | **2,517+ Log Parsers (225 Batches)**
+**Version 1.0.6** | Free & Open Source | Enterprise-Grade Security | **2,567+ Log Parsers (230 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,517+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,567+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,517+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,567+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,517+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,567+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,517+ log parsers** built across **225 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,567+ log parsers** built across **230 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -362,6 +362,11 @@ All formats produce the same normalized output:
 | 223 | Extended Firewall (Palo Alto ext analytics, FortiGate ext, Check Point ext, Cisco Firepower ext, Juniper SRX ext) |
 | 224 | Security Orchestration Extended (Cortex XSOAR ext, Splunk SOAR ext, Microsoft Sentinel SOAR, IBM SOAR ext, ServiceNow ITSM Security) |
 | 225 | Extended Log Collection (Elastic Beats ext, Fluentd ext, Logstash ext, Vector/Datadog, OpenTelemetry Collector) |
+| 226 | Extended Network Detection (Corelight ext, ExtraHop Reveal(x) ext, Darktrace ext, Vectra AI ext, IronNet CyberDefense) |
+| 227 | Cloud Storage Security (Varonis ext, Digital Guardian ext, Nightfall AI, Polymer DLP, Elastica/Broadcom) |
+| 228 | Extended VPN / Remote Access (Cisco AnyConnect ext, GlobalProtect ext, Pulse Secure ext, Fortinet SSL-VPN ext, Citrix Gateway ext) |
+| 229 | HR / Workforce Systems (Workday Security, SAP SuccessFactors, Oracle HCM Cloud, ADP Workforce Now, UKG Pro) |
+| 230 | Extended Compliance (Qualys Policy Compliance ext, Tenable SC ext, Rapid7 Nexpose ext, Tripwire IP360 ext, Nessus Network Monitor ext) |
 
 ### Platform Coverage by Category
 
@@ -655,6 +660,21 @@ Cortex XSOAR (extended), Splunk SOAR (extended), Microsoft Sentinel SOAR, IBM SO
 
 **Extended Log Collection**
 Elastic Beats (extended), Fluentd (extended), Logstash (extended), Vector (Datadog), OpenTelemetry Collector
+
+**Extended Network Detection**
+Corelight (extended), ExtraHop Reveal(x) (extended), Darktrace (extended), Vectra AI (extended), IronNet CyberDefense
+
+**Cloud Storage Security**
+Varonis (extended), Digital Guardian (extended), Nightfall AI, Polymer DLP, Elastica (Broadcom)
+
+**Extended VPN / Remote Access**
+Cisco AnyConnect (extended), GlobalProtect (extended), Pulse Secure (extended), Fortinet SSL-VPN (extended), Citrix Gateway (extended)
+
+**HR / Workforce Systems**
+Workday Security, SAP SuccessFactors, Oracle HCM Cloud, ADP Workforce Now, UKG Pro
+
+**Extended Compliance**
+Qualys Policy Compliance (extended), Tenable SC (extended), Rapid7 Nexpose (extended), Tripwire IP360 (extended), Nessus Network Monitor (extended)
 
 ---
 
