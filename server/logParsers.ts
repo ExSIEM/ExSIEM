@@ -7097,6 +7097,491 @@ function parseSquareSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 186 — HR / Insider Threat Platforms (Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems) ──────────────────────────────────────────────
+function parseVeriatoSyslog(line: string): NormalizedLog | null {
+  if (!(/veriato/i.test(line) && /user|session|activity|alert/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Veriato",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVeriatoSyslog",
+  };
+}
+function parseTeramindSyslog(line: string): NormalizedLog | null {
+  if (!(/teramind/i.test(line) && /activity|user|alert|policy/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Teramind",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTeramindSyslog",
+  };
+}
+function parseAwarenessTechSyslog(line: string): NormalizedLog | null {
+  if (!(/awareness-tech/i.test(line) || /\bISPY\b/.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AwarenessTechnologies",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAwarenessTechSyslog",
+  };
+}
+function parseObserveItSyslog(line: string): NormalizedLog | null {
+  if (!(/observeit/i.test(line) || /observe-it/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ObserveIT",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseObserveItSyslog",
+  };
+}
+function parseDtexSyslog(line: string): NormalizedLog | null {
+  if (!(/dtex/i.test(line) && /user|activity|threat|behavior/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "DtexSystems",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDtexSyslog",
+  };
+}
+
+// ── Batch 187 — Network Access Control Extended (Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse Policy Secure) ──────────────────────────────────────────────
+function parseCiscoIseExtSyslog(line: string): NormalizedLog | null {
+  if (!(/\bise\b/i.test(line) && /radius|posture|policy|endpoint|auth/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CiscoISE",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCiscoIseExtSyslog",
+  };
+}
+function parseArubaClearPassExtSyslog(line: string): NormalizedLog | null {
+  if (!(/clearpass/i.test(line) && /radius|posture|guest|endpoint/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ArubaClearPass",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseArubaClearPassExtSyslog",
+  };
+}
+function parseForescoutExtSyslog(line: string): NormalizedLog | null {
+  if (!(/forescout/i.test(line) && /device|policy|compliance|segment/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Forescout",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseForescoutExtSyslog",
+  };
+}
+function parseBradfordNacSyslog(line: string): NormalizedLog | null {
+  if (!(/bradford/i.test(line) && /nac|network|sentry|guest/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BradfordNetworks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBradfordNacSyslog",
+  };
+}
+function parsePulsePolicySyslog(line: string): NormalizedLog | null {
+  if (!(/pulse/i.test(line) && /secure|policy|access|radius/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "PulsePolicySecure",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePulsePolicySyslog",
+  };
+}
+
+// ── Batch 188 — Endpoint Detection Extended (Tanium extended, Carbon Black extended, Cybereason ext, ReaQta, Morphisec ext) ──────────────────────────────────────────────
+function parseTaniumExtSyslog(line: string): NormalizedLog | null {
+  if (!(/tanium/i.test(line) && /question|sensor|action|compliance/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Tanium",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTaniumExtSyslog",
+  };
+}
+function parseCarbonBlackExtSyslog(line: string): NormalizedLog | null {
+  if (!(/carbonblack/i.test(line) && /watchlist|feed|process|alert/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CarbonBlack",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCarbonBlackExtSyslog",
+  };
+}
+function parseCybereasonExtSyslog(line: string): NormalizedLog | null {
+  if (!(/cybereason/i.test(line) && /malop|detection|process|connection/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cybereason",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCybereasonExtSyslog",
+  };
+}
+function parseReaQtaExtSyslog(line: string): NormalizedLog | null {
+  if (!(/reaqta/i.test(line) && /event|process|alert|threat/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ReaQta",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseReaQtaExtSyslog",
+  };
+}
+function parseMorphisecExtSyslog(line: string): NormalizedLog | null {
+  if (!(/morphisec/i.test(line) && /event|threat|process|memory/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Morphisec",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMorphisecExtSyslog",
+  };
+}
+
+// ── Batch 189 — Cloud Infrastructure Extended (Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext) ──────────────────────────────────────────────
+function parseTerraformCloudSyslog(line: string): NormalizedLog | null {
+  if (!(/terraform/i.test(line) && /cloud|run|plan|apply|workspace/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "TerraformCloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTerraformCloudSyslog",
+  };
+}
+function parsePulumiSyslog(line: string): NormalizedLog | null {
+  if (!(/pulumi/i.test(line) && /stack|update|resource|event/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Pulumi",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePulumiSyslog",
+  };
+}
+function parseAwsCdkSyslog(line: string): NormalizedLog | null {
+  if (!(/aws-cdk/i.test(line) || (/\bcdk\b/i.test(line) && /stack|construct|deploy|synth/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWSCDK",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAwsCdkSyslog",
+  };
+}
+function parseCrossplaneB189Syslog(line: string): NormalizedLog | null {
+  if (!(/crossplane/i.test(line) && /managed|composite|claim|provider/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Crossplane",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCrossplaneB189Syslog",
+  };
+}
+function parseAnsibleTowerExtSyslog(line: string): NormalizedLog | null {
+  if (!(/\bawx\b/i.test(line) || (/ansible/i.test(line) && /tower|job|playbook|inventory/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AnsibleTower",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAnsibleTowerExtSyslog",
+  };
+}
+
+// ── Batch 190 — Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) ──────────────────────────────────────────────
+function parseOneTrustExtSyslog(line: string): NormalizedLog | null {
+  if (!(/onetrust/i.test(line) && /consent|dsar|privacy|cookie/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OneTrust",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOneTrustExtSyslog",
+  };
+}
+function parseTrustArcSyslog(line: string): NormalizedLog | null {
+  if (!(/trustarc/i.test(line) && /consent|cookie|privacy|dsar/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "TrustArc",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTrustArcSyslog",
+  };
+}
+function parsePrivitarSyslog(line: string): NormalizedLog | null {
+  if (!(/privitar/i.test(line) && /privacy|data|policy|pipeline/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Privitar",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePrivitarSyslog",
+  };
+}
+function parseBigIdExtSyslog(line: string): NormalizedLog | null {
+  if (!(/bigid/i.test(line) && /scan|risk|data|consent/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BigID",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBigIdExtSyslog",
+  };
+}
+function parseSecuritiAiSyslog(line: string): NormalizedLog | null {
+  if (!(/securiti/i.test(line) && /consent|dsar|risk|privacy/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SecuritiAi",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSecuritiAiSyslog",
+  };
+}
+
 // ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──────────────────────────────────────────────
 function parseLenelSyslog(line: string): NormalizedLog | null {
   if (!(/lenel/i.test(line) && /access|alarm|door|badge|event/i.test(line))) return null;
@@ -19985,6 +20470,491 @@ function parseSquareJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseSquareJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 186 JSON parsers — Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems ──────────────────────────
+function parseVeriatoJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.veriato && obj.source !== 'veriato') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Veriato",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVeriatoJson",
+    };
+  } catch { return null; }
+}
+function parseTeramindJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.teramind && obj.source !== 'teramind') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Teramind",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTeramindJson",
+    };
+  } catch { return null; }
+}
+function parseAwarenessTechJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.awareness_tech && obj.source !== 'awareness-tech' && !obj.ispy) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AwarenessTechnologies",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAwarenessTechJson",
+    };
+  } catch { return null; }
+}
+function parseObserveItJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.observeit && obj.source !== 'observeit' && obj.source !== 'observe-it') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ObserveIT",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseObserveItJson",
+    };
+  } catch { return null; }
+}
+function parseDtexJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.dtex && obj.source !== 'dtex') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "DtexSystems",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDtexJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 187 JSON parsers — Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse Policy Secure ──────────────────────────
+function parseCiscoIseExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ise && obj.source !== 'ise') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CiscoISE",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCiscoIseExtJson",
+    };
+  } catch { return null; }
+}
+function parseArubaClearPassExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.clearpass && obj.source !== 'clearpass') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ArubaClearPass",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseArubaClearPassExtJson",
+    };
+  } catch { return null; }
+}
+function parseForescoutExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.forescout && obj.source !== 'forescout') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Forescout",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseForescoutExtJson",
+    };
+  } catch { return null; }
+}
+function parseBradfordNacJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bradford && obj.source !== 'bradford') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BradfordNetworks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBradfordNacJson",
+    };
+  } catch { return null; }
+}
+function parsePulsePolicyJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.pulse && obj.source !== 'pulse-policy-secure') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "PulsePolicySecure",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePulsePolicyJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 188 JSON parsers — Tanium extended, Carbon Black extended, Cybereason ext, ReaQta, Morphisec ext ──────────────────────────
+function parseTaniumExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.tanium && obj.source !== 'tanium') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Tanium",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTaniumExtJson",
+    };
+  } catch { return null; }
+}
+function parseCarbonBlackExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.carbonblack && obj.source !== 'carbonblack') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CarbonBlack",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCarbonBlackExtJson",
+    };
+  } catch { return null; }
+}
+function parseCybereasonExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cybereason && obj.source !== 'cybereason') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cybereason",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCybereasonExtJson",
+    };
+  } catch { return null; }
+}
+function parseReaQtaExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.reaqta && obj.source !== 'reaqta') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ReaQta",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseReaQtaExtJson",
+    };
+  } catch { return null; }
+}
+function parseMorphisecExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.morphisec && obj.source !== 'morphisec') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Morphisec",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMorphisecExtJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 189 JSON parsers — Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext ──────────────────────────
+function parseTerraformCloudJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.terraform_cloud && obj.source !== 'terraform-cloud') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "TerraformCloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTerraformCloudJson",
+    };
+  } catch { return null; }
+}
+function parsePulumiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.pulumi && obj.source !== 'pulumi') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Pulumi",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePulumiJson",
+    };
+  } catch { return null; }
+}
+function parseAwsCdkJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.aws_cdk && obj.source !== 'aws-cdk') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWSCDK",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAwsCdkJson",
+    };
+  } catch { return null; }
+}
+function parseCrossplaneB189Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.crossplane && obj.source !== 'crossplane') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Crossplane",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCrossplaneB189Json",
+    };
+  } catch { return null; }
+}
+function parseAnsibleTowerExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.awx && obj.source !== 'awx' && obj.source !== 'ansible-tower') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AnsibleTower",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAnsibleTowerExtJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 190 JSON parsers — OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext ──────────────────────────
+function parseOneTrustExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.onetrust && obj.source !== 'onetrust') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OneTrust",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOneTrustExtJson",
+    };
+  } catch { return null; }
+}
+function parseTrustArcJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.trustarc && obj.source !== 'trustarc') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "TrustArc",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTrustArcJson",
+    };
+  } catch { return null; }
+}
+function parsePrivitarJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.privitar && obj.source !== 'privitar') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Privitar",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePrivitarJson",
+    };
+  } catch { return null; }
+}
+function parseBigIdExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bigid && obj.source !== 'bigid') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BigID",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBigIdExtJson",
+    };
+  } catch { return null; }
+}
+function parseSecuritiAiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.securiti && obj.source !== 'securiti') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SecuritiAi",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSecuritiAiJson",
     };
   } catch { return null; }
 }
@@ -48210,6 +49180,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const b174toastPosJ = parseToastPosJson(line); if (b174toastPosJ) return b174toastPosJ;
     const b174squareJ = parseSquareJson(line); if (b174squareJ) return b174squareJ;
 
+    // ── Batch 186 JSON parsers — Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems
+    const b186veriatoJ = parseVeriatoJson(line); if (b186veriatoJ) return b186veriatoJ;
+    const b186teramindJ = parseTeramindJson(line); if (b186teramindJ) return b186teramindJ;
+    const b186awarenessTechJ = parseAwarenessTechJson(line); if (b186awarenessTechJ) return b186awarenessTechJ;
+    const b186observeItJ = parseObserveItJson(line); if (b186observeItJ) return b186observeItJ;
+    const b186dtexJ = parseDtexJson(line); if (b186dtexJ) return b186dtexJ;
+
+    // ── Batch 187 JSON parsers — Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse Policy Secure
+    const b187ciscoIseExtJ = parseCiscoIseExtJson(line); if (b187ciscoIseExtJ) return b187ciscoIseExtJ;
+    const b187arubaClearPassExtJ = parseArubaClearPassExtJson(line); if (b187arubaClearPassExtJ) return b187arubaClearPassExtJ;
+    const b187forescoutExtJ = parseForescoutExtJson(line); if (b187forescoutExtJ) return b187forescoutExtJ;
+    const b187bradfordNacJ = parseBradfordNacJson(line); if (b187bradfordNacJ) return b187bradfordNacJ;
+    const b187pulsePolicyJ = parsePulsePolicyJson(line); if (b187pulsePolicyJ) return b187pulsePolicyJ;
+
+    // ── Batch 188 JSON parsers — Tanium extended, Carbon Black extended, Cybereason ext, ReaQta, Morphisec ext
+    const b188taniumExtJ = parseTaniumExtJson(line); if (b188taniumExtJ) return b188taniumExtJ;
+    const b188carbonBlackExtJ = parseCarbonBlackExtJson(line); if (b188carbonBlackExtJ) return b188carbonBlackExtJ;
+    const b188cybereasonExtJ = parseCybereasonExtJson(line); if (b188cybereasonExtJ) return b188cybereasonExtJ;
+    const b188reaQtaExtJ = parseReaQtaExtJson(line); if (b188reaQtaExtJ) return b188reaQtaExtJ;
+    const b188morphisecExtJ = parseMorphisecExtJson(line); if (b188morphisecExtJ) return b188morphisecExtJ;
+
+    // ── Batch 189 JSON parsers — Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext
+    const b189terraformCloudJ = parseTerraformCloudJson(line); if (b189terraformCloudJ) return b189terraformCloudJ;
+    const b189pulumiJ = parsePulumiJson(line); if (b189pulumiJ) return b189pulumiJ;
+    const b189awsCdkJ = parseAwsCdkJson(line); if (b189awsCdkJ) return b189awsCdkJ;
+    const b189crossplaneJ = parseCrossplaneB189Json(line); if (b189crossplaneJ) return b189crossplaneJ;
+    const b189ansibleTowerExtJ = parseAnsibleTowerExtJson(line); if (b189ansibleTowerExtJ) return b189ansibleTowerExtJ;
+
+    // ── Batch 190 JSON parsers — OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext
+    const b190oneTrustExtJ = parseOneTrustExtJson(line); if (b190oneTrustExtJ) return b190oneTrustExtJ;
+    const b190trustArcJ = parseTrustArcJson(line); if (b190trustArcJ) return b190trustArcJ;
+    const b190privitarJ = parsePrivitarJson(line); if (b190privitarJ) return b190privitarJ;
+    const b190bigIdExtJ = parseBigIdExtJson(line); if (b190bigIdExtJ) return b190bigIdExtJ;
+    const b190securitiAiJ = parseSecuritiAiJson(line); if (b190securitiAiJ) return b190securitiAiJ;
+
     // ── Batch 185 JSON parsers — Lenel, Software House, Genetec, Milestone XProtect, Bosch Video
     const b185lenelJ = parseLenelJson(line); if (b185lenelJ) return b185lenelJ;
     const b185softwareHouseJ = parseSoftwareHouseJson(line); if (b185softwareHouseJ) return b185softwareHouseJ;
@@ -52747,6 +53752,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   // 1100. Square payment/transaction/pos/reader event
   if (/\bsquare\b/i.test(trimmed) && /payment|transaction|pos|reader/i.test(trimmed)) {
     const parsed = parseSquareSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 186 — HR / Insider Threat Platforms (Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems) ──
+
+  // 1101. Veriato user/session/activity/alert event
+  if (/veriato/i.test(trimmed) && /user|session|activity|alert/i.test(trimmed)) {
+    const parsed = parseVeriatoSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1102. Teramind activity/user/alert/policy event
+  if (/teramind/i.test(trimmed) && /activity|user|alert|policy/i.test(trimmed)) {
+    const parsed = parseTeramindSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1103. Awareness Technologies awareness-tech or ISPY event
+  if (/awareness-tech/i.test(trimmed) || /\bISPY\b/.test(trimmed)) {
+    const parsed = parseAwarenessTechSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1104. ObserveIT observeit or observe-it event
+  if (/observeit/i.test(trimmed) || /observe-it/i.test(trimmed)) {
+    const parsed = parseObserveItSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1105. Dtex Systems dtex user/activity/threat/behavior event
+  if (/dtex/i.test(trimmed) && /user|activity|threat|behavior/i.test(trimmed)) {
+    const parsed = parseDtexSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 187 — Network Access Control Extended (Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse Policy Secure) ──
+
+  // 1106. Cisco ISE extended ise radius/posture/policy/endpoint/auth event
+  if (/\bise\b/i.test(trimmed) && /radius|posture|policy|endpoint|auth/i.test(trimmed)) {
+    const parsed = parseCiscoIseExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1107. Aruba ClearPass extended clearpass radius/posture/guest/endpoint event
+  if (/clearpass/i.test(trimmed) && /radius|posture|guest|endpoint/i.test(trimmed)) {
+    const parsed = parseArubaClearPassExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1108. Forescout extended forescout device/policy/compliance/segment event
+  if (/forescout/i.test(trimmed) && /device|policy|compliance|segment/i.test(trimmed)) {
+    const parsed = parseForescoutExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1109. Bradford Networks bradford nac/network/sentry/guest event
+  if (/bradford/i.test(trimmed) && /nac|network|sentry|guest/i.test(trimmed)) {
+    const parsed = parseBradfordNacSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1110. Pulse Policy Secure pulse secure/policy/access/radius event
+  if (/pulse/i.test(trimmed) && /secure|policy|access|radius/i.test(trimmed)) {
+    const parsed = parsePulsePolicySyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 188 — Endpoint Detection Extended (Tanium extended, Carbon Black extended, Cybereason ext, ReaQta, Morphisec ext) ──
+
+  // 1111b. Tanium extended tanium question/sensor/action/compliance event
+  if (/tanium/i.test(trimmed) && /question|sensor|action|compliance/i.test(trimmed)) {
+    const parsed = parseTaniumExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1112b. Carbon Black extended carbonblack watchlist/feed/process/alert event
+  if (/carbonblack/i.test(trimmed) && /watchlist|feed|process|alert/i.test(trimmed)) {
+    const parsed = parseCarbonBlackExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1113b. Cybereason extended cybereason malop/detection/process/connection event
+  if (/cybereason/i.test(trimmed) && /malop|detection|process|connection/i.test(trimmed)) {
+    const parsed = parseCybereasonExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1114b. ReaQta extended reaqta event/process/alert/threat event
+  if (/reaqta/i.test(trimmed) && /event|process|alert|threat/i.test(trimmed)) {
+    const parsed = parseReaQtaExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1115b. Morphisec extended morphisec event/threat/process/memory event
+  if (/morphisec/i.test(trimmed) && /event|threat|process|memory/i.test(trimmed)) {
+    const parsed = parseMorphisecExtSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 189 — Cloud Infrastructure Extended (Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext) ──
+
+  // 1116b. Terraform Cloud terraform cloud/run/plan/apply/workspace event
+  if (/terraform/i.test(trimmed) && /cloud|run|plan|apply|workspace/i.test(trimmed)) {
+    const parsed = parseTerraformCloudSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1117b. Pulumi pulumi stack/update/resource/event event
+  if (/pulumi/i.test(trimmed) && /stack|update|resource|event/i.test(trimmed)) {
+    const parsed = parsePulumiSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1118b. AWS CDK aws-cdk or cdk stack/construct/deploy/synth event
+  if (/aws-cdk/i.test(trimmed) || (/\bcdk\b/i.test(trimmed) && /stack|construct|deploy|synth/i.test(trimmed))) {
+    const parsed = parseAwsCdkSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1119b. Crossplane (B189) crossplane managed/composite/claim/provider event
+  if (/crossplane/i.test(trimmed) && /managed|composite|claim|provider/i.test(trimmed)) {
+    const parsed = parseCrossplaneB189Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1120b. Ansible Tower extended awx or ansible tower/job/playbook/inventory event
+  if (/\bawx\b/i.test(trimmed) || (/ansible/i.test(trimmed) && /tower|job|playbook|inventory/i.test(trimmed))) {
+    const parsed = parseAnsibleTowerExtSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 190 — Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) ──
+
+  // 1121. OneTrust extended onetrust consent/dsar/privacy/cookie event
+  if (/onetrust/i.test(trimmed) && /consent|dsar|privacy|cookie/i.test(trimmed)) {
+    const parsed = parseOneTrustExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1122. TrustArc trustarc consent/cookie/privacy/dsar event
+  if (/trustarc/i.test(trimmed) && /consent|cookie|privacy|dsar/i.test(trimmed)) {
+    const parsed = parseTrustArcSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1123. Privitar privitar privacy/data/policy/pipeline event
+  if (/privitar/i.test(trimmed) && /privacy|data|policy|pipeline/i.test(trimmed)) {
+    const parsed = parsePrivitarSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1124. BigID extended bigid scan/risk/data/consent event
+  if (/bigid/i.test(trimmed) && /scan|risk|data|consent/i.test(trimmed)) {
+    const parsed = parseBigIdExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1125. Securiti.ai extended securiti consent/dsar/risk/privacy event
+  if (/securiti/i.test(trimmed) && /consent|dsar|risk|privacy/i.test(trimmed)) {
+    const parsed = parseSecuritiAiSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──
