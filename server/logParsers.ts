@@ -5482,6 +5482,105 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 110 — FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone ──────────
+
+// FreeRADIUS syslog
+//   freeradius-server: user=FRD-jsmith@corp.com src_ip=10.1.2.3 nas_ip=10.0.0.1 auth_result=Access-Accept realm=corp.com freeradius_version=3.2.3
+function parseFreeRADIUSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:freeradius[.\-]server|freeradius[.\-]proxy|radiusd|freeradius[.\-]auth)\b/i.test(line)) return null;
+  if (!/\b(?:user=FRD-|freeradius_alert=|nas_ip=|freeradius_version=|auth_result=Access-Accept|auth_result=Access-Reject|realm=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const nasIp = line.match(/nas_ip=([\d.]+)/i)?.[1];
+  const authResult = line.match(/auth_result=([\w\-]+)/i)?.[1];
+  const realm = line.match(/realm=([\w.\-]+)/i)?.[1];
+  const lvl = authResult === "Access-Reject" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "freeradius", level: lvl, category: "network-access-control",
+    message: `FreeRADIUS: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${nasIp ? ` nas=${nasIp}` : ""}${authResult ? ` result=${authResult}` : ""}${realm ? ` realm=${realm}` : ""}`,
+    sourceIp: srcIp, user, action: authResult, rawLine: line, parserUsed: "freeradius-syslog",
+  };
+}
+
+// PacketFence NAC syslog
+//   packetfence-server: mac=PFN-aa:bb:cc:dd:ee:ff user=guest src_ip=10.2.3.4 vlan=quarantine status=registered packetfence_version=13.1.0
+function parsePacketFenceSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:packetfence[.\-]server|packetfence[.\-]proxy|packetfence[.\-]api|pf[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:mac=PFN-|packetfence_alert=|vlan=|packetfence_version=|status=registered|status=unregistered|role=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const mac = line.match(/mac=([\w.\-:]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const vlan = line.match(/vlan=([\w]+)/i)?.[1];
+  const status = line.match(/status=([\w]+)/i)?.[1];
+  const lvl = vlan === "quarantine" || status === "unregistered" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "packetfence", level: lvl, category: "network-access-control",
+    message: `PacketFence: mac=${mac ?? "?"}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${vlan ? ` vlan=${vlan}` : ""}${status ? ` status=${status}` : ""}`,
+    sourceIp: srcIp, user, rawLine: line, parserUsed: "packetfence-syslog",
+  };
+}
+
+// Cisco WLC (Wireless LAN Controller) syslog
+//   cisco-wlc: ap=CWL-ap-floor2 client_mac=aa:bb:cc:dd:ee:01 src_ip=10.3.4.5 ssid=CorpWiFi auth=802.1x result=associated wlc_version=8.10.185
+function parseCiscoWLCSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cisco[.\-]wlc|wlc[.\-]server|cisco[.\-]wireless|aireos[.\-]controller)\b/i.test(line)) return null;
+  if (!/\b(?:ap=CWL-|wlc_alert=|ssid=|wlc_version=|auth=802\.1x|result=associated|client_mac=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ap = line.match(/ap=([\w.\-]+)/i)?.[1];
+  const clientMac = line.match(/client_mac=([\w:]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const ssid = line.match(/ssid=([\w.\-]+)/i)?.[1];
+  const result = line.match(/result=([\w]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "cisco-wlc", level: lvl, category: "wireless",
+    message: `CiscoWLC: ap=${ap ?? "?"}${clientMac ? ` client=${clientMac}` : ""}${srcIp ? ` src=${srcIp}` : ""}${ssid ? ` ssid=${ssid}` : ""}${result ? ` result=${result}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "cisco-wlc-syslog",
+  };
+}
+
+// Microsoft NPS (Network Policy Server) syslog
+//   microsoft-nps: user=NPS-jdoe@corp.com src_ip=10.4.5.6 nas_ip=10.0.0.2 policy=VPN-Users result=Access-Accept nps_version=6.3.9600
+function parseMicrosoftNPSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:microsoft[.\-]nps|nps[.\-]server|windows[.\-]nps|ias[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:user=NPS-|nps_alert=|policy=|nps_version=|result=Access-Accept|result=Access-Reject|nas_ip=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=([\w.\-@/]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const nasIp = line.match(/nas_ip=([\d.]+)/i)?.[1];
+  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const result = line.match(/result=([\w\-]+)/i)?.[1];
+  const lvl = result === "Access-Reject" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "microsoft-nps", level: lvl, category: "network-access-control",
+    message: `MicrosoftNPS: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${nasIp ? ` nas=${nasIp}` : ""}${policy ? ` policy=${policy}` : ""}${result ? ` result=${result}` : ""}`,
+    sourceIp: srcIp, user, action: result, rawLine: line, parserUsed: "microsoft-nps-syslog",
+  };
+}
+
+// Ruckus SmartZone syslog
+//   ruckus-smartzone: ap=RSZ-ap-lobby client=aa:bb:cc:dd:ee:02 src_ip=10.5.6.7 ssid=GuestWiFi event=client_associated smartzone_version=6.1.2
+function parseRuckusSmartZoneSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ruckus[.\-]smartzone|smartzone[.\-]server|sz[.\-]controller|ruckus[.\-]controller)\b/i.test(line)) return null;
+  if (!/\b(?:ap=RSZ-|smartzone_alert=|ssid=|smartzone_version=|event=client_associated|event=client_disconnected|client=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const ap = line.match(/ap=([\w.\-]+)/i)?.[1];
+  const client = line.match(/client=([\w:]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const ssid = line.match(/ssid=([\w.\-]+)/i)?.[1];
+  const event = line.match(/event=([\w_]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "ruckus-smartzone", level: lvl, category: "wireless",
+    message: `RuckusSmartZone: ap=${ap ?? "?"}${client ? ` client=${client}` : ""}${srcIp ? ` src=${srcIp}` : ""}${ssid ? ` ssid=${ssid}` : ""}${event ? ` event=${event}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "ruckus-smartzone-syslog",
+  };
+}
+
 // ── Batch 109 — Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard ─────────────────────
 
 // Notary v2 / TUF syslog
@@ -10835,6 +10934,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 110 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// FreeRADIUS JSON event
+//   { "user": "FRD-jsmith@corp.com", "nas_ip": "10.0.0.1", "auth_result": "Access-Accept", "realm": "corp.com", "freeradius_version": "3.2.3" }
+function parseFreeRADIUSJson(obj: any): NormalizedLog | null {
+  if (!obj?.user || !/^FRD-/i.test(obj.user)) return null;
+  if (!obj?.freeradius_version || !obj?.auth_result) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.auth_result === "Access-Reject" ? "warn" : "info");
+  const msg = obj.message ?? `FreeRADIUS user=${obj.user} nas=${obj.nas_ip ?? "?"} result=${obj.auth_result} realm=${obj.realm ?? "?"}`;
+  return { timestamp: ts, source: "freeradius", level: lvl, category: "network-access-control", message: msg, sourceIp: obj.src_ip, user: obj.user, action: obj.auth_result, rawLine: JSON.stringify(obj), parserUsed: "freeradius-json" };
+}
+
+// PacketFence NAC JSON event
+//   { "mac": "PFN-aa:bb:cc:dd:ee:ff", "user": "guest", "vlan": "quarantine", "status": "registered", "packetfence_version": "13.1.0" }
+function parsePacketFenceJson(obj: any): NormalizedLog | null {
+  if (!obj?.mac || !/^PFN-/i.test(obj.mac)) return null;
+  if (!obj?.packetfence_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.vlan === "quarantine" || obj.status === "unregistered" ? "warn" : "info");
+  const msg = obj.message ?? `PacketFence mac=${obj.mac} user=${obj.user ?? "?"} vlan=${obj.vlan ?? "?"} status=${obj.status ?? "?"}`;
+  return { timestamp: ts, source: "packetfence", level: lvl, category: "network-access-control", message: msg, sourceIp: obj.src_ip, user: obj.user, rawLine: JSON.stringify(obj), parserUsed: "packetfence-json" };
+}
+
+// Cisco WLC JSON event
+//   { "ap": "CWL-ap-floor2", "client_mac": "aa:bb:cc:dd:ee:01", "ssid": "CorpWiFi", "result": "associated", "wlc_version": "8.10.185" }
+function parseCiscoWLCJson(obj: any): NormalizedLog | null {
+  if (!obj?.ap || !/^CWL-/i.test(obj.ap)) return null;
+  if (!obj?.wlc_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `CiscoWLC ap=${obj.ap} client=${obj.client_mac ?? "?"} ssid=${obj.ssid ?? "?"} result=${obj.result ?? "?"}`;
+  return { timestamp: ts, source: "cisco-wlc", level: lvl, category: "wireless", message: msg, sourceIp: obj.src_ip, rawLine: JSON.stringify(obj), parserUsed: "cisco-wlc-json" };
+}
+
+// Microsoft NPS JSON event
+//   { "user": "NPS-jdoe@corp.com", "nas_ip": "10.0.0.2", "policy": "VPN-Users", "result": "Access-Accept", "nps_version": "6.3.9600" }
+function parseMicrosoftNPSJson(obj: any): NormalizedLog | null {
+  if (!obj?.user || !/^NPS-/i.test(obj.user)) return null;
+  if (!obj?.nps_version || !obj?.result) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.result === "Access-Reject" ? "warn" : "info");
+  const msg = obj.message ?? `MicrosoftNPS user=${obj.user} nas=${obj.nas_ip ?? "?"} policy=${obj.policy ?? "?"} result=${obj.result}`;
+  return { timestamp: ts, source: "microsoft-nps", level: lvl, category: "network-access-control", message: msg, sourceIp: obj.src_ip, user: obj.user, action: obj.result, rawLine: JSON.stringify(obj), parserUsed: "microsoft-nps-json" };
+}
+
+// Ruckus SmartZone JSON event
+//   { "ap": "RSZ-ap-lobby", "client": "aa:bb:cc:dd:ee:02", "ssid": "GuestWiFi", "event": "client_associated", "smartzone_version": "6.1.2" }
+function parseRuckusSmartZoneJson(obj: any): NormalizedLog | null {
+  if (!obj?.ap || !/^RSZ-/i.test(obj.ap)) return null;
+  if (!obj?.smartzone_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `RuckusSmartZone ap=${obj.ap} client=${obj.client ?? "?"} ssid=${obj.ssid ?? "?"} event=${obj.event ?? "?"}`;
+  return { timestamp: ts, source: "ruckus-smartzone", level: lvl, category: "wireless", message: msg, sourceIp: obj.src_ip, rawLine: JSON.stringify(obj), parserUsed: "ruckus-smartzone-json" };
 }
 
 // ── Batch 109 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -33735,6 +33891,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 110 JSON parsers — FreeRADIUS, PacketFence, Cisco WLC, Microsoft NPS, Ruckus SmartZone
+    const freeRadiusJ = parseFreeRADIUSJson(obj); if (freeRadiusJ) return freeRadiusJ;
+    const packetFenceJ = parsePacketFenceJson(obj); if (packetFenceJ) return packetFenceJ;
+    const ciscoWLCJ = parseCiscoWLCJson(obj); if (ciscoWLCJ) return ciscoWLCJ;
+    const msNpsJ = parseMicrosoftNPSJson(obj); if (msNpsJ) return msNpsJ;
+    const ruckusSZJ = parseRuckusSmartZoneJson(obj); if (ruckusSZJ) return ruckusSZJ;
+
     // ── Batch 109 JSON parsers — Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard
     const notaryJ = parseNotaryJson(obj); if (notaryJ) return notaryJ;
     const dockerScoutJ = parseDockerScoutJson(obj); if (dockerScoutJ) return dockerScoutJ;
@@ -37551,6 +37714,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 110 — FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone ──────────
+
+  // 697. FreeRADIUS
+  if (/\b(?:freeradius[.\-]server|freeradius[.\-]proxy|radiusd|freeradius[.\-]auth)\b/i.test(trimmed) && /\b(?:user=FRD-|freeradius_alert=|nas_ip=|freeradius_version=|auth_result=Access-Accept|auth_result=Access-Reject|realm=)\b/i.test(trimmed)) {
+    const parsed = parseFreeRADIUSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 698. PacketFence NAC
+  if (/\b(?:packetfence[.\-]server|packetfence[.\-]proxy|packetfence[.\-]api|pf[.\-]server)\b/i.test(trimmed) && /\b(?:mac=PFN-|packetfence_alert=|vlan=|packetfence_version=|status=registered|status=unregistered|role=)\b/i.test(trimmed)) {
+    const parsed = parsePacketFenceSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 699. Cisco WLC
+  if (/\b(?:cisco[.\-]wlc|wlc[.\-]server|cisco[.\-]wireless|aireos[.\-]controller)\b/i.test(trimmed) && /\b(?:ap=CWL-|wlc_alert=|ssid=|wlc_version=|auth=802\.1x|result=associated|client_mac=)\b/i.test(trimmed)) {
+    const parsed = parseCiscoWLCSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 700. Microsoft NPS
+  if (/\b(?:microsoft[.\-]nps|nps[.\-]server|windows[.\-]nps|ias[.\-]server)\b/i.test(trimmed) && /\b(?:user=NPS-|nps_alert=|policy=|nps_version=|result=Access-Accept|result=Access-Reject|nas_ip=)\b/i.test(trimmed)) {
+    const parsed = parseMicrosoftNPSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 701. Ruckus SmartZone
+  if (/\b(?:ruckus[.\-]smartzone|smartzone[.\-]server|sz[.\-]controller|ruckus[.\-]controller)\b/i.test(trimmed) && /\b(?:ap=RSZ-|smartzone_alert=|ssid=|smartzone_version=|event=client_associated|event=client_disconnected|client=)\b/i.test(trimmed)) {
+    const parsed = parseRuckusSmartZoneSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 109 — Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard ─────────────────────
 
   // 692. Notary v2 / TUF
@@ -40857,6 +41052,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 110: FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone ───────────
+  { name: "FreeRADIUS (syslog)", format: "Syslog/Text", vendors: "FreeRADIUS authentication server syslog", detector: "freeradius-server|radiusd keyword with user=FRD-|freeradius_version=|auth_result=Access-Accept|realm= fields" },
+  { name: "PacketFence NAC (syslog)", format: "Syslog/Text", vendors: "PacketFence network access control syslog", detector: "packetfence-server|pf-server keyword with mac=PFN-|packetfence_version=|vlan=|status=registered fields" },
+  { name: "Cisco WLC (syslog)", format: "Syslog/Text", vendors: "Cisco Wireless LAN Controller syslog", detector: "cisco-wlc|aireos-controller keyword with ap=CWL-|wlc_version=|ssid=|result=associated fields" },
+  { name: "Microsoft NPS (syslog)", format: "Syslog/Text", vendors: "Microsoft Network Policy Server (RADIUS) syslog", detector: "microsoft-nps|nps-server keyword with user=NPS-|nps_version=|policy=|result=Access-Accept fields" },
+  { name: "Ruckus SmartZone (syslog)", format: "Syslog/Text", vendors: "Ruckus SmartZone wireless controller syslog", detector: "ruckus-smartzone|sz-controller keyword with ap=RSZ-|smartzone_version=|ssid=|event=client_associated fields" },
+  { name: "FreeRADIUS (JSON)", format: "JSON", vendors: "FreeRADIUS authentication server JSON event", detector: "user (FRD-*) + nas_ip + auth_result + realm + freeradius_version in JSON" },
+  { name: "PacketFence NAC (JSON)", format: "JSON", vendors: "PacketFence NAC JSON event", detector: "mac (PFN-*) + user + vlan + status + packetfence_version in JSON" },
+  { name: "Cisco WLC (JSON)", format: "JSON", vendors: "Cisco Wireless LAN Controller JSON event", detector: "ap (CWL-*) + client_mac + ssid + result + wlc_version in JSON" },
+  { name: "Microsoft NPS (JSON)", format: "JSON", vendors: "Microsoft Network Policy Server JSON event", detector: "user (NPS-*) + nas_ip + policy + result + nps_version in JSON" },
+  { name: "Ruckus SmartZone (JSON)", format: "JSON", vendors: "Ruckus SmartZone wireless controller JSON event", detector: "ap (RSZ-*) + client + ssid + event + smartzone_version in JSON" },
 
   // ── Batch 109: Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard ──────────────────────
   { name: "Notary v2/TUF (syslog)", format: "Syslog/Text", vendors: "Notary v2 / The Update Framework syslog", detector: "notary-server|tuf-server keyword with artifact=NTV-|notary_version=|action=sign|result=verified fields" },
