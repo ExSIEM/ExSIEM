@@ -5379,6 +5379,129 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 95 — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ───────────────────────
+
+// CodeQL syslog
+//   codeql-runner: repo=myorg/myapp language=javascript alert_id=CQL-js-001 rule_id=js/sql-injection severity=high status=new codeql_version=2.15 codeql_alert=1
+function parseCodeQLSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:codeql[.\-]runner|codeql[.\-]cli|codeql[.\-]action|codeql[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:alert_id=CQL-|codeql_alert=|rule_id=|language=javascript|language=python|severity=high|severity=critical|status=new|codeql_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const alertId = line.match(/alert_id=(CQL-\S+)/)?.[1] ?? line.match(/alert_id=(\S+)/)?.[1];
+  const repo = line.match(/repo=(\S+)/)?.[1] ?? "unknown";
+  const language = line.match(/language=(\S+)/)?.[1];
+  const ruleId = line.match(/rule_id=(\S+)/)?.[1];
+  const severity = line.match(/severity=(\S+)/)?.[1];
+  const status = line.match(/status=(\S+)/)?.[1];
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "codeql",
+    level,
+    category: "sast",
+    message: `CodeQL: repo=${repo}${language ? ` lang=${language}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"}${alertId ? ` alert=${alertId}` : ""}${status ? ` status=${status}` : ""}`,
+    rawLine: line,
+    parserUsed: "codeql-syslog",
+  };
+}
+
+// GitHub Advanced Security (GHAS) syslog
+//   ghas-action: repo=myorg/myapp alert_type=code_scanning tool=CodeQL rule_id=js/sql-injection severity=high alert_number=42 state=open ghas_alert=1
+function parseGHASSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:ghas[.\-]action|github[.\-]advanced[.\-]security|ghas[.\-]server|github[.\-]advsec)\b/i.test(line)) return null;
+  if (!/\b(?:ghas_alert=|alert_type=code_scanning|alert_type=secret_scanning|alert_type=dependabot|alert_number=|state=open|state=dismissed)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const repo = line.match(/repo=(\S+)/)?.[1] ?? "unknown";
+  const alertType = line.match(/alert_type=(\S+)/)?.[1] ?? "unknown";
+  const tool = line.match(/tool=(\S+)/)?.[1];
+  const ruleId = line.match(/rule_id=(\S+)/)?.[1];
+  const severity = line.match(/severity=(\S+)/)?.[1];
+  const alertNum = line.match(/alert_number=(\d+)/)?.[1];
+  const state = line.match(/state=(\S+)/)?.[1];
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "github-advanced-security",
+    level,
+    category: "sast",
+    message: `GHAS: repo=${repo} type=${alertType}${tool ? ` tool=${tool}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"}${alertNum ? ` #${alertNum}` : ""} state=${state ?? "?"}`,
+    rawLine: line,
+    parserUsed: "ghas-syslog",
+  };
+}
+
+// Horusec syslog
+//   horusec-cli: repo=myapp language=Go severity=CRITICAL rule_id=HS-GOLANG-1 file_path=cmd/server/main.go line=42 commit=abc123 horusec_version=2.9 horusec_alert=1
+function parseHorusecSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:horusec[.\-]cli|horusec[.\-]runner|horusec[.\-]manager|horusec[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:horusec_alert=|rule_id=HS-|severity=CRITICAL|severity=HIGH|horusec_version=|file_path=|language=Go|language=Java|language=Python)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const repo = line.match(/repo=(\S+)/)?.[1] ?? "unknown";
+  const language = line.match(/language=(\S+)/)?.[1];
+  const severity = line.match(/severity=(\S+)/)?.[1];
+  const ruleId = line.match(/rule_id=(\S+)/)?.[1];
+  const filePath = line.match(/file_path=(\S+)/)?.[1];
+  const lineNum = line.match(/line=(\d+)/)?.[1];
+  const level = /CRITICAL|HIGH/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "horusec",
+    level,
+    category: "sast",
+    message: `Horusec: repo=${repo}${language ? ` lang=${language}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"}${filePath ? ` file=${filePath}` : ""}${lineNum ? `:${lineNum}` : ""}`,
+    rawLine: line,
+    parserUsed: "horusec-syslog",
+  };
+}
+
+// Gosec syslog
+//   gosec-runner: repo=myapp package=./cmd/server rule_id=G401 severity=HIGH confidence=HIGH issue=use_of_weak_cryptographic_primitive gosec_version=2.18 gosec_alert=1
+function parseGosecSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gosec[.\-]runner|gosec[.\-]cli|go[.\-]security|gosec[.\-]scan)\b/i.test(line)) return null;
+  if (!/\b(?:gosec_alert=|rule_id=G\d{3}|gosec_version=|severity=HIGH|severity=MEDIUM|confidence=HIGH|issue=use_of_weak)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const repo = line.match(/repo=(\S+)/)?.[1] ?? "unknown";
+  const pkg = line.match(/package=(\S+)/)?.[1];
+  const ruleId = line.match(/rule_id=(G\d{3})/)?.[1] ?? line.match(/rule_id=(\S+)/)?.[1];
+  const severity = line.match(/severity=(\S+)/)?.[1];
+  const issue = line.match(/issue=(\S+)/)?.[1];
+  const confidence = line.match(/confidence=(\S+)/)?.[1];
+  const level = /HIGH/i.test(severity ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "gosec",
+    level,
+    category: "sast",
+    message: `Gosec: repo=${repo}${pkg ? ` pkg=${pkg}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"}${issue ? ` issue=${issue}` : ""}${confidence ? ` conf=${confidence}` : ""}`,
+    rawLine: line,
+    parserUsed: "gosec-syslog",
+  };
+}
+
+// Brakeman syslog
+//   brakeman-scanner: app=myapp warning_type=SQL_Injection file=app/models/user.rb line=45 confidence=High check_name=SQL brakeman_version=6.1 brakeman_alert=1
+function parseBrakemanSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:brakeman[.\-]scanner|brakeman[.\-]cli|brakeman[.\-]runner|brakeman[.\-]report)\b/i.test(line)) return null;
+  if (!/\b(?:brakeman_alert=|warning_type=SQL|warning_type=Cross-Site|check_name=|brakeman_version=|confidence=High|confidence=Medium|file=app\/)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const app = line.match(/app=(\S+)/)?.[1] ?? "unknown";
+  const warningType = line.match(/warning_type=(\S+)/)?.[1];
+  const file = line.match(/file=(\S+)/)?.[1];
+  const lineNum = line.match(/line=(\d+)/)?.[1];
+  const confidence = line.match(/confidence=(\S+)/)?.[1];
+  const checkName = line.match(/check_name=(\S+)/)?.[1];
+  const level = /High/i.test(confidence ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "brakeman",
+    level,
+    category: "sast",
+    message: `Brakeman: app=${app}${warningType ? ` type=${warningType}` : ""}${checkName ? ` check=${checkName}` : ""}${file ? ` file=${file}` : ""}${lineNum ? `:${lineNum}` : ""} confidence=${confidence ?? "?"}`,
+    rawLine: line,
+    parserUsed: "brakeman-syslog",
+  };
+}
+
 // ── Batch 94 — Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce ───────────────────
 
 // Syft SBOM syslog
@@ -9133,6 +9256,131 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 95 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// CodeQL JSON event
+//   { "alert_id": "CQL-js-001", "repo": "myorg/myapp", "language": "javascript", "rule_id": "js/sql-injection", "severity": "high", "status": "new", "codeql_version": "2.15" }
+function parseCodeQLJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_id || !/^CQL-/i.test(obj.alert_id)) return null;
+  if (!obj?.rule_id && !obj?.codeql_version) return null;
+  const ts = obj.timestamp ?? obj.created_at ?? new Date().toISOString();
+  const alertId = obj.alert_id;
+  const repo = obj.repo ?? "unknown";
+  const language = obj.language;
+  const ruleId = obj.rule_id;
+  const severity = obj.severity;
+  const status = obj.status;
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "codeql",
+    level,
+    category: "sast",
+    message: `CodeQL: repo=${repo}${language ? ` lang=${language}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"} alert=${alertId}${status ? ` status=${status}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "codeql-json",
+  };
+}
+
+// GitHub Advanced Security (GHAS) JSON event
+//   { "repo": "myorg/myapp", "alert_type": "code_scanning", "tool": "CodeQL", "rule_id": "js/sql-injection", "severity": "high", "alert_number": 42, "state": "open" }
+function parseGHASJson(obj: any): NormalizedLog | null {
+  if (!obj?.alert_type || !/^(?:code_scanning|secret_scanning|dependabot)$/.test(obj.alert_type)) return null;
+  if (!obj?.alert_number || !obj?.state) return null;
+  if (!obj?.repo) return null;
+  const ts = obj.timestamp ?? obj.created_at ?? new Date().toISOString();
+  const repo = obj.repo;
+  const alertType = obj.alert_type;
+  const tool = obj.tool;
+  const ruleId = obj.rule_id;
+  const severity = obj.severity;
+  const alertNum = obj.alert_number;
+  const state = obj.state;
+  const level = /critical|high/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "github-advanced-security",
+    level,
+    category: "sast",
+    message: `GHAS: repo=${repo} type=${alertType}${tool ? ` tool=${tool}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"} #${alertNum} state=${state}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "ghas-json",
+  };
+}
+
+// Horusec JSON event
+//   { "repo": "myapp", "language": "Go", "severity": "CRITICAL", "rule_id": "HS-GOLANG-1", "file_path": "cmd/server/main.go", "line": 42, "horusec_version": "2.9" }
+function parseHorusecJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule_id || !/^HS-/i.test(obj.rule_id)) return null;
+  if (!obj?.language && !obj?.horusec_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const repo = obj.repo ?? "unknown";
+  const language = obj.language;
+  const severity = obj.severity;
+  const ruleId = obj.rule_id;
+  const filePath = obj.file_path;
+  const lineNum = obj.line;
+  const level = /CRITICAL|HIGH/i.test(severity ?? "") ? "error" : "warning";
+  return {
+    timestamp: ts,
+    source: "horusec",
+    level,
+    category: "sast",
+    message: `Horusec: repo=${repo}${language ? ` lang=${language}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"}${filePath ? ` file=${filePath}` : ""}${lineNum !== undefined ? `:${lineNum}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "horusec-json",
+  };
+}
+
+// Gosec JSON event
+//   { "repo": "myapp", "package": "./cmd/server", "rule_id": "G401", "severity": "HIGH", "confidence": "HIGH", "issue": "use_of_weak_cryptographic_primitive", "gosec_version": "2.18" }
+function parseGosecJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule_id || !/^G\d{3}$/i.test(obj.rule_id)) return null;
+  if (!obj?.gosec_version && !obj?.confidence) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const repo = obj.repo ?? "unknown";
+  const pkg = obj.package;
+  const ruleId = obj.rule_id;
+  const severity = obj.severity;
+  const issue = obj.issue;
+  const confidence = obj.confidence;
+  const level = /HIGH/i.test(severity ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "gosec",
+    level,
+    category: "sast",
+    message: `Gosec: repo=${repo}${pkg ? ` pkg=${pkg}` : ""}${ruleId ? ` rule=${ruleId}` : ""} severity=${severity ?? "?"}${issue ? ` issue=${issue}` : ""}${confidence ? ` conf=${confidence}` : ""}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "gosec-json",
+  };
+}
+
+// Brakeman JSON event (flat schema with brakeman_version field)
+//   { "app": "myapp", "warning_type": "SQL Injection", "file": "app/models/user.rb", "line": 45, "confidence": "High", "check_name": "SQL", "brakeman_version": "6.1" }
+function parseBrakemanFlatJson(obj: any): NormalizedLog | null {
+  if (!obj?.warning_type || !obj?.check_name) return null;
+  if (!obj?.brakeman_version) return null;
+  if (!obj?.file || !obj?.line) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const app = obj.app ?? "unknown";
+  const warningType = obj.warning_type;
+  const file = obj.file;
+  const lineNum = obj.line;
+  const confidence = obj.confidence;
+  const checkName = obj.check_name;
+  const level = /High/i.test(confidence ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "brakeman",
+    level,
+    category: "sast",
+    message: `Brakeman: app=${app}${warningType ? ` type=${warningType}` : ""}${checkName ? ` check=${checkName}` : ""}${file ? ` file=${file}` : ""}${lineNum !== undefined ? `:${lineNum}` : ""} confidence=${confidence ?? "?"}`,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "brakeman-flat-json",
   };
 }
 
@@ -30701,6 +30949,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 95 JSON parsers — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman
+    const codeqlJ = parseCodeQLJson(obj); if (codeqlJ) return codeqlJ;
+    const ghasJ = parseGHASJson(obj); if (ghasJ) return ghasJ;
+    const horusecJ = parseHorusecJson(obj); if (horusecJ) return horusecJ;
+    const gosecJ = parseGosecJson(obj); if (gosecJ) return gosecJ;
+    const brakemanFlatJ = parseBrakemanFlatJson(obj); if (brakemanFlatJ) return brakemanFlatJ;
+
     // ── Batch 94 JSON parsers — Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce
     const syftJ = parseSyftJson(obj); if (syftJ) return syftJ;
     const cosignJ = parseCosignJson(obj); if (cosignJ) return cosignJ;
@@ -34412,6 +34667,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 95 — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ────────────────────────
+
+  // 622. CodeQL
+  if (/\b(?:codeql[.\-]runner|codeql[.\-]cli|codeql[.\-]action|codeql[.\-]server)\b/i.test(trimmed) && /\b(?:alert_id=CQL-|codeql_alert=|rule_id=|language=javascript|severity=high|severity=critical|codeql_version=)\b/i.test(trimmed)) {
+    const parsed = parseCodeQLSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 623. GitHub Advanced Security (GHAS)
+  if (/\b(?:ghas[.\-]action|github[.\-]advanced[.\-]security|ghas[.\-]server|github[.\-]advsec)\b/i.test(trimmed) && /\b(?:ghas_alert=|alert_type=code_scanning|alert_type=secret_scanning|alert_type=dependabot|alert_number=|state=open)\b/i.test(trimmed)) {
+    const parsed = parseGHASSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 624. Horusec
+  if (/\b(?:horusec[.\-]cli|horusec[.\-]runner|horusec[.\-]manager|horusec[.\-]server)\b/i.test(trimmed) && /\b(?:horusec_alert=|rule_id=HS-|severity=CRITICAL|severity=HIGH|horusec_version=|file_path=)\b/i.test(trimmed)) {
+    const parsed = parseHorusecSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 625. Gosec
+  if (/\b(?:gosec[.\-]runner|gosec[.\-]cli|go[.\-]security|gosec[.\-]scan)\b/i.test(trimmed) && /\b(?:gosec_alert=|rule_id=G\d{3}|gosec_version=|severity=HIGH|confidence=HIGH|issue=use_of_weak)\b/i.test(trimmed)) {
+    const parsed = parseGosecSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 626. Brakeman
+  if (/\b(?:brakeman[.\-]scanner|brakeman[.\-]cli|brakeman[.\-]runner|brakeman[.\-]report)\b/i.test(trimmed) && /\b(?:brakeman_alert=|warning_type=SQL|warning_type=Cross-Site|check_name=|brakeman_version=|confidence=High)\b/i.test(trimmed)) {
+    const parsed = parseBrakemanSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 94 — Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce ───────────────────
 
   // 617. Syft SBOM
@@ -37238,6 +37525,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 95: CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ────────────────────────────────────
+  { name: "CodeQL (syslog)", format: "Syslog/Text", vendors: "GitHub CodeQL SAST scanner syslog", detector: "codeql-runner|codeql-cli keyword with alert_id=CQL-|codeql_alert=|rule_id=|severity=high|codeql_version= fields" },
+  { name: "GitHub Advanced Security (syslog)", format: "Syslog/Text", vendors: "GitHub Advanced Security (GHAS) syslog", detector: "ghas-action|github-advanced-security keyword with ghas_alert=|alert_type=code_scanning|alert_number=|state=open fields" },
+  { name: "Horusec (syslog)", format: "Syslog/Text", vendors: "Horusec SAST scanner syslog", detector: "horusec-cli|horusec-runner keyword with horusec_alert=|rule_id=HS-|severity=CRITICAL|horusec_version= fields" },
+  { name: "Gosec (syslog)", format: "Syslog/Text", vendors: "Gosec Go security scanner syslog", detector: "gosec-runner|gosec-cli keyword with gosec_alert=|rule_id=G[0-9]{3}|gosec_version=|severity=HIGH fields" },
+  { name: "Brakeman (syslog)", format: "Syslog/Text", vendors: "Brakeman Ruby on Rails security scanner syslog", detector: "brakeman-scanner|brakeman-cli keyword with brakeman_alert=|warning_type=SQL|check_name=|brakeman_version= fields" },
+  { name: "CodeQL (JSON)", format: "JSON", vendors: "GitHub CodeQL JSON event", detector: "alert_id (CQL-*) + rule_id + language + severity + codeql_version in JSON" },
+  { name: "GitHub Advanced Security (JSON)", format: "JSON", vendors: "GitHub Advanced Security JSON event", detector: "alert_type (code_scanning/secret_scanning/dependabot) + alert_number + state + repo in JSON" },
+  { name: "Horusec (JSON)", format: "JSON", vendors: "Horusec SAST JSON event", detector: "rule_id (HS-*) + language + severity + file_path + horusec_version in JSON" },
+  { name: "Gosec (JSON)", format: "JSON", vendors: "Gosec Go security scanner JSON event", detector: "rule_id (G[0-9]{3}) + severity + confidence + issue + gosec_version in JSON" },
+  { name: "Brakeman (JSON)", format: "JSON", vendors: "Brakeman Rails security scanner JSON event", detector: "warning_type + check_name + file + line + confidence + brakeman_version in JSON" },
 
   // ── Batch 94: Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce ──────────────────────────────
   { name: "Syft SBOM (syslog)", format: "Syslog/Text", vendors: "Anchore Syft SBOM scanner syslog", detector: "syft-scanner|anchore-syft keyword with sbom_format=|packages_count=|syft_alert=|scan_status= fields" },
