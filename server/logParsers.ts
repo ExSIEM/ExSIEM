@@ -7097,6 +7097,491 @@ function parseSquareSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──────────────────────────────────────────────
+function parseLenelSyslog(line: string): NormalizedLog | null {
+  if (!(/lenel/i.test(line) && /access|alarm|door|badge|event/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Lenel",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLenelSyslog",
+  };
+}
+function parseSoftwareHouseSyslog(line: string): NormalizedLog | null {
+  if (!(/software-house/i.test(line) || /CCURE/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Software House",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSoftwareHouseSyslog",
+  };
+}
+function parseGenetecSyslog(line: string): NormalizedLog | null {
+  if (!(/genetec/i.test(line) && /access|camera|alarm|event|door/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Genetec",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGenetecSyslog",
+  };
+}
+function parseMilestoneXprotectSyslog(line: string): NormalizedLog | null {
+  if (!(/milestone/i.test(line) && /xprotect|camera|alarm|event|video/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Milestone XProtect",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMilestoneXprotectSyslog",
+  };
+}
+function parseBoschVideoSyslog(line: string): NormalizedLog | null {
+  if (!(/bosch/i.test(line) && /video|camera|alarm|event|vms/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Bosch Video",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBoschVideoSyslog",
+  };
+}
+
+// ── Batch 184 — Storage Security (NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum) ──────────────────────────────────────────────
+function parseNetAppOntapExtSyslog(line: string): NormalizedLog | null {
+  if (!(/ontap/i.test(line) && /volume|snapshot|event|audit/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NetApp ONTAP",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNetAppOntapExtSyslog",
+  };
+}
+function parsePureStorageSyslog(line: string): NormalizedLog | null {
+  if (!(/pure-storage/i.test(line) || (/purestorage/i.test(line) && /array|volume|alert|event/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Pure Storage",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePureStorageSyslog",
+  };
+}
+function parseDellPowerStoreSyslog(line: string): NormalizedLog | null {
+  if (!(/powerstore/i.test(line) && /volume|snapshot|alert|event/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Dell PowerStore",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDellPowerStoreSyslog",
+  };
+}
+function parseHpeNimbleSyslog(line: string): NormalizedLog | null {
+  if (!(/nimble/i.test(line) && /storage|volume|snapshot|alert/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "HPE Nimble",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHpeNimbleSyslog",
+  };
+}
+function parseIbmSpectrumSyslog(line: string): NormalizedLog | null {
+  if (!(/spectrum/i.test(line) && /protect|storage|scale|backup/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "IBM Spectrum",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIbmSpectrumSyslog",
+  };
+}
+
+// ── Batch 183 — Application Delivery Controller (Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks) ──────────────────────────────────────────────
+function parseCitrixAdcSyslog(line: string): NormalizedLog | null {
+  if (!(/citrix/i.test(line) && /adc|netscaler|lb|ssl|vpn/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Citrix ADC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCitrixAdcSyslog",
+  };
+}
+function parseF5BigIpExtSyslog(line: string): NormalizedLog | null {
+  if (!(/bigip/i.test(line) && /asm|apm|ltm|dns|gtm/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "F5 BIG-IP",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseF5BigIpExtSyslog",
+  };
+}
+function parseRadwareSyslog(line: string): NormalizedLog | null {
+  if (!(/radware/i.test(line) && /alteon|ddos|waf|appwall/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Radware",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRadwareSyslog",
+  };
+}
+function parseA10NetworksSyslog(line: string): NormalizedLog | null {
+  if (!(/\ba10\b/i.test(line) && /thunder|acos|slb|waf|ddos/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "A10 Networks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseA10NetworksSyslog",
+  };
+}
+function parseAviNetworksSyslog(line: string): NormalizedLog | null {
+  if (!(/\bavi\b/i.test(line) && /networks|nsx|vs|pool|waf/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Avi Networks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAviNetworksSyslog",
+  };
+}
+
+// ── Batch 182 — Mainframe Security (IBM z/OS, IBM RACF ext, CA ACF2, Top Secret, Broadcom zSecure) ──────────────────────────────────────────────
+function parseZosSyslog(line: string): NormalizedLog | null {
+  if (!(/z\/os|zos/i.test(line) && /saf|racf|syslog|smf/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "IBM z/OS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseZosSyslog",
+  };
+}
+function parseRacfExtSyslog(line: string): NormalizedLog | null {
+  if (!(/racf/i.test(line) && /userid|group|resource|access/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "IBM RACF",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRacfExtSyslog",
+  };
+}
+function parseCaAcf2Syslog(line: string): NormalizedLog | null {
+  if (!(/acf2/i.test(line) && /logon|resource|rule|audit/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CA ACF2",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCaAcf2Syslog",
+  };
+}
+function parseTopSecretSyslog(line: string): NormalizedLog | null {
+  if (!(/top-secret|TOPSECRET/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CA Top Secret",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTopSecretSyslog",
+  };
+}
+function parseZSecureSyslog(line: string): NormalizedLog | null {
+  if (!(/zsecure|z-secure/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Broadcom zSecure",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseZSecureSyslog",
+  };
+}
+
+// ── Batch 181 — Database Activity Monitoring (Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect) ──────────────────────────────────────────────
+function parseImpervaDamSyslog(line: string): NormalizedLog | null {
+  if (!(/imperva/i.test(line) && /dam|database|query|alert|audit/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Imperva DAM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseImpervaDamSyslog",
+  };
+}
+function parseGuardiumExtSyslog(line: string): NormalizedLog | null {
+  if (!(/guardium/i.test(line) && /session|policy|alert|database/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "IBM Guardium",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGuardiumExtSyslog",
+  };
+}
+function parseOracleAuditVaultSyslog(line: string): NormalizedLog | null {
+  if (!(/oracle/i.test(line) && /audit-vault|avdf|database|policy/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Oracle Audit Vault",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOracleAuditVaultSyslog",
+  };
+}
+function parseMcAfeeDamB181Syslog(line: string): NormalizedLog | null {
+  if (!(/mcafee/i.test(line) && /dam|database|monitor|audit/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "McAfee DAM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMcAfeeDamB181Syslog",
+  };
+}
+function parseTrustwaveDbSyslog(line: string): NormalizedLog | null {
+  if (!(/trustwave/i.test(line) && /database|dbprotect|audit|policy/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Trustwave DbProtect",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTrustwaveDbSyslog",
+  };
+}
+
 // ── Batch 180 — Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended) ──────────────────────────────────────────────
 function parseEricssonOssSyslog(line: string): NormalizedLog | null {
   if (!(/ericsson/i.test(line) && /oss|bss|alarm|network/i.test(line))) return null;
@@ -19500,6 +19985,491 @@ function parseSquareJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseSquareJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 185 JSON parsers — Lenel, Software House, Genetec, Milestone XProtect, Bosch Video ──────────────────────────
+function parseLenelJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.lenel && obj.source !== 'lenel') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Lenel",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLenelJson",
+    };
+  } catch { return null; }
+}
+function parseSoftwareHouseJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.software_house && obj.source !== 'software-house' && obj.source !== 'ccure') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Software House",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSoftwareHouseJson",
+    };
+  } catch { return null; }
+}
+function parseGenetecJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.genetec && obj.source !== 'genetec') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Genetec",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGenetecJson",
+    };
+  } catch { return null; }
+}
+function parseMilestoneXprotectJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.milestone && obj.source !== 'milestone-xprotect') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Milestone XProtect",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMilestoneXprotectJson",
+    };
+  } catch { return null; }
+}
+function parseBoschVideoJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bosch_video && obj.source !== 'bosch-video') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Bosch Video",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBoschVideoJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 184 JSON parsers — NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum ──────────────────────────
+function parseNetAppOntapExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ontap_ext && obj.source !== 'ontap-ext' && obj.source !== 'netapp-ontap-ext') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NetApp ONTAP",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNetAppOntapExtJson",
+    };
+  } catch { return null; }
+}
+function parsePureStorageJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.pure_storage && obj.source !== 'pure-storage' && obj.source !== 'purestorage') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Pure Storage",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePureStorageJson",
+    };
+  } catch { return null; }
+}
+function parseDellPowerStoreJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.powerstore && obj.source !== 'dell-powerstore') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Dell PowerStore",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDellPowerStoreJson",
+    };
+  } catch { return null; }
+}
+function parseHpeNimbleJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nimble && obj.source !== 'hpe-nimble') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "HPE Nimble",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHpeNimbleJson",
+    };
+  } catch { return null; }
+}
+function parseIbmSpectrumJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ibm_spectrum && obj.source !== 'ibm-spectrum') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "IBM Spectrum",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseIbmSpectrumJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 183 JSON parsers — Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks ──────────────────────────
+function parseCitrixAdcJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.citrix_adc && obj.source !== 'citrix-adc' && obj.source !== 'netscaler') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Citrix ADC",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCitrixAdcJson",
+    };
+  } catch { return null; }
+}
+function parseF5BigIpExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bigip_ext && obj.source !== 'f5-bigip-ext') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "F5 BIG-IP",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseF5BigIpExtJson",
+    };
+  } catch { return null; }
+}
+function parseRadwareJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.radware && obj.source !== 'radware') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Radware",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRadwareJson",
+    };
+  } catch { return null; }
+}
+function parseA10NetworksJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.a10_networks && obj.source !== 'a10-networks') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "A10 Networks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseA10NetworksJson",
+    };
+  } catch { return null; }
+}
+function parseAviNetworksJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.avi_networks && obj.source !== 'avi-networks') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Avi Networks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAviNetworksJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 182 JSON parsers — IBM z/OS, IBM RACF ext, CA ACF2, Top Secret, Broadcom zSecure ──────────────────────────
+function parseZosJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.zos && obj.source !== 'ibm-zos' && obj.source !== 'z/os') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "IBM z/OS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseZosJson",
+    };
+  } catch { return null; }
+}
+function parseRacfExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.racf_ext && obj.source !== 'racf-ext') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "IBM RACF",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRacfExtJson",
+    };
+  } catch { return null; }
+}
+function parseCaAcf2Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ca_acf2 && obj.source !== 'ca-acf2') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CA ACF2",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCaAcf2Json",
+    };
+  } catch { return null; }
+}
+function parseTopSecretJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.top_secret && obj.source !== 'top-secret' && obj.source !== 'topsecret') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CA Top Secret",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTopSecretJson",
+    };
+  } catch { return null; }
+}
+function parseZSecureJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.zsecure && obj.source !== 'zsecure' && obj.source !== 'z-secure') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Broadcom zSecure",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseZSecureJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 181 JSON parsers — Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect ──────────────────────────
+function parseImpervaDamJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.imperva_dam && obj.source !== 'imperva-dam') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Imperva DAM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseImpervaDamJson",
+    };
+  } catch { return null; }
+}
+function parseGuardiumExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.guardium_ext && obj.source !== 'guardium-ext') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "IBM Guardium",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGuardiumExtJson",
+    };
+  } catch { return null; }
+}
+function parseOracleAuditVaultJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.oracle_audit_vault && obj.source !== 'oracle-audit-vault' && obj.source !== 'avdf') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Oracle Audit Vault",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOracleAuditVaultJson",
+    };
+  } catch { return null; }
+}
+function parseMcAfeeDamB181Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.mcafee_dam && obj.source !== 'mcafee-dam') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "McAfee DAM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMcAfeeDamB181Json",
+    };
+  } catch { return null; }
+}
+function parseTrustwaveDbJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.trustwave_db && obj.source !== 'trustwave-dbprotect') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Trustwave DbProtect",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTrustwaveDbJson",
     };
   } catch { return null; }
 }
@@ -47240,6 +48210,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const b174toastPosJ = parseToastPosJson(line); if (b174toastPosJ) return b174toastPosJ;
     const b174squareJ = parseSquareJson(line); if (b174squareJ) return b174squareJ;
 
+    // ── Batch 185 JSON parsers — Lenel, Software House, Genetec, Milestone XProtect, Bosch Video
+    const b185lenelJ = parseLenelJson(line); if (b185lenelJ) return b185lenelJ;
+    const b185softwareHouseJ = parseSoftwareHouseJson(line); if (b185softwareHouseJ) return b185softwareHouseJ;
+    const b185genetecJ = parseGenetecJson(line); if (b185genetecJ) return b185genetecJ;
+    const b185milestoneXprotectJ = parseMilestoneXprotectJson(line); if (b185milestoneXprotectJ) return b185milestoneXprotectJ;
+    const b185boschVideoJ = parseBoschVideoJson(line); if (b185boschVideoJ) return b185boschVideoJ;
+
+    // ── Batch 184 JSON parsers — NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum
+    const b184netAppOntapExtJ = parseNetAppOntapExtJson(line); if (b184netAppOntapExtJ) return b184netAppOntapExtJ;
+    const b184pureStorageJ = parsePureStorageJson(line); if (b184pureStorageJ) return b184pureStorageJ;
+    const b184dellPowerStoreJ = parseDellPowerStoreJson(line); if (b184dellPowerStoreJ) return b184dellPowerStoreJ;
+    const b184hpeNimbleJ = parseHpeNimbleJson(line); if (b184hpeNimbleJ) return b184hpeNimbleJ;
+    const b184ibmSpectrumJ = parseIbmSpectrumJson(line); if (b184ibmSpectrumJ) return b184ibmSpectrumJ;
+
+    // ── Batch 183 JSON parsers — Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks
+    const b183citrixAdcJ = parseCitrixAdcJson(line); if (b183citrixAdcJ) return b183citrixAdcJ;
+    const b183f5BigIpExtJ = parseF5BigIpExtJson(line); if (b183f5BigIpExtJ) return b183f5BigIpExtJ;
+    const b183radwareJ = parseRadwareJson(line); if (b183radwareJ) return b183radwareJ;
+    const b183a10NetworksJ = parseA10NetworksJson(line); if (b183a10NetworksJ) return b183a10NetworksJ;
+    const b183aviNetworksJ = parseAviNetworksJson(line); if (b183aviNetworksJ) return b183aviNetworksJ;
+
+    // ── Batch 182 JSON parsers — IBM z/OS, IBM RACF ext, CA ACF2, Top Secret, Broadcom zSecure
+    const b182zosJ = parseZosJson(line); if (b182zosJ) return b182zosJ;
+    const b182racfExtJ = parseRacfExtJson(line); if (b182racfExtJ) return b182racfExtJ;
+    const b182caAcf2J = parseCaAcf2Json(line); if (b182caAcf2J) return b182caAcf2J;
+    const b182topSecretJ = parseTopSecretJson(line); if (b182topSecretJ) return b182topSecretJ;
+    const b182zSecureJ = parseZSecureJson(line); if (b182zSecureJ) return b182zSecureJ;
+
+    // ── Batch 181 JSON parsers — Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect
+    const b181impervaDamJ = parseImpervaDamJson(line); if (b181impervaDamJ) return b181impervaDamJ;
+    const b181guardiumExtJ = parseGuardiumExtJson(line); if (b181guardiumExtJ) return b181guardiumExtJ;
+    const b181oracleAuditVaultJ = parseOracleAuditVaultJson(line); if (b181oracleAuditVaultJ) return b181oracleAuditVaultJ;
+    const b181mcAfeeDamJ = parseMcAfeeDamB181Json(line); if (b181mcAfeeDamJ) return b181mcAfeeDamJ;
+    const b181trustwaveDbJ = parseTrustwaveDbJson(line); if (b181trustwaveDbJ) return b181trustwaveDbJ;
+
     // ── Batch 180 JSON parsers — Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended
     const b180ericssonOssJ = parseEricssonOssJson(line); if (b180ericssonOssJ) return b180ericssonOssJ;
     const b180nokiaNetActJ = parseNokiaNetActJson(line); if (b180nokiaNetActJ) return b180nokiaNetActJ;
@@ -51742,6 +52747,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   // 1100. Square payment/transaction/pos/reader event
   if (/\bsquare\b/i.test(trimmed) && /payment|transaction|pos|reader/i.test(trimmed)) {
     const parsed = parseSquareSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──
+
+  // 1111. Lenel access/alarm/door/badge/event
+  if (/lenel/i.test(trimmed) && /access|alarm|door|badge|event/i.test(trimmed)) {
+    const parsed = parseLenelSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1112. Software House (CCure) software-house or CCURE event
+  if (/software-house/i.test(trimmed) || /CCURE/i.test(trimmed)) {
+    const parsed = parseSoftwareHouseSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1113. Genetec access/camera/alarm/event/door event
+  if (/genetec/i.test(trimmed) && /access|camera|alarm|event|door/i.test(trimmed)) {
+    const parsed = parseGenetecSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1114. Milestone XProtect xprotect/camera/alarm/event/video event
+  if (/milestone/i.test(trimmed) && /xprotect|camera|alarm|event|video/i.test(trimmed)) {
+    const parsed = parseMilestoneXprotectSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1115. Bosch Video video/camera/alarm/event/vms event
+  if (/bosch/i.test(trimmed) && /video|camera|alarm|event|vms/i.test(trimmed)) {
+    const parsed = parseBoschVideoSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 184 — Storage Security (NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum) ──
+
+  // 1116. NetApp ONTAP extended volume/snapshot/event/audit event
+  if (/ontap/i.test(trimmed) && /volume|snapshot|event|audit/i.test(trimmed)) {
+    const parsed = parseNetAppOntapExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1117. Pure Storage pure-storage or purestorage array/volume/alert/event
+  if (/pure-storage/i.test(trimmed) || (/purestorage/i.test(trimmed) && /array|volume|alert|event/i.test(trimmed))) {
+    const parsed = parsePureStorageSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1118. Dell PowerStore volume/snapshot/alert/event event
+  if (/powerstore/i.test(trimmed) && /volume|snapshot|alert|event/i.test(trimmed)) {
+    const parsed = parseDellPowerStoreSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1119. HPE Nimble storage/volume/snapshot/alert event
+  if (/nimble/i.test(trimmed) && /storage|volume|snapshot|alert/i.test(trimmed)) {
+    const parsed = parseHpeNimbleSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1120. IBM Spectrum protect/storage/scale/backup event
+  if (/spectrum/i.test(trimmed) && /protect|storage|scale|backup/i.test(trimmed)) {
+    const parsed = parseIbmSpectrumSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 183 — Application Delivery Controller (Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks) ──
+
+  // 1121. Citrix ADC adc/netscaler/lb/ssl/vpn event
+  if (/citrix/i.test(trimmed) && /adc|netscaler|lb|ssl|vpn/i.test(trimmed)) {
+    const parsed = parseCitrixAdcSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1122. F5 BIG-IP extended asm/apm/ltm/dns/gtm event
+  if (/bigip/i.test(trimmed) && /asm|apm|ltm|dns|gtm/i.test(trimmed)) {
+    const parsed = parseF5BigIpExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1123. Radware alteon/ddos/waf/appwall event
+  if (/radware/i.test(trimmed) && /alteon|ddos|waf|appwall/i.test(trimmed)) {
+    const parsed = parseRadwareSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1124. A10 Networks thunder/acos/slb/waf/ddos event
+  if (/\ba10\b/i.test(trimmed) && /thunder|acos|slb|waf|ddos/i.test(trimmed)) {
+    const parsed = parseA10NetworksSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1125. Avi Networks networks/nsx/vs/pool/waf event
+  if (/\bavi\b/i.test(trimmed) && /networks|nsx|vs|pool|waf/i.test(trimmed)) {
+    const parsed = parseAviNetworksSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 182 — Mainframe Security (IBM z/OS, IBM RACF ext, CA ACF2, Top Secret, Broadcom zSecure) ──
+
+  // 1126. IBM z/OS saf/racf/syslog/smf event
+  if ((/z\/os|zos/i.test(trimmed)) && /saf|racf|syslog|smf/i.test(trimmed)) {
+    const parsed = parseZosSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1127. IBM RACF extended userid/group/resource/access event
+  if (/racf/i.test(trimmed) && /userid|group|resource|access/i.test(trimmed)) {
+    const parsed = parseRacfExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1128. CA ACF2 logon/resource/rule/audit event
+  if (/acf2/i.test(trimmed) && /logon|resource|rule|audit/i.test(trimmed)) {
+    const parsed = parseCaAcf2Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1129. CA Top Secret top-secret or TOPSECRET event
+  if (/top-secret|TOPSECRET/i.test(trimmed)) {
+    const parsed = parseTopSecretSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1130. Broadcom zSecure zsecure or z-secure event
+  if (/zsecure|z-secure/i.test(trimmed)) {
+    const parsed = parseZSecureSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 181 — Database Activity Monitoring (Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect) ──
+
+  // 1131. Imperva DAM dam/database/query/alert/audit event
+  if (/imperva/i.test(trimmed) && /dam|database|query|alert|audit/i.test(trimmed)) {
+    const parsed = parseImpervaDamSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1132. IBM Guardium extended session/policy/alert/database event
+  if (/guardium/i.test(trimmed) && /session|policy|alert|database/i.test(trimmed)) {
+    const parsed = parseGuardiumExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1133. Oracle Audit Vault audit-vault/avdf/database/policy event
+  if (/oracle/i.test(trimmed) && /audit-vault|avdf|database|policy/i.test(trimmed)) {
+    const parsed = parseOracleAuditVaultSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1134. McAfee DAM dam/database/monitor/audit event
+  if (/mcafee/i.test(trimmed) && /dam|database|monitor|audit/i.test(trimmed)) {
+    const parsed = parseMcAfeeDamB181Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1135. Trustwave DbProtect database/dbprotect/audit/policy event
+  if (/trustwave/i.test(trimmed) && /database|dbprotect|audit|policy/i.test(trimmed)) {
+    const parsed = parseTrustwaveDbSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 180 — Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended) ──
