@@ -5482,6 +5482,110 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 118 — Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL ──────────
+
+// Microsoft Teams audit syslog
+//   microsoft-teams: user=alice@corp.com operation=MessageCreated channel=security-alerts team=SecOps ip=10.1.2.3 teams_version=2024.1
+function parseMicrosoftTeamsSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:microsoft[.\-]teams|teams[.\-]audit|msteams[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:teams_version=|operation=MessageCreated|operation=MemberAdded|operation=FileAccessed|operation=MeetingStarted|channel=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const operation = line.match(/operation=(\S+)/i)?.[1];
+  const channel = line.match(/channel=(\S+)/i)?.[1];
+  const team = line.match(/team=(\S+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = operation === "MemberRemoved" || operation === "ChannelDeleted" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "microsoft-teams", level, category: "application",
+    message: `Microsoft Teams: user=${user ?? "?"} op=${operation ?? "?"}${channel ? ` channel=${channel}` : ""}${team ? ` team=${team}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    user: user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseMicrosoftTeamsSyslog",
+  };
+}
+
+// Azure Storage audit syslog
+//   azure-storage-audit: account=corpsa01 container=backups operation=GetBlob status=200 ip=203.0.113.5 storage_version=2024-01 bytes=5242880
+function parseAzureStorageSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]storage[.\-]audit|azure[.\-]blob[.\-]audit|azure[.\-]storage[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:storage_version=|account=|container=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob|operation=ListBlobs)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const account = line.match(/account=(\S+)/i)?.[1];
+  const container = line.match(/container=(\S+)/i)?.[1];
+  const operation = line.match(/operation=(\S+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const bytes = line.match(/bytes=(\d+)/i)?.[1];
+  const level = operation === "DeleteBlob" || Number(status) >= 400 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "azure-storage", level, category: "cloud",
+    message: `Azure Storage: account=${account ?? "?"} container=${container ?? "?"} op=${operation ?? "?"} status=${status ?? "?"}${bytes ? ` bytes=${bytes}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseAzureStorageSyslog",
+  };
+}
+
+// Azure Event Hub syslog
+//   azure-eventhub: namespace=corp-eh01 hub=security-events operation=SendMessage status=Accepted partition=0 ip=10.1.2.3 eventhub_version=2024-01
+function parseAzureEventHubSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]eventhub|azure[.\-]event[.\-]hub|eventhub[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:eventhub_version=|namespace=|hub=|operation=SendMessage|operation=ReceiveMessage|operation=ManageEventHub)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const ns = line.match(/namespace=(\S+)/i)?.[1];
+  const hub = line.match(/hub=(\S+)/i)?.[1];
+  const operation = line.match(/operation=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = status === "Failed" || operation === "ManageEventHub" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "azure-eventhub", level, category: "cloud",
+    message: `Azure Event Hub: ns=${ns ?? "?"} hub=${hub ?? "?"} op=${operation ?? "?"} status=${status ?? "?"}${ip ? ` ip=${ip}` : ""}`,
+    sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseAzureEventHubSyslog",
+  };
+}
+
+// GCP IAM Admin Activity syslog
+//   gcp-iam-audit: project=corp-prod-01 principal=svc-account@corp.iam.gserviceaccount.com method=SetIamPolicy resource=projects/corp-prod-01 status=OK gcp_version=v1
+function parseGCPIAMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gcp[.\-]iam[.\-]audit|gcp[.\-]admin[.\-]activity|googlecloud[.\-]iam)\b/i.test(line)) return null;
+  if (!/\b(?:gcp_version=|method=SetIamPolicy|method=CreateServiceAccount|method=DeleteServiceAccount|principal=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const project = line.match(/project=(\S+)/i)?.[1];
+  const principal = line.match(/principal=(\S+)/i)?.[1];
+  const method = line.match(/method=(\S+)/i)?.[1];
+  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const level = method === "SetIamPolicy" || method === "DeleteServiceAccount" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "gcp-iam", level, category: "cloud",
+    message: `GCP IAM: project=${project ?? "?"} principal=${principal ?? "?"} method=${method ?? "?"} resource=${resource ?? "?"} status=${status ?? "?"}`,
+    user: principal, hostname: host, rawLine: line, parserUsed: "parseGCPIAMSyslog",
+  };
+}
+
+// GCP Cloud SQL audit syslog
+//   gcp-cloudsql-audit: project=corp-prod-01 instance=mysql-prod-01 user=db-admin@corp.com method=cloudsql.instances.export ip=10.1.2.3 status=OK cloudsql_version=v1
+function parseGCPCloudSQLSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gcp[.\-]cloudsql[.\-]audit|gcp[.\-]cloud[.\-]sql|googlecloud[.\-]cloudsql)\b/i.test(line)) return null;
+  if (!/\b(?:cloudsql_version=|instance=|method=cloudsql|method=database|method=Users)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const project = line.match(/project=(\S+)/i)?.[1];
+  const instance = line.match(/instance=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const method = line.match(/method=(\S+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const level = method?.includes("export") || method?.includes("delete") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "gcp-cloudsql", level, category: "database",
+    message: `GCP Cloud SQL: project=${project ?? "?"} instance=${instance ?? "?"} user=${user ?? "?"} method=${method ?? "?"} status=${status ?? "?"}${ip ? ` ip=${ip}` : ""}`,
+    user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseGCPCloudSQLSyslog",
+  };
+}
+
 // ── Batch 117 — Prisma Access, KubeArmor, Security Onion, Elastic Packetbeat, Rancher ────────────
 
 // Palo Alto Prisma Access (SASE) syslog
@@ -11641,6 +11745,98 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 118 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Microsoft Teams JSON audit event
+//   { "user": "alice@corp.com", "operation": "MessageCreated", "channel": "security-alerts", "teams_version": "2024.1" }
+function parseMicrosoftTeamsJson(obj: any): NormalizedLog | null {
+  if (!obj?.teams_version && !(obj?.operation && (obj?.user || obj?.UserId) && (obj?.channel || obj?.TeamName))) return null;
+  if (!(obj?.operation || obj?.Operation) || !(obj?.user || obj?.UserId)) return null;
+  const user = obj.user ?? obj.UserId;
+  const operation = obj.operation ?? obj.Operation;
+  const channel = obj.channel ?? obj.ChannelName;
+  const team = obj.team ?? obj.TeamName;
+  const level = operation === "MemberRemoved" || operation === "ChannelDeleted" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.CreationTime ?? new Date().toISOString(),
+    source: "microsoft-teams", level, category: "application",
+    message: `Microsoft Teams: user=${user} op=${operation}${channel ? ` channel=${channel}` : ""}${team ? ` team=${team}` : ""}`,
+    user, sourceIp: obj.ip ?? obj.ClientIP, rawLine: JSON.stringify(obj), parserUsed: "parseMicrosoftTeamsJson",
+  };
+}
+
+// Azure Storage JSON audit event
+//   { "account": "corpsa01", "container": "backups", "operation": "GetBlob", "status": 200, "storage_version": "2024-01" }
+function parseAzureStorageJson(obj: any): NormalizedLog | null {
+  if (!obj?.storage_version && !(obj?.account && obj?.container && obj?.operation)) return null;
+  if (!(obj?.account || obj?.StorageAccountName) || !(obj?.operation || obj?.operationName)) return null;
+  const account = obj.account ?? obj.StorageAccountName;
+  const container = obj.container ?? obj.properties?.containerName;
+  const operation = obj.operation ?? obj.operationName;
+  const status = obj.status ?? obj.httpStatusCode;
+  const level = operation?.includes?.("Delete") || Number(status) >= 400 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
+    source: "azure-storage", level, category: "cloud",
+    message: `Azure Storage: account=${account}${container ? ` container=${container}` : ""} op=${operation} status=${status ?? "?"}`,
+    sourceIp: obj.ip ?? obj.callerIpAddress, rawLine: JSON.stringify(obj), parserUsed: "parseAzureStorageJson",
+  };
+}
+
+// Azure Event Hub JSON audit event
+//   { "namespace": "corp-eh01", "hub": "security-events", "operation": "SendMessage", "status": "Accepted", "eventhub_version": "2024-01" }
+function parseAzureEventHubJson(obj: any): NormalizedLog | null {
+  if (!obj?.eventhub_version && !(obj?.namespace && obj?.hub && obj?.operation)) return null;
+  if (!(obj?.namespace || obj?.NamespaceName) || !(obj?.operation || obj?.operationName)) return null;
+  const ns = obj.namespace ?? obj.NamespaceName;
+  const hub = obj.hub ?? obj.EventHubName;
+  const operation = obj.operation ?? obj.operationName;
+  const status = obj.status ?? obj.Status;
+  const level = status === "Failed" || operation?.includes?.("Manage") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
+    source: "azure-eventhub", level, category: "cloud",
+    message: `Azure Event Hub: ns=${ns} hub=${hub ?? "?"} op=${operation} status=${status ?? "?"}`,
+    sourceIp: obj.ip ?? obj.callerIpAddress, rawLine: JSON.stringify(obj), parserUsed: "parseAzureEventHubJson",
+  };
+}
+
+// GCP IAM JSON Admin Activity event
+//   { "project": "corp-prod-01", "principal": "svc@corp.iam.gserviceaccount.com", "method": "SetIamPolicy", "resource": "projects/corp-prod-01", "gcp_version": "v1" }
+function parseGCPIAMJson(obj: any): NormalizedLog | null {
+  if (!obj?.gcp_version && !(obj?.method?.startsWith?.("iam") || obj?.method === "SetIamPolicy" || obj?.method?.includes?.("ServiceAccount"))) return null;
+  if (!(obj?.method || obj?.methodName) || !(obj?.project || obj?.resource?.labels?.project_id)) return null;
+  const method = obj.method ?? obj.methodName;
+  const project = obj.project ?? obj.resource?.labels?.project_id;
+  const principal = obj.principal ?? obj.authenticationInfo?.principalEmail;
+  const status = obj.status ?? obj.httpRequest?.status;
+  const level = method === "SetIamPolicy" || method?.includes?.("delete") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.receiveTimestamp ?? new Date().toISOString(),
+    source: "gcp-iam", level, category: "cloud",
+    message: `GCP IAM: project=${project ?? "?"} principal=${principal ?? "?"} method=${method} status=${status ?? "OK"}`,
+    user: principal, rawLine: JSON.stringify(obj), parserUsed: "parseGCPIAMJson",
+  };
+}
+
+// GCP Cloud SQL JSON audit event
+//   { "project": "corp-prod-01", "instance": "mysql-prod-01", "user": "db-admin@corp.com", "method": "cloudsql.instances.export", "cloudsql_version": "v1" }
+function parseGCPCloudSQLJson(obj: any): NormalizedLog | null {
+  if (!obj?.cloudsql_version && !(obj?.instance && (obj?.method?.startsWith?.("cloudsql") || obj?.method?.startsWith?.("database")))) return null;
+  if (!(obj?.instance || obj?.resource?.labels?.database_id) || !(obj?.method || obj?.methodName)) return null;
+  const instance = obj.instance ?? obj.resource?.labels?.database_id;
+  const method = obj.method ?? obj.methodName;
+  const user = obj.user ?? obj.authenticationInfo?.principalEmail;
+  const project = obj.project ?? obj.resource?.labels?.project_id;
+  const level = method?.includes?.("export") || method?.includes?.("delete") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "gcp-cloudsql", level, category: "database",
+    message: `GCP Cloud SQL: project=${project ?? "?"} instance=${instance} user=${user ?? "?"} method=${method}`,
+    user, sourceIp: obj.ip ?? obj.requestMetadata?.callerIp, rawLine: JSON.stringify(obj), parserUsed: "parseGCPCloudSQLJson",
   };
 }
 
@@ -35084,6 +35280,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 118 JSON parsers — Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL
+    const msTeamsJ = parseMicrosoftTeamsJson(obj); if (msTeamsJ) return msTeamsJ;
+    const azureStorageJ = parseAzureStorageJson(obj); if (azureStorageJ) return azureStorageJ;
+    const azureEHJ = parseAzureEventHubJson(obj); if (azureEHJ) return azureEHJ;
+    const gcpIAMJ = parseGCPIAMJson(obj); if (gcpIAMJ) return gcpIAMJ;
+    const gcpCloudSQLJ = parseGCPCloudSQLJson(obj); if (gcpCloudSQLJ) return gcpCloudSQLJ;
+
     // ── Batch 117 JSON parsers — Prisma Access, KubeArmor, Security Onion, Packetbeat, Rancher
     const prismaAccessJ = parsePrismaAccessJson(obj); if (prismaAccessJ) return prismaAccessJ;
     const kubeArmorJ = parseKubeArmorJson(obj); if (kubeArmorJ) return kubeArmorJ;
@@ -38956,6 +39159,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 118 — Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL ──────────
+
+  // 742. Microsoft Teams audit event
+  if (/\b(?:microsoft[.\-]teams|teams[.\-]audit|msteams[.\-]agent)\b/i.test(trimmed) && /\b(?:teams_version=|operation=MessageCreated|operation=MemberAdded|channel=)\b/i.test(trimmed)) {
+    const parsed = parseMicrosoftTeamsSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 743. Azure Storage audit event
+  if (/\b(?:azure[.\-]storage[.\-]audit|azure[.\-]blob[.\-]audit|azure[.\-]storage[.\-]agent)\b/i.test(trimmed) && /\b(?:storage_version=|container=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob)\b/i.test(trimmed)) {
+    const parsed = parseAzureStorageSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 744. Azure Event Hub event
+  if (/\b(?:azure[.\-]eventhub|azure[.\-]event[.\-]hub|eventhub[.\-]agent)\b/i.test(trimmed) && /\b(?:eventhub_version=|namespace=|hub=|operation=SendMessage|operation=ManageEventHub)\b/i.test(trimmed)) {
+    const parsed = parseAzureEventHubSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 745. GCP IAM Admin Activity event
+  if (/\b(?:gcp[.\-]iam[.\-]audit|gcp[.\-]admin[.\-]activity|googlecloud[.\-]iam)\b/i.test(trimmed) && /\b(?:gcp_version=|method=SetIamPolicy|method=CreateServiceAccount|method=DeleteServiceAccount)\b/i.test(trimmed)) {
+    const parsed = parseGCPIAMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 746. GCP Cloud SQL audit event
+  if (/\b(?:gcp[.\-]cloudsql[.\-]audit|gcp[.\-]cloud[.\-]sql|googlecloud[.\-]cloudsql)\b/i.test(trimmed) && /\b(?:cloudsql_version=|instance=|method=cloudsql|method=database)\b/i.test(trimmed)) {
+    const parsed = parseGCPCloudSQLSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 117 — Prisma Access, KubeArmor, Security Onion, Elastic Packetbeat, Rancher ─────────────
 
   // 737. Palo Alto Prisma Access SASE event
@@ -42518,6 +42753,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 118: Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL ────────────
+  { name: "Microsoft Teams (syslog)", format: "Syslog/Text", vendors: "Microsoft Teams audit log syslog", detector: "microsoft-teams|teams-audit keyword with teams_version=|operation=MessageCreated|channel= fields" },
+  { name: "Azure Storage (syslog)", format: "Syslog/Text", vendors: "Azure Blob/Queue Storage audit syslog", detector: "azure-storage-audit|azure-blob-audit keyword with storage_version=|container=|operation=GetBlob fields" },
+  { name: "Azure Event Hub (syslog)", format: "Syslog/Text", vendors: "Azure Event Hub messaging audit syslog", detector: "azure-eventhub keyword with eventhub_version=|namespace=|hub=|operation=SendMessage fields" },
+  { name: "GCP IAM (syslog)", format: "Syslog/Text", vendors: "GCP IAM Admin Activity audit syslog", detector: "gcp-iam-audit|googlecloud-iam keyword with gcp_version=|method=SetIamPolicy|method=CreateServiceAccount fields" },
+  { name: "GCP Cloud SQL (syslog)", format: "Syslog/Text", vendors: "GCP Cloud SQL admin activity audit syslog", detector: "gcp-cloudsql-audit|googlecloud-cloudsql keyword with cloudsql_version=|instance=|method=cloudsql fields" },
+  { name: "Microsoft Teams (JSON)", format: "JSON", vendors: "Microsoft Teams JSON audit event", detector: "user + operation + channel/TeamName + teams_version in JSON" },
+  { name: "Azure Storage (JSON)", format: "JSON", vendors: "Azure Blob/Queue Storage JSON audit event", detector: "account/StorageAccountName + container + operation + status in JSON" },
+  { name: "Azure Event Hub (JSON)", format: "JSON", vendors: "Azure Event Hub JSON audit event", detector: "namespace/NamespaceName + hub + operation + status in JSON" },
+  { name: "GCP IAM (JSON)", format: "JSON", vendors: "GCP IAM Admin Activity JSON audit event", detector: "method=SetIamPolicy|ServiceAccount + project + principal/authenticationInfo.principalEmail in JSON" },
+  { name: "GCP Cloud SQL (JSON)", format: "JSON", vendors: "GCP Cloud SQL JSON audit event", detector: "instance + method=cloudsql.* + user + project in JSON" },
 
   // ── Batch 117: Prisma Access, KubeArmor, Security Onion, Elastic Packetbeat, Rancher ──────────────
   { name: "Palo Alto Prisma Access (syslog)", format: "Syslog/Text", vendors: "Palo Alto Prisma Access SASE/SSE gateway traffic syslog", detector: "prisma-access-gateway|gpcs-gw keyword with prisma_version=|tenant=|action=deny fields" },

@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,250+ Log Parsers (117 Batches)**
+**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,260+ Log Parsers (118 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 22 out-of-box correlation rules, 1,250+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 22 out-of-box correlation rules, 1,260+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,250+ parsers, all formats)   │
+  ──────────────────►  Log Parser (1,260+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,250+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,260+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,250+ log parsers** built across **117 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,260+ log parsers** built across **118 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -254,6 +254,7 @@ All formats produce the same normalized output:
 | 115 | Network performance (WhatsUp Gold, SevOne, Cisco Crosswork, ThousandEyes, Riverbed) |
 | 116 | EDR/Monitoring (VMware NSX, HarfangLab, Centreon, Cylance OPTICS, Cisco Secure Endpoint) |
 | 117 | SASE/Container/NSM (Prisma Access, KubeArmor, Security Onion, Packetbeat, Rancher) |
+| 118 | Cloud audit (Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL) |
 
 ### Platform Coverage by Category
 
