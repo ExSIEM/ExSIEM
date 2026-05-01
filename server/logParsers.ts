@@ -5902,6 +5902,539 @@ function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 150 — Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) ────────────────
+
+function parseEpicEhrSyslog(line: string): NormalizedLog | null {
+  if (!/\bepic\b/i.test(line)) return null;
+  if (!/ehr|patient|access|audit/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Epic EHR",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEpicEhrSyslog",
+  };
+}
+
+function parseCernerSyslog(line: string): NormalizedLog | null {
+  if (!/\bcerner\b/i.test(line)) return null;
+  if (!/powerchart|patient|access|audit/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cerner",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCernerSyslog",
+  };
+}
+
+function parseMeditechSyslog(line: string): NormalizedLog | null {
+  if (!/\bmeditech\b/i.test(line)) return null;
+  if (!/patient|access|audit|ehr/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Meditech",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMeditechSyslog",
+  };
+}
+
+function parseImprivataSyslog(line: string): NormalizedLog | null {
+  if (!/\bimprivata\b/i.test(line)) return null;
+  if (!/sso|access|clinical|auth/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Imprivata",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseImprivataSyslog",
+  };
+}
+
+function parseNuanceSyslog(line: string): NormalizedLog | null {
+  if (!/\bnuance\b/i.test(line)) return null;
+  if (!/dragon|clinical|voice|transcription/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Nuance",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNuanceSyslog",
+  };
+}
+
+// ── Batch 149 — Financial Services / PCI (Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch) ──
+
+function parseActimizeSyslogB149(line: string): NormalizedLog | null {
+  if (!/\bactimize\b/i.test(line)) return null;
+  if (!/alert|case|risk|fraud/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Actimize",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseActimizeSyslogB149",
+  };
+}
+
+function parseNiceActimizeSyslog(line: string): NormalizedLog | null {
+  if (!/nice-actimize|NICE-ACTIMIZE/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NICE Actimize",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNiceActimizeSyslog",
+  };
+}
+
+function parseBottomlineSyslog(line: string): NormalizedLog | null {
+  if (!/\bbottomline\b/i.test(line)) return null;
+  if (!/payment|fraud|transaction/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Bottomline",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBottomlineSyslog",
+  };
+}
+
+function parseFeaturespaceSyslogB149(line: string): NormalizedLog | null {
+  if (!/\bfeaturespace\b/i.test(line)) return null;
+  if (!/aric|adaptive|risk/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Featurespace",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFeaturespaceSyslogB149",
+  };
+}
+
+function parseBioCatchSyslog(line: string): NormalizedLog | null {
+  if (!/\bbiocatch\b/i.test(line)) return null;
+  if (!/session|behavior|risk/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BioCatch",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBioCatchSyslog",
+  };
+}
+
+// ── Batch 148 — Zero Trust / Identity (BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio) ──
+
+function parseBeyondCorpSyslog(line: string): NormalizedLog | null {
+  if (!/beyondcorp|BEYONDCORP/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BeyondCorp",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBeyondCorpSyslog",
+  };
+}
+
+function parseCfAccessSyslog(line: string): NormalizedLog | null {
+  if (!/\bcloudflare\b/i.test(line)) return null;
+  if (!/access|gateway|identity|zero/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cloudflare Access",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCfAccessSyslog",
+  };
+}
+
+function parseZscalerZpaSyslog(line: string): NormalizedLog | null {
+  if (!/\bzscaler\b/i.test(line)) return null;
+  if (!/zpa|private|access|connector/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Zscaler ZPA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseZscalerZpaSyslog",
+  };
+}
+
+function parseNetskopeB148Syslog(line: string): NormalizedLog | null {
+  if (!/\bnetskope\b/i.test(line)) return null;
+  if (!/ztna|private|tunnel|connector/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Netskope ZTNA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNetskopeB148Syslog",
+  };
+}
+
+function parseIllumioSyslog(line: string): NormalizedLog | null {
+  if (!/\billumio\b/i.test(line)) return null;
+  if (!/flow|traffic|workload|policy/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Illumio",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIllumioSyslog",
+  };
+}
+
+// ── Batch 147 — Log Management / SIEM Aggregators (Logstash, Fluentd, Vector, Cribl Stream, Graylog extended) ──
+
+function parseLogstashSyslogB147(line: string): NormalizedLog | null {
+  if (!/\blogstash\b/i.test(line)) return null;
+  if (!/pipeline|event|filter|input/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Logstash",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLogstashSyslogB147",
+  };
+}
+
+function parseFluentdSyslogB147(line: string): NormalizedLog | null {
+  if (!/\bfluentd\b/i.test(line)) return null;
+  if (!/tag|record|buffer|plugin/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Fluentd",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFluentdSyslogB147",
+  };
+}
+
+function parseVectorSyslog(line: string): NormalizedLog | null {
+  if (!/\bvector\b/i.test(line)) return null;
+  if (!/component|source|sink|transform/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Vector",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseVectorSyslog",
+  };
+}
+
+function parseCriblSyslogB147(line: string): NormalizedLog | null {
+  if (!/\bcribl\b/i.test(line)) return null;
+  if (!/pipeline|route|pack|source/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cribl Stream",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCriblSyslogB147",
+  };
+}
+
+function parseGraylogExtSyslog(line: string): NormalizedLog | null {
+  if (!/\bgraylog\b/i.test(line)) return null;
+  if (!/stream|alert|search|input/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Graylog",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGraylogExtSyslog",
+  };
+}
+
+// ── Batch 146 — Container/K8s Runtime Security (Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container) ──
+
+function parseFalcoExtSyslog(line: string): NormalizedLog | null {
+  if (!/\bfalco\b/i.test(line)) return null;
+  if (!/syscall|container|k8s|audit/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Falco",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFalcoExtSyslog",
+  };
+}
+
+function parseSysdigB146Syslog(line: string): NormalizedLog | null {
+  if (!/\bsysdig\b/i.test(line)) return null;
+  if (!/event|container|syscall/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Sysdig",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSysdigB146Syslog",
+  };
+}
+
+function parseAquaSecuritySyslogB146(line: string): NormalizedLog | null {
+  if (!/\baqua\b/i.test(line)) return null;
+  if (!/container|scan|runtime|policy/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Aqua Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAquaSecuritySyslogB146",
+  };
+}
+
+function parseAnchoreSyslogB146(line: string): NormalizedLog | null {
+  if (!/\banchore\b/i.test(line)) return null;
+  if (!/image|vuln|policy|scan/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Anchore",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAnchoreSyslogB146",
+  };
+}
+
+function parseSnykContainerSyslog(line: string): NormalizedLog | null {
+  if (!/\bsnyk\b/i.test(line)) return null;
+  if (!/container|image|layer|base/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Snyk Container",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSnykContainerSyslog",
+  };
+}
+
 // ── Batch 145 — Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) ──
 
 function parseCiscoWlcExtSyslog(line: string): NormalizedLog | null {
@@ -14780,6 +15313,516 @@ function parseCertManagerJsonB144(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseCertManagerJsonB144",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 150 JSON parsers — Epic EHR, Cerner, Meditech, Imprivata, Nuance ──────────────────────────
+
+function parseEpicEhrJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.epic_ehr && obj.vendor !== 'epic' && obj.application !== 'epic') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Epic EHR",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEpicEhrJson",
+    };
+  } catch { return null; }
+}
+
+function parseCernerJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cerner && obj.vendor !== 'cerner') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cerner",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCernerJson",
+    };
+  } catch { return null; }
+}
+
+function parseMeditechJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.meditech && obj.vendor !== 'meditech') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Meditech",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMeditechJson",
+    };
+  } catch { return null; }
+}
+
+function parseImprivataJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.imprivata && obj.vendor !== 'imprivata') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Imprivata",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseImprivataJson",
+    };
+  } catch { return null; }
+}
+
+function parseNuanceJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nuance && obj.vendor !== 'nuance') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Nuance",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNuanceJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 149 JSON parsers — Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch ────────────
+
+function parseActimizeJsonB149(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.actimize && obj.vendor !== 'actimize') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Actimize",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseActimizeJsonB149",
+    };
+  } catch { return null; }
+}
+
+function parseNiceActimizeJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nice_actimize && obj.vendor !== 'nice-actimize') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NICE Actimize",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNiceActimizeJson",
+    };
+  } catch { return null; }
+}
+
+function parseBottomlineJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bottomline && obj.vendor !== 'bottomline') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Bottomline",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBottomlineJson",
+    };
+  } catch { return null; }
+}
+
+function parseFeaturespaceJsonB149(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.featurespace && obj.vendor !== 'featurespace') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Featurespace",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFeaturespaceJsonB149",
+    };
+  } catch { return null; }
+}
+
+function parseBioCatchJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.biocatch && obj.vendor !== 'biocatch') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BioCatch",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBioCatchJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 148 JSON parsers — BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio ──────
+
+function parseBeyondCorpJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.beyondcorp && obj.vendor !== 'beyondcorp') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BeyondCorp",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBeyondCorpJson",
+    };
+  } catch { return null; }
+}
+
+function parseCfAccessJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cloudflare_access && obj.vendor !== 'cloudflare-access') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cloudflare Access",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCfAccessJson",
+    };
+  } catch { return null; }
+}
+
+function parseZscalerZpaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.zscaler_zpa && obj.vendor !== 'zscaler-zpa') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Zscaler ZPA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseZscalerZpaJson",
+    };
+  } catch { return null; }
+}
+
+function parseNetskopeB148Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.netskope_ztna && obj.vendor !== 'netskope-ztna') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Netskope ZTNA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNetskopeB148Json",
+    };
+  } catch { return null; }
+}
+
+function parseIllumioJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.illumio && obj.vendor !== 'illumio') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Illumio",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseIllumioJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 147 JSON parsers — Logstash, Fluentd, Vector, Cribl Stream, Graylog extended ──────────────
+
+function parseLogstashJsonB147(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.logstash && obj.vendor !== 'logstash') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Logstash",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLogstashJsonB147",
+    };
+  } catch { return null; }
+}
+
+function parseFluentdJsonB147(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.fluentd && obj.vendor !== 'fluentd') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Fluentd",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFluentdJsonB147",
+    };
+  } catch { return null; }
+}
+
+function parseVectorJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.vector && obj.vendor !== 'vector') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Vector",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseVectorJson",
+    };
+  } catch { return null; }
+}
+
+function parseCriblJsonB147(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cribl && obj.vendor !== 'cribl') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cribl Stream",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCriblJsonB147",
+    };
+  } catch { return null; }
+}
+
+function parseGraylogExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.graylog && obj.vendor !== 'graylog') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Graylog",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGraylogExtJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 146 JSON parsers — Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container ─────────
+
+function parseFalcoExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.falco && obj.vendor !== 'falco') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Falco",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFalcoExtJson",
+    };
+  } catch { return null; }
+}
+
+function parseSysdigB146Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sysdig && obj.vendor !== 'sysdig') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Sysdig",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSysdigB146Json",
+    };
+  } catch { return null; }
+}
+
+function parseAquaSecurityJsonB146(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.aqua_security && obj.vendor !== 'aqua') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Aqua Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAquaSecurityJsonB146",
+    };
+  } catch { return null; }
+}
+
+function parseAnchoreJsonB146(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.anchore && obj.vendor !== 'anchore') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Anchore",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAnchoreJsonB146",
+    };
+  } catch { return null; }
+}
+
+function parseSnykContainerJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.snyk_container && obj.vendor !== 'snyk-container') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Snyk Container",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSnykContainerJson",
     };
   } catch { return null; }
 }
@@ -40163,6 +41206,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 150 JSON parsers — Epic EHR, Cerner, Meditech, Imprivata, Nuance
+    const b150epicEhrJ = parseEpicEhrJson(line); if (b150epicEhrJ) return b150epicEhrJ;
+    const b150cernerJ = parseCernerJson(line); if (b150cernerJ) return b150cernerJ;
+    const b150meditechJ = parseMeditechJson(line); if (b150meditechJ) return b150meditechJ;
+    const b150imprivataJ = parseImprivataJson(line); if (b150imprivataJ) return b150imprivataJ;
+    const b150nuanceJ = parseNuanceJson(line); if (b150nuanceJ) return b150nuanceJ;
+
+    // ── Batch 149 JSON parsers — Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch
+    const b149actimizeJ = parseActimizeJsonB149(line); if (b149actimizeJ) return b149actimizeJ;
+    const b149niceActimizeJ = parseNiceActimizeJson(line); if (b149niceActimizeJ) return b149niceActimizeJ;
+    const b149bottomlineJ = parseBottomlineJson(line); if (b149bottomlineJ) return b149bottomlineJ;
+    const b149featurespaceJ = parseFeaturespaceJsonB149(line); if (b149featurespaceJ) return b149featurespaceJ;
+    const b149bioCatchJ = parseBioCatchJson(line); if (b149bioCatchJ) return b149bioCatchJ;
+
+    // ── Batch 148 JSON parsers — BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio
+    const b148beyondCorpJ = parseBeyondCorpJson(line); if (b148beyondCorpJ) return b148beyondCorpJ;
+    const b148cfAccessJ = parseCfAccessJson(line); if (b148cfAccessJ) return b148cfAccessJ;
+    const b148zscalerZpaJ = parseZscalerZpaJson(line); if (b148zscalerZpaJ) return b148zscalerZpaJ;
+    const b148netskopeJ = parseNetskopeB148Json(line); if (b148netskopeJ) return b148netskopeJ;
+    const b148illumioJ = parseIllumioJson(line); if (b148illumioJ) return b148illumioJ;
+
+    // ── Batch 147 JSON parsers — Logstash, Fluentd, Vector, Cribl Stream, Graylog extended
+    const b147logstashJ = parseLogstashJsonB147(line); if (b147logstashJ) return b147logstashJ;
+    const b147fluentdJ = parseFluentdJsonB147(line); if (b147fluentdJ) return b147fluentdJ;
+    const b147vectorJ = parseVectorJson(line); if (b147vectorJ) return b147vectorJ;
+    const b147criblJ = parseCriblJsonB147(line); if (b147criblJ) return b147criblJ;
+    const b147graylogExtJ = parseGraylogExtJson(line); if (b147graylogExtJ) return b147graylogExtJ;
+
+    // ── Batch 146 JSON parsers — Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container
+    const b146falcoExtJ = parseFalcoExtJson(line); if (b146falcoExtJ) return b146falcoExtJ;
+    const b146sysdigJ = parseSysdigB146Json(line); if (b146sysdigJ) return b146sysdigJ;
+    const b146aquaSecurityJ = parseAquaSecurityJsonB146(line); if (b146aquaSecurityJ) return b146aquaSecurityJ;
+    const b146anchoreJ = parseAnchoreJsonB146(line); if (b146anchoreJ) return b146anchoreJ;
+    const b146snykContainerJ = parseSnykContainerJson(line); if (b146snykContainerJ) return b146snykContainerJ;
+
     // ── Batch 145 JSON parsers — Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP
     const b145ciscoWlcExtJ = parseCiscoWlcExtJson(line); if (b145ciscoWlcExtJ) return b145ciscoWlcExtJ;
     const b145arubaClpJ = parseArubaClpJson(line); if (b145arubaClpJ) return b145arubaClpJ;
@@ -44228,6 +45306,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   if (/opentelemetry|otelcol|otlp|OTLP/i.test(trimmed) && /traceId=|trace_id|service\.name/i.test(trimmed)) {
     const parsed = parseOpenTelemetry(trimmed);
     if (parsed) return parsed;
+  }
+
+  // ── Batch 150 — Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) ────────────────
+
+  // 896. Epic EHR patient/access audit event
+  if (/\bepic\b/i.test(trimmed) && /ehr|patient|access|audit/i.test(trimmed)) {
+    const parsed = parseEpicEhrSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 897. Cerner EHR patient/access audit event
+  if (/\bcerner\b/i.test(trimmed) && /powerchart|patient|access|audit/i.test(trimmed)) {
+    const parsed = parseCernerSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 898. Meditech EHR patient/access audit event
+  if (/\bmeditech\b/i.test(trimmed) && /patient|access|audit|ehr/i.test(trimmed)) {
+    const parsed = parseMeditechSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 899. Imprivata clinical SSO/access event
+  if (/\bimprivata\b/i.test(trimmed) && /sso|access|clinical|auth/i.test(trimmed)) {
+    const parsed = parseImprivataSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 900. Nuance Dragon clinical voice/transcription event
+  if (/\bnuance\b/i.test(trimmed) && /dragon|clinical|voice|transcription/i.test(trimmed)) {
+    const parsed = parseNuanceSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 149 — Financial Services / PCI (Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch) ──
+
+  // 901. Actimize fraud/risk alert event
+  if (/\bactimize\b/i.test(trimmed) && /alert|case|risk|fraud/i.test(trimmed)) {
+    const parsed = parseActimizeSyslogB149(trimmed); if (parsed) return parsed;
+  }
+  // 902. NICE Actimize event
+  if (/nice-actimize|NICE-ACTIMIZE/i.test(trimmed)) {
+    const parsed = parseNiceActimizeSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 903. Bottomline payment/fraud transaction event
+  if (/\bbottomline\b/i.test(trimmed) && /payment|fraud|transaction/i.test(trimmed)) {
+    const parsed = parseBottomlineSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 904. Featurespace ARIC adaptive risk event
+  if (/\bfeaturespace\b/i.test(trimmed) && /aric|adaptive|risk/i.test(trimmed)) {
+    const parsed = parseFeaturespaceSyslogB149(trimmed); if (parsed) return parsed;
+  }
+  // 905. BioCatch behavioral biometrics session/risk event
+  if (/\bbiocatch\b/i.test(trimmed) && /session|behavior|risk/i.test(trimmed)) {
+    const parsed = parseBioCatchSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 148 — Zero Trust / Identity (BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio) ──
+
+  // 906. BeyondCorp zero trust access event
+  if (/beyondcorp|BEYONDCORP/i.test(trimmed)) {
+    const parsed = parseBeyondCorpSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 907. Cloudflare Access gateway/identity event
+  if (/\bcloudflare\b/i.test(trimmed) && /access|gateway|identity|zero/i.test(trimmed)) {
+    const parsed = parseCfAccessSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 908. Zscaler ZPA private access/connector event
+  if (/\bzscaler\b/i.test(trimmed) && /zpa|private|access|connector/i.test(trimmed)) {
+    const parsed = parseZscalerZpaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 909. Netskope ZTNA private/tunnel/connector event
+  if (/\bnetskope\b/i.test(trimmed) && /ztna|private|tunnel|connector/i.test(trimmed)) {
+    const parsed = parseNetskopeB148Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 910. Illumio micro-segmentation flow/workload event
+  if (/\billumio\b/i.test(trimmed) && /flow|traffic|workload|policy/i.test(trimmed)) {
+    const parsed = parseIllumioSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 147 — Log Management / SIEM Aggregators (Logstash, Fluentd, Vector, Cribl Stream, Graylog extended) ──
+
+  // 911. Logstash pipeline/filter event
+  if (/\blogstash\b/i.test(trimmed) && /pipeline|event|filter|input/i.test(trimmed)) {
+    const parsed = parseLogstashSyslogB147(trimmed); if (parsed) return parsed;
+  }
+  // 912. Fluentd tag/record/buffer event
+  if (/\bfluentd\b/i.test(trimmed) && /tag|record|buffer|plugin/i.test(trimmed)) {
+    const parsed = parseFluentdSyslogB147(trimmed); if (parsed) return parsed;
+  }
+  // 913. Vector component/source/sink event
+  if (/\bvector\b/i.test(trimmed) && /component|source|sink|transform/i.test(trimmed)) {
+    const parsed = parseVectorSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 914. Cribl Stream pipeline/route event
+  if (/\bcribl\b/i.test(trimmed) && /pipeline|route|pack|source/i.test(trimmed)) {
+    const parsed = parseCriblSyslogB147(trimmed); if (parsed) return parsed;
+  }
+  // 915. Graylog extended stream/alert/search event
+  if (/\bgraylog\b/i.test(trimmed) && /stream|alert|search|input/i.test(trimmed)) {
+    const parsed = parseGraylogExtSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 146 — Container/K8s Runtime Security (Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container) ──
+
+  // 916. Falco extended syscall/container/k8s audit event
+  if (/\bfalco\b/i.test(trimmed) && /syscall|container|k8s|audit/i.test(trimmed)) {
+    const parsed = parseFalcoExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 917. Sysdig container/syscall event
+  if (/\bsysdig\b/i.test(trimmed) && /event|container|syscall/i.test(trimmed)) {
+    const parsed = parseSysdigB146Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 918. Aqua Security container/scan/runtime event
+  if (/\baqua\b/i.test(trimmed) && /container|scan|runtime|policy/i.test(trimmed)) {
+    const parsed = parseAquaSecuritySyslogB146(trimmed); if (parsed) return parsed;
+  }
+  // 919. Anchore image/vulnerability/policy scan event
+  if (/\banchore\b/i.test(trimmed) && /image|vuln|policy|scan/i.test(trimmed)) {
+    const parsed = parseAnchoreSyslogB146(trimmed); if (parsed) return parsed;
+  }
+  // 920. Snyk Container image/layer/base vulnerability event
+  if (/\bsnyk\b/i.test(trimmed) && /container|image|layer|base/i.test(trimmed)) {
+    const parsed = parseSnykContainerSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 145 — Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) ──
@@ -48450,6 +49643,66 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 150: Epic EHR, Cerner, Meditech, Imprivata, Nuance ────────────────────────────────────
+  { name: "Epic EHR (syslog)", format: "Syslog/Text", vendors: "Epic Systems EHR patient access audit syslog", detector: "epic keyword with ehr|patient|access|audit keyword in syslog" },
+  { name: "Cerner (syslog)", format: "Syslog/Text", vendors: "Cerner PowerChart EHR patient access audit syslog", detector: "cerner keyword with powerchart|patient|access|audit keyword in syslog" },
+  { name: "Meditech (syslog)", format: "Syslog/Text", vendors: "Meditech EHR patient access audit syslog", detector: "meditech keyword with patient|access|audit|ehr keyword in syslog" },
+  { name: "Imprivata (syslog)", format: "Syslog/Text", vendors: "Imprivata clinical SSO/access control syslog", detector: "imprivata keyword with sso|access|clinical|auth keyword in syslog" },
+  { name: "Nuance (syslog)", format: "Syslog/Text", vendors: "Nuance Dragon clinical voice/transcription syslog", detector: "nuance keyword with dragon|clinical|voice|transcription keyword in syslog" },
+  { name: "Epic EHR (JSON)", format: "JSON", vendors: "Epic Systems EHR JSON event", detector: "epic_ehr field or vendor=epic or application=epic in JSON" },
+  { name: "Cerner (JSON)", format: "JSON", vendors: "Cerner EHR JSON event", detector: "cerner field or vendor=cerner in JSON" },
+  { name: "Meditech (JSON)", format: "JSON", vendors: "Meditech EHR JSON event", detector: "meditech field or vendor=meditech in JSON" },
+  { name: "Imprivata (JSON)", format: "JSON", vendors: "Imprivata SSO JSON event", detector: "imprivata field or vendor=imprivata in JSON" },
+  { name: "Nuance (JSON)", format: "JSON", vendors: "Nuance Dragon JSON event", detector: "nuance field or vendor=nuance in JSON" },
+
+  // ── Batch 149: Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch ───────────────────────
+  { name: "Actimize (syslog)", format: "Syslog/Text", vendors: "Actimize financial crime/fraud alert syslog", detector: "actimize keyword with alert|case|risk|fraud keyword in syslog" },
+  { name: "NICE Actimize (syslog)", format: "Syslog/Text", vendors: "NICE Actimize financial crime syslog", detector: "nice-actimize|NICE-ACTIMIZE keyword in syslog" },
+  { name: "Bottomline (syslog)", format: "Syslog/Text", vendors: "Bottomline payment fraud/transaction syslog", detector: "bottomline keyword with payment|fraud|transaction keyword in syslog" },
+  { name: "Featurespace (syslog)", format: "Syslog/Text", vendors: "Featurespace ARIC adaptive risk syslog", detector: "featurespace keyword with aric|adaptive|risk keyword in syslog" },
+  { name: "BioCatch (syslog)", format: "Syslog/Text", vendors: "BioCatch behavioral biometrics session/risk syslog", detector: "biocatch keyword with session|behavior|risk keyword in syslog" },
+  { name: "Actimize (JSON)", format: "JSON", vendors: "Actimize financial crime JSON event", detector: "actimize field or vendor=actimize in JSON" },
+  { name: "NICE Actimize (JSON)", format: "JSON", vendors: "NICE Actimize JSON event", detector: "nice_actimize field or vendor=nice-actimize in JSON" },
+  { name: "Bottomline (JSON)", format: "JSON", vendors: "Bottomline payment fraud JSON event", detector: "bottomline field or vendor=bottomline in JSON" },
+  { name: "Featurespace (JSON)", format: "JSON", vendors: "Featurespace ARIC adaptive risk JSON event", detector: "featurespace field or vendor=featurespace in JSON" },
+  { name: "BioCatch (JSON)", format: "JSON", vendors: "BioCatch behavioral biometrics JSON event", detector: "biocatch field or vendor=biocatch in JSON" },
+
+  // ── Batch 148: BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio ───────────────
+  { name: "BeyondCorp (syslog)", format: "Syslog/Text", vendors: "Google BeyondCorp zero trust access syslog", detector: "beyondcorp|BEYONDCORP keyword in syslog" },
+  { name: "Cloudflare Access (syslog)", format: "Syslog/Text", vendors: "Cloudflare Access zero trust gateway syslog", detector: "cloudflare keyword with access|gateway|identity|zero keyword in syslog" },
+  { name: "Zscaler ZPA (syslog)", format: "Syslog/Text", vendors: "Zscaler Private Access connector syslog", detector: "zscaler keyword with zpa|private|access|connector keyword in syslog" },
+  { name: "Netskope ZTNA (syslog)", format: "Syslog/Text", vendors: "Netskope ZTNA private/tunnel/connector syslog", detector: "netskope keyword with ztna|private|tunnel|connector keyword in syslog" },
+  { name: "Illumio (syslog)", format: "Syslog/Text", vendors: "Illumio micro-segmentation flow/workload syslog", detector: "illumio keyword with flow|traffic|workload|policy keyword in syslog" },
+  { name: "BeyondCorp (JSON)", format: "JSON", vendors: "Google BeyondCorp zero trust JSON event", detector: "beyondcorp field or vendor=beyondcorp in JSON" },
+  { name: "Cloudflare Access (JSON)", format: "JSON", vendors: "Cloudflare Access JSON event", detector: "cloudflare_access field or vendor=cloudflare-access in JSON" },
+  { name: "Zscaler ZPA (JSON)", format: "JSON", vendors: "Zscaler ZPA JSON event", detector: "zscaler_zpa field or vendor=zscaler-zpa in JSON" },
+  { name: "Netskope ZTNA (JSON)", format: "JSON", vendors: "Netskope ZTNA JSON event", detector: "netskope_ztna field or vendor=netskope-ztna in JSON" },
+  { name: "Illumio (JSON)", format: "JSON", vendors: "Illumio micro-segmentation JSON event", detector: "illumio field or vendor=illumio in JSON" },
+
+  // ── Batch 147: Logstash, Fluentd, Vector, Cribl Stream, Graylog extended ────────────────────────
+  { name: "Logstash (syslog)", format: "Syslog/Text", vendors: "Elastic Logstash pipeline/filter syslog", detector: "logstash keyword with pipeline|event|filter|input keyword in syslog" },
+  { name: "Fluentd (syslog)", format: "Syslog/Text", vendors: "Fluentd tag/record/buffer syslog", detector: "fluentd keyword with tag|record|buffer|plugin keyword in syslog" },
+  { name: "Vector (syslog)", format: "Syslog/Text", vendors: "Vector component/source/sink syslog", detector: "vector keyword with component|source|sink|transform keyword in syslog" },
+  { name: "Cribl Stream (syslog)", format: "Syslog/Text", vendors: "Cribl Stream pipeline/route syslog", detector: "cribl keyword with pipeline|route|pack|source keyword in syslog" },
+  { name: "Graylog Extended (syslog)", format: "Syslog/Text", vendors: "Graylog stream/alert/search syslog", detector: "graylog keyword with stream|alert|search|input keyword in syslog" },
+  { name: "Logstash (JSON)", format: "JSON", vendors: "Elastic Logstash JSON event", detector: "logstash field or vendor=logstash in JSON" },
+  { name: "Fluentd (JSON)", format: "JSON", vendors: "Fluentd JSON event", detector: "fluentd field or vendor=fluentd in JSON" },
+  { name: "Vector (JSON)", format: "JSON", vendors: "Vector JSON event", detector: "vector field or vendor=vector in JSON" },
+  { name: "Cribl Stream (JSON)", format: "JSON", vendors: "Cribl Stream JSON event", detector: "cribl field or vendor=cribl in JSON" },
+  { name: "Graylog Extended (JSON)", format: "JSON", vendors: "Graylog extended JSON event", detector: "graylog field or vendor=graylog in JSON" },
+
+  // ── Batch 146: Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container ────────────────────
+  { name: "Falco Extended (syslog)", format: "Syslog/Text", vendors: "Falco runtime security syscall/container/k8s audit syslog", detector: "falco keyword with syscall|container|k8s|audit keyword in syslog" },
+  { name: "Sysdig (syslog)", format: "Syslog/Text", vendors: "Sysdig container/syscall syslog", detector: "sysdig keyword with event|container|syscall keyword in syslog" },
+  { name: "Aqua Security (syslog)", format: "Syslog/Text", vendors: "Aqua Security container/scan/runtime syslog", detector: "aqua keyword with container|scan|runtime|policy keyword in syslog" },
+  { name: "Anchore (syslog)", format: "Syslog/Text", vendors: "Anchore image/vulnerability/policy scan syslog", detector: "anchore keyword with image|vuln|policy|scan keyword in syslog" },
+  { name: "Snyk Container (syslog)", format: "Syslog/Text", vendors: "Snyk Container image/layer/base vulnerability syslog", detector: "snyk keyword with container|image|layer|base keyword in syslog" },
+  { name: "Falco Extended (JSON)", format: "JSON", vendors: "Falco runtime security JSON event", detector: "falco field or vendor=falco in JSON" },
+  { name: "Sysdig (JSON)", format: "JSON", vendors: "Sysdig JSON event", detector: "sysdig field or vendor=sysdig in JSON" },
+  { name: "Aqua Security (JSON)", format: "JSON", vendors: "Aqua Security JSON event", detector: "aqua_security field or vendor=aqua in JSON" },
+  { name: "Anchore (JSON)", format: "JSON", vendors: "Anchore image scan JSON event", detector: "anchore field or vendor=anchore in JSON" },
+  { name: "Snyk Container (JSON)", format: "JSON", vendors: "Snyk Container JSON event", detector: "snyk_container field or vendor=snyk-container in JSON" },
 
   // ── Batch 145: Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP ───────────
   { name: "Cisco WLC Extended (syslog)", format: "Syslog/Text", vendors: "Cisco Wireless LAN Controller extended syslog", detector: "wlc keyword with station|client|assoc|auth keyword in syslog" },

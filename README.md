@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.5** | Free & Open Source | Enterprise-Grade Security | **1,717+ Log Parsers (145 Batches)**
+**Version 0.8.6** | Free & Open Source | Enterprise-Grade Security | **1,767+ Log Parsers (150 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 1,717+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 1,767+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,717+ parsers, all formats)   │
+  ──────────────────►  Log Parser (1,767+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,717+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,767+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,717+ log parsers** built across **145 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,767+ log parsers** built across **150 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -282,6 +282,11 @@ All formats produce the same normalized output:
 | 143 | SD-WAN / SASE (Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks) |
 | 144 | PKI / Certificate Management (Venafi, DigiCert, Sectigo, AppViewX, cert-manager) |
 | 145 | Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) |
+| 146 | Container/K8s Runtime Security (Falco ext, Sysdig, Aqua Security, Anchore, Snyk Container) |
+| 147 | Log Management / SIEM Aggregators (Logstash, Fluentd, Vector, Cribl Stream, Graylog ext) |
+| 148 | Zero Trust / Identity (BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio) |
+| 149 | Financial Services / PCI (Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch) |
+| 150 | Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) |
 
 ### Platform Coverage by Category
 
@@ -374,6 +379,18 @@ Venafi TLS Protect, DigiCert CertCentral, Sectigo Certificate Manager, AppViewX 
 
 **Wireless / WiFi Security**
 Cisco WLC (Wireless LAN Controller), Aruba ClearPass Policy Manager, Ruckus SmartZone, Juniper Mist AI, Fortinet FortiAP
+
+**Zero Trust / Identity Fabric**
+Google BeyondCorp Enterprise, Cloudflare Access / Gateway, Zscaler ZPA (Zero Trust Network Access), Netskope ZTNA, Illumio (micro-segmentation)
+
+**Log Management / Pipeline**
+Logstash (Elastic), Fluentd / Fluent Bit, Vector (Datadog), Cribl Stream, Graylog
+
+**Financial Services / Fraud**
+NICE Actimize, Bottomline Technologies, Featurespace ARIC, BioCatch (behavioral biometrics)
+
+**Healthcare / HIPAA**
+Epic EHR, Cerner PowerChart, Meditech Expanse, Imprivata OneSign, Nuance Dragon Medical
 
 ---
 
