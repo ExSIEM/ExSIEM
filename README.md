@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.9.0** | Free & Open Source | Enterprise-Grade Security | **1,967+ Log Parsers (170 Batches)**
+**Version 0.9.1** | Free & Open Source | Enterprise-Grade Security | **2,017+ Log Parsers (175 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 1,967+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,017+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,967+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,017+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,967+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,017+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,967+ log parsers** built across **170 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,017+ log parsers** built across **175 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -307,6 +307,11 @@ All formats produce the same normalized output:
 | 168 | Privileged Session Management (CyberArk PSM, BeyondTrust PSM, Wallix Session, Centrify, SSH Bastion) |
 | 169 | Network Traffic Analysis Extended (Corelight ext, ExtraHop ext, Gigamon, Plixer Scrutinizer, NetFlow) |
 | 170 | Satellite / IoT Extended (Iridium, Inmarsat, SpaceX Starlink, AWS IoT Core, Azure IoT Hub) |
+| 171 | SOAR Extended (Tines ext, Torq ext, Swimlane, Shuffle, D3 Security) |
+| 172 | DLP Extended (Symantec DLP ext, McAfee DLP ext, Zscaler DLP, Netskope DLP, Broadcom DLP) |
+| 173 | Cyber Threat Intelligence Extended (Recorded Future ext, Mandiant Advantage, ThreatQ ext, Anomali ext, Cyware) |
+| 174 | Retail / POS Security (Verifone, Ingenico, NCR, Toast POS, Square) |
+| 175 | Legal / eDiscovery (Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery) |
 
 ### Platform Coverage by Category
 
@@ -459,6 +464,12 @@ Corelight (Zeek-based), ExtraHop Reveal(x) 360, Gigamon ThreatINSIGHT, Plixer Sc
 
 **Satellite / IoT**
 Iridium satellite, Inmarsat BGAN, SpaceX Starlink, AWS IoT Core, Azure IoT Hub
+
+**Retail / POS Security**
+Verifone payment terminals, Ingenico (Worldline), NCR Aloha POS, Toast POS, Square (Block)
+
+**Legal / eDiscovery / Information Governance**
+Relativity (kCura), Nuix, Exterro FTK Connect, ZL Technologies eDiscovery, Veritas Enterprise Vault eDiscovery
 
 ---
 
