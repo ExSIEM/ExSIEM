@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.2** | Free & Open Source | Enterprise-Grade Security | **2,367+ Log Parsers (210 Batches)**
+**Version 1.0.3** | Free & Open Source | Enterprise-Grade Security | **2,417+ Log Parsers (215 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,367+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,417+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,367+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,417+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,367+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,417+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,367+ log parsers** built across **210 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,417+ log parsers** built across **215 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -347,6 +347,11 @@ All formats produce the same normalized output:
 | 208 | Fraud Detection (TransUnion TruValidate, NICE Actimize, SAS Fraud Management, Featurespace ARIC, BioCatch) |
 | 209 | Industrial IoT / OT Extended (Honeywell Forge ext, Yokogawa OpreX, ABB Ability, Emerson DeltaV, Schneider EcoStruxure ext) |
 | 210 | Container Runtime Security (Falco ext, Aqua Runtime, Sysdig Falco, NeuVector, StackRox ext) |
+| 211 | Privileged Access Workstation / PAW (BeyondTrust EPM ext, CyberArk EPM ext, Ivanti App Control, Thycotic Secret Server ext, Centrify Privilege ext) |
+| 212 | Digital Risk Protection (Digital Shadows, Recorded Future Digital Risk, ZeroFox, IntSights/Rapid7, Terbium Labs) |
+| 213 | Asset Management / CMDB (ServiceNow CMDB, Axonius, Armis ext, Claroty ext, Forescout eyeControl ext) |
+| 214 | Security Chaos Engineering (Gremlin, Chaos Monkey, Netflix Chaos, LitmusChaos, Steadybit) |
+| 215 | Extended Endpoint (Tanium ext, BigFix/HCL, Workspace ONE ext, Microsoft Intune ext, Jamf Pro ext) |
 
 ### Platform Coverage by Category
 
@@ -595,6 +600,21 @@ Honeywell Forge (extended), Yokogawa OpreX, ABB Ability, Emerson DeltaV, Schneid
 
 **Container Runtime Security**
 Falco (extended), Aqua Security Runtime, Sysdig Falco, NeuVector, StackRox / Red Hat ACS (extended)
+
+**Privileged Access Workstation / PAW**
+BeyondTrust EPM (extended), CyberArk EPM (extended), Ivanti Application Control, Thycotic Secret Server (extended), Centrify Privilege Service (extended)
+
+**Digital Risk Protection**
+Digital Shadows SearchLight, Recorded Future Digital Risk, ZeroFox, IntSights (Rapid7), Terbium Labs
+
+**Asset Management / CMDB**
+ServiceNow CMDB, Axonius Asset Intelligence, Armis (extended), Claroty (extended), Forescout eyeControl (extended)
+
+**Security Chaos Engineering**
+Gremlin, Chaos Monkey, Netflix Chaos Engineering, LitmusChaos, Steadybit
+
+**Extended Endpoint Management**
+Tanium (extended), BigFix / HCL BigFix, VMware Workspace ONE (extended), Microsoft Intune (extended), Jamf Pro (extended)
 
 ---
 
