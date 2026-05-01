@@ -5902,6 +5902,519 @@ function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 155 — Social Engineering / Phishing Platforms (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) ──────────────────────────────────────────────
+
+function parseKnowBe4SyslogB155(line: string): NormalizedLog | null {
+  if (!/knowbe4/i.test(line)) return null;
+  if (!/phish|training|click|campaign/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "KnowBe4",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKnowBe4SyslogB155",
+  };
+}
+function parseProofpointSaSyslog(line: string): NormalizedLog | null {
+  if (!/proofpoint/i.test(line)) return null;
+  if (!/awareness|simulation|phish|training/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Proofpoint Security Awareness",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseProofpointSaSyslog",
+  };
+}
+function parseCofenseB155Syslog(line: string): NormalizedLog | null {
+  if (!/cofense/i.test(line)) return null;
+  if (!/phish|report|click|reporter/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cofense",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCofenseB155Syslog",
+  };
+}
+function parseInfosecIqSyslog(line: string): NormalizedLog | null {
+  if (!/infoseciq|INFOSECIQ/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Infosec IQ",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseInfosecIqSyslog",
+  };
+}
+function parseMimecastAwareSyslog(line: string): NormalizedLog | null {
+  if (!/mimecast/i.test(line)) return null;
+  if (!/awareness|training|phish/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Mimecast Awareness",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMimecastAwareSyslog",
+  };
+}
+
+// ── Batch 154 — Data Warehouse / Analytics Security (Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir) ──────────────────────────────────────────────
+
+function parseSnowflakeExtSyslog(line: string): NormalizedLog | null {
+  if (!/snowflake/i.test(line)) return null;
+  if (!/query|login|grant|role|warehouse/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Snowflake",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSnowflakeExtSyslog",
+  };
+}
+function parseDatabricksExtSyslog(line: string): NormalizedLog | null {
+  if (!/databricks/i.test(line)) return null;
+  if (!/cluster|notebook|job|workspace/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Databricks",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDatabricksExtSyslog",
+  };
+}
+function parseBigQueryExtSyslog(line: string): NormalizedLog | null {
+  if (!/bigquery/i.test(line)) return null;
+  if (!/query|dataset|table|job/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BigQuery",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBigQueryExtSyslog",
+  };
+}
+function parseRedshiftExtSyslog(line: string): NormalizedLog | null {
+  if (!/redshift/i.test(line)) return null;
+  if (!/query|user|group|copy/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Redshift",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRedshiftExtSyslog",
+  };
+}
+function parsePalantirSyslog(line: string): NormalizedLog | null {
+  if (!/palantir/i.test(line)) return null;
+  if (!/foundry|apollo|dataset|pipeline/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Palantir",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePalantirSyslog",
+  };
+}
+
+// ── Batch 153 — Observability / APM Extended (Datadog APM, New Relic extended, Dynatrace extended, AppDynamics, Elastic APM) ──────────────────────────────────────────────
+
+function parseDatadogApmSyslog(line: string): NormalizedLog | null {
+  if (!/datadog/i.test(line)) return null;
+  if (!/apm|trace|span|service/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Datadog APM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDatadogApmSyslog",
+  };
+}
+function parseNewRelicExtSyslog(line: string): NormalizedLog | null {
+  if (!/newrelic|new-relic/i.test(line)) return null;
+  if (!/apm|trace|error|alert/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "New Relic",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNewRelicExtSyslog",
+  };
+}
+function parseDynatraceExtSyslog(line: string): NormalizedLog | null {
+  if (!/dynatrace/i.test(line)) return null;
+  if (!/problem|event|entity|trace/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Dynatrace",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDynatraceExtSyslog",
+  };
+}
+function parseAppDynamicsSyslog(line: string): NormalizedLog | null {
+  if (!/appdynamics/i.test(line)) return null;
+  if (!/event|alert|violation|tier/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AppDynamics",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAppDynamicsSyslog",
+  };
+}
+function parseElasticApmSyslog(line: string): NormalizedLog | null {
+  if (!/elastic/i.test(line)) return null;
+  if (!/apm|trace|transaction|error/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Elastic APM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseElasticApmSyslog",
+  };
+}
+
+// ── Batch 152 — Cloud Security Posture (Wiz extended, Orca extended, Lacework extended, Prisma Cloud extended, Aqua Wave) ──────────────────────────────────────────────
+
+function parseWizExtSyslog(line: string): NormalizedLog | null {
+  if (!/\bwiz\b/i.test(line)) return null;
+  if (!/issue|finding|cloud|risk|cspm/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Wiz",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseWizExtSyslog",
+  };
+}
+function parseOrcaExtSyslog(line: string): NormalizedLog | null {
+  if (!/\borca\b/i.test(line)) return null;
+  if (!/alert|risk|asset|shift/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Orca Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOrcaExtSyslog",
+  };
+}
+function parseLaceworkExtSyslog(line: string): NormalizedLog | null {
+  if (!/lacework/i.test(line)) return null;
+  if (!/event|policy|alert|anomaly/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Lacework",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLaceworkExtSyslog",
+  };
+}
+function parsePrismaExtSyslog(line: string): NormalizedLog | null {
+  if (!/prisma/i.test(line)) return null;
+  if (!/alert|policy|compliance|runtime/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Prisma Cloud",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePrismaExtSyslog",
+  };
+}
+function parseAquaWaveSyslog(line: string): NormalizedLog | null {
+  if (!/\baqua\b/i.test(line)) return null;
+  if (!/wave|shift|supply|sbom/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Aqua Wave",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAquaWaveSyslog",
+  };
+}
+
+// ── Batch 151 — SCADA / Industrial Protocols (OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum) ──────────────────────────────────────────────
+
+function parseOsiSoftPiSyslog(line: string): NormalizedLog | null {
+  if (!/osisoft|pi-server/i.test(line)) return null;
+  if (!/tag|data|asset/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "OSIsoft PI",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseOsiSoftPiSyslog",
+  };
+}
+function parseGeProficySyslog(line: string): NormalizedLog | null {
+  if (!/proficy|GE-PROFICY/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GE Proficy",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGeProficySyslog",
+  };
+}
+function parseHoneywellExperionSyslog(line: string): NormalizedLog | null {
+  if (!/experion/i.test(line)) return null;
+  if (!/dcs|controller|alarm/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Honeywell Experion",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHoneywellExperionSyslog",
+  };
+}
+function parseEmersonDeltaVSyslog(line: string): NormalizedLog | null {
+  if (!/deltav/i.test(line)) return null;
+  if (!/dcs|controller|batch/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Emerson DeltaV",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEmersonDeltaVSyslog",
+  };
+}
+function parseYokogawaSyslog(line: string): NormalizedLog | null {
+  if (!/yokogawa/i.test(line)) return null;
+  if (!/centum|dcs|plant/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Yokogawa Centum",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseYokogawaSyslog",
+  };
+}
+
 // ── Batch 150 — Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) ────────────────
 
 function parseEpicEhrSyslog(line: string): NormalizedLog | null {
@@ -15313,6 +15826,496 @@ function parseCertManagerJsonB144(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseCertManagerJsonB144",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 155 JSON parsers — KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness ──────────────────────────
+
+function parseKnowBe4JsonB155(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.knowbe4 && obj.vendor !== 'knowbe4' && obj.source !== 'knowbe4') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "KnowBe4",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKnowBe4JsonB155",
+    };
+  } catch { return null; }
+}
+function parseProofpointSaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.proofpoint_sa && obj.vendor !== 'proofpoint' && obj.product !== 'security_awareness') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Proofpoint Security Awareness",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseProofpointSaJson",
+    };
+  } catch { return null; }
+}
+function parseCofenseB155Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cofense && obj.vendor !== 'cofense' && obj.source !== 'cofense') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cofense",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCofenseB155Json",
+    };
+  } catch { return null; }
+}
+function parseInfosecIqJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.infoseciq && obj.vendor !== 'infoseciq') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Infosec IQ",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseInfosecIqJson",
+    };
+  } catch { return null; }
+}
+function parseMimecastAwareJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.mimecast_awareness && obj.vendor !== 'mimecast' && obj.product !== 'awareness_training') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Mimecast Awareness",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMimecastAwareJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 154 JSON parsers — Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir ──────────────────────────
+
+function parseSnowflakeExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.snowflake && obj.vendor !== 'snowflake') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Snowflake",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSnowflakeExtJson",
+    };
+  } catch { return null; }
+}
+function parseDatabricksExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.databricks && obj.vendor !== 'databricks') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Databricks",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDatabricksExtJson",
+    };
+  } catch { return null; }
+}
+function parseBigQueryExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bigquery && obj.vendor !== 'bigquery') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BigQuery",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBigQueryExtJson",
+    };
+  } catch { return null; }
+}
+function parseRedshiftExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.redshift && obj.vendor !== 'redshift') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Redshift",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRedshiftExtJson",
+    };
+  } catch { return null; }
+}
+function parsePalantirJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.palantir && obj.vendor !== 'palantir') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Palantir",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePalantirJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 153 JSON parsers — Datadog APM, New Relic extended, Dynatrace extended, AppDynamics, Elastic APM ──────────────────────────
+
+function parseDatadogApmJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.datadog_apm && obj.vendor !== 'datadog' && !obj.dd_trace_id) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Datadog APM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDatadogApmJson",
+    };
+  } catch { return null; }
+}
+function parseNewRelicExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.newrelic && obj.vendor !== 'newrelic' && obj.instrumentation?.provider !== 'newrelic') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "New Relic",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNewRelicExtJson",
+    };
+  } catch { return null; }
+}
+function parseDynatraceExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.dynatrace && obj.vendor !== 'dynatrace' && !obj.entityId) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Dynatrace",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDynatraceExtJson",
+    };
+  } catch { return null; }
+}
+function parseAppDynamicsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.appdynamics && obj.vendor !== 'appdynamics' && !obj.applicationName) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AppDynamics",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAppDynamicsJson",
+    };
+  } catch { return null; }
+}
+function parseElasticApmJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.elastic_apm && obj.vendor !== 'elastic' && !obj.transaction?.id) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Elastic APM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseElasticApmJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 152 JSON parsers — Wiz extended, Orca extended, Lacework extended, Prisma Cloud extended, Aqua Wave ──────────────────────────
+
+function parseWizExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.wiz && obj.vendor !== 'wiz' && !obj.issueId) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Wiz",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseWizExtJson",
+    };
+  } catch { return null; }
+}
+function parseOrcaExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.orca && obj.vendor !== 'orca' && !obj.orca_score) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Orca Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOrcaExtJson",
+    };
+  } catch { return null; }
+}
+function parseLaceworkExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.lacework && obj.vendor !== 'lacework') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Lacework",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLaceworkExtJson",
+    };
+  } catch { return null; }
+}
+function parsePrismaExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.prisma && obj.vendor !== 'prisma' && !obj.policyId) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Prisma Cloud",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePrismaExtJson",
+    };
+  } catch { return null; }
+}
+function parseAquaWaveJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.aqua_wave && obj.vendor !== 'aqua' && obj.product !== 'wave') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Aqua Wave",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAquaWaveJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 151 JSON parsers — OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum ──────────────────────────
+
+function parseOsiSoftPiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.osisoft && obj.vendor !== 'osisoft' && !obj.pi_server) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "OSIsoft PI",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseOsiSoftPiJson",
+    };
+  } catch { return null; }
+}
+function parseGeProficyJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.proficy && obj.vendor !== 'ge' && !obj.ge_proficy) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GE Proficy",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGeProficyJson",
+    };
+  } catch { return null; }
+}
+function parseHoneywellExperionJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.experion && obj.vendor !== 'honeywell' && !obj.honeywell_experion) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Honeywell Experion",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHoneywellExperionJson",
+    };
+  } catch { return null; }
+}
+function parseEmersonDeltaVJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.deltav && obj.vendor !== 'emerson' && !obj.emerson_deltav) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Emerson DeltaV",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEmersonDeltaVJson",
+    };
+  } catch { return null; }
+}
+function parseYokogawaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.yokogawa && obj.vendor !== 'yokogawa') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Yokogawa Centum",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseYokogawaJson",
     };
   } catch { return null; }
 }
@@ -41206,6 +42209,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 155 JSON parsers — KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness
+    const b155knowBe4J = parseKnowBe4JsonB155(line); if (b155knowBe4J) return b155knowBe4J;
+    const b155proofpointSaJ = parseProofpointSaJson(line); if (b155proofpointSaJ) return b155proofpointSaJ;
+    const b155cofenseJ = parseCofenseB155Json(line); if (b155cofenseJ) return b155cofenseJ;
+    const b155infosecIqJ = parseInfosecIqJson(line); if (b155infosecIqJ) return b155infosecIqJ;
+    const b155mimecastAwareJ = parseMimecastAwareJson(line); if (b155mimecastAwareJ) return b155mimecastAwareJ;
+
+    // ── Batch 154 JSON parsers — Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir
+    const b154snowflakeExtJ = parseSnowflakeExtJson(line); if (b154snowflakeExtJ) return b154snowflakeExtJ;
+    const b154databricksExtJ = parseDatabricksExtJson(line); if (b154databricksExtJ) return b154databricksExtJ;
+    const b154bigQueryExtJ = parseBigQueryExtJson(line); if (b154bigQueryExtJ) return b154bigQueryExtJ;
+    const b154redshiftExtJ = parseRedshiftExtJson(line); if (b154redshiftExtJ) return b154redshiftExtJ;
+    const b154palantirJ = parsePalantirJson(line); if (b154palantirJ) return b154palantirJ;
+
+    // ── Batch 153 JSON parsers — Datadog APM, New Relic extended, Dynatrace extended, AppDynamics, Elastic APM
+    const b153datadogApmJ = parseDatadogApmJson(line); if (b153datadogApmJ) return b153datadogApmJ;
+    const b153newRelicExtJ = parseNewRelicExtJson(line); if (b153newRelicExtJ) return b153newRelicExtJ;
+    const b153dynatraceExtJ = parseDynatraceExtJson(line); if (b153dynatraceExtJ) return b153dynatraceExtJ;
+    const b153appDynamicsJ = parseAppDynamicsJson(line); if (b153appDynamicsJ) return b153appDynamicsJ;
+    const b153elasticApmJ = parseElasticApmJson(line); if (b153elasticApmJ) return b153elasticApmJ;
+
+    // ── Batch 152 JSON parsers — Wiz extended, Orca extended, Lacework extended, Prisma Cloud extended, Aqua Wave
+    const b152wizExtJ = parseWizExtJson(line); if (b152wizExtJ) return b152wizExtJ;
+    const b152orcaExtJ = parseOrcaExtJson(line); if (b152orcaExtJ) return b152orcaExtJ;
+    const b152laceworkExtJ = parseLaceworkExtJson(line); if (b152laceworkExtJ) return b152laceworkExtJ;
+    const b152prismaExtJ = parsePrismaExtJson(line); if (b152prismaExtJ) return b152prismaExtJ;
+    const b152aquaWaveJ = parseAquaWaveJson(line); if (b152aquaWaveJ) return b152aquaWaveJ;
+
+    // ── Batch 151 JSON parsers — OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum
+    const b151osiSoftPiJ = parseOsiSoftPiJson(line); if (b151osiSoftPiJ) return b151osiSoftPiJ;
+    const b151geProficyJ = parseGeProficyJson(line); if (b151geProficyJ) return b151geProficyJ;
+    const b151honeywellExpJ = parseHoneywellExperionJson(line); if (b151honeywellExpJ) return b151honeywellExpJ;
+    const b151emersonDeltaVJ = parseEmersonDeltaVJson(line); if (b151emersonDeltaVJ) return b151emersonDeltaVJ;
+    const b151yokogawaJ = parseYokogawaJson(line); if (b151yokogawaJ) return b151yokogawaJ;
+
     // ── Batch 150 JSON parsers — Epic EHR, Cerner, Meditech, Imprivata, Nuance
     const b150epicEhrJ = parseEpicEhrJson(line); if (b150epicEhrJ) return b150epicEhrJ;
     const b150cernerJ = parseCernerJson(line); if (b150cernerJ) return b150cernerJ;
@@ -45306,6 +46344,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   if (/opentelemetry|otelcol|otlp|OTLP/i.test(trimmed) && /traceId=|trace_id|service\.name/i.test(trimmed)) {
     const parsed = parseOpenTelemetry(trimmed);
     if (parsed) return parsed;
+  }
+
+  // ── Batch 155 — Social Engineering / Phishing Platforms (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) ──
+
+  // 951. KnowBe4 phishing/training campaign event
+  if (/knowbe4/i.test(trimmed) && /phish|training|click|campaign/i.test(trimmed)) {
+    const parsed = parseKnowBe4SyslogB155(trimmed); if (parsed) return parsed;
+  }
+  // 952. Proofpoint Security Awareness simulation/training event
+  if (/proofpoint/i.test(trimmed) && /awareness|simulation|phish|training/i.test(trimmed)) {
+    const parsed = parseProofpointSaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 953. Cofense phishing report/click event
+  if (/cofense/i.test(trimmed) && /phish|report|click|reporter/i.test(trimmed)) {
+    const parsed = parseCofenseB155Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 954. Infosec IQ security awareness event
+  if (/infoseciq|INFOSECIQ/i.test(trimmed)) {
+    const parsed = parseInfosecIqSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 955. Mimecast Awareness training/phishing event
+  if (/mimecast/i.test(trimmed) && /awareness|training|phish/i.test(trimmed)) {
+    const parsed = parseMimecastAwareSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 154 — Data Warehouse / Analytics Security (Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir) ──
+
+  // 941. Snowflake query/login/grant/role event (extended)
+  if (/snowflake/i.test(trimmed) && /query|login|grant|role|warehouse/i.test(trimmed)) {
+    const parsed = parseSnowflakeExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 942. Databricks cluster/notebook/job event (extended)
+  if (/databricks/i.test(trimmed) && /cluster|notebook|job|workspace/i.test(trimmed)) {
+    const parsed = parseDatabricksExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 943. BigQuery query/dataset/table/job event (extended)
+  if (/bigquery/i.test(trimmed) && /query|dataset|table|job/i.test(trimmed)) {
+    const parsed = parseBigQueryExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 944. Redshift query/user/group event (extended)
+  if (/redshift/i.test(trimmed) && /query|user|group|copy/i.test(trimmed)) {
+    const parsed = parseRedshiftExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 945. Palantir Foundry dataset/pipeline event
+  if (/palantir/i.test(trimmed) && /foundry|apollo|dataset|pipeline/i.test(trimmed)) {
+    const parsed = parsePalantirSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 153 — Observability / APM Extended (Datadog APM, New Relic extended, Dynatrace extended, AppDynamics, Elastic APM) ──
+
+  // 931. Datadog APM trace/span event
+  if (/datadog/i.test(trimmed) && /apm|trace|span|service/i.test(trimmed)) {
+    const parsed = parseDatadogApmSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 932. New Relic APM trace/error event (extended)
+  if (/newrelic|new-relic/i.test(trimmed) && /apm|trace|error|alert/i.test(trimmed)) {
+    const parsed = parseNewRelicExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 933. Dynatrace problem/event/entity event (extended)
+  if (/dynatrace/i.test(trimmed) && /problem|event|entity|trace/i.test(trimmed)) {
+    const parsed = parseDynatraceExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 934. AppDynamics event/alert/violation event
+  if (/appdynamics/i.test(trimmed) && /event|alert|violation|tier/i.test(trimmed)) {
+    const parsed = parseAppDynamicsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 935. Elastic APM trace/transaction event
+  if (/elastic/i.test(trimmed) && /apm|trace|transaction|error/i.test(trimmed)) {
+    const parsed = parseElasticApmSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 152 — Cloud Security Posture (Wiz extended, Orca extended, Lacework extended, Prisma Cloud extended, Aqua Wave) ──
+
+  // 921. Wiz issue/finding/risk event (extended)
+  if (/\bwiz\b/i.test(trimmed) && /issue|finding|cloud|risk|cspm/i.test(trimmed)) {
+    const parsed = parseWizExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 922. Orca alert/risk/asset event (extended)
+  if (/\borca\b/i.test(trimmed) && /alert|risk|asset|shift/i.test(trimmed)) {
+    const parsed = parseOrcaExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 923. Lacework event/policy/alert event (extended)
+  if (/lacework/i.test(trimmed) && /event|policy|alert|anomaly/i.test(trimmed)) {
+    const parsed = parseLaceworkExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 924. Prisma Cloud alert/policy/compliance event (extended)
+  if (/prisma/i.test(trimmed) && /alert|policy|compliance|runtime/i.test(trimmed)) {
+    const parsed = parsePrismaExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 925. Aqua Wave supply chain/SBOM event
+  if (/\baqua\b/i.test(trimmed) && /wave|shift|supply|sbom/i.test(trimmed)) {
+    const parsed = parseAquaWaveSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 151 — SCADA / Industrial Protocols (OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum) ──
+
+  // 911. OSIsoft PI tag/data/asset event
+  if (/osisoft|pi-server/i.test(trimmed) && /tag|data|asset/i.test(trimmed)) {
+    const parsed = parseOsiSoftPiSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 912. GE Proficy industrial event
+  if (/proficy|GE-PROFICY/i.test(trimmed)) {
+    const parsed = parseGeProficySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 913. Honeywell Experion DCS controller/alarm event
+  if (/experion/i.test(trimmed) && /dcs|controller|alarm/i.test(trimmed)) {
+    const parsed = parseHoneywellExperionSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 914. Emerson DeltaV DCS controller/batch event
+  if (/deltav/i.test(trimmed) && /dcs|controller|batch/i.test(trimmed)) {
+    const parsed = parseEmersonDeltaVSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 915. Yokogawa Centum DCS plant event
+  if (/yokogawa/i.test(trimmed) && /centum|dcs|plant/i.test(trimmed)) {
+    const parsed = parseYokogawaSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 150 — Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) ────────────────
@@ -49643,6 +50796,66 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 155: KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness ──────────────────
+  { name: "KnowBe4 (syslog)", format: "Syslog/Text", vendors: "KnowBe4 security awareness phishing/training syslog", detector: "knowbe4 keyword with phish|training|click|campaign keyword in syslog" },
+  { name: "Proofpoint Security Awareness (syslog)", format: "Syslog/Text", vendors: "Proofpoint Security Awareness simulation/training syslog", detector: "proofpoint keyword with awareness|simulation|phish|training keyword in syslog" },
+  { name: "Cofense (syslog)", format: "Syslog/Text", vendors: "Cofense phishing report/click syslog", detector: "cofense keyword with phish|report|click|reporter keyword in syslog" },
+  { name: "Infosec IQ (syslog)", format: "Syslog/Text", vendors: "Infosec IQ security awareness syslog", detector: "infoseciq|INFOSECIQ keyword in syslog" },
+  { name: "Mimecast Awareness (syslog)", format: "Syslog/Text", vendors: "Mimecast Awareness training/phishing syslog", detector: "mimecast keyword with awareness|training|phish keyword in syslog" },
+  { name: "KnowBe4 (JSON)", format: "JSON", vendors: "KnowBe4 security awareness JSON event", detector: "knowbe4 field or vendor=knowbe4 or source=knowbe4 in JSON" },
+  { name: "Proofpoint Security Awareness (JSON)", format: "JSON", vendors: "Proofpoint Security Awareness JSON event", detector: "proofpoint_sa field or vendor=proofpoint + product=security_awareness in JSON" },
+  { name: "Cofense (JSON)", format: "JSON", vendors: "Cofense phishing JSON event", detector: "cofense field or vendor=cofense or source=cofense in JSON" },
+  { name: "Infosec IQ (JSON)", format: "JSON", vendors: "Infosec IQ security awareness JSON event", detector: "infoseciq field or vendor=infoseciq in JSON" },
+  { name: "Mimecast Awareness (JSON)", format: "JSON", vendors: "Mimecast Awareness training JSON event", detector: "mimecast_awareness field or vendor=mimecast + product=awareness_training in JSON" },
+
+  // ── Batch 154: Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir ────────────────────
+  { name: "Snowflake Extended (syslog)", format: "Syslog/Text", vendors: "Snowflake data warehouse query/login/grant syslog", detector: "snowflake keyword with query|login|grant|role|warehouse keyword in syslog" },
+  { name: "Databricks Extended (syslog)", format: "Syslog/Text", vendors: "Databricks cluster/notebook/job workspace syslog", detector: "databricks keyword with cluster|notebook|job|workspace keyword in syslog" },
+  { name: "BigQuery Extended (syslog)", format: "Syslog/Text", vendors: "BigQuery query/dataset/table/job syslog", detector: "bigquery keyword with query|dataset|table|job keyword in syslog" },
+  { name: "Redshift Extended (syslog)", format: "Syslog/Text", vendors: "Redshift query/user/group/copy syslog", detector: "redshift keyword with query|user|group|copy keyword in syslog" },
+  { name: "Palantir (syslog)", format: "Syslog/Text", vendors: "Palantir Foundry/Apollo dataset/pipeline syslog", detector: "palantir keyword with foundry|apollo|dataset|pipeline keyword in syslog" },
+  { name: "Snowflake Extended (JSON)", format: "JSON", vendors: "Snowflake data warehouse JSON event", detector: "snowflake field or vendor=snowflake in JSON" },
+  { name: "Databricks Extended (JSON)", format: "JSON", vendors: "Databricks cluster/notebook JSON event", detector: "databricks field or vendor=databricks in JSON" },
+  { name: "BigQuery Extended (JSON)", format: "JSON", vendors: "BigQuery query/dataset JSON event", detector: "bigquery field or vendor=bigquery in JSON" },
+  { name: "Redshift Extended (JSON)", format: "JSON", vendors: "Redshift query/user JSON event", detector: "redshift field or vendor=redshift in JSON" },
+  { name: "Palantir (JSON)", format: "JSON", vendors: "Palantir Foundry/Apollo JSON event", detector: "palantir field or vendor=palantir in JSON" },
+
+  // ── Batch 153: Datadog APM, New Relic extended, Dynatrace extended, AppDynamics, Elastic APM ─────
+  { name: "Datadog APM (syslog)", format: "Syslog/Text", vendors: "Datadog APM trace/span syslog", detector: "datadog keyword with apm|trace|span|service keyword in syslog" },
+  { name: "New Relic Extended (syslog)", format: "Syslog/Text", vendors: "New Relic APM trace/error syslog", detector: "newrelic|new-relic keyword with apm|trace|error|alert keyword in syslog" },
+  { name: "Dynatrace Extended (syslog)", format: "Syslog/Text", vendors: "Dynatrace problem/event/entity syslog", detector: "dynatrace keyword with problem|event|entity|trace keyword in syslog" },
+  { name: "AppDynamics (syslog)", format: "Syslog/Text", vendors: "AppDynamics event/alert/violation syslog", detector: "appdynamics keyword with event|alert|violation|tier keyword in syslog" },
+  { name: "Elastic APM (syslog)", format: "Syslog/Text", vendors: "Elastic APM trace/transaction syslog", detector: "elastic keyword with apm|trace|transaction|error keyword in syslog" },
+  { name: "Datadog APM (JSON)", format: "JSON", vendors: "Datadog APM trace/span JSON event", detector: "datadog_apm field or vendor=datadog + dd_trace_id in JSON" },
+  { name: "New Relic Extended (JSON)", format: "JSON", vendors: "New Relic APM JSON event", detector: "newrelic field or vendor=newrelic or instrumentation.provider=newrelic in JSON" },
+  { name: "Dynatrace Extended (JSON)", format: "JSON", vendors: "Dynatrace problem/entity JSON event", detector: "dynatrace field or vendor=dynatrace + entityId in JSON" },
+  { name: "AppDynamics (JSON)", format: "JSON", vendors: "AppDynamics event/alert JSON event", detector: "appdynamics field or vendor=appdynamics + applicationName in JSON" },
+  { name: "Elastic APM (JSON)", format: "JSON", vendors: "Elastic APM trace/transaction JSON event", detector: "elastic_apm field or vendor=elastic + transaction.id in JSON" },
+
+  // ── Batch 152: Wiz extended, Orca extended, Lacework extended, Prisma Cloud extended, Aqua Wave ───
+  { name: "Wiz Extended (syslog)", format: "Syslog/Text", vendors: "Wiz CSPM issue/finding/risk syslog", detector: "wiz keyword with issue|finding|cloud|risk|cspm keyword in syslog" },
+  { name: "Orca Extended (syslog)", format: "Syslog/Text", vendors: "Orca Security alert/risk/asset syslog", detector: "orca keyword with alert|risk|asset|shift keyword in syslog" },
+  { name: "Lacework Extended (syslog)", format: "Syslog/Text", vendors: "Lacework event/policy/alert syslog", detector: "lacework keyword with event|policy|alert|anomaly keyword in syslog" },
+  { name: "Prisma Cloud Extended (syslog)", format: "Syslog/Text", vendors: "Prisma Cloud alert/policy/compliance syslog", detector: "prisma keyword with alert|policy|compliance|runtime keyword in syslog" },
+  { name: "Aqua Wave (syslog)", format: "Syslog/Text", vendors: "Aqua Wave supply chain/SBOM syslog", detector: "aqua keyword with wave|shift|supply|sbom keyword in syslog" },
+  { name: "Wiz Extended (JSON)", format: "JSON", vendors: "Wiz CSPM issue/finding JSON event", detector: "wiz field or vendor=wiz + issueId in JSON" },
+  { name: "Orca Extended (JSON)", format: "JSON", vendors: "Orca Security alert/risk JSON event", detector: "orca field or vendor=orca + orca_score in JSON" },
+  { name: "Lacework Extended (JSON)", format: "JSON", vendors: "Lacework event/policy JSON event", detector: "lacework field or vendor=lacework in JSON" },
+  { name: "Prisma Cloud Extended (JSON)", format: "JSON", vendors: "Prisma Cloud alert/policy JSON event", detector: "prisma field or vendor=prisma + policyId in JSON" },
+  { name: "Aqua Wave (JSON)", format: "JSON", vendors: "Aqua Wave supply chain JSON event", detector: "aqua_wave field or vendor=aqua + product=wave in JSON" },
+
+  // ── Batch 151: OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum ───────
+  { name: "OSIsoft PI (syslog)", format: "Syslog/Text", vendors: "OSIsoft PI Server tag/data/asset syslog", detector: "osisoft|pi-server keyword with tag|data|asset keyword in syslog" },
+  { name: "GE Proficy (syslog)", format: "Syslog/Text", vendors: "GE Proficy industrial historian syslog", detector: "proficy|GE-PROFICY keyword in syslog" },
+  { name: "Honeywell Experion (syslog)", format: "Syslog/Text", vendors: "Honeywell Experion DCS controller/alarm syslog", detector: "experion keyword with dcs|controller|alarm keyword in syslog" },
+  { name: "Emerson DeltaV (syslog)", format: "Syslog/Text", vendors: "Emerson DeltaV DCS controller/batch syslog", detector: "deltav keyword with dcs|controller|batch keyword in syslog" },
+  { name: "Yokogawa Centum (syslog)", format: "Syslog/Text", vendors: "Yokogawa Centum DCS plant syslog", detector: "yokogawa keyword with centum|dcs|plant keyword in syslog" },
+  { name: "OSIsoft PI (JSON)", format: "JSON", vendors: "OSIsoft PI Server JSON event", detector: "osisoft field or vendor=osisoft or pi_server field in JSON" },
+  { name: "GE Proficy (JSON)", format: "JSON", vendors: "GE Proficy industrial JSON event", detector: "proficy field or vendor=ge + ge_proficy field in JSON" },
+  { name: "Honeywell Experion (JSON)", format: "JSON", vendors: "Honeywell Experion DCS JSON event", detector: "experion field or vendor=honeywell + honeywell_experion field in JSON" },
+  { name: "Emerson DeltaV (JSON)", format: "JSON", vendors: "Emerson DeltaV DCS JSON event", detector: "deltav field or vendor=emerson + emerson_deltav field in JSON" },
+  { name: "Yokogawa Centum (JSON)", format: "JSON", vendors: "Yokogawa Centum DCS JSON event", detector: "yokogawa field or vendor=yokogawa in JSON" },
 
   // ── Batch 150: Epic EHR, Cerner, Meditech, Imprivata, Nuance ────────────────────────────────────
   { name: "Epic EHR (syslog)", format: "Syslog/Text", vendors: "Epic Systems EHR patient access audit syslog", detector: "epic keyword with ehr|patient|access|audit keyword in syslog" },
