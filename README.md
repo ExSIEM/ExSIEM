@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.2.3** | Free & Open Source | Enterprise-Grade Security | **3,167+ Log Parsers (290 Batches)**
+**Version 1.2.4** | Free & Open Source | Enterprise-Grade Security | **3,217+ Log Parsers (295 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,167+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,217+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,167+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,217+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,167+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,217+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,167+ log parsers** built across **290 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,217+ log parsers** built across **295 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -427,6 +427,11 @@ All formats produce the same normalized output:
 | 288 | Container Image Signing (Sigstore Cosign, Notary v2 ext, Docker Content Trust, OPA Conftest, Open Policy Agent Container) |
 | 289 | Extended Privileged Session (CyberArk PSM ext, BeyondTrust PRA ext, Centrify Cloud Suite ext, Senhasegura Crypto Appliance, Saviynt PAM) |
 | 290 | Cloud Identity Threat Detection (Push Security, Permiso Identity Detection, Authomize, Sweet ITDR, Spera Identity) |
+| 291 | Extended IGA (SailPoint IdentityNow, SailPoint IdentityIQ ext, Saviynt EIC ext, Omada Identity Suite, IBM Security Verify Governance) |
+| 292 | Extended Cloud Storage (AWS S3 Access Logs ext, Azure Blob Storage Audit, GCP Cloud Storage Audit, MinIO Audit, Wasabi Object Storage Audit) |
+| 293 | Extended SaaS (Atlassian Cloud Audit ext, GitHub Enterprise Audit ext, GitLab Enterprise Audit ext, Bitbucket Cloud Audit, Linear Audit) |
+| 294 | Extended Container Registry (Harbor ext, JFrog Artifactory ext, Sonatype Nexus ext, GitHub Container Registry, Docker Hub Audit) |
+| 295 | Cloud Network Security (AWS VPC Flow Logs ext, Azure NSG Flow Logs ext, GCP VPC Flow Logs ext, AWS Network Firewall, Azure Firewall) |
 
 ### Platform Coverage by Category
 
@@ -915,6 +920,21 @@ CyberArk PSM (extended), BeyondTrust Privileged Remote Access (extended), Centri
 
 **Cloud Identity Threat Detection**
 Push Security, Permiso Identity Detection, Authomize, Sweet ITDR, Spera Identity
+
+**Extended IGA (Identity Governance)**
+SailPoint IdentityNow, SailPoint IdentityIQ (extended), Saviynt EIC (extended), Omada Identity Suite, IBM Security Verify Governance
+
+**Extended Cloud Storage**
+AWS S3 Access Logs (extended), Azure Blob Storage Audit, GCP Cloud Storage Audit, MinIO Audit, Wasabi Object Storage Audit
+
+**Extended SaaS**
+Atlassian Cloud Audit (extended), GitHub Enterprise Audit (extended), GitLab Enterprise Audit (extended), Bitbucket Cloud Audit, Linear Audit
+
+**Extended Container Registry**
+Harbor (extended), JFrog Artifactory (extended), Sonatype Nexus (extended), GitHub Container Registry, Docker Hub Audit
+
+**Cloud Network Security**
+AWS VPC Flow Logs (extended), Azure NSG Flow Logs (extended), GCP VPC Flow Logs (extended), AWS Network Firewall, Azure Firewall
 
 ---
 
