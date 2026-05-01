@@ -5902,6 +5902,529 @@ function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 161 — CDN / Edge Security (Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN) ──────────────────────────────────────────────
+function parseAkamaiSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("akamai")) return null;
+  if (!/waf|firewall|edge|event|denial/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Akamai",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAkamaiSyslog",
+  };
+}
+
+function parseFastlyWafSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("fastly")) return null;
+  if (!/waf|signal|attack|request/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Fastly WAF",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFastlyWafSyslog",
+  };
+}
+
+function parseCloudFrontSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("cloudfront")) return null;
+  if (!/distribution|invalidation|request|edge/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWS CloudFront",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCloudFrontSyslog",
+  };
+}
+
+function parseAzureCdnSyslog(line: string): NormalizedLog | null {
+  if (!/azure-cdn/i.test(line) && !(/azure/i.test(line) && /cdn|endpoint|origin/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Azure CDN",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureCdnSyslog",
+  };
+}
+
+function parseImpervaCdnSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("imperva")) return null;
+  if (!/cdn|incapsula|ddos|bot/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Imperva CDN",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseImpervaCdnSyslog",
+  };
+}
+
+// ── Batch 162 — Runtime Application Self-Protection (Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler) ──────────────────────────────────────────────
+function parseSqreenSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("sqreen")) return null;
+  if (!/attack|event|block|agent/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Sqreen",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSqreenSyslog",
+  };
+}
+
+function parseContrastSecSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("contrast")) return null;
+  if (!/attack|vuln|protect|assess/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Contrast Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseContrastSecSyslog",
+  };
+}
+
+function parseDatadogAsmSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("datadog")) return null;
+  if (!/asm|appsec|waf|attack/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Datadog ASM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDatadogAsmSyslog",
+  };
+}
+
+function parseSignalSciSyslog(line: string): NormalizedLog | null {
+  if (!/signal-sciences|sigsci/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Signal Sciences",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSignalSciSyslog",
+  };
+}
+
+function parseJscramblerSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("jscrambler")) return null;
+  if (!/threat|tamper|script|protect/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Jscrambler",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseJscramblerSyslog",
+  };
+}
+
+// ── Batch 163 — Browser / Endpoint Isolation (Menlo Security, Authentic8, Garrison, Ericom Shield, Broadcom Symantec RBI) ──────────────────────────────────────────────
+function parseMenloSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("menlo")) return null;
+  if (!/isolation|browser|session|threat/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Menlo Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseMenloSyslog",
+  };
+}
+
+function parseAuthentic8Syslog(line: string): NormalizedLog | null {
+  if (!/authentic8|AUTHENTIC8/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Authentic8",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAuthentic8Syslog",
+  };
+}
+
+function parseGarrisonSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("garrison")) return null;
+  if (!/browser|isolation|remote|session/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Garrison",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGarrisonSyslog",
+  };
+}
+
+function parseEricomSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("ericom")) return null;
+  if (!/shield|browser|isolation/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Ericom Shield",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEricomSyslog",
+  };
+}
+
+function parseSymantecRbiSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("symantec")) return null;
+  if (!/rbi|isolation|browser|proxy/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Symantec RBI",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSymantecRbiSyslog",
+  };
+}
+
+// ── Batch 164 — AI / ML Security (Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan) ──────────────────────────────────────────────
+function parseProtectAiSyslog(line: string): NormalizedLog | null {
+  if (!/protect-ai|PROTECT-AI/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Protect AI",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseProtectAiSyslog",
+  };
+}
+
+function parseHiddenLayerSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("hiddenlayer")) return null;
+  if (!/model|threat|attack|detect/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "HiddenLayer",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseHiddenLayerSyslog",
+  };
+}
+
+function parseRobustIntelSyslog(line: string): NormalizedLog | null {
+  if (!/robust-intelligence|ROBUST-INTEL/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Robust Intelligence",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRobustIntelSyslog",
+  };
+}
+
+function parseCalypsoAiSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("calypsoai")) return null;
+  if (!/model|guardrail|scan|risk/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CalypsoAI",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCalypsoAiSyslog",
+  };
+}
+
+function parseModelScanSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("modelscan")) return null;
+  if (!/model|scan|pickle|unsafe/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ModelScan",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseModelScanSyslog",
+  };
+}
+
+// ── Batch 165 — Quantum-Safe / Post-Quantum Crypto (IBM Quantum-Safe, Thales, Entrust PQC, Palo Alto PQC, AWS KMS PQC) ──────────────────────────────────────────────
+function parseIbmQuantumSafeSyslog(line: string): NormalizedLog | null {
+  if (!/quantum-safe|ibm-pqc/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "IBM Quantum-Safe",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIbmQuantumSafeSyslog",
+  };
+}
+
+function parseThalesPqcSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("thales")) return null;
+  if (!/pqc|kyber|dilithium|quantum/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Thales PQC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseThalesPqcSyslog",
+  };
+}
+
+function parseEntrustPqcSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("entrust")) return null;
+  if (!/pqc|quantum|hybrid|cert/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Entrust PQC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEntrustPqcSyslog",
+  };
+}
+
+function parsePaloPqcSyslog(line: string): NormalizedLog | null {
+  if (!/palo-pqc/i.test(line) && !(/paloalto/i.test(line) && /quantum|pqc/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Palo Alto PQC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePaloPqcSyslog",
+  };
+}
+
+function parseKmsPqcSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("kms")) return null;
+  if (!/pqc|quantum|ml-kem|hybrid/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWS KMS PQC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKmsPqcSyslog",
+  };
+}
+
 // ── Batch 160 — Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute) ──────────────────────────────────────────────
 
 function parseLambdaSyslog(line: string): NormalizedLog | null {
@@ -16339,6 +16862,517 @@ function parseCertManagerJsonB144(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseCertManagerJsonB144",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 161 JSON parsers — Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN ──────────────────────────
+function parseAkamaiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.akamai && obj.vendor !== 'akamai' && obj.source !== 'akamai') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Akamai",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAkamaiJson",
+    };
+  } catch { return null; }
+}
+
+function parseFastlyWafJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.fastly && obj.vendor !== 'fastly-waf' && obj.source !== 'fastly-waf') return null;
+    if (!obj.waf && !obj.signal && !obj.attack && !obj.request_type) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Fastly WAF",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFastlyWafJson",
+    };
+  } catch { return null; }
+}
+
+function parseCloudFrontJsonB161(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cloudfront && obj.vendor !== 'cloudfront' && obj.source !== 'cloudfront') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWS CloudFront",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCloudFrontJsonB161",
+    };
+  } catch { return null; }
+}
+
+function parseAzureCdnJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.azure_cdn && obj.vendor !== 'azure-cdn' && obj.source !== 'azure-cdn') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Azure CDN",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureCdnJson",
+    };
+  } catch { return null; }
+}
+
+function parseImpervaCdnJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.imperva && obj.vendor !== 'imperva' && obj.source !== 'imperva-cdn') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Imperva CDN",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseImpervaCdnJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 162 JSON parsers — Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler ──────────────────────────
+function parseSqreenJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sqreen && obj.vendor !== 'sqreen' && obj.source !== 'sqreen') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Sqreen",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSqreenJson",
+    };
+  } catch { return null; }
+}
+
+function parseContrastSecJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.contrast && obj.vendor !== 'contrast' && obj.source !== 'contrast-security') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Contrast Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseContrastSecJson",
+    };
+  } catch { return null; }
+}
+
+function parseDatadogAsmJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.datadog && obj.vendor !== 'datadog' && obj.source !== 'datadog-asm') return null;
+    if (!obj.asm && !obj.appsec && !obj.waf && !obj.attack_type) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Datadog ASM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDatadogAsmJson",
+    };
+  } catch { return null; }
+}
+
+function parseSignalSciJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sigsci && obj.vendor !== 'signal-sciences' && obj.source !== 'sigsci') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Signal Sciences",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSignalSciJson",
+    };
+  } catch { return null; }
+}
+
+function parseJscramblerJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.jscrambler && obj.vendor !== 'jscrambler' && obj.source !== 'jscrambler') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Jscrambler",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseJscramblerJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 163 JSON parsers — Menlo Security, Authentic8, Garrison, Ericom Shield, Symantec RBI ──────────────────────────
+function parseMenloJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.menlo && obj.vendor !== 'menlo' && obj.source !== 'menlo-security') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Menlo Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseMenloJson",
+    };
+  } catch { return null; }
+}
+
+function parseAuthentic8Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.authentic8 && obj.vendor !== 'authentic8' && obj.source !== 'authentic8') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Authentic8",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAuthentic8Json",
+    };
+  } catch { return null; }
+}
+
+function parseGarrisonJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.garrison && obj.vendor !== 'garrison' && obj.source !== 'garrison') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Garrison",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGarrisonJson",
+    };
+  } catch { return null; }
+}
+
+function parseEricomJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ericom && obj.vendor !== 'ericom' && obj.source !== 'ericom-shield') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Ericom Shield",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEricomJson",
+    };
+  } catch { return null; }
+}
+
+function parseSymantecRbiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.symantec && obj.vendor !== 'symantec' && obj.source !== 'symantec-rbi') return null;
+    if (!obj.rbi && !obj.isolation && !obj.browser_isolation) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Symantec RBI",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSymantecRbiJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 164 JSON parsers — Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan ──────────────────────────
+function parseProtectAiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.protect_ai && obj.vendor !== 'protect-ai' && obj.source !== 'protect-ai') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Protect AI",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseProtectAiJson",
+    };
+  } catch { return null; }
+}
+
+function parseHiddenLayerJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.hiddenlayer && obj.vendor !== 'hiddenlayer' && obj.source !== 'hiddenlayer') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "HiddenLayer",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseHiddenLayerJson",
+    };
+  } catch { return null; }
+}
+
+function parseRobustIntelJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.robust_intelligence && obj.vendor !== 'robust-intelligence' && obj.source !== 'robust-intel') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Robust Intelligence",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRobustIntelJson",
+    };
+  } catch { return null; }
+}
+
+function parseCalypsoAiJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.calypsoai && obj.vendor !== 'calypsoai' && obj.source !== 'calypsoai') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CalypsoAI",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCalypsoAiJson",
+    };
+  } catch { return null; }
+}
+
+function parseModelScanJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.modelscan && obj.vendor !== 'modelscan' && obj.source !== 'modelscan') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ModelScan",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseModelScanJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 165 JSON parsers — IBM Quantum-Safe, Thales PQC, Entrust PQC, Palo Alto PQC, AWS KMS PQC ──────────────────────────
+function parseIbmQuantumSafeJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.quantum_safe && obj.vendor !== 'quantum-safe' && obj.source !== 'ibm-pqc') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "IBM Quantum-Safe",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseIbmQuantumSafeJson",
+    };
+  } catch { return null; }
+}
+
+function parseThalesPqcJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.thales && obj.vendor !== 'thales' && obj.source !== 'thales-pqc') return null;
+    if (!obj.pqc && !obj.kyber && !obj.dilithium && !obj.quantum) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Thales PQC",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseThalesPqcJson",
+    };
+  } catch { return null; }
+}
+
+function parseEntrustPqcJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.entrust && obj.vendor !== 'entrust' && obj.source !== 'entrust-pqc') return null;
+    if (!obj.pqc && !obj.quantum && !obj.hybrid && !obj.cert_type) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Entrust PQC",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEntrustPqcJson",
+    };
+  } catch { return null; }
+}
+
+function parsePaloPqcJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.palo_pqc && obj.vendor !== 'palo-pqc' && obj.source !== 'paloalto-pqc') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Palo Alto PQC",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePaloPqcJson",
+    };
+  } catch { return null; }
+}
+
+function parseKmsPqcJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.kms && obj.vendor !== 'aws-kms' && obj.source !== 'kms-pqc') return null;
+    if (!obj.pqc && !obj.quantum && !obj.ml_kem && !obj.hybrid_key) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWS KMS PQC",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKmsPqcJson",
     };
   } catch { return null; }
 }
@@ -43212,6 +44246,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 161 JSON parsers — Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN
+    const b161akamaiJ = parseAkamaiJson(line); if (b161akamaiJ) return b161akamaiJ;
+    const b161fastlyWafJ = parseFastlyWafJson(line); if (b161fastlyWafJ) return b161fastlyWafJ;
+    const b161cloudFrontJ = parseCloudFrontJsonB161(line); if (b161cloudFrontJ) return b161cloudFrontJ;
+    const b161azureCdnJ = parseAzureCdnJson(line); if (b161azureCdnJ) return b161azureCdnJ;
+    const b161impervaCdnJ = parseImpervaCdnJson(line); if (b161impervaCdnJ) return b161impervaCdnJ;
+
+    // ── Batch 162 JSON parsers — Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler
+    const b162sqreenJ = parseSqreenJson(line); if (b162sqreenJ) return b162sqreenJ;
+    const b162contrastSecJ = parseContrastSecJson(line); if (b162contrastSecJ) return b162contrastSecJ;
+    const b162datadogAsmJ = parseDatadogAsmJson(line); if (b162datadogAsmJ) return b162datadogAsmJ;
+    const b162signalSciJ = parseSignalSciJson(line); if (b162signalSciJ) return b162signalSciJ;
+    const b162jscramblerJ = parseJscramblerJson(line); if (b162jscramblerJ) return b162jscramblerJ;
+
+    // ── Batch 163 JSON parsers — Menlo Security, Authentic8, Garrison, Ericom Shield, Symantec RBI
+    const b163menloJ = parseMenloJson(line); if (b163menloJ) return b163menloJ;
+    const b163authentic8J = parseAuthentic8Json(line); if (b163authentic8J) return b163authentic8J;
+    const b163garrisonJ = parseGarrisonJson(line); if (b163garrisonJ) return b163garrisonJ;
+    const b163ericomJ = parseEricomJson(line); if (b163ericomJ) return b163ericomJ;
+    const b163symantecRbiJ = parseSymantecRbiJson(line); if (b163symantecRbiJ) return b163symantecRbiJ;
+
+    // ── Batch 164 JSON parsers — Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan
+    const b164protectAiJ = parseProtectAiJson(line); if (b164protectAiJ) return b164protectAiJ;
+    const b164hiddenLayerJ = parseHiddenLayerJson(line); if (b164hiddenLayerJ) return b164hiddenLayerJ;
+    const b164robustIntelJ = parseRobustIntelJson(line); if (b164robustIntelJ) return b164robustIntelJ;
+    const b164calypsoAiJ = parseCalypsoAiJson(line); if (b164calypsoAiJ) return b164calypsoAiJ;
+    const b164modelScanJ = parseModelScanJson(line); if (b164modelScanJ) return b164modelScanJ;
+
+    // ── Batch 165 JSON parsers — IBM Quantum-Safe, Thales PQC, Entrust PQC, Palo Alto PQC, AWS KMS PQC
+    const b165ibmQuantumSafeJ = parseIbmQuantumSafeJson(line); if (b165ibmQuantumSafeJ) return b165ibmQuantumSafeJ;
+    const b165thalesPqcJ = parseThalesPqcJson(line); if (b165thalesPqcJ) return b165thalesPqcJ;
+    const b165entrustPqcJ = parseEntrustPqcJson(line); if (b165entrustPqcJ) return b165entrustPqcJ;
+    const b165paloPqcJ = parsePaloPqcJson(line); if (b165paloPqcJ) return b165paloPqcJ;
+    const b165kmsPqcJ = parseKmsPqcJson(line); if (b165kmsPqcJ) return b165kmsPqcJ;
+
     // ── Batch 160 JSON parsers — AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute
     const b160lambdaJ = parseLambdaJson(line); if (b160lambdaJ) return b160lambdaJ;
     const b160azureFuncJ = parseAzureFuncJson(line); if (b160azureFuncJ) return b160azureFuncJ;
@@ -47382,6 +48451,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   if (/opentelemetry|otelcol|otlp|OTLP/i.test(trimmed) && /traceId=|trace_id|service\.name/i.test(trimmed)) {
     const parsed = parseOpenTelemetry(trimmed);
     if (parsed) return parsed;
+  }
+
+  // ── Batch 161 — CDN / Edge Security (Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN) ──
+
+  // 1011. Akamai waf/firewall/edge/event/denial event
+  if (/akamai/i.test(trimmed) && /waf|firewall|edge|event|denial/i.test(trimmed)) {
+    const parsed = parseAkamaiSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1012. Fastly WAF waf/signal/attack/request event
+  if (/fastly/i.test(trimmed) && /waf|signal|attack|request/i.test(trimmed)) {
+    const parsed = parseFastlyWafSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1013. AWS CloudFront distribution/invalidation/request/edge event
+  if (/cloudfront/i.test(trimmed) && /distribution|invalidation|request|edge/i.test(trimmed)) {
+    const parsed = parseCloudFrontSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1014. Azure CDN cdn/endpoint/origin event
+  if (/azure-cdn/i.test(trimmed) || (/azure/i.test(trimmed) && /cdn|endpoint|origin/i.test(trimmed))) {
+    const parsed = parseAzureCdnSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1015. Imperva CDN cdn/incapsula/ddos/bot event
+  if (/imperva/i.test(trimmed) && /cdn|incapsula|ddos|bot/i.test(trimmed)) {
+    const parsed = parseImpervaCdnSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 162 — Runtime Application Self-Protection (Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler) ──
+
+  // 1021. Sqreen attack/event/block/agent event
+  if (/sqreen/i.test(trimmed) && /attack|event|block|agent/i.test(trimmed)) {
+    const parsed = parseSqreenSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1022. Contrast Security attack/vuln/protect/assess event
+  if (/contrast/i.test(trimmed) && /attack|vuln|protect|assess/i.test(trimmed)) {
+    const parsed = parseContrastSecSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1023. Datadog ASM asm/appsec/waf/attack event
+  if (/datadog/i.test(trimmed) && /asm|appsec|waf|attack/i.test(trimmed)) {
+    const parsed = parseDatadogAsmSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1024. Signal Sciences sigsci event
+  if (/signal-sciences|sigsci/i.test(trimmed)) {
+    const parsed = parseSignalSciSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1025. Jscrambler threat/tamper/script/protect event
+  if (/jscrambler/i.test(trimmed) && /threat|tamper|script|protect/i.test(trimmed)) {
+    const parsed = parseJscramblerSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 163 — Browser / Endpoint Isolation (Menlo Security, Authentic8, Garrison, Ericom Shield, Broadcom Symantec RBI) ──
+
+  // 1031. Menlo Security isolation/browser/session/threat event
+  if (/menlo/i.test(trimmed) && /isolation|browser|session|threat/i.test(trimmed)) {
+    const parsed = parseMenloSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1032. Authentic8 event
+  if (/authentic8|AUTHENTIC8/i.test(trimmed)) {
+    const parsed = parseAuthentic8Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1033. Garrison browser/isolation/remote/session event
+  if (/garrison/i.test(trimmed) && /browser|isolation|remote|session/i.test(trimmed)) {
+    const parsed = parseGarrisonSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1034. Ericom Shield shield/browser/isolation event
+  if (/ericom/i.test(trimmed) && /shield|browser|isolation/i.test(trimmed)) {
+    const parsed = parseEricomSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1035. Symantec RBI rbi/isolation/browser/proxy event
+  if (/symantec/i.test(trimmed) && /rbi|isolation|browser|proxy/i.test(trimmed)) {
+    const parsed = parseSymantecRbiSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 164 — AI / ML Security (Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan) ──
+
+  // 1041. Protect AI event
+  if (/protect-ai|PROTECT-AI/i.test(trimmed)) {
+    const parsed = parseProtectAiSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1042. HiddenLayer model/threat/attack/detect event
+  if (/hiddenlayer/i.test(trimmed) && /model|threat|attack|detect/i.test(trimmed)) {
+    const parsed = parseHiddenLayerSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1043. Robust Intelligence event
+  if (/robust-intelligence|ROBUST-INTEL/i.test(trimmed)) {
+    const parsed = parseRobustIntelSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1044. CalypsoAI model/guardrail/scan/risk event
+  if (/calypsoai/i.test(trimmed) && /model|guardrail|scan|risk/i.test(trimmed)) {
+    const parsed = parseCalypsoAiSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1045. ModelScan model/scan/pickle/unsafe event
+  if (/modelscan/i.test(trimmed) && /model|scan|pickle|unsafe/i.test(trimmed)) {
+    const parsed = parseModelScanSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 165 — Quantum-Safe / Post-Quantum Crypto (IBM Quantum-Safe, Thales, Entrust PQC, Palo Alto PQC, AWS KMS PQC) ──
+
+  // 1051. IBM Quantum-Safe event
+  if (/quantum-safe|ibm-pqc/i.test(trimmed)) {
+    const parsed = parseIbmQuantumSafeSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1052. Thales PQC pqc/kyber/dilithium/quantum event
+  if (/thales/i.test(trimmed) && /pqc|kyber|dilithium|quantum/i.test(trimmed)) {
+    const parsed = parseThalesPqcSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1053. Entrust PQC pqc/quantum/hybrid/cert event
+  if (/entrust/i.test(trimmed) && /pqc|quantum|hybrid|cert/i.test(trimmed)) {
+    const parsed = parseEntrustPqcSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1054. Palo Alto PQC quantum/pqc event
+  if (/palo-pqc/i.test(trimmed) || (/paloalto/i.test(trimmed) && /quantum|pqc/i.test(trimmed))) {
+    const parsed = parsePaloPqcSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1055. AWS KMS PQC pqc/quantum/ml-kem/hybrid event
+  if (/kms/i.test(trimmed) && /pqc|quantum|ml-kem|hybrid/i.test(trimmed)) {
+    const parsed = parseKmsPqcSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 160 — Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute) ──
