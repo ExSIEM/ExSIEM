@@ -5482,6 +5482,109 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 119 — AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift ──────────────────────────
+
+// AWS Lambda function log syslog
+//   aws-lambda: function=SecurityAuditFn version=$LATEST request=req-abc123 duration_ms=245 error=null lambda_version=2024.1 status=200
+function parseAWSLambdaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]lambda|lambda[.\-]agent|aws[.\-]lambda[.\-]log)\b/i.test(line)) return null;
+  if (!/\b(?:lambda_version=|function=|request=req-|duration_ms=|status=200|error=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const fn = line.match(/function=(\S+)/i)?.[1];
+  const req = line.match(/request=(\S+)/i)?.[1];
+  const duration = line.match(/duration_ms=(\d+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const error = line.match(/error=(\S+)/i)?.[1];
+  const level = error && error !== "null" ? "error" : Number(status) >= 500 ? "error" : "info";
+  return {
+    timestamp: ts, source: "aws-lambda", level, category: "cloud",
+    message: `AWS Lambda: function=${fn ?? "?"}${req ? ` request=${req}` : ""}${duration ? ` duration=${duration}ms` : ""} status=${status ?? "?"}${error && error !== "null" ? ` error=${error}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseAWSLambdaSyslog",
+  };
+}
+
+// AWS RDS audit syslog
+//   aws-rds-audit: instance=mysql-prod-01 db=appdb user=admin@10.1.2.3 query_type=SELECT object=users rds_version=8.0.36 status=success
+function parseAWSRDSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]rds[.\-]audit|aws[.\-]rds[.\-]log|rds[.\-]audit[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:rds_version=|instance=|query_type=|object=|db=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const instance = line.match(/instance=(\S+)/i)?.[1];
+  const db = line.match(/db=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const queryType = line.match(/query_type=(\w+)/i)?.[1];
+  const obj = line.match(/object=(\S+)/i)?.[1];
+  const level = queryType === "DROP" || queryType === "DELETE" || queryType === "TRUNCATE" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "aws-rds", level, category: "database",
+    message: `AWS RDS: instance=${instance ?? "?"} db=${db ?? "?"} user=${user ?? "?"} op=${queryType ?? "?"}${obj ? ` object=${obj}` : ""}`,
+    user, hostname: host, rawLine: line, parserUsed: "parseAWSRDSSyslog",
+  };
+}
+
+// AWS EKS audit syslog
+//   aws-eks: cluster=prod-cluster-01 user=system:admin verb=delete resource=pods namespace=production eks_version=1.29
+function parseAWSEKSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]eks|aws[.\-]eks[.\-]audit|eks[.\-]audit[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:eks_version=|cluster=|verb=delete|verb=create|resource=pods|resource=secrets|namespace=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const cluster = line.match(/cluster=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const verb = line.match(/verb=(\w+)/i)?.[1];
+  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const ns = line.match(/namespace=(\S+)/i)?.[1];
+  const level = resource === "secrets" || verb === "delete" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "aws-eks", level, category: "container-security",
+    message: `AWS EKS: cluster=${cluster ?? "?"} user=${user ?? "?"} verb=${verb ?? "?"} resource=${resource ?? "?"}${ns ? ` ns=${ns}` : ""}`,
+    user, hostname: host, rawLine: line, parserUsed: "parseAWSEKSSyslog",
+  };
+}
+
+// AWS Cognito authentication syslog
+//   aws-cognito: user=bob@corp.com pool=corp-users-prod event=SignIn ip=203.0.113.42 device=iPhone status=Success cognito_version=2024.1
+function parseAWSCognitoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]cognito|cognito[.\-]agent|cognito[.\-]audit)\b/i.test(line)) return null;
+  if (!/\b(?:cognito_version=|pool=|event=SignIn|event=ForgotPassword|event=SignUp|status=Success|status=Failure)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const pool = line.match(/pool=(\S+)/i)?.[1];
+  const event = line.match(/event=(\S+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const level = status === "Failure" ? "warn" : event === "PasswordChanged" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "aws-cognito", level, category: "authentication",
+    message: `AWS Cognito: user=${user ?? "?"} pool=${pool ?? "?"} event=${event ?? "?"} status=${status ?? "?"}${ip ? ` ip=${ip}` : ""}`,
+    user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseAWSCognitoSyslog",
+  };
+}
+
+// AWS Redshift audit syslog
+//   aws-redshift: cluster=corp-dw-01 db=analytics user=analyst01 query_type=SELECT bytes_scanned=8589934592 duration_ms=12450 redshift_version=1.0.75
+function parseAWSRedshiftSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:aws[.\-]redshift|redshift[.\-]audit|aws[.\-]redshift[.\-]log)\b/i.test(line)) return null;
+  if (!/\b(?:redshift_version=|cluster=|bytes_scanned=|query_type=|duration_ms=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const cluster = line.match(/cluster=(\S+)/i)?.[1];
+  const db = line.match(/db=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const queryType = line.match(/query_type=(\w+)/i)?.[1];
+  const bytesScanned = line.match(/bytes_scanned=(\d+)/i)?.[1];
+  const duration = line.match(/duration_ms=(\d+)/i)?.[1];
+  const level = queryType === "DROP" || queryType === "DELETE" || Number(bytesScanned) > 10737418240 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "aws-redshift", level, category: "database",
+    message: `AWS Redshift: cluster=${cluster ?? "?"} db=${db ?? "?"} user=${user ?? "?"} op=${queryType ?? "?"}${bytesScanned ? ` bytes=${bytesScanned}` : ""}${duration ? ` duration=${duration}ms` : ""}`,
+    user, hostname: host, rawLine: line, parserUsed: "parseAWSRedshiftSyslog",
+  };
+}
+
 // ── Batch 118 — Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL ──────────
 
 // Microsoft Teams audit syslog
@@ -11745,6 +11848,96 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 119 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// AWS Lambda JSON log event
+//   { "function": "SecurityAuditFn", "request": "req-abc123", "duration_ms": 245, "status": 200, "lambda_version": "2024.1" }
+function parseAWSLambdaJson(obj: any): NormalizedLog | null {
+  if (!obj?.lambda_version && !(obj?.function && (obj?.duration_ms !== undefined || obj?.requestId))) return null;
+  if (!obj?.function && !obj?.functionName && !obj?.function_name) return null;
+  const fn = obj.function ?? obj.functionName ?? obj.function_name;
+  const status = obj.status ?? obj.statusCode;
+  const duration = obj.duration_ms ?? obj.duration;
+  const error = obj.error ?? obj.errorMessage;
+  const level = error ? "error" : Number(status) >= 500 ? "error" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj["@timestamp"] ?? new Date().toISOString(),
+    source: "aws-lambda", level, category: "cloud",
+    message: `AWS Lambda: function=${fn}${obj.request ? ` request=${obj.request}` : ""}${duration ? ` duration=${duration}ms` : ""} status=${status ?? "?"}${error ? ` error=${error}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAWSLambdaJson",
+  };
+}
+
+// AWS RDS JSON audit event
+//   { "instance": "mysql-prod-01", "db": "appdb", "user": "admin", "query_type": "SELECT", "object": "users", "rds_version": "8.0.36" }
+function parseAWSRDSJson(obj: any): NormalizedLog | null {
+  if (!obj?.rds_version && !(obj?.instance && (obj?.query_type || obj?.command))) return null;
+  if (!(obj?.instance || obj?.dbInstanceIdentifier) || !(obj?.query_type || obj?.command)) return null;
+  const instance = obj.instance ?? obj.dbInstanceIdentifier;
+  const queryType = obj.query_type ?? obj.command;
+  const user = obj.user ?? obj.logon?.user;
+  const level = queryType === "DROP" || queryType === "DELETE" || queryType === "TRUNCATE" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.logTime ?? new Date().toISOString(),
+    source: "aws-rds", level, category: "database",
+    message: `AWS RDS: instance=${instance} db=${obj.db ?? obj.database ?? "?"}  user=${user ?? "?"} op=${queryType}${obj.object ? ` object=${obj.object}` : ""}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "parseAWSRDSJson",
+  };
+}
+
+// AWS EKS JSON audit event
+//   { "cluster": "prod-cluster-01", "user": "system:admin", "verb": "delete", "resource": "pods", "namespace": "production", "eks_version": "1.29" }
+function parseAWSEKSJson(obj: any): NormalizedLog | null {
+  if (!obj?.eks_version && !(obj?.cluster && obj?.verb && obj?.resource)) return null;
+  if (!(obj?.cluster || obj?.objectRef?.namespace) || !(obj?.verb || obj?.requestURI)) return null;
+  const cluster = obj.cluster ?? obj.annotations?.["eks.amazonaws.com/cluster"];
+  const verb = obj.verb;
+  const resource = obj.resource ?? obj.objectRef?.resource;
+  const user = obj.user ?? obj.impersonatedUser?.username ?? obj.userAgent;
+  const ns = obj.namespace ?? obj.objectRef?.namespace;
+  const level = resource === "secrets" || verb === "delete" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.stageTimestamp ?? obj.requestReceivedTimestamp ?? new Date().toISOString(),
+    source: "aws-eks", level, category: "container-security",
+    message: `AWS EKS: cluster=${cluster ?? "?"} user=${user ?? "?"} verb=${verb ?? "?"} resource=${resource ?? "?"}${ns ? ` ns=${ns}` : ""}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "parseAWSEKSJson",
+  };
+}
+
+// AWS Cognito JSON auth event
+//   { "user": "bob@corp.com", "pool": "corp-users-prod", "event": "SignIn", "status": "Success", "cognito_version": "2024.1" }
+function parseAWSCognitoJson(obj: any): NormalizedLog | null {
+  if (!obj?.cognito_version && !(obj?.event && obj?.pool && (obj?.user || obj?.userName))) return null;
+  if (!(obj?.event || obj?.eventType) || !(obj?.user || obj?.userName || obj?.userPoolId)) return null;
+  const user = obj.user ?? obj.userName;
+  const event = obj.event ?? obj.eventType;
+  const status = obj.status ?? obj.challengeResponse ?? obj.eventResponse;
+  const level = status === "Failure" || status === "FAIL" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.creationDate ?? new Date().toISOString(),
+    source: "aws-cognito", level, category: "authentication",
+    message: `AWS Cognito: user=${user ?? "?"} pool=${obj.pool ?? obj.userPoolId ?? "?"} event=${event} status=${status ?? "?"}${obj.ip ? ` ip=${obj.ip}` : ""}`,
+    user, sourceIp: obj.ip ?? obj.ipAddress, rawLine: JSON.stringify(obj), parserUsed: "parseAWSCognitoJson",
+  };
+}
+
+// AWS Redshift JSON audit event
+//   { "cluster": "corp-dw-01", "db": "analytics", "user": "analyst01", "query_type": "SELECT", "bytes_scanned": 8589934592, "redshift_version": "1.0.75" }
+function parseAWSRedshiftJson(obj: any): NormalizedLog | null {
+  if (!obj?.redshift_version && !(obj?.cluster && (obj?.query_type || obj?.queryType))) return null;
+  if (!(obj?.cluster || obj?.clusterIdentifier) || !(obj?.query_type || obj?.queryType || obj?.eventId)) return null;
+  const cluster = obj.cluster ?? obj.clusterIdentifier;
+  const queryType = obj.query_type ?? obj.queryType;
+  const user = obj.user ?? obj.dbUser;
+  const level = queryType === "DROP" || queryType === "DELETE" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.logTime ?? new Date().toISOString(),
+    source: "aws-redshift", level, category: "database",
+    message: `AWS Redshift: cluster=${cluster} db=${obj.db ?? obj.dbName ?? "?"} user=${user ?? "?"} op=${queryType ?? "?"}${obj.bytes_scanned ? ` bytes=${obj.bytes_scanned}` : ""}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "parseAWSRedshiftJson",
   };
 }
 
@@ -35280,6 +35473,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 119 JSON parsers — AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift
+    const awsLambdaJ = parseAWSLambdaJson(obj); if (awsLambdaJ) return awsLambdaJ;
+    const awsRDSJ = parseAWSRDSJson(obj); if (awsRDSJ) return awsRDSJ;
+    const awsEKSJ = parseAWSEKSJson(obj); if (awsEKSJ) return awsEKSJ;
+    const awsCognitoJ = parseAWSCognitoJson(obj); if (awsCognitoJ) return awsCognitoJ;
+    const awsRedshiftJ = parseAWSRedshiftJson(obj); if (awsRedshiftJ) return awsRedshiftJ;
+
     // ── Batch 118 JSON parsers — Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL
     const msTeamsJ = parseMicrosoftTeamsJson(obj); if (msTeamsJ) return msTeamsJ;
     const azureStorageJ = parseAzureStorageJson(obj); if (azureStorageJ) return azureStorageJ;
@@ -39159,6 +39359,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 119 — AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift ──────────────────────────
+
+  // 747. AWS Lambda function log
+  if (/\b(?:aws[.\-]lambda|lambda[.\-]agent|aws[.\-]lambda[.\-]log)\b/i.test(trimmed) && /\b(?:lambda_version=|function=|request=req-|duration_ms=)\b/i.test(trimmed)) {
+    const parsed = parseAWSLambdaSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 748. AWS RDS audit
+  if (/\b(?:aws[.\-]rds[.\-]audit|aws[.\-]rds[.\-]log|rds[.\-]audit[.\-]agent)\b/i.test(trimmed) && /\b(?:rds_version=|instance=|query_type=|db=)\b/i.test(trimmed)) {
+    const parsed = parseAWSRDSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 749. AWS EKS audit
+  if (/\b(?:aws[.\-]eks|aws[.\-]eks[.\-]audit|eks[.\-]audit[.\-]agent)\b/i.test(trimmed) && /\b(?:eks_version=|cluster=|verb=delete|verb=create|resource=pods|resource=secrets)\b/i.test(trimmed)) {
+    const parsed = parseAWSEKSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 750. AWS Cognito authentication event
+  if (/\b(?:aws[.\-]cognito|cognito[.\-]agent|cognito[.\-]audit)\b/i.test(trimmed) && /\b(?:cognito_version=|pool=|event=SignIn|event=ForgotPassword|status=Failure)\b/i.test(trimmed)) {
+    const parsed = parseAWSCognitoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 751. AWS Redshift audit
+  if (/\b(?:aws[.\-]redshift|redshift[.\-]audit|aws[.\-]redshift[.\-]log)\b/i.test(trimmed) && /\b(?:redshift_version=|cluster=|bytes_scanned=|query_type=)\b/i.test(trimmed)) {
+    const parsed = parseAWSRedshiftSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 118 — Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL ──────────
 
   // 742. Microsoft Teams audit event
@@ -42753,6 +42985,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 119: AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift ──────────────────────────────
+  { name: "AWS Lambda (syslog)", format: "Syslog/Text", vendors: "AWS Lambda serverless function execution log syslog", detector: "aws-lambda|lambda-agent keyword with lambda_version=|function=|duration_ms= fields" },
+  { name: "AWS RDS (syslog)", format: "Syslog/Text", vendors: "AWS RDS database audit log syslog", detector: "aws-rds-audit|rds-audit-agent keyword with rds_version=|instance=|query_type= fields" },
+  { name: "AWS EKS (syslog)", format: "Syslog/Text", vendors: "AWS EKS Kubernetes audit log syslog", detector: "aws-eks|eks-audit-agent keyword with eks_version=|cluster=|verb=delete|resource=secrets fields" },
+  { name: "AWS Cognito (syslog)", format: "Syslog/Text", vendors: "AWS Cognito user authentication event syslog", detector: "aws-cognito|cognito-audit keyword with cognito_version=|pool=|event=SignIn|status=Failure fields" },
+  { name: "AWS Redshift (syslog)", format: "Syslog/Text", vendors: "AWS Redshift data warehouse audit log syslog", detector: "aws-redshift|redshift-audit keyword with redshift_version=|cluster=|bytes_scanned= fields" },
+  { name: "AWS Lambda (JSON)", format: "JSON", vendors: "AWS Lambda JSON execution log event", detector: "function + duration_ms + status + lambda_version in JSON" },
+  { name: "AWS RDS (JSON)", format: "JSON", vendors: "AWS RDS JSON database audit event", detector: "instance/dbInstanceIdentifier + query_type + user + rds_version in JSON" },
+  { name: "AWS EKS (JSON)", format: "JSON", vendors: "AWS EKS JSON Kubernetes audit event", detector: "cluster + verb + resource + namespace + eks_version in JSON" },
+  { name: "AWS Cognito (JSON)", format: "JSON", vendors: "AWS Cognito JSON authentication event", detector: "user + pool/userPoolId + event + status + cognito_version in JSON" },
+  { name: "AWS Redshift (JSON)", format: "JSON", vendors: "AWS Redshift JSON audit event", detector: "cluster/clusterIdentifier + db + user + query_type + redshift_version in JSON" },
 
   // ── Batch 118: Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL ────────────
   { name: "Microsoft Teams (syslog)", format: "Syslog/Text", vendors: "Microsoft Teams audit log syslog", detector: "microsoft-teams|teams-audit keyword with teams_version=|operation=MessageCreated|channel= fields" },
