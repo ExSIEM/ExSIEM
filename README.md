@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.0** | Free & Open Source | Enterprise-Grade Security | **3,267+ Log Parsers (300 Batches)**
+**Version 1.3.1** | Free & Open Source | Enterprise-Grade Security | **3,317+ Log Parsers (305 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,267+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,317+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,267+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,317+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,267+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,317+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,267+ log parsers** built across **300 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,317+ log parsers** built across **305 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -437,6 +437,11 @@ All formats produce the same normalized output:
 | 298 | Extended Vulnerability Assessment (Tenable Lumin ext, Qualys VMDR ext, Rapid7 InsightVM ext, Tripwire IP360 ext, Frontline.Cloud Digital Defense) |
 | 299 | Cloud-Native Application Protection Platform (Wiz CNAPP ext, Orca CNAPP ext, Lacework CNAPP ext, Prisma Cloud CNAPP ext, Sysdig Secure CNAPP ext) |
 | 300 | Universal Log Coverage Wrap-Up (Suricata IDS Audit, Zeek/Bro Audit, Wazuh Manager Audit, Graylog Audit, Elastic Stack Audit) |
+| 301 | Extended Build Pipeline Security (Jenkins ext, CircleCI Audit, GitHub Actions Audit, GitLab CI Audit, Buildkite Audit) |
+| 302 | Extended Secrets Management (HashiCorp Vault ext, AWS Secrets Manager ext, Azure Key Vault ext, GCP Secret Manager, Doppler Secrets) |
+| 303 | Extended Threat Modeling (Microsoft Threat Modeling Tool, OWASP Threat Dragon, IriusRisk, ThreatModeler, SD Elements/Security Compass) |
+| 304 | Extended Cloud Networking (AWS Transit Gateway Logs, Azure Virtual WAN Logs, GCP Cloud Router Logs, AWS Direct Connect Logs, Azure ExpressRoute Logs) |
+| 305 | Extended IAM Privilege (AWS Permission Boundaries Audit, Azure RBAC Audit, GCP IAM Conditions Audit, Cyclops Identity Verification, Veza Authorization Platform) |
 
 ### Platform Coverage by Category
 
@@ -955,6 +960,21 @@ Wiz CNAPP (extended), Orca CNAPP (extended), Lacework CNAPP (extended), Prisma C
 
 **Universal Log Coverage Wrap-Up**
 Suricata IDS Audit, Zeek / Bro Audit, Wazuh Manager Audit, Graylog Audit, Elastic Stack Audit
+
+**Extended Build Pipeline Security**
+Jenkins (extended), CircleCI Audit, GitHub Actions Audit, GitLab CI Audit, Buildkite Audit
+
+**Extended Secrets Management**
+HashiCorp Vault (extended), AWS Secrets Manager (extended), Azure Key Vault (extended), GCP Secret Manager, Doppler Secrets
+
+**Extended Threat Modeling**
+Microsoft Threat Modeling Tool, OWASP Threat Dragon, IriusRisk, ThreatModeler, SD Elements (Security Compass)
+
+**Extended Cloud Networking**
+AWS Transit Gateway Logs, Azure Virtual WAN Logs, GCP Cloud Router Logs, AWS Direct Connect Logs, Azure ExpressRoute Logs
+
+**Extended IAM Privilege**
+AWS Permission Boundaries Audit, Azure RBAC Audit, GCP IAM Conditions Audit, Cyclops Identity Verification, Veza Authorization Platform
 
 ---
 
