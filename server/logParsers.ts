@@ -5482,6 +5482,107 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 121 — Azure Container Registry, Azure Monitor, GCP Pub/Sub, GCP Dataflow, GCP Spanner ──
+
+// Azure Container Registry syslog
+//   azure-container-registry: registry=corpacr01 repo=exsiem/server tag=v1.2.3 action=push user=ci-svc@corp.onmicrosoft.com acr_version=2024-01 status=success
+function parseAzureContainerRegistrySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]container[.\-]registry|azure[.\-]acr|acr[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:acr_version=|registry=|repo=|action=push|action=pull|action=delete|status=success|status=failed)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const registry = line.match(/registry=(\S+)/i)?.[1];
+  const repo = line.match(/repo=(\S+)/i)?.[1];
+  const tag = line.match(/tag=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const level = action === "delete" || status === "failed" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "azure-container-registry", level, category: "cloud",
+    message: `Azure ACR: registry=${registry ?? "?"} repo=${repo ?? "?"}${tag ? `:${tag}` : ""} action=${action ?? "?"} status=${status ?? "?"}${user ? ` user=${user}` : ""}`,
+    user, hostname: host, rawLine: line, parserUsed: "parseAzureContainerRegistrySyslog",
+  };
+}
+
+// Azure Monitor alert syslog
+//   azure-monitor: alert=High_CPU resource=vm-prod-01 condition="CPU > 90%" fired_at=2024-03-15T10:23:44Z severity=2 monitor_version=2024-01
+function parseAzureMonitorSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:azure[.\-]monitor|azure[.\-]alertmanager|azmon[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:monitor_version=|alert=|resource=|condition=|severity=|fired_at=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const alert = line.match(/alert=(\S+)/i)?.[1];
+  const resource = line.match(/resource=(\S+)/i)?.[1];
+  const condition = line.match(/condition="([^"]+)"/i)?.[1] ?? line.match(/condition=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\d+)/i)?.[1];
+  const level = Number(severity) <= 2 ? "error" : Number(severity) <= 3 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "azure-monitor", level, category: "monitoring",
+    message: `Azure Monitor: alert=${alert ?? "?"} resource=${resource ?? "?"}${condition ? ` condition="${condition}"` : ""} severity=${severity ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseAzureMonitorSyslog",
+  };
+}
+
+// GCP Pub/Sub syslog
+//   gcp-pubsub: project=corp-prod-01 topic=security-events subscription=siem-sub message_id=msg-abc123 status=ack pubsub_version=v1
+function parseGCPPubSubSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gcp[.\-]pubsub|gcp[.\-]pub[.\-]sub|googlecloud[.\-]pubsub)\b/i.test(line)) return null;
+  if (!/\b(?:pubsub_version=|topic=|subscription=|message_id=msg-|status=ack|status=nack)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const project = line.match(/project=(\S+)/i)?.[1];
+  const topic = line.match(/topic=(\S+)/i)?.[1];
+  const sub = line.match(/subscription=(\S+)/i)?.[1];
+  const msgId = line.match(/message_id=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const level = status === "nack" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "gcp-pubsub", level, category: "cloud",
+    message: `GCP Pub/Sub: project=${project ?? "?"} topic=${topic ?? "?"} sub=${sub ?? "?"}${msgId ? ` msg=${msgId}` : ""} status=${status ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseGCPPubSubSyslog",
+  };
+}
+
+// GCP Dataflow syslog
+//   gcp-dataflow: project=corp-prod-01 job=df-etl-security-events state=JOB_STATE_FAILED error="Out of quota" dataflow_version=2.55.0 region=us-central1
+function parseGCPDataflowSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gcp[.\-]dataflow|googlecloud[.\-]dataflow|dataflow[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:dataflow_version=|job=|state=JOB_STATE_FAILED|state=JOB_STATE_DONE|state=JOB_STATE_RUNNING)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const project = line.match(/project=(\S+)/i)?.[1];
+  const job = line.match(/job=(\S+)/i)?.[1];
+  const state = line.match(/state=(JOB_STATE_\w+)/i)?.[1];
+  const error = line.match(/error="([^"]+)"/i)?.[1] ?? line.match(/error=(\S+)/i)?.[1];
+  const level = state === "JOB_STATE_FAILED" ? "error" : "info";
+  return {
+    timestamp: ts, source: "gcp-dataflow", level, category: "cloud",
+    message: `GCP Dataflow: project=${project ?? "?"} job=${job ?? "?"} state=${state ?? "?"}${error ? ` error=${error}` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseGCPDataflowSyslog",
+  };
+}
+
+// GCP Spanner audit syslog
+//   gcp-spanner: project=corp-prod-01 instance=corp-spanner-01 db=appdb user=svc@corp.iam.gserviceaccount.com method=spanner.databases.read spanner_version=v1
+function parseGCPSpannerSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:gcp[.\-]spanner|googlecloud[.\-]spanner|spanner[.\-]audit)\b/i.test(line)) return null;
+  if (!/\b(?:spanner_version=|instance=|method=spanner|db=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const project = line.match(/project=(\S+)/i)?.[1];
+  const instance = line.match(/instance=(\S+)/i)?.[1];
+  const db = line.match(/db=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const method = line.match(/method=(\S+)/i)?.[1];
+  const level = method?.includes("delete") || method?.includes("drop") ? "warn" : "info";
+  return {
+    timestamp: ts, source: "gcp-spanner", level, category: "database",
+    message: `GCP Spanner: project=${project ?? "?"} instance=${instance ?? "?"} db=${db ?? "?"} user=${user ?? "?"} method=${method ?? "?"}`,
+    user, hostname: host, rawLine: line, parserUsed: "parseGCPSpannerSyslog",
+  };
+}
+
 // ── Batch 120 — AWS Glue, AWS ElastiCache, AWS SNS, AWS SQS, AWS Kinesis ─────────────────────────
 
 // AWS Glue ETL job syslog
@@ -11945,6 +12046,77 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 121 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseAzureContainerRegistryJson(obj: any): NormalizedLog | null {
+  if (!obj?.acr_version && !(obj?.registry && obj?.repo && obj?.action)) return null;
+  if (!(obj?.registry || obj?.loginServer) || !(obj?.action || obj?.operationName)) return null;
+  const action = obj.action ?? obj.operationName;
+  const level = action?.includes?.("delete") || obj.status === "failed" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.time ?? new Date().toISOString(),
+    source: "azure-container-registry", level, category: "cloud",
+    message: `Azure ACR: registry=${obj.registry ?? obj.loginServer} repo=${obj.repo ?? obj.repository ?? "?"}${obj.tag ? `:${obj.tag}` : ""} action=${action} status=${obj.status ?? "?"}`,
+    user: obj.user ?? obj.identity?.claims?.upn, rawLine: JSON.stringify(obj), parserUsed: "parseAzureContainerRegistryJson",
+  };
+}
+
+function parseAzureMonitorJson(obj: any): NormalizedLog | null {
+  if (!obj?.monitor_version && !(obj?.alert && obj?.resource && obj?.severity !== undefined)) return null;
+  if (!(obj?.alert || obj?.alertRuleName) || !(obj?.resource || obj?.affectedResource)) return null;
+  const alert = obj.alert ?? obj.alertRuleName;
+  const resource = obj.resource ?? obj.affectedResource;
+  const severity = obj.severity ?? obj.Severity;
+  const level = Number(severity) <= 2 ? "error" : Number(severity) <= 3 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.firedDateTime ?? new Date().toISOString(),
+    source: "azure-monitor", level, category: "monitoring",
+    message: `Azure Monitor: alert=${alert} resource=${resource}${obj.condition ? ` condition="${obj.condition}"` : ""} severity=${severity ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseAzureMonitorJson",
+  };
+}
+
+function parseGCPPubSubJson(obj: any): NormalizedLog | null {
+  if (!obj?.pubsub_version && !(obj?.topic && obj?.subscription)) return null;
+  if (!(obj?.topic || obj?.topicName) || !(obj?.subscription || obj?.subscriptionName)) return null;
+  const topic = obj.topic ?? obj.topicName;
+  const sub = obj.subscription ?? obj.subscriptionName;
+  const level = obj.status === "nack" || obj.status === "NACK" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.publishTime ?? new Date().toISOString(),
+    source: "gcp-pubsub", level, category: "cloud",
+    message: `GCP Pub/Sub: topic=${topic} sub=${sub}${obj.message_id ? ` msg=${obj.message_id}` : ""} status=${obj.status ?? "ack"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseGCPPubSubJson",
+  };
+}
+
+function parseGCPDataflowJson(obj: any): NormalizedLog | null {
+  if (!obj?.dataflow_version && !(obj?.job && obj?.state?.startsWith?.("JOB_STATE_"))) return null;
+  if (!(obj?.job || obj?.id) || !obj?.state) return null;
+  const level = obj.state === "JOB_STATE_FAILED" ? "error" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.createTime ?? new Date().toISOString(),
+    source: "gcp-dataflow", level, category: "cloud",
+    message: `GCP Dataflow: project=${obj.project ?? "?"} job=${obj.job ?? obj.id} state=${obj.state}${obj.errorMessage ? ` error=${obj.errorMessage}` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseGCPDataflowJson",
+  };
+}
+
+function parseGCPSpannerJson(obj: any): NormalizedLog | null {
+  if (!obj?.spanner_version && !(obj?.instance && obj?.method?.startsWith?.("spanner"))) return null;
+  if (!(obj?.instance || obj?.resource?.labels?.instance_id) || !(obj?.method || obj?.methodName)) return null;
+  const instance = obj.instance ?? obj.resource?.labels?.instance_id;
+  const method = obj.method ?? obj.methodName;
+  const user = obj.user ?? obj.authenticationInfo?.principalEmail;
+  const level = method?.includes?.("delete") ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.receiveTimestamp ?? new Date().toISOString(),
+    source: "gcp-spanner", level, category: "database",
+    message: `GCP Spanner: instance=${instance} db=${obj.db ?? obj.resource?.labels?.database ?? "?"} user=${user ?? "?"} method=${method}`,
+    user, rawLine: JSON.stringify(obj), parserUsed: "parseGCPSpannerJson",
   };
 }
 
@@ -35639,6 +35811,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 121 JSON parsers — Azure Container Registry, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner
+    const acrJ = parseAzureContainerRegistryJson(obj); if (acrJ) return acrJ;
+    const azMonitorJ = parseAzureMonitorJson(obj); if (azMonitorJ) return azMonitorJ;
+    const gcpPubSubJ = parseGCPPubSubJson(obj); if (gcpPubSubJ) return gcpPubSubJ;
+    const gcpDataflowJ = parseGCPDataflowJson(obj); if (gcpDataflowJ) return gcpDataflowJ;
+    const gcpSpannerJ = parseGCPSpannerJson(obj); if (gcpSpannerJ) return gcpSpannerJ;
+
     // ── Batch 120 JSON parsers — AWS Glue, ElastiCache, SNS, SQS, Kinesis
     const awsGlueJ = parseAWSGlueJson(obj); if (awsGlueJ) return awsGlueJ;
     const awsElastiCacheJ = parseAWSElastiCacheJson(obj); if (awsElastiCacheJ) return awsElastiCacheJ;
@@ -39532,6 +39711,29 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 121 — Azure Container Registry, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner ──────────
+
+  // 757. Azure Container Registry
+  if (/\b(?:azure[.\-]container[.\-]registry|azure[.\-]acr|acr[.\-]agent)\b/i.test(trimmed) && /\b(?:acr_version=|registry=|action=push|action=pull|action=delete)\b/i.test(trimmed)) {
+    const parsed = parseAzureContainerRegistrySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 758. Azure Monitor alert
+  if (/\b(?:azure[.\-]monitor|azure[.\-]alertmanager|azmon[.\-]agent)\b/i.test(trimmed) && /\b(?:monitor_version=|alert=|resource=|severity=|fired_at=)\b/i.test(trimmed)) {
+    const parsed = parseAzureMonitorSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 759. GCP Pub/Sub event
+  if (/\b(?:gcp[.\-]pubsub|googlecloud[.\-]pubsub)\b/i.test(trimmed) && /\b(?:pubsub_version=|topic=|subscription=|status=ack|status=nack)\b/i.test(trimmed)) {
+    const parsed = parseGCPPubSubSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 760. GCP Dataflow job
+  if (/\b(?:gcp[.\-]dataflow|googlecloud[.\-]dataflow|dataflow[.\-]agent)\b/i.test(trimmed) && /\b(?:dataflow_version=|state=JOB_STATE_FAILED|state=JOB_STATE_DONE)\b/i.test(trimmed)) {
+    const parsed = parseGCPDataflowSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 761. GCP Spanner audit
+  if (/\b(?:gcp[.\-]spanner|googlecloud[.\-]spanner|spanner[.\-]audit)\b/i.test(trimmed) && /\b(?:spanner_version=|instance=|method=spanner)\b/i.test(trimmed)) {
+    const parsed = parseGCPSpannerSyslog(trimmed); if (parsed) return parsed;
+  }
+
   // ── Batch 120 — AWS Glue, AWS ElastiCache, AWS SNS, AWS SQS, AWS Kinesis ─────────────────────────
 
   // 752. AWS Glue ETL job
@@ -43181,6 +43383,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 121: Azure Container Registry, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner ─────────────
+  { name: "Azure Container Registry (syslog)", format: "Syslog/Text", vendors: "Azure ACR container image push/pull audit syslog", detector: "azure-container-registry|acr-agent keyword with acr_version=|registry=|action=push|action=delete fields" },
+  { name: "Azure Monitor (syslog)", format: "Syslog/Text", vendors: "Azure Monitor metric alert syslog", detector: "azure-monitor|azmon-agent keyword with monitor_version=|alert=|resource=|severity= fields" },
+  { name: "GCP Pub/Sub (syslog)", format: "Syslog/Text", vendors: "GCP Pub/Sub message delivery syslog", detector: "gcp-pubsub|googlecloud-pubsub keyword with pubsub_version=|topic=|subscription=|status=ack fields" },
+  { name: "GCP Dataflow (syslog)", format: "Syslog/Text", vendors: "GCP Dataflow streaming/batch job syslog", detector: "gcp-dataflow|dataflow-agent keyword with dataflow_version=|state=JOB_STATE_FAILED fields" },
+  { name: "GCP Spanner (syslog)", format: "Syslog/Text", vendors: "GCP Cloud Spanner database audit syslog", detector: "gcp-spanner|spanner-audit keyword with spanner_version=|instance=|method=spanner fields" },
+  { name: "Azure Container Registry (JSON)", format: "JSON", vendors: "Azure ACR JSON audit event", detector: "registry/loginServer + repo + action + status + acr_version in JSON" },
+  { name: "Azure Monitor (JSON)", format: "JSON", vendors: "Azure Monitor JSON alert event", detector: "alert/alertRuleName + resource + severity + monitor_version in JSON" },
+  { name: "GCP Pub/Sub (JSON)", format: "JSON", vendors: "GCP Pub/Sub JSON message event", detector: "topic/topicName + subscription + message_id + pubsub_version in JSON" },
+  { name: "GCP Dataflow (JSON)", format: "JSON", vendors: "GCP Dataflow JSON job event", detector: "job + state (JOB_STATE_*) + project + dataflow_version in JSON" },
+  { name: "GCP Spanner (JSON)", format: "JSON", vendors: "GCP Cloud Spanner JSON audit event", detector: "instance + method=spanner.* + db + user + spanner_version in JSON" },
 
   // ── Batch 120: AWS Glue, AWS ElastiCache, AWS SNS, AWS SQS, AWS Kinesis ─────────────────────────────
   { name: "AWS Glue (syslog)", format: "Syslog/Text", vendors: "AWS Glue ETL job execution log syslog", detector: "aws-glue keyword with glue_version=|job=|run=jr_|state=FAILED fields" },
