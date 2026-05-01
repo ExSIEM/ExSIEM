@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,200+ Log Parsers**
+**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,210+ Log Parsers (113 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -85,7 +85,19 @@ curl -X POST http://localhost:5000/api/logs/ingest \
   -d '{"raw": "Mar 28 10:15:22 server sshd[1234]: Failed password for root from 192.0.2.45"}'
 ```
 
-**File upload:** Use the web UI → Log Sources → Upload File (CSV, JSON, plain text).
+**CEF (ArcSight format):**
+```bash
+echo 'CEF:0|Palo Alto Networks|PAN-OS|10.1|threat|Threat Detected|7|src=10.1.2.3 dst=203.0.113.45 act=block' \
+  | nc -u localhost 5514
+```
+
+**LEEF (IBM QRadar format):**
+```bash
+echo 'LEEF:2.0|Cisco|ASA|9.14|106023|src=10.1.2.3	dst=203.0.113.45	proto=TCP	spt=45231	dpt=443' \
+  | nc -u localhost 5514
+```
+
+**File upload:** Use the web UI → Log Sources → Upload File (CSV, JSON, NDJSON, CEF, LEEF, plain text).
 
 ### 4. Configure an AI model (optional but recommended)
 
@@ -113,10 +125,12 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 22 out-of-box correlation rules, 1,200+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 22 out-of-box correlation rules, 1,210+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
+- **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
 - **XSIAM-Style Intelligence** — alert stitching, SmartScore risk prioritization, agentic AI investigation
+- **SOAR Built-In** — playbook automation, auto-triggered responses, integrates with commercial SOAR platforms
 
 ---
 
@@ -125,16 +139,16 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Syslog Parser → Batch Writer (priority lanes)
+  ──────────────────►  Log Parser (1,210+ parsers, all formats)   │
                     │       │                                     │
-  HTTP API Ingest   │       ▼                                     │
+  HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
                     │    ├─ Correlation Engine (22 rules)          │
-  File Upload       │    ├─ AI Sampler → AI Models                │
+  CEF / LEEF        │    ├─ AI Sampler → AI Models                │
   ──────────────────►    ├─ MITRE Pattern Matcher (60 techniques) │
                     │    ├─ Alert → SOAR Auto-Trigger             │
-                    │    ├─ Alert → Notification Dispatch          │
-                    │    └─ WebSocket → Real-Time UI               │
+  File Upload       │    ├─ Alert → Notification Dispatch          │
+  ──────────────────►    └─ WebSocket → Real-Time UI               │
                     │                                             │
                     │  Background Engines:                        │
                     │    ├─ Alert Stitching + SmartScore (60s)    │
@@ -179,9 +193,125 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,200+ Log Parsers** across 112 parser batches covering every major platform category. All input formats — syslog, JSON, CEF, LEEF — are normalized to a unified JSON schema on ingest.
+**1,210+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
-Parser coverage includes: Firewalls & Network (Palo Alto, Cisco ASA/FTD/IOS, Fortinet, Juniper, SonicWall, pfSense, Sophos, WatchGuard, F5, Barracuda, Netgate, OPNsense), IDS/IPS (Suricata, Zeek, Snort), Cloud (AWS CloudTrail/VPC Flow/GuardDuty/WAF, Azure AD/Sentinel/Defender, GCP Audit/VPC, Cloudflare, Fastly, Akamai), EDR/AV (CrowdStrike Falcon, Microsoft Defender, SentinelOne, Carbon Black, Cylance, Symantec, Trend Micro, ESET, Malwarebytes, Trellix), Identity (Okta, Duo, Azure AD, Ping Identity, OneLogin, JumpCloud, Auth0, Sailpoint, CyberArk, BeyondTrust, Delinea), Email/Web (Proofpoint, Mimecast, Barracuda Email, Microsoft 365, Google Workspace, Zscaler, Netskope, Symantec Web, Blue Coat), SIEM/Logging (Splunk, IBM QRadar, LogRhythm, Elastic, Graylog, Datadog, New Relic, Dynatrace, Grafana), DevOps/Cloud-Native (Docker, Kubernetes, AWS ECS, GitLab, GitHub Actions, Jenkins, Terraform, Vault, Consul), Databases (PostgreSQL, MySQL, MongoDB, Redis, Elasticsearch, Cassandra, Oracle, MSSQL, Snowflake, BigQuery), Application Security (OWASP ZAP, Burp Suite, Veracode, Checkmarx, SonarQube, Snyk, Qualys, Rapid7, Tenable, OpenVAS), Industrial/OT (Claroty, Dragos, Nozomi, Armis, Radiflow, Siemens, Rockwell, Honeywell), Compliance/DLP (Forcepoint, Digital Guardian, Varonis, Spirion, BigID, OneTrust), Fraud/Risk (Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome), and many more.
+---
+
+## Log Parser Coverage
+
+ExSIEM ships with **1,210+ log parsers** built across **113 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+
+### Supported Input Formats
+
+| Format | Description | Handled By |
+|--------|-------------|-----------|
+| **Syslog RFC 3164** | Traditional BSD syslog | `parseLogLine()` dispatch |
+| **Syslog RFC 5424** | Structured syslog with MSGID | `parseLogLine()` dispatch |
+| **JSON / NDJSON** | Native JSON events from APIs, agents, cloud services | `parseJSON()` dispatch |
+| **CEF** | ArcSight Common Event Format (`CEF:0\|vendor\|product\|...`) | CEF parser → `NormalizedLog` |
+| **LEEF** | IBM QRadar Log Event Extended Format (`LEEF:2.0\|vendor\|...`) | LEEF parser → `NormalizedLog` |
+| **Key-Value (KV)** | Space-separated `key=value` pairs (Palo Alto, Fortinet, etc.) | Per-vendor syslog parsers |
+| **CSV / TSV** | Delimited log exports | File upload pipeline |
+
+All formats produce the same normalized output:
+
+```json
+{
+  "timestamp": "2024-03-15T10:23:44.000Z",
+  "source": "palo-alto-firewall",
+  "level": "error",
+  "category": "firewall",
+  "message": "Traffic blocked: src=10.1.2.3 dst=203.0.113.45 port=443 action=deny",
+  "sourceIp": "10.1.2.3",
+  "destinationIp": "203.0.113.45",
+  "port": 443,
+  "protocol": "TCP",
+  "action": "deny",
+  "user": null,
+  "hostname": "fw-edge-01",
+  "rawLine": "<original log line preserved>",
+  "parserUsed": "parsePaloAltoSyslog"
+}
+```
+
+### Parser Batch Summary (Batches 1–113)
+
+| Batch Range | Platform Categories |
+|-------------|-------------------|
+| 1–10 | Network/Firewall, IDS/IPS, Cloud (AWS/Azure/GCP) |
+| 11–20 | EDR/AV, Identity & Access Management |
+| 21–30 | Email Security, Web Proxy, CASB |
+| 31–40 | SIEM/Logging platforms, observability |
+| 41–50 | DevOps, CI/CD, container platforms |
+| 51–60 | Databases, middleware, messaging |
+| 61–70 | Application security, DAST/SAST/SCA |
+| 71–80 | Vulnerability management, compliance |
+| 81–90 | Industrial/OT, IoT, physical security |
+| 91–100 | DLP, PAM, fraud detection, API security |
+| 101–110 | Risk analytics, identity fraud, behavioral security |
+| 111–113 | IoT/Medical device security, Network Access Control, SOAR platforms |
+
+### Platform Coverage by Category
+
+**Firewalls & Network Security**
+Palo Alto Networks (PAN-OS), Cisco ASA / FTD / IOS / Meraki, Fortinet FortiGate, Juniper SRX / NetScreen, SonicWall, pfSense / OPNsense, Sophos XG / UTM, WatchGuard, F5 BIG-IP, Barracuda CloudGen, Netgate, Check Point, Stormshield
+
+**IDS / IPS / NDR**
+Suricata, Snort, Zeek (Bro), Darktrace, ExtraHop Reveal(x), Vectra AI, Corelight, IronNet
+
+**Cloud Platforms**
+AWS (CloudTrail, VPC Flow Logs, GuardDuty, WAF, Security Hub, Config, Inspector), Azure (AD / Entra ID, Sentinel, Defender for Cloud, Activity Log, NSG Flow), GCP (Audit Logs, VPC Flow, Security Command Center, Cloud Armor), Cloudflare (Firewall, Access, Gateway, WAF), Fastly, Akamai, Alibaba Cloud, Oracle Cloud
+
+**EDR / AV / XDR**
+CrowdStrike Falcon, Microsoft Defender (Endpoint/Identity/Office), SentinelOne, Carbon Black (VMware), Cylance, Symantec Endpoint, Trend Micro, ESET, Malwarebytes, Trellix (FireEye/McAfee), Cortex XDR (Palo Alto), Deep Instinct, Cybereason, Bitdefender GravityZone, Tanium
+
+**Identity & Access Management**
+Okta, Duo Security, Azure AD / Entra ID, Ping Identity, OneLogin, JumpCloud, Auth0, SailPoint, CyberArk, BeyondTrust, Delinea (Thycotic), ForgeRock, SecureAuth, RSA SecurID, Imprivata
+
+**Email & Web Security**
+Proofpoint, Mimecast, Barracuda Email Security, Microsoft 365 (Exchange Online, Defender for Office), Google Workspace, Zscaler (ZIA/ZPA), Netskope, Symantec Web Security, Blue Coat / Broadcom, Cisco Email Security, IronPort, Abnormal Security
+
+**SIEM / Logging / Observability**
+Splunk Enterprise, IBM QRadar, LogRhythm, Elastic SIEM, Graylog, Datadog, New Relic, Dynatrace, Grafana / Loki, Sumo Logic, Humio / Falcon LogScale, Securonix, LogPoint, Microsoft Sentinel
+
+**SOAR & Incident Response**
+Palo Alto XSOAR (Demisto), Splunk SOAR (Phantom), IBM Resilient, Siemplify (Google SecOps), Tines, Torq, SwimLane, Shuffle SOAR, D3 Security SecureOps, TheHive, Cortex XSOAR, PagerDuty, VictorOps
+
+**DevOps / CI/CD / Cloud-Native**
+Docker, Kubernetes (API Server, kubelet, audit), AWS ECS, GitLab, GitHub Actions, Jenkins, Terraform Cloud, HashiCorp Vault / Consul, ArgoCD, Ansible Tower, Chef, Puppet, CircleCI, Travis CI
+
+**Databases**
+PostgreSQL, MySQL, MongoDB, Redis, Elasticsearch, Apache Cassandra, Oracle DB, Microsoft SQL Server, Snowflake, BigQuery, ClickHouse, CockroachDB, Couchbase, Apache Druid
+
+**Application Security (DAST/SAST/SCA)**
+OWASP ZAP, Burp Suite Enterprise, Veracode, Checkmarx, SonarQube, Snyk, Qualys WAS, Rapid7 InsightAppSec, HCL AppScan, Brakeman, Semgrep, GitLeaks, TruffleHog
+
+**Vulnerability Management**
+Tenable (Nessus / Tenable.io), Qualys VMDR, Rapid7 InsightVM, OpenVAS / Greenbone, Microsoft Defender Vulnerability Management, Wiz, Orca Security, Lacework, Prisma Cloud, Aqua Security, Sysdig, Trivy
+
+**Industrial / OT / ICS**
+Claroty, Dragos, Nozomi Networks, Armis, Radiflow, Siemens SINEMA, Rockwell Automation, Honeywell Forge, Bayshore Networks, Indegy (Tenable OT), CyberX (Microsoft Defender for IoT), Medigate, Ordr, Zingbox
+
+**Compliance / DLP / Data Security**
+Forcepoint (DLP/UEBA), Digital Guardian, Varonis, Spirion (Identity Finder), BigID, OneTrust, Nightfall, Cyberhaven, Securiti.ai, Lookout
+
+**PAM / Privileged Access**
+CyberArk, BeyondTrust, Delinea (Thycotic Secret Server), Centrify, Wallix, HashiCorp Vault, Senhasegura, Arcon PAM
+
+**Fraud / Risk / Identity Verification**
+Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome, HUMAN Security, PerimeterX, ThreatMetrix (LexisNexis), Kount, Riskified
+
+**Threat Intelligence**
+CrowdStrike Falcon Intelligence, Mandiant (Google), Recorded Future, ThreatConnect, ThreatQ, Anomali, MISP, OpenCTI, VirusTotal, AlienVault OTX
+
+**Network Access Control**
+Cisco ISE, FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone, Aruba ClearPass
+
+**Managed Detection & Response**
+Alert Logic MDR, Secureworks, eSentire, Arctic Wolf, Expel, Rapid7 MDR
+
+**Deception / Honeypot**
+OpenCanary (Thinkst), Attivo BotDefense, TrapX
 
 ---
 
@@ -243,35 +373,6 @@ docker compose logs -f db
 ## License
 
 Open source. See [LICENSE](LICENSE).
-
----
-
-## Log Parser Coverage
-
-ExSIEM ships with **1,200+ log parsers** built across 112 parser batches in `server/logParsers.ts`. Every parser normalizes its input — whether syslog RFC 3164/5424, structured JSON, CEF (ArcSight Common Event Format), or LEEF (IBM Log Event Extended Format) — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
-
-| Format | Handled By |
-|--------|-----------|
-| Syslog (RFC 3164 / RFC 5424) | `parseLogLine()` dispatch |
-| JSON / NDJSON | `parseJSON()` dispatch |
-| CEF (ArcSight) | CEF parser → `NormalizedLog` |
-| LEEF (IBM QRadar) | LEEF parser → `NormalizedLog` |
-
-**Parser batch summary (batches 1–112):**
-
-| Batch Range | Platform Categories |
-|-------------|-------------------|
-| 1–10 | Network/Firewall, IDS/IPS, Cloud (AWS/Azure/GCP) |
-| 11–20 | EDR/AV, Identity & Access Management |
-| 21–30 | Email Security, Web Proxy, CASB |
-| 31–40 | SIEM/Logging platforms, observability |
-| 41–50 | DevOps, CI/CD, container platforms |
-| 51–60 | Databases, middleware, messaging |
-| 61–70 | Application security, DAST/SAST/SCA |
-| 71–80 | Vulnerability management, compliance |
-| 81–90 | Industrial/OT, IoT, physical security |
-| 91–100 | DLP, PAM, fraud detection, API security |
-| 101–112 | Risk analytics, identity fraud, behavioral security |
 
 ---
 

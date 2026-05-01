@@ -5482,6 +5482,110 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 113 — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ─────────────
+
+// SwimLane SOAR case/playbook syslog
+//   swimlane-server: case=SWL-2024-001 app=Phishing playbook=IR-Triage action=assign user=soc@corp.com swimlane_version=10.8.0
+function parseSwimLaneSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:swimlane[.\-]server|swimlane[.\-]agent|swimlane[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:case=SWL-|swimlane_version=|playbook=|app=Phishing|app=Malware|action=assign|action=close|action=escalate)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const caseId = line.match(/case=(SWL-\S+)/i)?.[1];
+  const app = line.match(/app=(\S+)/i)?.[1];
+  const playbook = line.match(/playbook=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = severity ? (["critical","high"].includes(severity.toLowerCase()) ? "error" : severity.toLowerCase() === "medium" ? "warn" : "info") : "info";
+  return {
+    timestamp: ts, source: "swimlane-soar", level, category: "soar",
+    message: `SwimLane SOAR: case=${caseId ?? "?"}${app ? ` app=${app}` : ""}${playbook ? ` playbook=${playbook}` : ""}${action ? ` action=${action}` : ""}${user ? ` user=${user}` : ""}`,
+    user, hostname: host, rawLine: line, parserUsed: "parseSwimLaneSyslog",
+  };
+}
+
+// Shuffle SOAR workflow syslog
+//   shuffle-server: workflow=wf-ir-001 exec=exec-abc123 action=HTTP step=2 status=success result=200 shuffle_version=1.4.0
+function parseShuffleSOARSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:shuffle[.\-]server|shuffle[.\-]worker|shuffle[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:workflow=wf-|shuffle_version=|exec=exec-|action=HTTP|action=SubFlow|status=success|status=failure)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const workflow = line.match(/workflow=(wf-\S+)/i)?.[1];
+  const exec = line.match(/exec=(exec-\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const step = line.match(/step=(\d+)/i)?.[1];
+  const level = status === "failure" ? "error" : status === "success" ? "info" : "warn";
+  return {
+    timestamp: ts, source: "shuffle-soar", level, category: "soar",
+    message: `Shuffle SOAR: workflow=${workflow ?? "?"}${exec ? ` exec=${exec}` : ""}${action ? ` action=${action}` : ""}${step ? ` step=${step}` : ""} status=${status ?? "?"}`,
+    hostname: host, rawLine: line, parserUsed: "parseShuffleSOARSyslog",
+  };
+}
+
+// D3 SOAR SecureOps syslog
+//   d3soar-server: incident=INC-2024-007 playbook=PB-Ransomware stage=Contain action=isolate asset=ws01.corp.com d3_version=9.3.1
+function parseD3SOARSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:d3soar[.\-]server|d3soar[.\-]agent|d3[.\-]secureops)\b/i.test(line)) return null;
+  if (!/\b(?:incident=INC-|d3_version=|playbook=PB-|stage=Contain|stage=Detect|action=isolate|action=block|action=escalate)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const incident = line.match(/incident=(INC-\S+)/i)?.[1];
+  const playbook = line.match(/playbook=(PB-\S+)/i)?.[1];
+  const stage = line.match(/stage=(\w+)/i)?.[1];
+  const action = line.match(/action=(\w+)/i)?.[1];
+  const asset = line.match(/asset=(\S+)/i)?.[1];
+  const analyst = line.match(/analyst=(\S+)/i)?.[1];
+  return {
+    timestamp: ts, source: "d3-soar", level: "info", category: "soar",
+    message: `D3 SOAR: incident=${incident ?? "?"}${playbook ? ` playbook=${playbook}` : ""}${stage ? ` stage=${stage}` : ""}${action ? ` action=${action}` : ""}${asset ? ` asset=${asset}` : ""}`,
+    user: analyst, hostname: host, rawLine: line, parserUsed: "parseD3SOARSyslog",
+  };
+}
+
+// Alert Logic MDR syslog
+//   alertlogic-collector: incident=ALI-20240315-001 class=Network:Intrusion severity=high src_ip=203.0.113.45 dst_ip=10.1.2.3 alertlogic_version=4.2.0
+function parseAlertLogicSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:alertlogic[.\-]collector|alertlogic[.\-]agent|alertlogic[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:incident=ALI-|alertlogic_version=|class=Network:|class=Log:|class=WAF:|severity=high|severity=critical)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const incident = line.match(/incident=(ALI-\S+)/i)?.[1];
+  const cls = line.match(/class=(\S+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/)?.[1];
+  const level = severity ? (["critical","high"].includes(severity.toLowerCase()) ? "error" : severity.toLowerCase() === "medium" ? "warn" : "info") : "warn";
+  return {
+    timestamp: ts, source: "alertlogic-mdr", level, category: "threat-detection",
+    message: `AlertLogic MDR: incident=${incident ?? "?"}${cls ? ` class=${cls}` : ""}${severity ? ` severity=${severity}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, hostname: host, rawLine: line, parserUsed: "parseAlertLogicSyslog",
+  };
+}
+
+// LogPoint SIEM syslog
+//   logpoint-server: event_id=LPT-2024-00112 repo=security-repo user=admin@corp.com src_ip=10.1.2.3 norm_id=14000 logpoint_version=7.4.0
+function parseLogPointSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:logpoint[.\-]server|logpoint[.\-]agent|logpoint[.\-]collector)\b/i.test(line)) return null;
+  if (!/\b(?:event_id=LPT-|logpoint_version=|norm_id=|repo=|logpoint_alert=|priority=high)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const eventId = line.match(/event_id=(LPT-\S+)/i)?.[1];
+  const repo = line.match(/repo=(\S+)/i)?.[1];
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const normId = line.match(/norm_id=(\d+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/)?.[1];
+  const priority = line.match(/priority=(\w+)/i)?.[1];
+  const level = priority === "high" || priority === "critical" ? "error" : priority === "medium" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "logpoint-siem", level, category: "siem",
+    message: `LogPoint SIEM: event=${eventId ?? "?"}${repo ? ` repo=${repo}` : ""}${normId ? ` norm_id=${normId}` : ""}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    user, sourceIp: srcIp, hostname: host, rawLine: line, parserUsed: "parseLogPointSyslog",
+  };
+}
+
 // ── Batch 112 — Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome ────────────────────────
 
 // Featurespace ARIC fraud detection syslog
@@ -11128,6 +11232,78 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 113 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// SwimLane SOAR JSON case event
+//   { "case": "SWL-2024-001", "app": "Phishing", "playbook": "IR-Triage", "action": "assign", "user": "soc@corp.com", "swimlane_version": "10.8.0" }
+function parseSwimLaneJson(obj: any): NormalizedLog | null {
+  if (!obj?.case || !/^SWL-/i.test(obj.case)) return null;
+  if (!obj.swimlane_version && !obj.playbook && !obj.app) return null;
+  const severity = obj.severity ?? obj.priority ?? "";
+  const level = ["critical","high"].includes(String(severity).toLowerCase()) ? "error" : String(severity).toLowerCase() === "medium" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
+    source: "swimlane-soar", level, category: "soar",
+    message: `SwimLane SOAR: case=${obj.case}${obj.app ? ` app=${obj.app}` : ""}${obj.playbook ? ` playbook=${obj.playbook}` : ""}${obj.action ? ` action=${obj.action}` : ""}`,
+    user: obj.user ?? obj.analyst, rawLine: JSON.stringify(obj), parserUsed: "parseSwimLaneJson",
+  };
+}
+
+// Shuffle SOAR JSON workflow execution event
+//   { "workflow": "wf-ir-001", "execution_id": "exec-abc123", "action": "HTTP", "status": "success", "shuffle_version": "1.4.0" }
+function parseShuffleSOARJson(obj: any): NormalizedLog | null {
+  if (!obj?.workflow || !/^wf-/i.test(obj.workflow)) return null;
+  if (!obj.shuffle_version && !obj.execution_id && !obj.action) return null;
+  const level = obj.status === "failure" ? "error" : obj.status === "success" ? "info" : "warn";
+  return {
+    timestamp: obj.timestamp ?? obj.started_at ?? new Date().toISOString(),
+    source: "shuffle-soar", level, category: "soar",
+    message: `Shuffle SOAR: workflow=${obj.workflow}${obj.execution_id ? ` exec=${obj.execution_id}` : ""}${obj.action ? ` action=${obj.action}` : ""} status=${obj.status ?? "?"}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseShuffleSOARJson",
+  };
+}
+
+// D3 SOAR JSON incident event
+//   { "incident": "INC-2024-007", "playbook": "PB-Ransomware", "stage": "Contain", "action": "isolate", "asset": "ws01.corp.com", "d3_version": "9.3.1" }
+function parseD3SOARJson(obj: any): NormalizedLog | null {
+  if (!obj?.incident || !/^INC-/i.test(obj.incident)) return null;
+  if (!obj.d3_version && !obj.playbook && !obj.stage) return null;
+  return {
+    timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
+    source: "d3-soar", level: "info", category: "soar",
+    message: `D3 SOAR: incident=${obj.incident}${obj.playbook ? ` playbook=${obj.playbook}` : ""}${obj.stage ? ` stage=${obj.stage}` : ""}${obj.action ? ` action=${obj.action}` : ""}${obj.asset ? ` asset=${obj.asset}` : ""}`,
+    user: obj.analyst, rawLine: JSON.stringify(obj), parserUsed: "parseD3SOARJson",
+  };
+}
+
+// Alert Logic MDR JSON incident event
+//   { "incident": "ALI-20240315-001", "class": "Network:Intrusion", "severity": "high", "src_ip": "203.0.113.45", "alertlogic_version": "4.2.0" }
+function parseAlertLogicJson(obj: any): NormalizedLog | null {
+  if (!obj?.incident || !/^ALI-/i.test(obj.incident)) return null;
+  if (!obj.alertlogic_version && !obj.class && !obj.severity) return null;
+  const level = ["critical","high"].includes(String(obj.severity ?? "").toLowerCase()) ? "error" : String(obj.severity ?? "").toLowerCase() === "medium" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.create_time ?? new Date().toISOString(),
+    source: "alertlogic-mdr", level, category: "threat-detection",
+    message: `AlertLogic MDR: incident=${obj.incident}${obj.class ? ` class=${obj.class}` : ""}${obj.severity ? ` severity=${obj.severity}` : ""}${obj.src_ip ? ` src=${obj.src_ip}` : ""}`,
+    sourceIp: obj.src_ip, destinationIp: obj.dst_ip, rawLine: JSON.stringify(obj), parserUsed: "parseAlertLogicJson",
+  };
+}
+
+// LogPoint SIEM JSON event
+//   { "event_id": "LPT-2024-00112", "repo": "security-repo", "user": "admin@corp.com", "norm_id": 14000, "logpoint_version": "7.4.0" }
+function parseLogPointJson(obj: any): NormalizedLog | null {
+  if (!obj?.event_id || !/^LPT-/i.test(obj.event_id)) return null;
+  if (!obj.logpoint_version && !obj.norm_id && !obj.repo) return null;
+  const level = obj.priority === "high" || obj.priority === "critical" ? "error" : obj.priority === "medium" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.collected_at ?? new Date().toISOString(),
+    source: "logpoint-siem", level, category: "siem",
+    message: `LogPoint SIEM: event=${obj.event_id}${obj.repo ? ` repo=${obj.repo}` : ""}${obj.norm_id ? ` norm_id=${obj.norm_id}` : ""}${obj.user ? ` user=${obj.user}` : ""}`,
+    user: obj.user, sourceIp: obj.src_ip, rawLine: JSON.stringify(obj), parserUsed: "parseLogPointJson",
   };
 }
 
@@ -34200,6 +34376,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 113 JSON parsers — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM
+    const swimLaneJ = parseSwimLaneJson(obj); if (swimLaneJ) return swimLaneJ;
+    const shuffleJ = parseShuffleSOARJson(obj); if (shuffleJ) return shuffleJ;
+    const d3soarJ = parseD3SOARJson(obj); if (d3soarJ) return d3soarJ;
+    const alertLogicJ = parseAlertLogicJson(obj); if (alertLogicJ) return alertLogicJ;
+    const logPointJ = parseLogPointJson(obj); if (logPointJ) return logPointJ;
+
     // ── Batch 112 JSON parsers — Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome
     const featurespaceJ = parseFeaturespaceJson(obj); if (featurespaceJ) return featurespaceJ;
     const actimizeJ = parseActimizeJson(obj); if (actimizeJ) return actimizeJ;
@@ -38037,6 +38220,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 113 — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ─────────────
+
+  // 717. SwimLane SOAR case/playbook
+  if (/\b(?:swimlane[.\-]server|swimlane[.\-]agent|swimlane[.\-]proxy)\b/i.test(trimmed) && /\b(?:case=SWL-|swimlane_version=|playbook=|action=assign|action=close)\b/i.test(trimmed)) {
+    const parsed = parseSwimLaneSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 718. Shuffle SOAR workflow execution
+  if (/\b(?:shuffle[.\-]server|shuffle[.\-]worker|shuffle[.\-]proxy)\b/i.test(trimmed) && /\b(?:workflow=wf-|shuffle_version=|exec=exec-|status=success|status=failure)\b/i.test(trimmed)) {
+    const parsed = parseShuffleSOARSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 719. D3 SOAR SecureOps incident
+  if (/\b(?:d3soar[.\-]server|d3soar[.\-]agent|d3[.\-]secureops)\b/i.test(trimmed) && /\b(?:incident=INC-|d3_version=|playbook=PB-|stage=Contain|action=isolate)\b/i.test(trimmed)) {
+    const parsed = parseD3SOARSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 720. AlertLogic MDR incident
+  if (/\b(?:alertlogic[.\-]collector|alertlogic[.\-]agent|alertlogic[.\-]proxy)\b/i.test(trimmed) && /\b(?:incident=ALI-|alertlogic_version=|class=Network:|class=Log:|severity=high|severity=critical)\b/i.test(trimmed)) {
+    const parsed = parseAlertLogicSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 721. LogPoint SIEM event
+  if (/\b(?:logpoint[.\-]server|logpoint[.\-]agent|logpoint[.\-]collector)\b/i.test(trimmed) && /\b(?:event_id=LPT-|logpoint_version=|norm_id=|logpoint_alert=)\b/i.test(trimmed)) {
+    const parsed = parseLogPointSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 112 — Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome ────────────────────────
 
   // 707. Featurespace ARIC fraud detection
@@ -41439,6 +41654,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 113: SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ───────────────
+  { name: "SwimLane SOAR (syslog)", format: "Syslog/Text", vendors: "SwimLane SOAR case management and playbook automation syslog", detector: "swimlane-server|swimlane-agent keyword with case=SWL-|swimlane_version=|playbook=|action=assign fields" },
+  { name: "Shuffle SOAR (syslog)", format: "Syslog/Text", vendors: "Shuffle open-source SOAR workflow execution syslog", detector: "shuffle-server|shuffle-worker keyword with workflow=wf-|shuffle_version=|exec=exec-|status=success fields" },
+  { name: "D3 SOAR (syslog)", format: "Syslog/Text", vendors: "D3 Security SecureOps SOAR incident syslog", detector: "d3soar-server|d3-secureops keyword with incident=INC-|d3_version=|playbook=PB-|stage=Contain fields" },
+  { name: "AlertLogic MDR (syslog)", format: "Syslog/Text", vendors: "Alert Logic Managed Detection & Response incident syslog", detector: "alertlogic-collector|alertlogic-agent keyword with incident=ALI-|alertlogic_version=|class=Network:|severity=high fields" },
+  { name: "LogPoint SIEM (syslog)", format: "Syslog/Text", vendors: "LogPoint SIEM/SOAR normalized event syslog", detector: "logpoint-server|logpoint-agent keyword with event_id=LPT-|logpoint_version=|norm_id= fields" },
+  { name: "SwimLane SOAR (JSON)", format: "JSON", vendors: "SwimLane SOAR JSON case event", detector: "case (SWL-*) + app + playbook + swimlane_version in JSON" },
+  { name: "Shuffle SOAR (JSON)", format: "JSON", vendors: "Shuffle SOAR JSON workflow execution event", detector: "workflow (wf-*) + execution_id + action + shuffle_version in JSON" },
+  { name: "D3 SOAR (JSON)", format: "JSON", vendors: "D3 Security SecureOps JSON incident event", detector: "incident (INC-*) + playbook (PB-*) + stage + d3_version in JSON" },
+  { name: "AlertLogic MDR (JSON)", format: "JSON", vendors: "Alert Logic MDR JSON incident event", detector: "incident (ALI-*) + class + severity + alertlogic_version in JSON" },
+  { name: "LogPoint SIEM (JSON)", format: "JSON", vendors: "LogPoint SIEM JSON event", detector: "event_id (LPT-*) + repo + norm_id + logpoint_version in JSON" },
 
   // ── Batch 112: Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome ─────────────────────────
   { name: "Featurespace ARIC (syslog)", format: "Syslog/Text", vendors: "Featurespace ARIC adaptive fraud detection syslog", detector: "featurespace-server|aric-server keyword with entity=FSP-|featurespace_version=|risk_score=|action=block fields" },
