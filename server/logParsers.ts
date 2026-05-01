@@ -6321,6 +6321,491 @@ function parseModelScanSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 166 — DevSecOps / Pipeline Security (Snyk IaC, Checkov, KICS, Terrascan, tfsec) ──────────────────────────────────────────────
+function parseSnykIacSyslog(line: string): NormalizedLog | null {
+  if (!(/snyk/i.test(line) && /iac|terraform|cloudformation|kubernetes/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Snyk IaC",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSnykIacSyslog",
+  };
+}
+function parseCheckovSyslog(line: string): NormalizedLog | null {
+  if (!(/checkov/i.test(line) && /check|policy|resource|terraform/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Checkov",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCheckovSyslog",
+  };
+}
+function parseKicsSyslog(line: string): NormalizedLog | null {
+  if (!(/kics/i.test(line) && /query|severity|file|terraform/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "KICS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKicsSyslog",
+  };
+}
+function parseTerrascanSyslog(line: string): NormalizedLog | null {
+  if (!(/terrascan/i.test(line) && /violation|policy|resource|scan/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Terrascan",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTerrascanSyslog",
+  };
+}
+function parseTfsecB166Syslog(line: string): NormalizedLog | null {
+  if (!(/tfsec/i.test(line) && /rule|severity|location|terraform/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "tfsec",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTfsecB166Syslog",
+  };
+}
+
+// ── Batch 167 — Runtime Security Extended (Tracee, Tetragon, KubeArmor extended, Sysdig Secure, Falcosidekick) ──────────────────────────────────────────────
+function parseTraceeSyslog(line: string): NormalizedLog | null {
+  if (!(/tracee/i.test(line) && /event|syscall|container|signature/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Tracee",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTraceeSyslog",
+  };
+}
+function parseTetragonSyslog(line: string): NormalizedLog | null {
+  if (!(/tetragon/i.test(line) && /event|process|policy|network/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Tetragon",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseTetragonSyslog",
+  };
+}
+function parseKubeArmorExtSyslog(line: string): NormalizedLog | null {
+  if (!(/kubearmor/i.test(line) && /alert|policy|block|audit/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "KubeArmor",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKubeArmorExtSyslog",
+  };
+}
+function parseSysdigSecureSyslog(line: string): NormalizedLog | null {
+  if (!(/sysdig/i.test(line) && /secure|policy|alert|runtime/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Sysdig Secure",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSysdigSecureSyslog",
+  };
+}
+function parseFalcosidekickSyslog(line: string): NormalizedLog | null {
+  if (!(/falcosidekick/i.test(line) && /output|alert|rule|priority/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Falcosidekick",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFalcosidekickSyslog",
+  };
+}
+
+// ── Batch 168 — Privileged Session Management (CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion) ──────────────────────────────────────────────
+function parseCyberArkPsmSyslog(line: string): NormalizedLog | null {
+  if (!(/cyberark/i.test(line) && /psm|session|record|target/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "CyberArk PSM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCyberArkPsmSyslog",
+  };
+}
+function parseBeyondTrustPsmSyslog(line: string): NormalizedLog | null {
+  if (!(/beyondtrust/i.test(line) && /psm|session|recording|access/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "BeyondTrust PSM",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBeyondTrustPsmSyslog",
+  };
+}
+function parseWallixSessionSyslog(line: string): NormalizedLog | null {
+  if (!(/wallix/i.test(line) && /session|recording|bastion|approval/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Wallix Session Manager",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseWallixSessionSyslog",
+  };
+}
+function parseCentrifyB168Syslog(line: string): NormalizedLog | null {
+  if (!(/centrify/i.test(line) && /session|privilege|access|zone/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Centrify",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCentrifyB168Syslog",
+  };
+}
+function parseSshBastionSyslog(line: string): NormalizedLog | null {
+  if (!(/bastion/i.test(line) && /ssh|session|jump|user|target/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SSH Bastion",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSshBastionSyslog",
+  };
+}
+
+// ── Batch 169 — Network Detection / Traffic Analysis (Corelight extended, ExtraHop extended, Gigamon, Plixer Scrutinizer, NetFlow) ──────────────────────────────────────────────
+function parseCorelight2Syslog(line: string): NormalizedLog | null {
+  if (!(/corelight/i.test(line) && /sensor|notice|conn|dns|http/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Corelight",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCorelight2Syslog",
+  };
+}
+function parseExtraHopExtSyslog(line: string): NormalizedLog | null {
+  if (!(/extrahop/i.test(line) && /detection|record|device|protocol/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ExtraHop",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseExtraHopExtSyslog",
+  };
+}
+function parseGigamonSyslog(line: string): NormalizedLog | null {
+  if (!(/gigamon/i.test(line) && /application|metadata|flow|event/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Gigamon",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGigamonSyslog",
+  };
+}
+function parseScrutinizerSyslog(line: string): NormalizedLog | null {
+  if (!(/scrutinizer/i.test(line) && /flow|alarm|report|netflow/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Plixer Scrutinizer",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseScrutinizerSyslog",
+  };
+}
+function parseNetflowB169Syslog(line: string): NormalizedLog | null {
+  if (!(/netflow/i.test(line) && /flow|src|dst|protocol|bytes/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NetFlow",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNetflowB169Syslog",
+  };
+}
+
+// ── Batch 170 — Satellite / IoT Extended (Iridium, Inmarsat, SpaceX Starlink, AWS IoT Core, Azure IoT Hub) ──────────────────────────────────────────────
+function parseIridiumSyslog(line: string): NormalizedLog | null {
+  if (!(/iridium/i.test(line) && /satellite|session|terminal|message/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Iridium",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIridiumSyslog",
+  };
+}
+function parseInmarsatSyslog(line: string): NormalizedLog | null {
+  if (!(/inmarsat/i.test(line) && /terminal|satellite|session|broadband/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Inmarsat",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseInmarsatSyslog",
+  };
+}
+function parseStarlinkSyslog(line: string): NormalizedLog | null {
+  if (!(/starlink/i.test(line) && /satellite|terminal|latency|obstruction/i.test(line))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Starlink",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseStarlinkSyslog",
+  };
+}
+function parseAwsIotSyslog(line: string): NormalizedLog | null {
+  if (!(/iot-core/i.test(line) || (/aws/i.test(line) && /iot|thing|shadow|mqtt/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWS IoT Core",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAwsIotSyslog",
+  };
+}
+function parseAzureIotSyslog(line: string): NormalizedLog | null {
+  if (!(/iothub/i.test(line) || (/azure/i.test(line) && /iot|device|telemetry|twin/i.test(line)))) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Azure IoT Hub",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "network",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureIotSyslog",
+  };
+}
+
 // ── Batch 165 — Quantum-Safe / Post-Quantum Crypto (IBM Quantum-Safe, Thales, Entrust PQC, Palo Alto PQC, AWS KMS PQC) ──────────────────────────────────────────────
 function parseIbmQuantumSafeSyslog(line: string): NormalizedLog | null {
   if (!/quantum-safe|ibm-pqc/i.test(line)) return null;
@@ -17269,6 +17754,491 @@ function parseModelScanJson(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseModelScanJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 166 JSON parsers — Snyk IaC, Checkov, KICS, Terrascan, tfsec ──────────────────────────
+function parseSnykIacJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.snyk_iac && !(obj.source === 'snyk-iac' || (obj.vendor === 'snyk' && (obj.type === 'iac' || obj.template)))) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Snyk IaC",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSnykIacJson",
+    };
+  } catch { return null; }
+}
+function parseCheckovB166Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.checkov && obj.source !== 'checkov' && !obj.check_id) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Checkov",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCheckovB166Json",
+    };
+  } catch { return null; }
+}
+function parseKicsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.kics && obj.source !== 'kics' && !obj.query_id) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "KICS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKicsJson",
+    };
+  } catch { return null; }
+}
+function parseTerrascanB166Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.terrascan && obj.source !== 'terrascan' && !obj.rule_name) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Terrascan",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTerrascanB166Json",
+    };
+  } catch { return null; }
+}
+function parseTfsecB166Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.tfsec && obj.source !== 'tfsec' && !obj.rule_id) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "tfsec",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTfsecB166Json",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 167 JSON parsers — Tracee, Tetragon, KubeArmor extended, Sysdig Secure, Falcosidekick ──────────────────────────
+function parseTraceeB167Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.tracee && obj.source !== 'tracee' && !obj.eventName) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Tracee",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTraceeB167Json",
+    };
+  } catch { return null; }
+}
+function parseTetragonB167Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.tetragon && obj.source !== 'tetragon' && !obj.process_exec) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Tetragon",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseTetragonB167Json",
+    };
+  } catch { return null; }
+}
+function parseKubeArmorExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.kubearmor_ext && obj.source !== 'kubearmor-ext' && !(obj.vendor === 'kubearmor' && obj.action)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "KubeArmor",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKubeArmorExtJson",
+    };
+  } catch { return null; }
+}
+function parseSysdigSecureB167Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sysdig_secure && obj.source !== 'sysdig-secure' && !(obj.vendor === 'sysdig' && obj.policy)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Sysdig Secure",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSysdigSecureB167Json",
+    };
+  } catch { return null; }
+}
+function parseFalcosidekickJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.falcosidekick && obj.source !== 'falcosidekick' && !obj.output_fields) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Falcosidekick",
+      level: mapSeverity(obj.severity || obj.level || obj.priority || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.output || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFalcosidekickJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 168 JSON parsers — CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion ──────────────────────────
+function parseCyberArkPsmJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cyberark_psm && !(obj.vendor === 'cyberark' && obj.session_id)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "CyberArk PSM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCyberArkPsmJson",
+    };
+  } catch { return null; }
+}
+function parseBeyondTrustPsmJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.beyondtrust_psm && !(obj.vendor === 'beyondtrust' && obj.session_id)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "BeyondTrust PSM",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBeyondTrustPsmJson",
+    };
+  } catch { return null; }
+}
+function parseWallixSessionJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.wallix_session && !(obj.vendor === 'wallix' && obj.session_id)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Wallix Session Manager",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseWallixSessionJson",
+    };
+  } catch { return null; }
+}
+function parseCentrifyJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.centrify && obj.source !== 'centrify') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Centrify",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCentrifyJson",
+    };
+  } catch { return null; }
+}
+function parseSshBastionJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.ssh_bastion && obj.source !== 'ssh-bastion' && !(obj.vendor === 'bastion' && obj.session_id)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SSH Bastion",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSshBastionJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 169 JSON parsers — Corelight extended, ExtraHop extended, Gigamon, Plixer Scrutinizer, NetFlow ──────────────────────────
+function parseCorelight2Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.corelight_ext && obj.source !== 'corelight-ext' && !(obj.vendor === 'corelight' && obj.sensor)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Corelight",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCorelight2Json",
+    };
+  } catch { return null; }
+}
+function parseExtraHopExtJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.extrahop_ext && obj.source !== 'extrahop-ext' && !(obj.vendor === 'extrahop' && obj.detection)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ExtraHop",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseExtraHopExtJson",
+    };
+  } catch { return null; }
+}
+function parseGigamonJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.gigamon && obj.source !== 'gigamon') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Gigamon",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGigamonJson",
+    };
+  } catch { return null; }
+}
+function parseScrutinizerJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.scrutinizer && obj.source !== 'scrutinizer') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Plixer Scrutinizer",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseScrutinizerJson",
+    };
+  } catch { return null; }
+}
+function parseNetflowB169Json(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.netflow && obj.source !== 'netflow' && !obj.flow_records) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NetFlow",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNetflowB169Json",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 170 JSON parsers — Iridium, Inmarsat, Starlink, AWS IoT Core, Azure IoT Hub ──────────────────────────
+function parseIridiumJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.iridium && obj.source !== 'iridium') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Iridium",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseIridiumJson",
+    };
+  } catch { return null; }
+}
+function parseInmarsatJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.inmarsat && obj.source !== 'inmarsat') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Inmarsat",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseInmarsatJson",
+    };
+  } catch { return null; }
+}
+function parseStarlinkJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.starlink && obj.source !== 'starlink') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Starlink",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseStarlinkJson",
+    };
+  } catch { return null; }
+}
+function parseAwsIotJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.iot_core && obj.source !== 'iot-core' && !(obj.vendor === 'aws' && obj.thing_name)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWS IoT Core",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAwsIotJson",
+    };
+  } catch { return null; }
+}
+function parseAzureIotJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.iothub && obj.source !== 'iothub' && !(obj.vendor === 'azure' && obj.device_id)) return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Azure IoT Hub",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "network",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureIotJson",
     };
   } catch { return null; }
 }
@@ -44274,6 +45244,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const b164calypsoAiJ = parseCalypsoAiJson(line); if (b164calypsoAiJ) return b164calypsoAiJ;
     const b164modelScanJ = parseModelScanJson(line); if (b164modelScanJ) return b164modelScanJ;
 
+    // ── Batch 166 JSON parsers — Snyk IaC, Checkov, KICS, Terrascan, tfsec
+    const b166snykIacJ = parseSnykIacJson(line); if (b166snykIacJ) return b166snykIacJ;
+    const b166checkovJ = parseCheckovB166Json(line); if (b166checkovJ) return b166checkovJ;
+    const b166kicsJ = parseKicsJson(line); if (b166kicsJ) return b166kicsJ;
+    const b166terrascanJ = parseTerrascanB166Json(line); if (b166terrascanJ) return b166terrascanJ;
+    const b166tfsecJ = parseTfsecB166Json(line); if (b166tfsecJ) return b166tfsecJ;
+
+    // ── Batch 167 JSON parsers — Tracee, Tetragon, KubeArmor extended, Sysdig Secure, Falcosidekick
+    const b167traceeJ = parseTraceeB167Json(line); if (b167traceeJ) return b167traceeJ;
+    const b167tetragonJ = parseTetragonB167Json(line); if (b167tetragonJ) return b167tetragonJ;
+    const b167kubeArmorExtJ = parseKubeArmorExtJson(line); if (b167kubeArmorExtJ) return b167kubeArmorExtJ;
+    const b167sysdigSecureJ = parseSysdigSecureB167Json(line); if (b167sysdigSecureJ) return b167sysdigSecureJ;
+    const b167falcosidekickJ = parseFalcosidekickJson(line); if (b167falcosidekickJ) return b167falcosidekickJ;
+
+    // ── Batch 168 JSON parsers — CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion
+    const b168cyberArkPsmJ = parseCyberArkPsmJson(line); if (b168cyberArkPsmJ) return b168cyberArkPsmJ;
+    const b168beyondTrustPsmJ = parseBeyondTrustPsmJson(line); if (b168beyondTrustPsmJ) return b168beyondTrustPsmJ;
+    const b168wallixSessionJ = parseWallixSessionJson(line); if (b168wallixSessionJ) return b168wallixSessionJ;
+    const b168centrifyJ = parseCentrifyJson(line); if (b168centrifyJ) return b168centrifyJ;
+    const b168sshBastionJ = parseSshBastionJson(line); if (b168sshBastionJ) return b168sshBastionJ;
+
+    // ── Batch 169 JSON parsers — Corelight extended, ExtraHop extended, Gigamon, Plixer Scrutinizer, NetFlow
+    const b169corelight2J = parseCorelight2Json(line); if (b169corelight2J) return b169corelight2J;
+    const b169extraHopExtJ = parseExtraHopExtJson(line); if (b169extraHopExtJ) return b169extraHopExtJ;
+    const b169gigamonJ = parseGigamonJson(line); if (b169gigamonJ) return b169gigamonJ;
+    const b169scrutinizerJ = parseScrutinizerJson(line); if (b169scrutinizerJ) return b169scrutinizerJ;
+    const b169netflowJ = parseNetflowB169Json(line); if (b169netflowJ) return b169netflowJ;
+
+    // ── Batch 170 JSON parsers — Iridium, Inmarsat, Starlink, AWS IoT Core, Azure IoT Hub
+    const b170iridiumJ = parseIridiumJson(line); if (b170iridiumJ) return b170iridiumJ;
+    const b170inmarsatJ = parseInmarsatJson(line); if (b170inmarsatJ) return b170inmarsatJ;
+    const b170starlinkJ = parseStarlinkJson(line); if (b170starlinkJ) return b170starlinkJ;
+    const b170awsIotJ = parseAwsIotJson(line); if (b170awsIotJ) return b170awsIotJ;
+    const b170azureIotJ = parseAzureIotJson(line); if (b170azureIotJ) return b170azureIotJ;
+
     // ── Batch 165 JSON parsers — IBM Quantum-Safe, Thales PQC, Entrust PQC, Palo Alto PQC, AWS KMS PQC
     const b165ibmQuantumSafeJ = parseIbmQuantumSafeJson(line); if (b165ibmQuantumSafeJ) return b165ibmQuantumSafeJ;
     const b165thalesPqcJ = parseThalesPqcJson(line); if (b165thalesPqcJ) return b165thalesPqcJ;
@@ -48543,6 +49548,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   // 1045. ModelScan model/scan/pickle/unsafe event
   if (/modelscan/i.test(trimmed) && /model|scan|pickle|unsafe/i.test(trimmed)) {
     const parsed = parseModelScanSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 166 — DevSecOps / Pipeline Security (Snyk IaC, Checkov, KICS, Terrascan, tfsec) ──
+
+  // 1056. Snyk IaC iac/terraform/cloudformation/kubernetes event
+  if (/snyk/i.test(trimmed) && /iac|terraform|cloudformation|kubernetes/i.test(trimmed)) {
+    const parsed = parseSnykIacSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1057. Checkov check/policy/resource/terraform event
+  if (/checkov/i.test(trimmed) && /check|policy|resource|terraform/i.test(trimmed)) {
+    const parsed = parseCheckovSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1058. KICS query/severity/file/terraform event
+  if (/kics/i.test(trimmed) && /query|severity|file|terraform/i.test(trimmed)) {
+    const parsed = parseKicsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1059. Terrascan violation/policy/resource/scan event
+  if (/terrascan/i.test(trimmed) && /violation|policy|resource|scan/i.test(trimmed)) {
+    const parsed = parseTerrascanSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1060. tfsec rule/severity/location/terraform event
+  if (/tfsec/i.test(trimmed) && /rule|severity|location|terraform/i.test(trimmed)) {
+    const parsed = parseTfsecB166Syslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 167 — Runtime Security Extended (Tracee, Tetragon, KubeArmor extended, Sysdig Secure, Falcosidekick) ──
+
+  // 1061. Tracee event/syscall/container/signature event
+  if (/tracee/i.test(trimmed) && /event|syscall|container|signature/i.test(trimmed)) {
+    const parsed = parseTraceeSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1062. Tetragon event/process/policy/network event
+  if (/tetragon/i.test(trimmed) && /event|process|policy|network/i.test(trimmed)) {
+    const parsed = parseTetragonSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1063. KubeArmor extended alert/policy/block/audit event
+  if (/kubearmor/i.test(trimmed) && /alert|policy|block|audit/i.test(trimmed)) {
+    const parsed = parseKubeArmorExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1064. Sysdig Secure secure/policy/alert/runtime event
+  if (/sysdig/i.test(trimmed) && /secure|policy|alert|runtime/i.test(trimmed)) {
+    const parsed = parseSysdigSecureSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1065. Falcosidekick output/alert/rule/priority event
+  if (/falcosidekick/i.test(trimmed) && /output|alert|rule|priority/i.test(trimmed)) {
+    const parsed = parseFalcosidekickSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 168 — Privileged Session Management (CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion) ──
+
+  // 1066. CyberArk PSM psm/session/record/target event
+  if (/cyberark/i.test(trimmed) && /psm|session|record|target/i.test(trimmed)) {
+    const parsed = parseCyberArkPsmSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1067. BeyondTrust PSM psm/session/recording/access event
+  if (/beyondtrust/i.test(trimmed) && /psm|session|recording|access/i.test(trimmed)) {
+    const parsed = parseBeyondTrustPsmSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1068. Wallix Session session/recording/bastion/approval event
+  if (/wallix/i.test(trimmed) && /session|recording|bastion|approval/i.test(trimmed)) {
+    const parsed = parseWallixSessionSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1069. Centrify session/privilege/access/zone event
+  if (/centrify/i.test(trimmed) && /session|privilege|access|zone/i.test(trimmed)) {
+    const parsed = parseCentrifyB168Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1070. SSH Bastion ssh/session/jump/user/target event
+  if (/bastion/i.test(trimmed) && /ssh|session|jump|user|target/i.test(trimmed)) {
+    const parsed = parseSshBastionSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 169 — Network Detection / Traffic Analysis (Corelight extended, ExtraHop extended, Gigamon, Plixer Scrutinizer, NetFlow) ──
+
+  // 1071. Corelight extended sensor/notice/conn/dns/http event
+  if (/corelight/i.test(trimmed) && /sensor|notice|conn|dns|http/i.test(trimmed)) {
+    const parsed = parseCorelight2Syslog(trimmed); if (parsed) return parsed;
+  }
+  // 1072. ExtraHop extended detection/record/device/protocol event
+  if (/extrahop/i.test(trimmed) && /detection|record|device|protocol/i.test(trimmed)) {
+    const parsed = parseExtraHopExtSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1073. Gigamon application/metadata/flow/event event
+  if (/gigamon/i.test(trimmed) && /application|metadata|flow|event/i.test(trimmed)) {
+    const parsed = parseGigamonSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1074. Plixer Scrutinizer flow/alarm/report/netflow event
+  if (/scrutinizer/i.test(trimmed) && /flow|alarm|report|netflow/i.test(trimmed)) {
+    const parsed = parseScrutinizerSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1075. NetFlow flow/src/dst/protocol/bytes event
+  if (/netflow/i.test(trimmed) && /flow|src|dst|protocol|bytes/i.test(trimmed)) {
+    const parsed = parseNetflowB169Syslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 170 — Satellite / IoT Extended (Iridium, Inmarsat, SpaceX Starlink, AWS IoT Core, Azure IoT Hub) ──
+
+  // 1076. Iridium satellite/session/terminal/message event
+  if (/iridium/i.test(trimmed) && /satellite|session|terminal|message/i.test(trimmed)) {
+    const parsed = parseIridiumSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1077. Inmarsat terminal/satellite/session/broadband event
+  if (/inmarsat/i.test(trimmed) && /terminal|satellite|session|broadband/i.test(trimmed)) {
+    const parsed = parseInmarsatSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1078. Starlink satellite/terminal/latency/obstruction event
+  if (/starlink/i.test(trimmed) && /satellite|terminal|latency|obstruction/i.test(trimmed)) {
+    const parsed = parseStarlinkSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1079. AWS IoT Core iot-core or aws iot/thing/shadow/mqtt event
+  if (/iot-core/i.test(trimmed) || (/aws/i.test(trimmed) && /iot|thing|shadow|mqtt/i.test(trimmed))) {
+    const parsed = parseAwsIotSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1080. Azure IoT Hub iothub or azure iot/device/telemetry/twin event
+  if (/iothub/i.test(trimmed) || (/azure/i.test(trimmed) && /iot|device|telemetry|twin/i.test(trimmed))) {
+    const parsed = parseAzureIotSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 165 — Quantum-Safe / Post-Quantum Crypto (IBM Quantum-Safe, Thales, Entrust PQC, Palo Alto PQC, AWS KMS PQC) ──
