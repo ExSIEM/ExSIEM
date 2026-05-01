@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.2.1** | Free & Open Source | Enterprise-Grade Security | **3,067+ Log Parsers (280 Batches)**
+**Version 1.2.2** | Free & Open Source | Enterprise-Grade Security | **3,117+ Log Parsers (285 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,067+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,117+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,067+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,117+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,067+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,117+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,067+ log parsers** built across **280 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,117+ log parsers** built across **285 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -417,6 +417,11 @@ All formats produce the same normalized output:
 | 278 | Cloud Compliance Reporting (Drata, Vanta, Secureframe, Tugboat Logic/OneTrust, Strike Graph) |
 | 279 | Extended Threat Intelligence Platforms (Recorded Future ext, Anomali ThreatStream ext, ThreatQuotient ext, CrowdStrike Falcon X, Mandiant Advantage TI) |
 | 280 | Software Bill of Materials (CycloneDX ext, SPDX, FOSSA, Syft/Anchore, Tern/Linux Foundation) |
+| 281 | Extended File Integrity Monitoring (Tripwire Enterprise ext, OSSEC ext, Wazuh FIM ext, Qualys FIM ext, BeyondTrust FIM) |
+| 282 | Cloud Workload Identity (SPIFFE/SPIRE, HashiCorp Boundary, Azure Workload Identity, AWS IAM Roles Anywhere, GCP Workload Identity Federation) |
+| 283 | Database Encryption (Vormetric/Thales CipherTrust, Voltage SecureData, IBM Guardium DPE, Protegrity, comforte AG) |
+| 284 | Extended Web Filtering (Forcepoint Web Security ext, Symantec WSS, Cisco Umbrella DNS Filtering, Sophos Web Gateway, Trend Micro InterScan Web Security) |
+| 285 | Cloud Native Audit (Falco Audit ext, KubeAudit, Audit2RBAC, StackRox Compliance/RHACS, Tracee Aqua) |
 
 ### Platform Coverage by Category
 
@@ -875,6 +880,21 @@ Recorded Future Platform (extended), Anomali ThreatStream (extended), ThreatQuot
 
 **Software Bill of Materials**
 CycloneDX (extended), SPDX, FOSSA, Syft (Anchore), Tern (Linux Foundation)
+
+**Extended File Integrity Monitoring**
+Tripwire Enterprise (extended), OSSEC (extended), Wazuh FIM (extended), Qualys FIM (extended), BeyondTrust File Integrity Monitor
+
+**Cloud Workload Identity**
+SPIFFE / SPIRE, HashiCorp Boundary, Azure Workload Identity, AWS IAM Roles Anywhere, GCP Workload Identity Federation
+
+**Database Encryption**
+Vormetric / Thales CipherTrust, Voltage SecureData (Micro Focus / OpenText), IBM Guardium Data Protection Encryption, Protegrity, comforte AG
+
+**Extended Web Filtering**
+Forcepoint Web Security (extended), Symantec Web Security Service, Cisco Umbrella DNS Filtering, Sophos Web Gateway, Trend Micro InterScan Web Security
+
+**Cloud Native Audit**
+Falco Audit (extended), KubeAudit, Audit2RBAC, StackRox Compliance / Red Hat ACS, Tracee (Aqua Security)
 
 ---
 
