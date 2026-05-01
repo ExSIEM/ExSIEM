@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.2.0** | Free & Open Source | Enterprise-Grade Security | **3,017+ Log Parsers (275 Batches)**
+**Version 1.2.1** | Free & Open Source | Enterprise-Grade Security | **3,067+ Log Parsers (280 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,017+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,067+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,017+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,067+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,017+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,067+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,017+ log parsers** built across **275 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,067+ log parsers** built across **280 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -412,6 +412,11 @@ All formats produce the same normalized output:
 | 273 | Distributed Tracing Security (Jaeger Tracing, Zipkin, AWS X-Ray, Azure Application Insights Tracing, Lightstep/ServiceNow) |
 | 274 | Extended IoT Device Management (Azure IoT Hub Security, AWS IoT Device Defender, GCP IoT Core, Cisco Kinetic IoT, IBM Watson IoT Platform) |
 | 275 | Cloud Backup Security (AWS Backup, Azure Backup, GCP Backup and DR, Veeam for AWS, Druva CloudRanger) |
+| 276 | Extended Microsegmentation (Akamai Guardicore ext, Illumio Core ext, Cisco Secure Workload ext, VMware NSX Advanced TP, Zscaler Cloud Connector) |
+| 277 | Extended OT Network Monitoring (SCADAfence Platform, Verve Industrial Protection, OPSWAT MetaDefender ICS, Indegy/Tenable.ot, Bayshore Networks) |
+| 278 | Cloud Compliance Reporting (Drata, Vanta, Secureframe, Tugboat Logic/OneTrust, Strike Graph) |
+| 279 | Extended Threat Intelligence Platforms (Recorded Future ext, Anomali ThreatStream ext, ThreatQuotient ext, CrowdStrike Falcon X, Mandiant Advantage TI) |
+| 280 | Software Bill of Materials (CycloneDX ext, SPDX, FOSSA, Syft/Anchore, Tern/Linux Foundation) |
 
 ### Platform Coverage by Category
 
@@ -855,6 +860,21 @@ Azure IoT Hub Security, AWS IoT Device Defender, GCP IoT Core, Cisco Kinetic IoT
 
 **Cloud Backup Security**
 AWS Backup, Azure Backup, GCP Backup and DR, Veeam for AWS, Druva CloudRanger
+
+**Extended Microsegmentation**
+Akamai Guardicore (extended), Illumio Core (extended), Cisco Secure Workload (extended), VMware NSX Advanced Threat Prevention, Zscaler Cloud Connector
+
+**Extended OT Network Monitoring**
+SCADAfence Platform, Verve Industrial Protection, OPSWAT MetaDefender ICS, Indegy / Tenable.ot, Bayshore Networks
+
+**Cloud Compliance Reporting**
+Drata, Vanta, Secureframe, Tugboat Logic (OneTrust), Strike Graph
+
+**Extended Threat Intelligence Platforms**
+Recorded Future Platform (extended), Anomali ThreatStream (extended), ThreatQuotient (extended), CrowdStrike Falcon X, Mandiant Advantage Threat Intelligence
+
+**Software Bill of Materials**
+CycloneDX (extended), SPDX, FOSSA, Syft (Anchore), Tern (Linux Foundation)
 
 ---
 
