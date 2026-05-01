@@ -5482,6 +5482,104 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 115 — WhatsUp Gold, SevOne, Cisco Crosswork, Cisco ThousandEyes, Riverbed ─────────────
+
+// WhatsUp Gold network monitoring syslog
+//   whatsupgold-server: device=switch-core-01 monitor=Ping state=Down threshold_ms=200 wug_version=23.1.0
+function parseWhatsUpGoldSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:whatsupgold[.\-]server|whatsupgold[.\-]agent|wug[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:wug_version=|monitor=Ping|monitor=HTTP|state=Down|state=Up|state=Warning|threshold_ms=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const device = line.match(/device=(\S+)/i)?.[1];
+  const monitor = line.match(/monitor=(\S+)/i)?.[1];
+  const state = line.match(/state=(\w+)/i)?.[1];
+  const level = state === "Down" ? "error" : state === "Warning" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "whatsupgold", level, category: "monitoring",
+    message: `WhatsUp Gold: device=${device ?? "?"}${monitor ? ` monitor=${monitor}` : ""} state=${state ?? "?"}`,
+    hostname: device ?? host, rawLine: line, parserUsed: "parseWhatsUpGoldSyslog",
+  };
+}
+
+// SevOne NMS performance syslog
+//   sevone-nms: device=core-router-01 object=CPU_Utilization indicator=avgUtil value=97.3 severity=Critical sevone_version=5.7.8
+function parseSevOneSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sevone[.\-]nms|sevone[.\-]server|sevone[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:sevone_version=|indicator=|object=CPU|object=Memory|severity=Critical|severity=Major|value=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const device = line.match(/device=(\S+)/i)?.[1];
+  const obj = line.match(/object=(\S+)/i)?.[1];
+  const indicator = line.match(/indicator=(\S+)/i)?.[1];
+  const value = line.match(/value=([\d.]+)/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = severity === "Critical" ? "error" : severity === "Major" || severity === "Warning" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "sevone-nms", level, category: "monitoring",
+    message: `SevOne: device=${device ?? "?"}${obj ? ` object=${obj}` : ""}${indicator ? ` indicator=${indicator}` : ""}${value ? ` value=${value}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    hostname: device ?? host, rawLine: line, parserUsed: "parseSevOneSyslog",
+  };
+}
+
+// Cisco Crosswork Network Automation syslog
+//   cisco-crosswork: device=PE-router-01 workflow=Provision-LSP status=FAILED error="BGP policy conflict" crosswork_version=7.0.0
+function parseCiscoCrossworkSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cisco[.\-]crosswork|crosswork[.\-]server|crosswork[.\-]nso)\b/i.test(line)) return null;
+  if (!/\b(?:crosswork_version=|workflow=|status=FAILED|status=SUCCESS|device=PE-|error=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const device = line.match(/device=(\S+)/i)?.[1];
+  const workflow = line.match(/workflow=(\S+)/i)?.[1];
+  const status = line.match(/status=(\w+)/i)?.[1];
+  const error = line.match(/error="([^"]+)"/i)?.[1] ?? line.match(/error=(\S+)/i)?.[1];
+  const level = status === "FAILED" ? "error" : status === "WARNING" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "cisco-crosswork", level, category: "network-automation",
+    message: `Cisco Crosswork: device=${device ?? "?"}${workflow ? ` workflow=${workflow}` : ""} status=${status ?? "?"}${error ? ` error=${error}` : ""}`,
+    hostname: device ?? host, rawLine: line, parserUsed: "parseCiscoCrossworkSyslog",
+  };
+}
+
+// Cisco ThousandEyes syslog alert
+//   thousandeyes-collector: test=Corp_VPN_Health agent=te-agent-nyc01 type=End-to-End_Network loss=18 latency=340 thousandeyes_version=2024.03
+function parseCiscoThousandEyesSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:thousandeyes[.\-]collector|thousandeyes[.\-]agent|te[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:thousandeyes_version=|type=End-to-End|type=HTTP|loss=|latency=|agent=te-agent)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const test = line.match(/test=(\S+)/i)?.[1];
+  const agent = line.match(/agent=(\S+)/i)?.[1];
+  const type = line.match(/type=(\S+)/i)?.[1];
+  const loss = line.match(/loss=(\d+)/i)?.[1];
+  const latency = line.match(/latency=(\d+)/i)?.[1];
+  const level = Number(loss) > 10 ? "error" : Number(loss) > 5 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "cisco-thousandeyes", level, category: "monitoring",
+    message: `ThousandEyes: test=${test ?? "?"}${agent ? ` agent=${agent}` : ""}${type ? ` type=${type}` : ""}${loss ? ` loss=${loss}%` : ""}${latency ? ` latency=${latency}ms` : ""}`,
+    hostname: host, rawLine: line, parserUsed: "parseCiscoThousandEyesSyslog",
+  };
+}
+
+// Riverbed SteelCentral / AppResponse syslog
+//   riverbed-appresponse: app=Salesforce client=10.1.2.3 server=203.0.113.45 response_time=4500 throughput=12.5 riverbed_version=11.11.0
+function parseRiverbedSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:riverbed[.\-]appresponse|riverbed[.\-]steelcentral|riverbed[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:riverbed_version=|response_time=|throughput=|app=Salesforce|app=SAP|app=Office365)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const app = line.match(/app=(\S+)/i)?.[1];
+  const client = line.match(/client=([\d.]+)/i)?.[1];
+  const server = line.match(/server=([\d.]+)/i)?.[1];
+  const responseTime = line.match(/response_time=(\d+)/i)?.[1];
+  const level = Number(responseTime) > 5000 ? "error" : Number(responseTime) > 2000 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "riverbed-appresponse", level, category: "monitoring",
+    message: `Riverbed AppResponse: app=${app ?? "?"}${client ? ` client=${client}` : ""}${server ? ` server=${server}` : ""}${responseTime ? ` response=${responseTime}ms` : ""}`,
+    sourceIp: client, destinationIp: server, hostname: host, rawLine: line, parserUsed: "parseRiverbedSyslog",
+  };
+}
+
 // ── Batch 114 — Icinga, LogicMonitor, ManageEngine OpManager, NetCrunch, Observium ──────────────
 
 // Icinga 2 monitoring syslog
@@ -11330,6 +11428,78 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 115 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// WhatsUp Gold JSON alert event
+//   { "device": "switch-core-01", "monitor": "Ping", "state": "Down", "wug_version": "23.1.0" }
+function parseWhatsUpGoldJson(obj: any): NormalizedLog | null {
+  if (!obj?.wug_version && !(obj?.device && obj?.monitor && obj?.state)) return null;
+  if (!obj?.device || !obj?.state) return null;
+  const level = obj.state === "Down" ? "error" : obj.state === "Warning" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.alert_time ?? new Date().toISOString(),
+    source: "whatsupgold", level, category: "monitoring",
+    message: `WhatsUp Gold: device=${obj.device}${obj.monitor ? ` monitor=${obj.monitor}` : ""} state=${obj.state}`,
+    hostname: obj.device, rawLine: JSON.stringify(obj), parserUsed: "parseWhatsUpGoldJson",
+  };
+}
+
+// SevOne NMS JSON performance alert
+//   { "device": "core-router-01", "object": "CPU_Utilization", "indicator": "avgUtil", "value": 97.3, "severity": "Critical", "sevone_version": "5.7.8" }
+function parseSevOneJson(obj: any): NormalizedLog | null {
+  if (!obj?.sevone_version && !(obj?.device && obj?.indicator)) return null;
+  if (!obj?.device || obj?.value === undefined) return null;
+  const level = obj.severity === "Critical" ? "error" : obj.severity === "Major" || obj.severity === "Warning" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "sevone-nms", level, category: "monitoring",
+    message: `SevOne: device=${obj.device}${obj.object ? ` object=${obj.object}` : ""}${obj.indicator ? ` indicator=${obj.indicator}` : ""} value=${obj.value}${obj.severity ? ` severity=${obj.severity}` : ""}`,
+    hostname: obj.device, rawLine: JSON.stringify(obj), parserUsed: "parseSevOneJson",
+  };
+}
+
+// Cisco Crosswork JSON workflow event
+//   { "device": "PE-router-01", "workflow": "Provision-LSP", "status": "FAILED", "crosswork_version": "7.0.0" }
+function parseCiscoCrossworkJson(obj: any): NormalizedLog | null {
+  if (!obj?.crosswork_version && !(obj?.workflow && obj?.device)) return null;
+  if (!obj?.device || !obj?.status) return null;
+  const level = obj.status === "FAILED" ? "error" : obj.status === "WARNING" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.startTime ?? new Date().toISOString(),
+    source: "cisco-crosswork", level, category: "network-automation",
+    message: `Cisco Crosswork: device=${obj.device} workflow=${obj.workflow ?? "?"} status=${obj.status}${obj.error ? ` error=${obj.error}` : ""}`,
+    hostname: obj.device, rawLine: JSON.stringify(obj), parserUsed: "parseCiscoCrossworkJson",
+  };
+}
+
+// Cisco ThousandEyes JSON alert event
+//   { "test": "Corp_VPN_Health", "agent": "te-agent-nyc01", "type": "End-to-End Network", "loss": 18, "latency": 340, "thousandeyes_version": "2024.03" }
+function parseCiscoThousandEyesJson(obj: any): NormalizedLog | null {
+  if (!obj?.thousandeyes_version && !(obj?.test && obj?.agent && obj?.type)) return null;
+  if (!obj?.test || !obj?.type) return null;
+  const level = (obj.loss ?? 0) > 10 ? "error" : (obj.loss ?? 0) > 5 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.startDate ?? new Date().toISOString(),
+    source: "cisco-thousandeyes", level, category: "monitoring",
+    message: `ThousandEyes: test=${obj.test}${obj.agent ? ` agent=${obj.agent}` : ""} type=${obj.type}${obj.loss !== undefined ? ` loss=${obj.loss}%` : ""}${obj.latency ? ` latency=${obj.latency}ms` : ""}`,
+    rawLine: JSON.stringify(obj), parserUsed: "parseCiscoThousandEyesJson",
+  };
+}
+
+// Riverbed SteelCentral JSON app performance event
+//   { "app": "Salesforce", "client": "10.1.2.3", "server": "203.0.113.45", "response_time": 4500, "riverbed_version": "11.11.0" }
+function parseRiverbedJson(obj: any): NormalizedLog | null {
+  if (!obj?.riverbed_version && !(obj?.app && obj?.response_time)) return null;
+  if (!obj?.app || obj?.response_time === undefined) return null;
+  const level = obj.response_time > 5000 ? "error" : obj.response_time > 2000 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "riverbed-appresponse", level, category: "monitoring",
+    message: `Riverbed AppResponse: app=${obj.app}${obj.client ? ` client=${obj.client}` : ""}${obj.server ? ` server=${obj.server}` : ""} response=${obj.response_time}ms`,
+    sourceIp: obj.client, destinationIp: obj.server, rawLine: JSON.stringify(obj), parserUsed: "parseRiverbedJson",
   };
 }
 
@@ -34547,6 +34717,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 115 JSON parsers — WhatsUp Gold, SevOne, Cisco Crosswork, ThousandEyes, Riverbed
+    const whatsUpJ = parseWhatsUpGoldJson(obj); if (whatsUpJ) return whatsUpJ;
+    const sevOneJ = parseSevOneJson(obj); if (sevOneJ) return sevOneJ;
+    const crossworkJ = parseCiscoCrossworkJson(obj); if (crossworkJ) return crossworkJ;
+    const thousandEyesJ = parseCiscoThousandEyesJson(obj); if (thousandEyesJ) return thousandEyesJ;
+    const riverbedJ = parseRiverbedJson(obj); if (riverbedJ) return riverbedJ;
+
     // ── Batch 114 JSON parsers — Icinga, LogicMonitor, OpManager, NetCrunch, Observium
     const icingaJ = parseIcingaJson(obj); if (icingaJ) return icingaJ;
     const logicMonitorJ = parseLogicMonitorJson(obj); if (logicMonitorJ) return logicMonitorJ;
@@ -38398,6 +38575,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 115 — WhatsUp Gold, SevOne, Cisco Crosswork, Cisco ThousandEyes, Riverbed ─────────────
+
+  // 727. WhatsUp Gold network monitor alert
+  if (/\b(?:whatsupgold[.\-]server|whatsupgold[.\-]agent|wug[.\-]server)\b/i.test(trimmed) && /\b(?:wug_version=|monitor=Ping|monitor=HTTP|state=Down|state=Warning)\b/i.test(trimmed)) {
+    const parsed = parseWhatsUpGoldSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 728. SevOne NMS performance alert
+  if (/\b(?:sevone[.\-]nms|sevone[.\-]server|sevone[.\-]agent)\b/i.test(trimmed) && /\b(?:sevone_version=|object=CPU|object=Memory|severity=Critical|indicator=)\b/i.test(trimmed)) {
+    const parsed = parseSevOneSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 729. Cisco Crosswork workflow event
+  if (/\b(?:cisco[.\-]crosswork|crosswork[.\-]server|crosswork[.\-]nso)\b/i.test(trimmed) && /\b(?:crosswork_version=|workflow=|status=FAILED|status=SUCCESS)\b/i.test(trimmed)) {
+    const parsed = parseCiscoCrossworkSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 730. Cisco ThousandEyes alert
+  if (/\b(?:thousandeyes[.\-]collector|thousandeyes[.\-]agent|te[.\-]agent)\b/i.test(trimmed) && /\b(?:thousandeyes_version=|type=End-to-End|type=HTTP|loss=|agent=te-agent)\b/i.test(trimmed)) {
+    const parsed = parseCiscoThousandEyesSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 731. Riverbed AppResponse event
+  if (/\b(?:riverbed[.\-]appresponse|riverbed[.\-]steelcentral|riverbed[.\-]server)\b/i.test(trimmed) && /\b(?:riverbed_version=|response_time=|throughput=|app=Salesforce|app=SAP)\b/i.test(trimmed)) {
+    const parsed = parseRiverbedSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 114 — Icinga, LogicMonitor, ManageEngine OpManager, NetCrunch, Observium ──────────────
 
   // 722. Icinga 2 check result
@@ -41864,6 +42073,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 115: WhatsUp Gold, SevOne, Cisco Crosswork, Cisco ThousandEyes, Riverbed ────────────────
+  { name: "WhatsUp Gold (syslog)", format: "Syslog/Text", vendors: "Progress WhatsUp Gold network monitoring syslog", detector: "whatsupgold-server|wug-server keyword with wug_version=|monitor=Ping|state=Down fields" },
+  { name: "SevOne NMS (syslog)", format: "Syslog/Text", vendors: "SevOne Network Management System performance alert syslog", detector: "sevone-nms|sevone-server keyword with sevone_version=|object=CPU|severity=Critical|indicator= fields" },
+  { name: "Cisco Crosswork (syslog)", format: "Syslog/Text", vendors: "Cisco Crosswork Network Automation workflow syslog", detector: "cisco-crosswork|crosswork-server keyword with crosswork_version=|workflow=|status=FAILED fields" },
+  { name: "Cisco ThousandEyes (syslog)", format: "Syslog/Text", vendors: "Cisco ThousandEyes internet intelligence collector alert syslog", detector: "thousandeyes-collector|te-agent keyword with thousandeyes_version=|type=End-to-End|loss= fields" },
+  { name: "Riverbed SteelCentral (syslog)", format: "Syslog/Text", vendors: "Riverbed SteelCentral / AppResponse application performance syslog", detector: "riverbed-appresponse|riverbed-steelcentral keyword with riverbed_version=|response_time= fields" },
+  { name: "WhatsUp Gold (JSON)", format: "JSON", vendors: "Progress WhatsUp Gold JSON alert event", detector: "device + monitor + state + wug_version in JSON" },
+  { name: "SevOne NMS (JSON)", format: "JSON", vendors: "SevOne NMS JSON performance alert event", detector: "device + object + indicator + value + sevone_version in JSON" },
+  { name: "Cisco Crosswork (JSON)", format: "JSON", vendors: "Cisco Crosswork JSON workflow execution event", detector: "device + workflow + status + crosswork_version in JSON" },
+  { name: "Cisco ThousandEyes (JSON)", format: "JSON", vendors: "Cisco ThousandEyes JSON alert event", detector: "test + agent + type + loss + thousandeyes_version in JSON" },
+  { name: "Riverbed AppResponse (JSON)", format: "JSON", vendors: "Riverbed SteelCentral AppResponse JSON performance event", detector: "app + client + server + response_time + riverbed_version in JSON" },
 
   // ── Batch 114: Icinga, LogicMonitor, ManageEngine OpManager, NetCrunch, Observium ─────────────────
   { name: "Icinga2 (syslog)", format: "Syslog/Text", vendors: "Icinga 2 monitoring engine check result syslog", detector: "icinga2|icinga-server keyword with host.name=|check_result=CRITICAL|icinga_version= fields" },
