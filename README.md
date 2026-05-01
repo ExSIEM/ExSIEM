@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.2.4** | Free & Open Source | Enterprise-Grade Security | **3,217+ Log Parsers (295 Batches)**
+**Version 1.3.0** | Free & Open Source | Enterprise-Grade Security | **3,267+ Log Parsers (300 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,217+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,267+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,217+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,267+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,217+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,267+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,217+ log parsers** built across **295 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,267+ log parsers** built across **300 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -432,6 +432,11 @@ All formats produce the same normalized output:
 | 293 | Extended SaaS (Atlassian Cloud Audit ext, GitHub Enterprise Audit ext, GitLab Enterprise Audit ext, Bitbucket Cloud Audit, Linear Audit) |
 | 294 | Extended Container Registry (Harbor ext, JFrog Artifactory ext, Sonatype Nexus ext, GitHub Container Registry, Docker Hub Audit) |
 | 295 | Cloud Network Security (AWS VPC Flow Logs ext, Azure NSG Flow Logs ext, GCP VPC Flow Logs ext, AWS Network Firewall, Azure Firewall) |
+| 296 | Extended Cloud Compliance (AWS Audit Manager, Azure Compliance Manager, GCP SCC Compliance, Oracle Cloud Compliance, IBM Cloud Security and Compliance Center) |
+| 297 | Extended Privileged Access Audit (CyberArk Audit ext, BeyondTrust SmartRules, Centrify Audit Trail, Senhasegura Audit, Wallix Privileged Access Audit) |
+| 298 | Extended Vulnerability Assessment (Tenable Lumin ext, Qualys VMDR ext, Rapid7 InsightVM ext, Tripwire IP360 ext, Frontline.Cloud Digital Defense) |
+| 299 | Cloud-Native Application Protection Platform (Wiz CNAPP ext, Orca CNAPP ext, Lacework CNAPP ext, Prisma Cloud CNAPP ext, Sysdig Secure CNAPP ext) |
+| 300 | Universal Log Coverage Wrap-Up (Suricata IDS Audit, Zeek/Bro Audit, Wazuh Manager Audit, Graylog Audit, Elastic Stack Audit) |
 
 ### Platform Coverage by Category
 
@@ -935,6 +940,21 @@ Harbor (extended), JFrog Artifactory (extended), Sonatype Nexus (extended), GitH
 
 **Cloud Network Security**
 AWS VPC Flow Logs (extended), Azure NSG Flow Logs (extended), GCP VPC Flow Logs (extended), AWS Network Firewall, Azure Firewall
+
+**Extended Cloud Compliance**
+AWS Audit Manager, Azure Compliance Manager, GCP Security Command Center Compliance, Oracle Cloud Compliance, IBM Cloud Security and Compliance Center
+
+**Extended Privileged Access Audit**
+CyberArk Audit (extended), BeyondTrust SmartRules, Centrify Audit Trail, Senhasegura Audit, Wallix Privileged Access Audit
+
+**Extended Vulnerability Assessment**
+Tenable Lumin (extended), Qualys VMDR (extended), Rapid7 InsightVM (extended), Tripwire IP360 (extended), Frontline.Cloud (Digital Defense)
+
+**Cloud-Native Application Protection Platform (CNAPP)**
+Wiz CNAPP (extended), Orca CNAPP (extended), Lacework CNAPP (extended), Prisma Cloud CNAPP (extended), Sysdig Secure CNAPP (extended)
+
+**Universal Log Coverage Wrap-Up**
+Suricata IDS Audit, Zeek / Bro Audit, Wazuh Manager Audit, Graylog Audit, Elastic Stack Audit
 
 ---
 
