@@ -5482,6 +5482,110 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 116 — VMware NSX, HarfangLab EDR, Centreon, Cylance OPTICS, Cisco Secure Endpoint ─────
+
+// VMware NSX network security syslog
+//   vmware-nsx-manager: rule=Block_East_West src=10.1.2.3 dst=10.1.4.5 proto=TCP sport=55231 dport=445 action=DROP nsx_version=4.1.0
+function parseVMwareNSXSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:vmware[.\-]nsx[.\-]manager|vmware[.\-]nsx[.\-]edge|nsx[.\-]manager|nsx[.\-]edge)\b/i.test(line)) return null;
+  if (!/\b(?:nsx_version=|rule=|action=DROP|action=ALLOW|action=REJECT|dfw[._]rule=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const src = line.match(/src=([\d.]+)/i)?.[1];
+  const dst = line.match(/dst=([\d.]+)/i)?.[1];
+  const dport = line.match(/dport=(\d+)/i)?.[1];
+  const proto = line.match(/proto=(\w+)/i)?.[1];
+  const rule = line.match(/(?:rule|dfw[._]rule)=(\S+)/i)?.[1];
+  const action = line.match(/action=(\w+)/i)?.[1];
+  const level = action === "DROP" || action === "REJECT" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "vmware-nsx", level, category: "firewall",
+    message: `VMware NSX: ${action ?? "?"} ${proto ?? ""}${src ? ` src=${src}` : ""}${dst ? ` dst=${dst}` : ""}${dport ? `:${dport}` : ""}${rule ? ` rule=${rule}` : ""}`,
+    sourceIp: src, destinationIp: dst, port: dport ? Number(dport) : undefined,
+    protocol: proto, hostname: host, rawLine: line, parserUsed: "parseVMwareNSXSyslog",
+  };
+}
+
+// HarfangLab EDR syslog alert
+//   harfanglab-agent: hostname=workstation-42 alert_id=HFL-2024-00812 type=MaliciousProcess process=powershell.exe hash=4de8...ba1c severity=high harfanglab_version=2.5.0
+function parseHarfangLabSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:harfanglab[.\-]agent|harfanglab[.\-]server|harfanglab[.\-]edr)\b/i.test(line)) return null;
+  if (!/\b(?:harfanglab_version=|alert_id=HFL-|type=MaliciousProcess|type=Ransomware|type=Exploit|severity=high|severity=critical)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const hostname = line.match(/hostname=(\S+)/i)?.[1];
+  const alertId = line.match(/alert_id=(HFL-\S+)/i)?.[1];
+  const type = line.match(/type=(\S+)/i)?.[1];
+  const process = line.match(/process=(\S+)/i)?.[1];
+  const hash = line.match(/hash=([0-9a-f]{8,})/i)?.[1];
+  const severity = line.match(/severity=(\w+)/i)?.[1];
+  const level = severity === "critical" ? "error" : severity === "high" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "harfanglab-edr", level, category: "edr",
+    message: `HarfangLab: host=${hostname ?? host}${alertId ? ` alert=${alertId}` : ""} type=${type ?? "?"}${process ? ` process=${process}` : ""}${hash ? ` hash=${hash.substring(0, 8)}...` : ""}`,
+    hostname: hostname ?? host, rawLine: line, parserUsed: "parseHarfangLabSyslog",
+  };
+}
+
+// Centreon network monitoring syslog
+//   centreon-engine: host=server-db-01 service=CPU check_result=CRITICAL output="CPU Usage: 99.1%" centreon_version=24.04.0
+function parsecentreonSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:centreon[.\-]engine|centreon[.\-]server|centreon[.\-]broker|centreon[.\-]poller)\b/i.test(line)) return null;
+  if (!/\b(?:centreon_version=|check_result=CRITICAL|check_result=WARNING|check_result=OK|host=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const monHost = line.match(/host=(\S+)/i)?.[1];
+  const service = line.match(/service=(\S+)/i)?.[1];
+  const result = line.match(/check_result=(\w+)/i)?.[1];
+  const output = line.match(/output="([^"]+)"/i)?.[1] ?? line.match(/output=(\S+)/i)?.[1];
+  const level = result === "CRITICAL" ? "error" : result === "WARNING" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "centreon", level, category: "monitoring",
+    message: `Centreon: host=${monHost ?? "?"}${service ? ` service=${service}` : ""} state=${result ?? "?"}${output ? ` output=${output}` : ""}`,
+    hostname: monHost ?? host, rawLine: line, parserUsed: "parsecentreonSyslog",
+  };
+}
+
+// Cylance OPTICS (threat detection engine) syslog
+//   cylance-optics: hostname=endpoint-07 threat=DETECTED artifact=calc.exe threat_class=Malware optics_version=3.3.0 score=100
+function parseCylanceOPTICSSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cylance[.\-]optics|cylance[.\-]agent|cylanceOPTICS)\b/i.test(line)) return null;
+  if (!/\b(?:optics_version=|threat=DETECTED|threat=BLOCKED|threat_class=|score=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const hostname = line.match(/hostname=(\S+)/i)?.[1];
+  const threat = line.match(/threat=(\w+)/i)?.[1];
+  const artifact = line.match(/artifact=(\S+)/i)?.[1];
+  const threatClass = line.match(/threat_class=(\S+)/i)?.[1];
+  const score = line.match(/score=(\d+)/i)?.[1];
+  const level = threat === "DETECTED" || threat === "BLOCKED" ? "error" : "warn";
+  return {
+    timestamp: ts, source: "cylance-optics", level, category: "edr",
+    message: `Cylance OPTICS: host=${hostname ?? host} threat=${threat ?? "?"}${artifact ? ` artifact=${artifact}` : ""}${threatClass ? ` class=${threatClass}` : ""}${score ? ` score=${score}` : ""}`,
+    hostname: hostname ?? host, rawLine: line, parserUsed: "parseCylanceOPTICSSyslog",
+  };
+}
+
+// Cisco Secure Endpoint (formerly AMP for Endpoints) syslog
+//   cisco-secure-endpoint: hostname=laptop-07 event=Threat_Detected file=invoice.exe sha256=abc...def disposition=Malicious connector_version=8.2.0
+function parseCiscoSecureEndpointSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cisco[.\-]secure[.\-]endpoint|cisco[.\-]amp[.\-]endpoint|amp[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:connector_version=|event=Threat_Detected|event=Quarantine|event=Cloud_IOC|disposition=Malicious|disposition=Unknown)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const hostname = line.match(/hostname=(\S+)/i)?.[1];
+  const event = line.match(/event=(\S+)/i)?.[1];
+  const file = line.match(/file=(\S+)/i)?.[1];
+  const sha256 = line.match(/sha256=([0-9a-f]{8,})/i)?.[1];
+  const disposition = line.match(/disposition=(\w+)/i)?.[1];
+  const level = disposition === "Malicious" ? "error" : disposition === "Unknown" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "cisco-secure-endpoint", level, category: "edr",
+    message: `Cisco Secure Endpoint: host=${hostname ?? host} event=${event ?? "?"}${file ? ` file=${file}` : ""}${disposition ? ` disposition=${disposition}` : ""}${sha256 ? ` sha256=${sha256.substring(0, 8)}...` : ""}`,
+    hostname: hostname ?? host, rawLine: line, parserUsed: "parseCiscoSecureEndpointSyslog",
+  };
+}
+
 // ── Batch 115 — WhatsUp Gold, SevOne, Cisco Crosswork, Cisco ThousandEyes, Riverbed ─────────────
 
 // WhatsUp Gold network monitoring syslog
@@ -11428,6 +11532,79 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 116 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// VMware NSX JSON security event
+//   { "rule": "Block_East_West", "src": "10.1.2.3", "dst": "10.1.4.5", "action": "DROP", "nsx_version": "4.1.0" }
+function parseVMwareNSXJson(obj: any): NormalizedLog | null {
+  if (!obj?.nsx_version && !(obj?.rule && obj?.action && (obj?.src || obj?.dst))) return null;
+  if (!obj?.action || !(obj?.src || obj?.dst)) return null;
+  const level = obj.action === "DROP" || obj.action === "REJECT" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? new Date().toISOString(),
+    source: "vmware-nsx", level, category: "firewall",
+    message: `VMware NSX: ${obj.action}${obj.src ? ` src=${obj.src}` : ""}${obj.dst ? ` dst=${obj.dst}` : ""}${obj.dport ? `:${obj.dport}` : ""}${obj.rule ? ` rule=${obj.rule}` : ""}`,
+    sourceIp: obj.src, destinationIp: obj.dst, port: obj.dport ? Number(obj.dport) : undefined,
+    protocol: obj.proto, rawLine: JSON.stringify(obj), parserUsed: "parseVMwareNSXJson",
+  };
+}
+
+// HarfangLab EDR JSON alert event
+//   { "hostname": "workstation-42", "alert_id": "HFL-2024-00812", "type": "MaliciousProcess", "severity": "high", "harfanglab_version": "2.5.0" }
+function parseHarfangLabJson(obj: any): NormalizedLog | null {
+  if (!obj?.harfanglab_version && !(obj?.alert_id?.startsWith?.("HFL-") || obj?.type === "MaliciousProcess")) return null;
+  if (!obj?.hostname) return null;
+  const level = obj.severity === "critical" ? "error" : obj.severity === "high" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.date ?? new Date().toISOString(),
+    source: "harfanglab-edr", level, category: "edr",
+    message: `HarfangLab: host=${obj.hostname}${obj.alert_id ? ` alert=${obj.alert_id}` : ""} type=${obj.type ?? "?"}${obj.process?.name ? ` process=${obj.process.name}` : ""}`,
+    hostname: obj.hostname, rawLine: JSON.stringify(obj), parserUsed: "parseHarfangLabJson",
+  };
+}
+
+// Centreon JSON check event
+//   { "host": "server-db-01", "service": "CPU", "check_result": "CRITICAL", "centreon_version": "24.04.0" }
+function parseCentreonJson(obj: any): NormalizedLog | null {
+  if (!obj?.centreon_version && !(obj?.host && obj?.check_result)) return null;
+  if (!obj?.host || !obj?.check_result) return null;
+  const level = obj.check_result === "CRITICAL" ? "error" : obj.check_result === "WARNING" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.last_check ?? new Date().toISOString(),
+    source: "centreon", level, category: "monitoring",
+    message: `Centreon: host=${obj.host}${obj.service ? ` service=${obj.service}` : ""} state=${obj.check_result}${obj.output ? ` output=${obj.output}` : ""}`,
+    hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "parseCentreonJson",
+  };
+}
+
+// Cylance OPTICS JSON threat event
+//   { "hostname": "endpoint-07", "threat": "DETECTED", "artifact": "calc.exe", "threat_class": "Malware", "optics_version": "3.3.0" }
+function parseCylanceOPTICSJson(obj: any): NormalizedLog | null {
+  if (!obj?.optics_version && !(obj?.threat && obj?.threat_class)) return null;
+  if (!obj?.hostname || !obj?.threat) return null;
+  const level = obj.threat === "DETECTED" || obj.threat === "BLOCKED" ? "error" : "warn";
+  return {
+    timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+    source: "cylance-optics", level, category: "edr",
+    message: `Cylance OPTICS: host=${obj.hostname} threat=${obj.threat}${obj.artifact ? ` artifact=${obj.artifact}` : ""}${obj.threat_class ? ` class=${obj.threat_class}` : ""}${obj.score ? ` score=${obj.score}` : ""}`,
+    hostname: obj.hostname, rawLine: JSON.stringify(obj), parserUsed: "parseCylanceOPTICSJson",
+  };
+}
+
+// Cisco Secure Endpoint JSON event
+//   { "hostname": "laptop-07", "event": "Threat_Detected", "file": "invoice.exe", "disposition": "Malicious", "connector_version": "8.2.0" }
+function parseCiscoSecureEndpointJson(obj: any): NormalizedLog | null {
+  if (!obj?.connector_version && !(obj?.event && obj?.hostname && obj?.disposition)) return null;
+  if (!obj?.hostname || !obj?.event) return null;
+  const level = obj.disposition === "Malicious" ? "error" : obj.disposition === "Unknown" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.date ?? new Date().toISOString(),
+    source: "cisco-secure-endpoint", level, category: "edr",
+    message: `Cisco Secure Endpoint: host=${obj.hostname} event=${obj.event}${obj.file?.name ?? obj.file ? ` file=${obj.file?.name ?? obj.file}` : ""}${obj.disposition ? ` disposition=${obj.disposition}` : ""}`,
+    hostname: obj.hostname, rawLine: JSON.stringify(obj), parserUsed: "parseCiscoSecureEndpointJson",
   };
 }
 
@@ -34717,6 +34894,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 116 JSON parsers — VMware NSX, HarfangLab, Centreon, Cylance OPTICS, Cisco Secure Endpoint
+    const vmwareNSXJ = parseVMwareNSXJson(obj); if (vmwareNSXJ) return vmwareNSXJ;
+    const harfangLabJ = parseHarfangLabJson(obj); if (harfangLabJ) return harfangLabJ;
+    const centreonJ = parseCentreonJson(obj); if (centreonJ) return centreonJ;
+    const cylanceOpticsJ = parseCylanceOPTICSJson(obj); if (cylanceOpticsJ) return cylanceOpticsJ;
+    const ciscoSEJ = parseCiscoSecureEndpointJson(obj); if (ciscoSEJ) return ciscoSEJ;
+
     // ── Batch 115 JSON parsers — WhatsUp Gold, SevOne, Cisco Crosswork, ThousandEyes, Riverbed
     const whatsUpJ = parseWhatsUpGoldJson(obj); if (whatsUpJ) return whatsUpJ;
     const sevOneJ = parseSevOneJson(obj); if (sevOneJ) return sevOneJ;
@@ -38575,6 +38759,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 116 — VMware NSX, HarfangLab EDR, Centreon, Cylance OPTICS, Cisco Secure Endpoint ──────
+
+  // 732. VMware NSX distributed firewall event
+  if (/\b(?:vmware[.\-]nsx[.\-]manager|nsx[.\-]manager|nsx[.\-]edge)\b/i.test(trimmed) && /\b(?:nsx_version=|action=DROP|action=ALLOW|action=REJECT|dfw[._]rule=)\b/i.test(trimmed)) {
+    const parsed = parseVMwareNSXSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 733. HarfangLab EDR alert
+  if (/\b(?:harfanglab[.\-]agent|harfanglab[.\-]server|harfanglab[.\-]edr)\b/i.test(trimmed) && /\b(?:harfanglab_version=|alert_id=HFL-|type=MaliciousProcess|type=Ransomware|severity=high|severity=critical)\b/i.test(trimmed)) {
+    const parsed = parseHarfangLabSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 734. Centreon check result
+  if (/\b(?:centreon[.\-]engine|centreon[.\-]server|centreon[.\-]broker|centreon[.\-]poller)\b/i.test(trimmed) && /\b(?:centreon_version=|check_result=CRITICAL|check_result=WARNING|check_result=OK)\b/i.test(trimmed)) {
+    const parsed = parsecentreonSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 735. Cylance OPTICS threat detection
+  if (/\b(?:cylance[.\-]optics|cylance[.\-]agent|cylanceOPTICS)\b/i.test(trimmed) && /\b(?:optics_version=|threat=DETECTED|threat=BLOCKED|threat_class=|score=)\b/i.test(trimmed)) {
+    const parsed = parseCylanceOPTICSSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 736. Cisco Secure Endpoint (AMP for Endpoints) event
+  if (/\b(?:cisco[.\-]secure[.\-]endpoint|cisco[.\-]amp[.\-]endpoint|amp[.\-]agent)\b/i.test(trimmed) && /\b(?:connector_version=|event=Threat_Detected|event=Quarantine|disposition=Malicious)\b/i.test(trimmed)) {
+    const parsed = parseCiscoSecureEndpointSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 115 — WhatsUp Gold, SevOne, Cisco Crosswork, Cisco ThousandEyes, Riverbed ─────────────
 
   // 727. WhatsUp Gold network monitor alert
@@ -42073,6 +42289,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 116: VMware NSX, HarfangLab EDR, Centreon, Cylance OPTICS, Cisco Secure Endpoint ─────────
+  { name: "VMware NSX (syslog)", format: "Syslog/Text", vendors: "VMware NSX distributed firewall / micro-segmentation syslog", detector: "vmware-nsx-manager|nsx-manager keyword with nsx_version=|action=DROP|dfw_rule= fields" },
+  { name: "HarfangLab EDR (syslog)", format: "Syslog/Text", vendors: "HarfangLab EDR (French ANSSI-certified) threat alert syslog", detector: "harfanglab-agent|harfanglab-edr keyword with alert_id=HFL-|type=MaliciousProcess|harfanglab_version= fields" },
+  { name: "Centreon (syslog)", format: "Syslog/Text", vendors: "Centreon open-source monitoring engine check result syslog", detector: "centreon-engine|centreon-broker keyword with centreon_version=|check_result=CRITICAL|check_result=WARNING fields" },
+  { name: "Cylance OPTICS (syslog)", format: "Syslog/Text", vendors: "BlackBerry Cylance OPTICS threat detection engine syslog", detector: "cylance-optics|cylanceOPTICS keyword with optics_version=|threat=DETECTED|threat_class= fields" },
+  { name: "Cisco Secure Endpoint (syslog)", format: "Syslog/Text", vendors: "Cisco Secure Endpoint (formerly AMP for Endpoints) event syslog", detector: "cisco-secure-endpoint|amp-agent keyword with connector_version=|event=Threat_Detected|disposition=Malicious fields" },
+  { name: "VMware NSX (JSON)", format: "JSON", vendors: "VMware NSX JSON firewall event", detector: "rule + action + src/dst + nsx_version in JSON" },
+  { name: "HarfangLab EDR (JSON)", format: "JSON", vendors: "HarfangLab EDR JSON alert event", detector: "hostname + alert_id (HFL-*) + type + severity + harfanglab_version in JSON" },
+  { name: "Centreon (JSON)", format: "JSON", vendors: "Centreon JSON check event", detector: "host + service + check_result + centreon_version in JSON" },
+  { name: "Cylance OPTICS (JSON)", format: "JSON", vendors: "BlackBerry Cylance OPTICS JSON threat event", detector: "hostname + threat + threat_class + optics_version in JSON" },
+  { name: "Cisco Secure Endpoint (JSON)", format: "JSON", vendors: "Cisco Secure Endpoint JSON threat event", detector: "hostname + event + disposition + connector_version in JSON" },
 
   // ── Batch 115: WhatsUp Gold, SevOne, Cisco Crosswork, Cisco ThousandEyes, Riverbed ────────────────
   { name: "WhatsUp Gold (syslog)", format: "Syslog/Text", vendors: "Progress WhatsUp Gold network monitoring syslog", detector: "whatsupgold-server|wug-server keyword with wug_version=|monitor=Ping|state=Down fields" },

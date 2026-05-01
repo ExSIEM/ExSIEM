@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,230+ Log Parsers (115 Batches)**
+**Version 0.8.2** | Free & Open Source | Enterprise-Grade Security | **1,240+ Log Parsers (116 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 22 out-of-box correlation rules, 1,230+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 22 out-of-box correlation rules, 1,240+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,210+ parsers, all formats)   │
+  ──────────────────►  Log Parser (1,240+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,230+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,240+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,230+ log parsers** built across **115 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,240+ log parsers** built across **116 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -252,11 +252,12 @@ All formats produce the same normalized output:
 | 111–113 | IoT/Medical device security, Network Access Control, SOAR platforms |
 | 114 | Infrastructure monitoring (Icinga, LogicMonitor, OpManager, NetCrunch, Observium) |
 | 115 | Network performance (WhatsUp Gold, SevOne, Cisco Crosswork, ThousandEyes, Riverbed) |
+| 116 | EDR/Monitoring (VMware NSX, HarfangLab, Centreon, Cylance OPTICS, Cisco Secure Endpoint) |
 
 ### Platform Coverage by Category
 
 **Firewalls & Network Security**
-Palo Alto Networks (PAN-OS), Cisco ASA / FTD / IOS / Meraki, Fortinet FortiGate, Juniper SRX / NetScreen, SonicWall, pfSense / OPNsense, Sophos XG / UTM, WatchGuard, F5 BIG-IP, Barracuda CloudGen, Netgate, Check Point, Stormshield
+Palo Alto Networks (PAN-OS), Cisco ASA / FTD / IOS / Meraki, Fortinet FortiGate, Juniper SRX / NetScreen, SonicWall, pfSense / OPNsense, Sophos XG / UTM, WatchGuard, F5 BIG-IP, Barracuda CloudGen, Netgate, Check Point, Stormshield, VMware NSX (micro-segmentation / distributed firewall)
 
 **IDS / IPS / NDR**
 Suricata, Snort, Zeek (Bro), Darktrace, ExtraHop Reveal(x), Vectra AI, Corelight, IronNet
@@ -265,7 +266,7 @@ Suricata, Snort, Zeek (Bro), Darktrace, ExtraHop Reveal(x), Vectra AI, Corelight
 AWS (CloudTrail, VPC Flow Logs, GuardDuty, WAF, Security Hub, Config, Inspector), Azure (AD / Entra ID, Sentinel, Defender for Cloud, Activity Log, NSG Flow), GCP (Audit Logs, VPC Flow, Security Command Center, Cloud Armor), Cloudflare (Firewall, Access, Gateway, WAF), Fastly, Akamai, Alibaba Cloud, Oracle Cloud
 
 **EDR / AV / XDR**
-CrowdStrike Falcon, Microsoft Defender (Endpoint/Identity/Office), SentinelOne, Carbon Black (VMware), Cylance, Symantec Endpoint, Trend Micro, ESET, Malwarebytes, Trellix (FireEye/McAfee), Cortex XDR (Palo Alto), Deep Instinct, Cybereason, Bitdefender GravityZone, Tanium
+CrowdStrike Falcon, Microsoft Defender (Endpoint/Identity/Office), SentinelOne, Carbon Black (VMware), Cylance / Cylance OPTICS, Symantec Endpoint, Trend Micro XDR, ESET, Malwarebytes, Trellix (FireEye/McAfee), Cortex XDR (Palo Alto), Deep Instinct, Cybereason, Bitdefender GravityZone, Tanium, HarfangLab, Cisco Secure Endpoint (AMP for Endpoints), ReaQta
 
 **Identity & Access Management**
 Okta, Duo Security, Azure AD / Entra ID, Ping Identity, OneLogin, JumpCloud, Auth0, SailPoint, CyberArk, BeyondTrust, Delinea (Thycotic), ForgeRock, SecureAuth, RSA SecurID, Imprivata
@@ -313,7 +314,7 @@ Cisco ISE, FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZo
 Alert Logic MDR, Secureworks, eSentire, Arctic Wolf, Expel, Rapid7 MDR
 
 **Infrastructure Monitoring / NPM / APM**
-Icinga 2, LogicMonitor, ManageEngine OpManager, AdRem NetCrunch, Observium, Nagios / Nagios XI, Zabbix, LibreNMS, PRTG Network Monitor, SolarWinds NPM, ntopng, Prometheus Alertmanager, WhatsUp Gold, SevOne NMS, Cisco Crosswork, Cisco ThousandEyes, Riverbed SteelCentral / AppResponse, AppDynamics, Dynatrace, New Relic
+Icinga 2, LogicMonitor, ManageEngine OpManager, AdRem NetCrunch, Observium, Nagios / Nagios XI, Zabbix, LibreNMS, PRTG Network Monitor, SolarWinds NPM, ntopng, Prometheus Alertmanager, WhatsUp Gold, SevOne NMS, Cisco Crosswork, Cisco ThousandEyes, Riverbed SteelCentral / AppResponse, Centreon, AppDynamics, Dynatrace, New Relic
 
 **Deception / Honeypot**
 OpenCanary (Thinkst), Attivo BotDefense, TrapX
