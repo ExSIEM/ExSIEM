@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.1** | Free & Open Source | Enterprise-Grade Security | **2,317+ Log Parsers (205 Batches)**
+**Version 1.0.2** | Free & Open Source | Enterprise-Grade Security | **2,367+ Log Parsers (210 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,317+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,367+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,317+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,367+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,317+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,367+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,317+ log parsers** built across **205 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,367+ log parsers** built across **210 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -342,6 +342,11 @@ All formats produce the same normalized output:
 | 203 | Mobile Security (Zimperium zIPS, Lookout, MobileIron/Ivanti, Wandera/Jamf, Ivanti Neurons MDM) |
 | 204 | Operational Risk / GRC Extended (ServiceNow GRC ext, MetricStream, RSA Archer ext, LogicGate, Riskonnect) |
 | 205 | Extended Network Security (Arbor/NETSCOUT DDoS, Radware DefensePro, A10 Networks, F5 AFM ext, Imperva WAF ext) |
+| 206 | Cloud Access Security Extended (Netskope ext, Skyhigh Security, McAfee MVISION CASB, Symantec CloudSOC, MS Defender Cloud Apps ext) |
+| 207 | Identity Analytics (Gurucul, Securonix UBA ext, Exabeam ext, Splunk UBA, Microsoft Entra ID Governance) |
+| 208 | Fraud Detection (TransUnion TruValidate, NICE Actimize, SAS Fraud Management, Featurespace ARIC, BioCatch) |
+| 209 | Industrial IoT / OT Extended (Honeywell Forge ext, Yokogawa OpreX, ABB Ability, Emerson DeltaV, Schneider EcoStruxure ext) |
+| 210 | Container Runtime Security (Falco ext, Aqua Runtime, Sysdig Falco, NeuVector, StackRox ext) |
 
 ### Platform Coverage by Category
 
@@ -575,6 +580,21 @@ ServiceNow GRC (extended), MetricStream, RSA Archer (extended), LogicGate Risk C
 
 **Extended Network Security**
 Arbor / NETSCOUT DDoS Protection, Radware DefensePro, A10 Networks Thunder, F5 AFM (extended), Imperva WAF (extended)
+
+**Cloud Access Security Extended**
+Netskope (extended), Skyhigh Security, McAfee MVISION CASB, Symantec CloudSOC, Microsoft Defender for Cloud Apps (extended)
+
+**Identity Analytics**
+Gurucul UEBA, Securonix UBA (extended), Exabeam (extended), Splunk UBA, Microsoft Entra ID Governance
+
+**Fraud Detection**
+TransUnion TruValidate, NICE Actimize, SAS Fraud Management, Featurespace ARIC, BioCatch Behavioral Biometrics
+
+**Industrial IoT / OT Extended**
+Honeywell Forge (extended), Yokogawa OpreX, ABB Ability, Emerson DeltaV, Schneider EcoStruxure (extended)
+
+**Container Runtime Security**
+Falco (extended), Aqua Security Runtime, Sysdig Falco, NeuVector, StackRox / Red Hat ACS (extended)
 
 ---
 
