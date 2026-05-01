@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 0.8.7** | Free & Open Source | Enterprise-Grade Security | **1,817+ Log Parsers (155 Batches)**
+**Version 0.8.8** | Free & Open Source | Enterprise-Grade Security | **1,867+ Log Parsers (160 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 1,817+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 1,867+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (1,817+ parsers, all formats)   │
+  ──────────────────►  Log Parser (1,867+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**1,817+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**1,867+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **1,817+ log parsers** built across **155 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **1,867+ log parsers** built across **160 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -292,6 +292,11 @@ All formats produce the same normalized output:
 | 153 | Observability / APM Extended (Datadog APM, New Relic ext, Dynatrace ext, AppDynamics, Elastic APM) |
 | 154 | Data Warehouse / Analytics Security (Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir) |
 | 155 | Security Awareness / Phishing (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) |
+| 156 | Supply Chain Security (SLSA, Sigstore, in-toto, FOSSA, Dependency-Track) |
+| 157 | Git / SCM Security (GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit) |
+| 158 | Messaging / Event Streaming (Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar) |
+| 159 | Service Mesh Security (Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh) |
+| 160 | Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly) |
 
 ### Platform Coverage by Category
 
@@ -402,6 +407,21 @@ OSIsoft PI Server, GE Proficy iFIX/Historian, Honeywell Experion PKS, Emerson De
 
 **Security Awareness / Phishing Simulation**
 KnowBe4, Proofpoint Security Awareness Training, Cofense PhishMe, Infosec IQ, Mimecast Awareness Training
+
+**Supply Chain Security**
+SLSA (Supply Chain Levels for Software Artifacts), Sigstore (cosign/rekor/fulcio), in-toto, FOSSA, OWASP Dependency-Track
+
+**Git / SCM Security**
+GitHub Advanced Security (GHAS), GitLab SAST/DAST, Bitbucket, Azure DevOps Pipelines, Gerrit Code Review
+
+**Messaging / Event Streaming**
+Apache Kafka, RabbitMQ, ActiveMQ, NATS Server, Apache Pulsar
+
+**Service Mesh Security**
+Istio, Envoy Proxy, Linkerd, Consul Connect, AWS App Mesh
+
+**Serverless / FaaS**
+AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute@Edge
 
 ---
 

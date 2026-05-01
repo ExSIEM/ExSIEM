@@ -5902,6 +5902,519 @@ function parseCertManagerSyslogB144(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 160 — Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute) ──────────────────────────────────────────────
+
+function parseLambdaSyslog(line: string): NormalizedLog | null {
+  if (!line.includes("lambda")) return null;
+  if (!/function|invoke|cold|timeout|error/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWS Lambda",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLambdaSyslog",
+  };
+}
+function parseAzureFuncSyslog(line: string): NormalizedLog | null {
+  if (!/azure-functions|Functions/i.test(line)) return null;
+  if (/azure-functions/i.test(line) ? false : !/host|trigger|binding/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Azure Functions",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureFuncSyslog",
+  };
+}
+function parseGcpFuncSyslog(line: string): NormalizedLog | null {
+  if (!/cloudfunctions/i.test(line)) return null;
+  if (!/execution|function|trigger/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GCP Cloud Functions",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGcpFuncSyslog",
+  };
+}
+function parseCfWorkersSyslog(line: string): NormalizedLog | null {
+  if (!/cloudflare/i.test(line)) return null;
+  if (!/worker|script|request|cpu/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Cloudflare Workers",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseCfWorkersSyslog",
+  };
+}
+function parseFastlyComputeSyslog(line: string): NormalizedLog | null {
+  if (!/fastly/i.test(line)) return null;
+  if (!/compute|wasm|service|request/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Fastly Compute",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFastlyComputeSyslog",
+  };
+}
+
+// ── Batch 159 — Service Mesh Security (Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh) ──────────────────────────────────────────────
+
+function parseIstioSyslogB159(line: string): NormalizedLog | null {
+  if (!/istio/i.test(line)) return null;
+  if (!/policy|authz|access|mixer|pilot/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Istio",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseIstioSyslogB159",
+  };
+}
+function parseEnvoySyslog(line: string): NormalizedLog | null {
+  if (!/envoy/i.test(line)) return null;
+  if (!/upstream|downstream|route|cluster|filter/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Envoy",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseEnvoySyslog",
+  };
+}
+function parseLinkerdSyslogB159(line: string): NormalizedLog | null {
+  if (!/linkerd/i.test(line)) return null;
+  if (!/proxy|tap|route|retry/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Linkerd",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseLinkerdSyslogB159",
+  };
+}
+function parseConsulConnectSyslogB159(line: string): NormalizedLog | null {
+  if (!/consul/i.test(line)) return null;
+  if (!/connect|intention|service|mesh/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Consul Connect",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseConsulConnectSyslogB159",
+  };
+}
+function parseAppMeshSyslog(line: string): NormalizedLog | null {
+  if (!/appmesh|app-mesh/i.test(line)) return null;
+  if (/app-mesh/i.test(line) ? !/virtual|route|envoy/i.test(line) : false) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "AWS App Mesh",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAppMeshSyslog",
+  };
+}
+
+// ── Batch 158 — Messaging / Event Streaming Security (Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar) ──────────────────────────────────────────────
+
+function parseKafkaSyslog(line: string): NormalizedLog | null {
+  if (!/kafka/i.test(line)) return null;
+  if (!/topic|consumer|producer|broker|partition/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Apache Kafka",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseKafkaSyslog",
+  };
+}
+function parseRabbitMqSyslog(line: string): NormalizedLog | null {
+  if (!/rabbitmq/i.test(line)) return null;
+  if (!/queue|exchange|channel|connection/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "RabbitMQ",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseRabbitMqSyslog",
+  };
+}
+function parseActiveMqSyslog(line: string): NormalizedLog | null {
+  if (!/activemq/i.test(line)) return null;
+  if (!/broker|queue|topic|destination/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "ActiveMQ",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseActiveMqSyslog",
+  };
+}
+function parseNatsSyslog(line: string): NormalizedLog | null {
+  if (!/\bnats\b/i.test(line)) return null;
+  if (!/server|subject|client|publish/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "NATS",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseNatsSyslog",
+  };
+}
+function parsePulsarSyslog(line: string): NormalizedLog | null {
+  if (!/pulsar/i.test(line)) return null;
+  if (!/broker|topic|subscription|namespace/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Apache Pulsar",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parsePulsarSyslog",
+  };
+}
+
+// ── Batch 157 — Git / SCM Security (GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit) ──────────────────────────────────────────────
+
+function parseGithubAdvSecSyslog(line: string): NormalizedLog | null {
+  if (!/github/i.test(line)) return null;
+  if (!/secret|code-scan|dependabot|advisory/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GitHub Advanced Security",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGithubAdvSecSyslog",
+  };
+}
+function parseGitlabSastSyslog(line: string): NormalizedLog | null {
+  if (!/gitlab/i.test(line)) return null;
+  if (!/sast|dast|scan|finding|secret/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "GitLab SAST",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGitlabSastSyslog",
+  };
+}
+function parseBitbucketSyslogB157(line: string): NormalizedLog | null {
+  if (!/bitbucket/i.test(line)) return null;
+  if (!/push|repo|branch|pr|access/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Bitbucket",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseBitbucketSyslogB157",
+  };
+}
+function parseAzureDevOpsSyslog(line: string): NormalizedLog | null {
+  if (!/azure-devops|devops/i.test(line)) return null;
+  if (/azure-devops/i.test(line) ? false : !/pipeline|repo|release/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Azure DevOps",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseAzureDevOpsSyslog",
+  };
+}
+function parseGerritSyslog(line: string): NormalizedLog | null {
+  if (!/gerrit/i.test(line)) return null;
+  if (!/change|review|merge|push/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Gerrit",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseGerritSyslog",
+  };
+}
+
+// ── Batch 156 — Supply Chain Security (SLSA, Sigstore, in-toto, FOSSA, Dependency-Track) ──────────────────────────────────────────────
+
+function parseSlsaSyslog(line: string): NormalizedLog | null {
+  if (!/slsa/i.test(line)) return null;
+  if (!/provenance|build|attestation/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "SLSA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSlsaSyslog",
+  };
+}
+function parseSigstoreSyslog(line: string): NormalizedLog | null {
+  if (!/sigstore/i.test(line)) return null;
+  if (!/cosign|rekor|fulcio|sign/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Sigstore",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseSigstoreSyslog",
+  };
+}
+function parseInTotoSyslogB156(line: string): NormalizedLog | null {
+  if (!/in-toto|INTOTO/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "in-toto",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseInTotoSyslogB156",
+  };
+}
+function parseFossaSyslog(line: string): NormalizedLog | null {
+  if (!/fossa/i.test(line)) return null;
+  if (!/license|vuln|dependency|scan/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "FOSSA",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseFossaSyslog",
+  };
+}
+function parseDepTrackSyslog(line: string): NormalizedLog | null {
+  if (!/dependency-track|DEPTRACK/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const sevMatch = line.match(/severity[=:]\s*(\w+)/i);
+  const msgMatch = line.match(/msg[=:]\s*"?([^"]+)"?/i);
+  const srcMatch = line.match(/src[=:]\s*([\d.]+)/i);
+  return {
+    timestamp: ts || new Date().toISOString(),
+    source: "Dependency-Track",
+    level: mapSeverity(sevMatch?.[1] || "info"),
+    category: "security",
+    message: msgMatch?.[1] || line.slice(0, 120),
+    hostname: host,
+    sourceIp: srcMatch?.[1],
+    rawLine: line,
+    parserUsed: "parseDepTrackSyslog",
+  };
+}
+
 // ── Batch 155 — Social Engineering / Phishing Platforms (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) ──────────────────────────────────────────────
 
 function parseKnowBe4SyslogB155(line: string): NormalizedLog | null {
@@ -15826,6 +16339,496 @@ function parseCertManagerJsonB144(line: string): NormalizedLog | null {
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parseCertManagerJsonB144",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 160 JSON parsers — AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute ──────────────────────────
+
+function parseLambdaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.lambda && obj.vendor !== 'aws-lambda' && obj.source !== 'lambda') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWS Lambda",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLambdaJson",
+    };
+  } catch { return null; }
+}
+function parseAzureFuncJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.azure_functions && obj.vendor !== 'azure-functions' && obj.source !== 'azure-functions') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Azure Functions",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureFuncJson",
+    };
+  } catch { return null; }
+}
+function parseGcpFuncJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cloud_functions && obj.vendor !== 'gcp-functions' && obj.source !== 'cloudfunctions') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GCP Cloud Functions",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGcpFuncJson",
+    };
+  } catch { return null; }
+}
+function parseCfWorkersJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.cloudflare_workers && obj.vendor !== 'cloudflare-workers' && obj.source !== 'cloudflare') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Cloudflare Workers",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseCfWorkersJson",
+    };
+  } catch { return null; }
+}
+function parseFastlyComputeJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.fastly_compute && obj.vendor !== 'fastly' && obj.source !== 'fastly') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Fastly Compute",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFastlyComputeJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 159 JSON parsers — Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh ──────────────────────────
+
+function parseIstioJsonB159(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.istio && obj.vendor !== 'istio' && obj.source !== 'istio') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Istio",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseIstioJsonB159",
+    };
+  } catch { return null; }
+}
+function parseEnvoyJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.envoy && obj.vendor !== 'envoy' && obj.source !== 'envoy') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Envoy",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseEnvoyJson",
+    };
+  } catch { return null; }
+}
+function parseLinkerdJsonB159(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.linkerd && obj.vendor !== 'linkerd' && obj.source !== 'linkerd') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Linkerd",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseLinkerdJsonB159",
+    };
+  } catch { return null; }
+}
+function parseConsulConnectJsonB159(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.consul_connect && obj.vendor !== 'consul' && obj.source !== 'consul') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Consul Connect",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseConsulConnectJsonB159",
+    };
+  } catch { return null; }
+}
+function parseAppMeshJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.appmesh && obj.vendor !== 'app-mesh' && obj.source !== 'appmesh') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "AWS App Mesh",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAppMeshJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 158 JSON parsers — Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar ──────────────────────────
+
+function parseKafkaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.kafka && obj.vendor !== 'kafka' && obj.source !== 'kafka') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Apache Kafka",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseKafkaJson",
+    };
+  } catch { return null; }
+}
+function parseRabbitMqJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.rabbitmq && obj.vendor !== 'rabbitmq' && obj.source !== 'rabbitmq') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "RabbitMQ",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseRabbitMqJson",
+    };
+  } catch { return null; }
+}
+function parseActiveMqJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.activemq && obj.vendor !== 'activemq' && obj.source !== 'activemq') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "ActiveMQ",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseActiveMqJson",
+    };
+  } catch { return null; }
+}
+function parseNatsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.nats && obj.vendor !== 'nats' && obj.source !== 'nats') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "NATS",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseNatsJson",
+    };
+  } catch { return null; }
+}
+function parsePulsarJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.pulsar && obj.vendor !== 'pulsar' && obj.source !== 'pulsar') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Apache Pulsar",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parsePulsarJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 157 JSON parsers — GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit ──────────────────────────
+
+function parseGithubAdvSecJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.github_advanced_security && obj.vendor !== 'github' && obj.source !== 'github-advanced-security') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GitHub Advanced Security",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGithubAdvSecJson",
+    };
+  } catch { return null; }
+}
+function parseGitlabSastJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.gitlab_sast && obj.vendor !== 'gitlab' && obj.source !== 'gitlab-sast') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "GitLab SAST",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGitlabSastJson",
+    };
+  } catch { return null; }
+}
+function parseBitbucketJsonB157(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.bitbucket && obj.vendor !== 'bitbucket' && obj.source !== 'bitbucket') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Bitbucket",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseBitbucketJsonB157",
+    };
+  } catch { return null; }
+}
+function parseAzureDevOpsJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.azure_devops && obj.vendor !== 'azure-devops' && obj.source !== 'azure-devops') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Azure DevOps",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseAzureDevOpsJson",
+    };
+  } catch { return null; }
+}
+function parseGerritJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.gerrit && obj.vendor !== 'gerrit' && obj.source !== 'gerrit') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Gerrit",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseGerritJson",
+    };
+  } catch { return null; }
+}
+
+// ── Batch 156 JSON parsers — SLSA, Sigstore, in-toto, FOSSA, Dependency-Track ──────────────────────────
+
+function parseSlsaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.slsa && obj.vendor !== 'slsa' && obj.source !== 'slsa') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "SLSA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSlsaJson",
+    };
+  } catch { return null; }
+}
+function parseSigstoreJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.sigstore && obj.vendor !== 'sigstore' && obj.source !== 'sigstore') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Sigstore",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseSigstoreJson",
+    };
+  } catch { return null; }
+}
+function parseInTotoJsonB156(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.in_toto && obj.vendor !== 'in-toto' && obj.source !== 'in-toto') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "in-toto",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseInTotoJsonB156",
+    };
+  } catch { return null; }
+}
+function parseFossaJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.fossa && obj.vendor !== 'fossa' && obj.source !== 'fossa') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "FOSSA",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseFossaJson",
+    };
+  } catch { return null; }
+}
+function parseDepTrackJson(line: string): NormalizedLog | null {
+  try {
+    const obj = JSON.parse(line);
+    if (!obj.dependency_track && obj.vendor !== 'dependency-track' && obj.source !== 'deptrack') return null;
+    return {
+      timestamp: obj.timestamp ?? new Date().toISOString(),
+      source: "Dependency-Track",
+      level: mapSeverity(obj.severity || obj.level || "info"),
+      category: "security",
+      message: obj.message || obj.msg || obj.description || "",
+      sourceIp: obj.src_ip || obj.source_ip,
+      destinationIp: obj.dst_ip || obj.dest_ip,
+      user: obj.user || obj.username,
+      hostname: obj.hostname || obj.host,
+      rawLine: line,
+      parserUsed: "parseDepTrackJson",
     };
   } catch { return null; }
 }
@@ -42209,6 +43212,41 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 160 JSON parsers — AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute
+    const b160lambdaJ = parseLambdaJson(line); if (b160lambdaJ) return b160lambdaJ;
+    const b160azureFuncJ = parseAzureFuncJson(line); if (b160azureFuncJ) return b160azureFuncJ;
+    const b160gcpFuncJ = parseGcpFuncJson(line); if (b160gcpFuncJ) return b160gcpFuncJ;
+    const b160cfWorkersJ = parseCfWorkersJson(line); if (b160cfWorkersJ) return b160cfWorkersJ;
+    const b160fastlyComputeJ = parseFastlyComputeJson(line); if (b160fastlyComputeJ) return b160fastlyComputeJ;
+
+    // ── Batch 159 JSON parsers — Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh
+    const b159istioJ = parseIstioJsonB159(line); if (b159istioJ) return b159istioJ;
+    const b159envoyJ = parseEnvoyJson(line); if (b159envoyJ) return b159envoyJ;
+    const b159linkerdJ = parseLinkerdJsonB159(line); if (b159linkerdJ) return b159linkerdJ;
+    const b159consulConnectJ = parseConsulConnectJsonB159(line); if (b159consulConnectJ) return b159consulConnectJ;
+    const b159appMeshJ = parseAppMeshJson(line); if (b159appMeshJ) return b159appMeshJ;
+
+    // ── Batch 158 JSON parsers — Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar
+    const b158kafkaJ = parseKafkaJson(line); if (b158kafkaJ) return b158kafkaJ;
+    const b158rabbitMqJ = parseRabbitMqJson(line); if (b158rabbitMqJ) return b158rabbitMqJ;
+    const b158activeMqJ = parseActiveMqJson(line); if (b158activeMqJ) return b158activeMqJ;
+    const b158natsJ = parseNatsJson(line); if (b158natsJ) return b158natsJ;
+    const b158pulsarJ = parsePulsarJson(line); if (b158pulsarJ) return b158pulsarJ;
+
+    // ── Batch 157 JSON parsers — GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit
+    const b157githubAdvSecJ = parseGithubAdvSecJson(line); if (b157githubAdvSecJ) return b157githubAdvSecJ;
+    const b157gitlabSastJ = parseGitlabSastJson(line); if (b157gitlabSastJ) return b157gitlabSastJ;
+    const b157bitbucketJ = parseBitbucketJsonB157(line); if (b157bitbucketJ) return b157bitbucketJ;
+    const b157azureDevOpsJ = parseAzureDevOpsJson(line); if (b157azureDevOpsJ) return b157azureDevOpsJ;
+    const b157gerritJ = parseGerritJson(line); if (b157gerritJ) return b157gerritJ;
+
+    // ── Batch 156 JSON parsers — SLSA, Sigstore, in-toto, FOSSA, Dependency-Track
+    const b156slsaJ = parseSlsaJson(line); if (b156slsaJ) return b156slsaJ;
+    const b156sigstoreJ = parseSigstoreJson(line); if (b156sigstoreJ) return b156sigstoreJ;
+    const b156inTotoJ = parseInTotoJsonB156(line); if (b156inTotoJ) return b156inTotoJ;
+    const b156fossaJ = parseFossaJson(line); if (b156fossaJ) return b156fossaJ;
+    const b156depTrackJ = parseDepTrackJson(line); if (b156depTrackJ) return b156depTrackJ;
+
     // ── Batch 155 JSON parsers — KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness
     const b155knowBe4J = parseKnowBe4JsonB155(line); if (b155knowBe4J) return b155knowBe4J;
     const b155proofpointSaJ = parseProofpointSaJson(line); if (b155proofpointSaJ) return b155proofpointSaJ;
@@ -46344,6 +47382,121 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   if (/opentelemetry|otelcol|otlp|OTLP/i.test(trimmed) && /traceId=|trace_id|service\.name/i.test(trimmed)) {
     const parsed = parseOpenTelemetry(trimmed);
     if (parsed) return parsed;
+  }
+
+  // ── Batch 160 — Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute) ──
+
+  // 1001. AWS Lambda function/invoke/cold/timeout/error event
+  if (/lambda/i.test(trimmed) && /function|invoke|cold|timeout|error/i.test(trimmed)) {
+    const parsed = parseLambdaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1002. Azure Functions host/trigger/binding event
+  if (/azure-functions|Functions/i.test(trimmed) && (/azure-functions/i.test(trimmed) || /host|trigger|binding/i.test(trimmed))) {
+    const parsed = parseAzureFuncSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1003. GCP Cloud Functions execution/function/trigger event
+  if (/cloudfunctions/i.test(trimmed) && /execution|function|trigger/i.test(trimmed)) {
+    const parsed = parseGcpFuncSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1004. Cloudflare Workers worker/script/request/cpu event
+  if (/cloudflare/i.test(trimmed) && /worker|script|request|cpu/i.test(trimmed)) {
+    const parsed = parseCfWorkersSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 1005. Fastly Compute compute/wasm/service/request event
+  if (/fastly/i.test(trimmed) && /compute|wasm|service|request/i.test(trimmed)) {
+    const parsed = parseFastlyComputeSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 159 — Service Mesh Security (Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh) ──
+
+  // 991. Istio policy/authz/access/mixer/pilot event
+  if (/istio/i.test(trimmed) && /policy|authz|access|mixer|pilot/i.test(trimmed)) {
+    const parsed = parseIstioSyslogB159(trimmed); if (parsed) return parsed;
+  }
+  // 992. Envoy upstream/downstream/route/cluster/filter event
+  if (/envoy/i.test(trimmed) && /upstream|downstream|route|cluster|filter/i.test(trimmed)) {
+    const parsed = parseEnvoySyslog(trimmed); if (parsed) return parsed;
+  }
+  // 993. Linkerd proxy/tap/route/retry event
+  if (/linkerd/i.test(trimmed) && /proxy|tap|route|retry/i.test(trimmed)) {
+    const parsed = parseLinkerdSyslogB159(trimmed); if (parsed) return parsed;
+  }
+  // 994. Consul Connect connect/intention/service/mesh event
+  if (/consul/i.test(trimmed) && /connect|intention|service|mesh/i.test(trimmed)) {
+    const parsed = parseConsulConnectSyslogB159(trimmed); if (parsed) return parsed;
+  }
+  // 995. AWS App Mesh virtual/route/envoy event
+  if (/appmesh|app-mesh/i.test(trimmed)) {
+    const parsed = parseAppMeshSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 158 — Messaging / Event Streaming Security (Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar) ──
+
+  // 981. Apache Kafka topic/consumer/producer/broker/partition event
+  if (/kafka/i.test(trimmed) && /topic|consumer|producer|broker|partition/i.test(trimmed)) {
+    const parsed = parseKafkaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 982. RabbitMQ queue/exchange/channel/connection event
+  if (/rabbitmq/i.test(trimmed) && /queue|exchange|channel|connection/i.test(trimmed)) {
+    const parsed = parseRabbitMqSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 983. ActiveMQ broker/queue/topic/destination event
+  if (/activemq/i.test(trimmed) && /broker|queue|topic|destination/i.test(trimmed)) {
+    const parsed = parseActiveMqSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 984. NATS server/subject/client/publish event
+  if (/\bnats\b/i.test(trimmed) && /server|subject|client|publish/i.test(trimmed)) {
+    const parsed = parseNatsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 985. Apache Pulsar broker/topic/subscription/namespace event
+  if (/pulsar/i.test(trimmed) && /broker|topic|subscription|namespace/i.test(trimmed)) {
+    const parsed = parsePulsarSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 157 — Git / SCM Security (GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit) ──
+
+  // 971. GitHub Advanced Security secret/code-scan/dependabot/advisory event
+  if (/github/i.test(trimmed) && /secret|code-scan|dependabot|advisory/i.test(trimmed)) {
+    const parsed = parseGithubAdvSecSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 972. GitLab SAST/DAST/scan/finding/secret event
+  if (/gitlab/i.test(trimmed) && /sast|dast|scan|finding|secret/i.test(trimmed)) {
+    const parsed = parseGitlabSastSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 973. Bitbucket push/repo/branch/pr/access event
+  if (/bitbucket/i.test(trimmed) && /push|repo|branch|pr|access/i.test(trimmed)) {
+    const parsed = parseBitbucketSyslogB157(trimmed); if (parsed) return parsed;
+  }
+  // 974. Azure DevOps pipeline/repo/release event
+  if (/azure-devops/i.test(trimmed) || (/devops/i.test(trimmed) && /pipeline|repo|release/i.test(trimmed))) {
+    const parsed = parseAzureDevOpsSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 975. Gerrit change/review/merge/push event
+  if (/gerrit/i.test(trimmed) && /change|review|merge|push/i.test(trimmed)) {
+    const parsed = parseGerritSyslog(trimmed); if (parsed) return parsed;
+  }
+
+  // ── Batch 156 — Supply Chain Security (SLSA, Sigstore, in-toto, FOSSA, Dependency-Track) ──
+
+  // 961. SLSA provenance/build/attestation event
+  if (/slsa/i.test(trimmed) && /provenance|build|attestation/i.test(trimmed)) {
+    const parsed = parseSlsaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 962. Sigstore cosign/rekor/fulcio/sign event
+  if (/sigstore/i.test(trimmed) && /cosign|rekor|fulcio|sign/i.test(trimmed)) {
+    const parsed = parseSigstoreSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 963. in-toto supply chain attestation event
+  if (/in-toto|INTOTO/i.test(trimmed)) {
+    const parsed = parseInTotoSyslogB156(trimmed); if (parsed) return parsed;
+  }
+  // 964. FOSSA license/vuln/dependency/scan event
+  if (/fossa/i.test(trimmed) && /license|vuln|dependency|scan/i.test(trimmed)) {
+    const parsed = parseFossaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 965. Dependency-Track component/vulnerability event
+  if (/dependency-track|DEPTRACK/i.test(trimmed)) {
+    const parsed = parseDepTrackSyslog(trimmed); if (parsed) return parsed;
   }
 
   // ── Batch 155 — Social Engineering / Phishing Platforms (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) ──
