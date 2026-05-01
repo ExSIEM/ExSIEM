@@ -5482,6 +5482,107 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 122 — Mattermost, Notion, Trello, Asana, HubSpot ──────────────────────────────────────
+
+// Mattermost audit syslog
+//   mattermost-server: user=alice team=security-ops channel=alerts action=post_message ip=10.1.2.3 mattermost_version=9.4.0
+function parseMattermostSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:mattermost[.\-]server|mattermost[.\-]audit|mm[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:mattermost_version=|team=|action=post_message|action=login|action=logout|action=channel_deleted|channel=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const team = line.match(/team=(\S+)/i)?.[1];
+  const channel = line.match(/channel=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = action === "channel_deleted" || action === "team_member_removed" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "mattermost", level, category: "application",
+    message: `Mattermost: user=${user ?? "?"} action=${action ?? "?"}${team ? ` team=${team}` : ""}${channel ? ` channel=${channel}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseMattermostSyslog",
+  };
+}
+
+// Notion audit syslog
+//   notion-audit: user=bob@corp.com workspace=Corp action=page_exported page=Sensitive_Report ip=203.0.113.42 notion_version=2024.1
+function parseNotionSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:notion[.\-]audit|notion[.\-]agent|notion[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:notion_version=|workspace=|action=page_exported|action=page_deleted|action=member_removed|action=page_shared)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const workspace = line.match(/workspace=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const page = line.match(/page=(\S+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = action === "page_exported" || action === "page_deleted" || action === "member_removed" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "notion", level, category: "application",
+    message: `Notion: user=${user ?? "?"} workspace=${workspace ?? "?"} action=${action ?? "?"}${page ? ` page=${page}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseNotionSyslog",
+  };
+}
+
+// Trello audit syslog
+//   trello-audit: user=alice@corp.com board=Security-Roadmap action=addMemberToBoard ip=10.1.2.3 trello_version=2024.1
+function parseTrelloSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:trello[.\-]audit|trello[.\-]agent|atlassian[.\-]trello)\b/i.test(line)) return null;
+  if (!/\b(?:trello_version=|board=|action=addMemberToBoard|action=deleteCard|action=removeMemberFromBoard|action=makeAdminOfBoard)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const board = line.match(/board=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = action === "makeAdminOfBoard" || action === "removeMemberFromBoard" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "trello", level, category: "application",
+    message: `Trello: user=${user ?? "?"} board=${board ?? "?"} action=${action ?? "?"}${ip ? ` ip=${ip}` : ""}`,
+    user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseTrelloSyslog",
+  };
+}
+
+// Asana audit syslog
+//   asana-audit: user=bob@corp.com workspace=Corp event=task_deleted task=Incident-Response-Checklist ip=10.1.2.3 asana_version=2024.1
+function parseAsanaSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:asana[.\-]audit|asana[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:asana_version=|workspace=|event=task_deleted|event=project_deleted|event=member_removed|event=workspace_export)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const workspace = line.match(/workspace=(\S+)/i)?.[1];
+  const event = line.match(/event=(\S+)/i)?.[1];
+  const task = line.match(/task=(\S+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = event === "task_deleted" || event === "workspace_export" || event === "member_removed" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "asana", level, category: "application",
+    message: `Asana: user=${user ?? "?"} workspace=${workspace ?? "?"} event=${event ?? "?"}${task ? ` task=${task}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseAsanaSyslog",
+  };
+}
+
+// HubSpot CRM audit syslog
+//   hubspot-audit: user=alice@corp.com portal=corp-crm action=contact_export records=5000 ip=10.1.2.3 hubspot_version=2024.1
+function parseHubspotSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:hubspot[.\-]audit|hubspot[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:hubspot_version=|portal=|action=contact_export|action=deal_deleted|action=user_removed|records=)\b/i.test(line)) return null;
+  const ts = extractTimestamp(line);
+  const host = extractHostname(line);
+  const user = line.match(/user=(\S+)/i)?.[1];
+  const portal = line.match(/portal=(\S+)/i)?.[1];
+  const action = line.match(/action=(\S+)/i)?.[1];
+  const records = line.match(/records=(\d+)/i)?.[1];
+  const ip = line.match(/ip=([\d.]+)/i)?.[1];
+  const level = action === "contact_export" || Number(records) > 1000 ? "warn" : "info";
+  return {
+    timestamp: ts, source: "hubspot", level, category: "application",
+    message: `HubSpot: user=${user ?? "?"} portal=${portal ?? "?"} action=${action ?? "?"}${records ? ` records=${records}` : ""}${ip ? ` ip=${ip}` : ""}`,
+    user, sourceIp: ip, hostname: host, rawLine: line, parserUsed: "parseHubspotSyslog",
+  };
+}
+
 // ── Batch 121 — Azure Container Registry, Azure Monitor, GCP Pub/Sub, GCP Dataflow, GCP Spanner ──
 
 // Azure Container Registry syslog
@@ -12046,6 +12147,78 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 122 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+function parseMattermostJson(obj: any): NormalizedLog | null {
+  if (!obj?.mattermost_version && !(obj?.user && obj?.action && obj?.team)) return null;
+  if (!(obj?.user || obj?.user_id) || !(obj?.action || obj?.event)) return null;
+  const user = obj.user ?? obj.user_id;
+  const action = obj.action ?? obj.event;
+  const level = action === "channel_deleted" || action === "team_member_removed" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+    source: "mattermost", level, category: "application",
+    message: `Mattermost: user=${user} action=${action}${obj.team ? ` team=${obj.team}` : ""}${obj.channel ? ` channel=${obj.channel}` : ""}`,
+    user, sourceIp: obj.ip, rawLine: JSON.stringify(obj), parserUsed: "parseMattermostJson",
+  };
+}
+
+function parseNotionJson(obj: any): NormalizedLog | null {
+  if (!obj?.notion_version && !(obj?.user && obj?.workspace && obj?.action)) return null;
+  if (!(obj?.user || obj?.actor) || !(obj?.action || obj?.event?.type)) return null;
+  const user = obj.user ?? obj.actor?.person?.email;
+  const action = obj.action ?? obj.event?.type;
+  const level = action === "page.exported" || action === "page_exported" || action === "member_removed" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.event_time ?? new Date().toISOString(),
+    source: "notion", level, category: "application",
+    message: `Notion: user=${user ?? "?"} workspace=${obj.workspace ?? "?"} action=${action}${obj.page ? ` page=${obj.page}` : ""}`,
+    user, sourceIp: obj.ip, rawLine: JSON.stringify(obj), parserUsed: "parseNotionJson",
+  };
+}
+
+function parseTrelloJson(obj: any): NormalizedLog | null {
+  if (!obj?.trello_version && !(obj?.user && obj?.board && obj?.action)) return null;
+  if (!(obj?.user || obj?.idMemberCreator) || !(obj?.action || obj?.type)) return null;
+  const user = obj.user ?? obj.idMemberCreator;
+  const action = obj.action ?? obj.type;
+  const level = action === "makeAdminOfBoard" || action === "removeMemberFromBoard" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.date ?? new Date().toISOString(),
+    source: "trello", level, category: "application",
+    message: `Trello: user=${user} board=${obj.board ?? obj.data?.board?.name ?? "?"} action=${action}`,
+    user, sourceIp: obj.ip, rawLine: JSON.stringify(obj), parserUsed: "parseTrelloJson",
+  };
+}
+
+function parseAsanaJson(obj: any): NormalizedLog | null {
+  if (!obj?.asana_version && !(obj?.user && obj?.workspace && obj?.event)) return null;
+  if (!(obj?.user || obj?.created_by?.email) || !(obj?.event || obj?.type)) return null;
+  const user = obj.user ?? obj.created_by?.email;
+  const event = obj.event ?? obj.type;
+  const level = event === "task_deleted" || event === "workspace_export" ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.created_at ?? new Date().toISOString(),
+    source: "asana", level, category: "application",
+    message: `Asana: user=${user ?? "?"} workspace=${obj.workspace ?? "?"} event=${event}${obj.task ? ` task=${obj.task}` : ""}`,
+    user, sourceIp: obj.ip, rawLine: JSON.stringify(obj), parserUsed: "parseAsanaJson",
+  };
+}
+
+function parseHubspotJson(obj: any): NormalizedLog | null {
+  if (!obj?.hubspot_version && !(obj?.portal && obj?.action && obj?.user)) return null;
+  if (!(obj?.user || obj?.userId) || !(obj?.action || obj?.eventType)) return null;
+  const user = obj.user ?? obj.userId;
+  const action = obj.action ?? obj.eventType;
+  const level = action === "contact_export" || (obj.records ?? 0) > 1000 ? "warn" : "info";
+  return {
+    timestamp: obj.timestamp ?? obj.occurredAt ?? new Date().toISOString(),
+    source: "hubspot", level, category: "application",
+    message: `HubSpot: user=${user} portal=${obj.portal ?? obj.portalId ?? "?"} action=${action}${obj.records ? ` records=${obj.records}` : ""}`,
+    user, sourceIp: obj.ip, rawLine: JSON.stringify(obj), parserUsed: "parseHubspotJson",
   };
 }
 
@@ -35811,6 +35984,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 122 JSON parsers — Mattermost, Notion, Trello, Asana, HubSpot
+    const mattermostJ = parseMattermostJson(obj); if (mattermostJ) return mattermostJ;
+    const notionJ = parseNotionJson(obj); if (notionJ) return notionJ;
+    const trelloJ = parseTrelloJson(obj); if (trelloJ) return trelloJ;
+    const asanaJ = parseAsanaJson(obj); if (asanaJ) return asanaJ;
+    const hubspotJ = parseHubspotJson(obj); if (hubspotJ) return hubspotJ;
+
     // ── Batch 121 JSON parsers — Azure Container Registry, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner
     const acrJ = parseAzureContainerRegistryJson(obj); if (acrJ) return acrJ;
     const azMonitorJ = parseAzureMonitorJson(obj); if (azMonitorJ) return azMonitorJ;
@@ -39711,6 +39891,29 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 122 — Mattermost, Notion, Trello, Asana, HubSpot ─────────────────────────────────────
+
+  // 762. Mattermost audit event
+  if (/\b(?:mattermost[.\-]server|mattermost[.\-]audit|mm[.\-]server)\b/i.test(trimmed) && /\b(?:mattermost_version=|team=|action=post_message|action=login|action=channel_deleted)\b/i.test(trimmed)) {
+    const parsed = parseMattermostSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 763. Notion audit event
+  if (/\b(?:notion[.\-]audit|notion[.\-]agent|notion[.\-]server)\b/i.test(trimmed) && /\b(?:notion_version=|workspace=|action=page_exported|action=page_deleted|action=member_removed)\b/i.test(trimmed)) {
+    const parsed = parseNotionSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 764. Trello audit event
+  if (/\b(?:trello[.\-]audit|atlassian[.\-]trello)\b/i.test(trimmed) && /\b(?:trello_version=|board=|action=addMemberToBoard|action=makeAdminOfBoard)\b/i.test(trimmed)) {
+    const parsed = parseTrelloSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 765. Asana audit event
+  if (/\b(?:asana[.\-]audit|asana[.\-]agent)\b/i.test(trimmed) && /\b(?:asana_version=|workspace=|event=task_deleted|event=workspace_export)\b/i.test(trimmed)) {
+    const parsed = parseAsanaSyslog(trimmed); if (parsed) return parsed;
+  }
+  // 766. HubSpot CRM audit event
+  if (/\b(?:hubspot[.\-]audit|hubspot[.\-]agent)\b/i.test(trimmed) && /\b(?:hubspot_version=|portal=|action=contact_export|action=deal_deleted)\b/i.test(trimmed)) {
+    const parsed = parseHubspotSyslog(trimmed); if (parsed) return parsed;
+  }
+
   // ── Batch 121 — Azure Container Registry, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner ──────────
 
   // 757. Azure Container Registry
@@ -43383,6 +43586,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 122: Mattermost, Notion, Trello, Asana, HubSpot ────────────────────────────────────────
+  { name: "Mattermost (syslog)", format: "Syslog/Text", vendors: "Mattermost open-source team messaging audit syslog", detector: "mattermost-server|mm-server keyword with mattermost_version=|action=post_message|action=channel_deleted fields" },
+  { name: "Notion (syslog)", format: "Syslog/Text", vendors: "Notion workspace audit syslog", detector: "notion-audit keyword with notion_version=|workspace=|action=page_exported|action=member_removed fields" },
+  { name: "Trello (syslog)", format: "Syslog/Text", vendors: "Trello board audit syslog (Atlassian)", detector: "trello-audit|atlassian-trello keyword with trello_version=|board=|action=addMemberToBoard fields" },
+  { name: "Asana (syslog)", format: "Syslog/Text", vendors: "Asana project management audit syslog", detector: "asana-audit keyword with asana_version=|workspace=|event=task_deleted|event=workspace_export fields" },
+  { name: "HubSpot (syslog)", format: "Syslog/Text", vendors: "HubSpot CRM audit syslog", detector: "hubspot-audit keyword with hubspot_version=|portal=|action=contact_export|records= fields" },
+  { name: "Mattermost (JSON)", format: "JSON", vendors: "Mattermost JSON audit event", detector: "user + action + team + mattermost_version in JSON" },
+  { name: "Notion (JSON)", format: "JSON", vendors: "Notion JSON audit event", detector: "user/actor + workspace + action/event.type + notion_version in JSON" },
+  { name: "Trello (JSON)", format: "JSON", vendors: "Trello JSON audit event", detector: "user/idMemberCreator + board + action/type + trello_version in JSON" },
+  { name: "Asana (JSON)", format: "JSON", vendors: "Asana JSON audit event", detector: "user/created_by.email + workspace + event/type + asana_version in JSON" },
+  { name: "HubSpot (JSON)", format: "JSON", vendors: "HubSpot CRM JSON audit event", detector: "user + portal/portalId + action/eventType + hubspot_version in JSON" },
 
   // ── Batch 121: Azure Container Registry, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner ─────────────
   { name: "Azure Container Registry (syslog)", format: "Syslog/Text", vendors: "Azure ACR container image push/pull audit syslog", detector: "azure-container-registry|acr-agent keyword with acr_version=|registry=|action=push|action=delete fields" },
