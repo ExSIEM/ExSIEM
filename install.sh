@@ -1,7 +1,9 @@
 #!/bin/bash
 # ExSIEM Production Installer
 # Ubuntu 22.04 LTS / 24.04 LTS
-# Usage: sudo bash install.sh
+# Usage: sudo bash install.sh [--dir /custom/path] [--port 5000]
+#   Or set env vars before running:
+#     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
 
 set -e
 
@@ -9,17 +11,45 @@ set -e
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
 
-# ── Config ─────────────────────────────────────────────────────────────────────
-INSTALL_DIR="/opt/exsiem"
-SERVICE_USER="exsiem"
-DB_NAME="exsiem_db"
-DB_USER="exsiem_user"
+# ── Config — all overridable via CLI flags or environment variables ─────────────
+# CLI flags: --dir, --port, --db-name, --db-user, --service-user
+# Env vars:  EXSIEM_INSTALL_DIR, EXSIEM_PORT, EXSIEM_DB_NAME, EXSIEM_DB_USER,
+#            EXSIEM_SERVICE_USER
+INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
+APP_PORT="${EXSIEM_PORT:-5000}"
+SERVICE_USER="${EXSIEM_SERVICE_USER:-exsiem}"
+DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
+DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 DB_PASSWORD=""
 NGINX_AVAILABLE="/etc/nginx/sites-available"
 NGINX_ENABLED="/etc/nginx/sites-enabled"
 GITHUB_REPO="https://github.com/Arkus626/ExSIEM-fixed.git"
 MIN_DISK_GB=10
 MIN_RAM_MB=2048
+
+# Parse CLI flags
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dir)          INSTALL_DIR="$2";  shift 2 ;;
+        --port)         APP_PORT="$2";     shift 2 ;;
+        --db-name)      DB_NAME="$2";      shift 2 ;;
+        --db-user)      DB_USER="$2";      shift 2 ;;
+        --service-user) SERVICE_USER="$2"; shift 2 ;;
+        --help|-h)
+            echo "Usage: sudo bash install.sh [options]"
+            echo "  --dir <path>         Install directory (default: /opt/exsiem)"
+            echo "  --port <n>           App port        (default: 5000)"
+            echo "  --db-name <name>     Database name   (default: exsiem_db)"
+            echo "  --db-user <user>     DB user         (default: exsiem_user)"
+            echo "  --service-user <u>   System user     (default: exsiem)"
+            echo ""
+            echo "Env vars: EXSIEM_INSTALL_DIR, EXSIEM_PORT, EXSIEM_DB_NAME,"
+            echo "          EXSIEM_DB_USER, EXSIEM_SERVICE_USER"
+            exit 0
+            ;;
+        *) echo "Unknown option: $1. Use --help for usage."; exit 1 ;;
+    esac
+done
 
 # ── Installer Logging ──────────────────────────────────────────────────────────
 INSTALLER_LOG_DIR="/var/log/exsiem-installer"
@@ -278,7 +308,19 @@ SQL
             -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null
     fi
 
-    print_success "Database '${DB_NAME}' ready"
+    # Write .pgpass so subsequent psql/pg_dump calls don't need -W
+    # Format: hostname:port:database:username:password
+    local pgpass_file
+    pgpass_file=$(eval echo "~${SERVICE_USER}/.pgpass")
+    mkdir -p "$(dirname "$pgpass_file")" 2>/dev/null || true
+    printf 'localhost:5432:%s:%s:%s\n' "${DB_NAME}" "${DB_USER}" "${DB_PASSWORD}" \
+        > "$pgpass_file"
+    # Also include wildcard entry for pg_dump, drizzle-kit, etc.
+    printf 'localhost:5432:*:%s:%s\n' "${DB_USER}" "${DB_PASSWORD}" \
+        >> "$pgpass_file"
+    chmod 600 "$pgpass_file"
+    chown "${SERVICE_USER}:${SERVICE_USER}" "$pgpass_file" 2>/dev/null || true
+    print_success "Database '${DB_NAME}' ready (.pgpass written for ${SERVICE_USER})"
 }
 
 # ── Application ────────────────────────────────────────────────────────────────
@@ -319,14 +361,25 @@ setup_application() {
 
     if [[ ! -d "$INSTALL_DIR/node_modules" ]]; then
         print_status "Installing dependencies (this may take a few minutes)..."
-        sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci
+        if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci 2>&1; then
+            print_error "npm ci failed — check npm output above."
+            print_error "Possible fixes: ensure package-lock.json is committed, check npm registry access."
+            exit 1
+        fi
+        # Verify node_modules actually populated
+        [[ -d "$INSTALL_DIR/node_modules" ]] || \
+            { print_error "npm ci reported success but node_modules is missing."; exit 1; }
+        print_success "Dependencies installed"
     else
         print_status "Dependencies already present — skipping npm install"
     fi
 
     if [[ ! -f "$INSTALL_DIR/dist/index.js" ]]; then
         print_status "Building..."
-        sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm run build
+        if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm run build 2>&1; then
+            print_error "Build failed — see npm output above."
+            exit 1
+        fi
     else
         print_status "Pre-built dist found — skipping build"
     fi
@@ -353,7 +406,7 @@ NODE_ENV=production
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
-PORT=5000
+PORT=${APP_PORT}
 HOST=0.0.0.0
 COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
@@ -400,10 +453,23 @@ init_database() {
     cd "$INSTALL_DIR"
     set -a; source "$INSTALL_DIR/.env"; set +a
 
+    # Point PGPASSFILE at the .pgpass we created for the service user so
+    # drizzle-kit and psql tools can authenticate without re-reading .env.
+    local pgpass_file
+    pgpass_file="$INSTALL_DIR/.pgpass"
+    if [[ ! -f "$pgpass_file" ]]; then
+        # Fallback: write an ephemeral .pgpass next to .env
+        printf 'localhost:5432:*:%s:%s\n' "${DB_USER}" "${DB_PASSWORD}" \
+            > "$pgpass_file"
+        chmod 600 "$pgpass_file"
+        chown "${SERVICE_USER}:${SERVICE_USER}" "$pgpass_file" 2>/dev/null || true
+    fi
+
     # --force auto-approves sequence/table drop-recreate statements that drizzle-kit
     # flags as destructive when pushing to a partially-initialized or re-used database.
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
+        PGPASSFILE="$pgpass_file" \
         npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1; _dk_rc=$?
     cat /tmp/drizzle-push.log
     if [[ $_dk_rc -ne 0 ]]; then
@@ -534,7 +600,7 @@ EOF
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
         local healthy=false
         for i in $(seq 1 24); do
-            if curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
+            if curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
                 healthy=true; break
             fi
             sleep 5
@@ -580,7 +646,7 @@ start() {
     fi
 
     # Start ExSIEM
-    if ! curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
+    if ! curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
         sudo -u "\$SERVICE_USER" nohup "\$NODE_BIN" \
             --env-file="\$INSTALL_DIR/.env" "\$INSTALL_DIR/dist/index.js" \
             > "\$LOG_DIR/exsiem.log" 2>&1 &
@@ -600,7 +666,7 @@ case "\$1" in
     stop)    stop ;;
     restart) stop; sleep 2; start ;;
     status)
-        curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1 \
+        curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1 \
             && echo "ExSIEM is running" || echo "ExSIEM is stopped"
         ;;
     *)  echo "Usage: \$0 {start|stop|restart|status}"; exit 1 ;;
@@ -619,7 +685,7 @@ INITD
         print_status "Waiting for ExSIEM to become healthy (up to 2 min)..."
         local healthy=false
         for i in $(seq 1 24); do
-            if curl -sf http://127.0.0.1:5000/api/health >/dev/null 2>&1; then
+            if curl -sf http://127.0.0.1:${APP_PORT}/api/health >/dev/null 2>&1; then
                 healthy=true; break
             fi
             sleep 5
@@ -638,9 +704,10 @@ INITD
 configure_nginx() {
     print_step "Nginx reverse proxy"
 
-    cat > "$NGINX_AVAILABLE/exsiem" <<'NGINX'
+    # Unquoted heredoc so ${APP_PORT} expands; nginx's own $vars are escaped with \
+    cat > "$NGINX_AVAILABLE/exsiem" <<NGINX
 upstream exsiem_backend {
-    server 127.0.0.1:5000;
+    server 127.0.0.1:${APP_PORT};
     keepalive 32;
 }
 
@@ -651,13 +718,13 @@ server {
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
-        proxy_set_header   Upgrade    $http_upgrade;
+        proxy_set_header   Upgrade    \$http_upgrade;
         proxy_set_header   Connection 'upgrade';
-        proxy_set_header   Host       $host;
-        proxy_set_header   X-Real-IP  $remote_addr;
-        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto $scheme;
-        proxy_cache_bypass $http_upgrade;
+        proxy_set_header   Host       \$host;
+        proxy_set_header   X-Real-IP  \$remote_addr;
+        proxy_set_header   X-Forwarded-For   \$proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto \$scheme;
+        proxy_cache_bypass \$http_upgrade;
         proxy_redirect     off;
         proxy_connect_timeout 60s;
         proxy_send_timeout    60s;
@@ -766,14 +833,14 @@ display_summary() {
     [[ -z "$ip" ]] && ip="your-server-ip"
 
     # Determine the actual port the UI is reachable on.
-    # Probe nginx first (port 80), then fall back to the direct app port (5000).
+    # Probe nginx first (port 80), then fall back to the direct app port.
     local ui_url app_url
     if curl -sf --max-time 3 "http://127.0.0.1/api/health" >/dev/null 2>&1; then
         ui_url="http://${ip}"
         app_url="http://${ip}/api/logs/ingest"
-    elif curl -sf --max-time 3 "http://127.0.0.1:5000/api/health" >/dev/null 2>&1; then
-        ui_url="http://${ip}:5000"
-        app_url="http://${ip}:5000/api/logs/ingest"
+    elif curl -sf --max-time 3 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
+        ui_url="http://${ip}:${APP_PORT}"
+        app_url="http://${ip}:${APP_PORT}/api/logs/ingest"
     else
         # Neither responded in time — default to nginx URL; nginx may still be starting.
         ui_url="http://${ip}"
