@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.6** | Free & Open Source | Enterprise-Grade Security | **3,567+ Log Parsers (330 Batches)**
+**Version 1.3.7** | Free & Open Source | Enterprise-Grade Security | **3,617+ Log Parsers (335 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,567+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,617+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,567+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,617+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,567+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,617+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,567+ log parsers** built across **330 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,617+ log parsers** built across **335 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -467,6 +467,11 @@ All formats produce the same normalized output:
 | 328 | Extended Endpoint Telemetry (CrowdStrike Falcon LogScale, SentinelOne Storyline, MS Defender XDR Telemetry, Cortex XDR Telemetry, Trend Micro Vision One Telemetry) |
 | 329 | Extended Cloud Logging Aggregators (Datadog Logs, New Relic Logs, Logz.io, Sumo Logic Logs ext, Better Stack/Logtail) |
 | 330 | Extended CTI Feeds (AlienVault OTX ext, Mandiant Threat Intelligence ext, CrowdStrike Falcon Intel, Recorded Future Intel ext, IBM X-Force Exchange ext) |
+| 331 | Extended Identity Providers (Okta Workforce Identity ext, Microsoft Entra ID ext, Google Workspace Cloud Identity ext, Ping Identity DaVinci, Auth0/Okta Audit) |
+| 332 | Extended Mainframe Security (IBM RACF ext, CA ACF2/Broadcom, CA Top Secret/Broadcom, z/OS Audit ext, BMC AMI Security) |
+| 333 | Extended Storage Security (Pure Storage Audit, NetApp ONTAP Audit ext, Dell EMC Audit ext, HPE 3PAR Audit, Hitachi Vantara Audit) |
+| 334 | Extended Backup Verification (Veeam Backup Verification ext, Cohesity DataLock, Rubrik Air-Gap, Commvault Air-Gap Backup, Druva Inviolable Backup) |
+| 335 | Extended Cloud Network Detection (AWS GuardDuty Network ext, Azure Network Watcher Threat, GCP VPC Service Controls ext, AWS VPC Lattice, Azure Application Gateway WAF ext) |
 
 ### Platform Coverage by Category
 
@@ -1075,6 +1080,21 @@ Datadog Logs, New Relic Logs, Logz.io, Sumo Logic Logs (extended), Better Stack 
 
 **Extended Cyber Threat Intelligence Feeds**
 AlienVault OTX (extended), Mandiant Threat Intelligence (extended), CrowdStrike Falcon Intel, Recorded Future Intel (extended), IBM X-Force Exchange (extended)
+
+**Extended Identity Providers**
+Okta Workforce Identity (extended), Microsoft Entra ID (extended), Google Workspace Cloud Identity (extended), Ping Identity DaVinci, Auth0 (Okta) Audit
+
+**Extended Mainframe Security**
+IBM RACF (extended), CA ACF2 (Broadcom), CA Top Secret (Broadcom), z/OS Audit (extended), BMC AMI Security
+
+**Extended Storage Security**
+Pure Storage Audit, NetApp ONTAP Audit (extended), Dell EMC Audit (extended), HPE 3PAR Audit, Hitachi Vantara Audit
+
+**Extended Backup Verification**
+Veeam Backup Verification (extended), Cohesity DataLock, Rubrik Air-Gap, Commvault Air-Gap Backup, Druva Inviolable Backup
+
+**Extended Cloud Network Detection**
+AWS GuardDuty Network (extended), Azure Network Watcher Threat, GCP VPC Service Controls (extended), AWS VPC Lattice, Azure Application Gateway WAF (extended)
 
 ---
 
