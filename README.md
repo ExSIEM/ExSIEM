@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.3.7** | Free & Open Source | Enterprise-Grade Security | **3,617+ Log Parsers (335 Batches)**
+**Version 1.3.8** | Free & Open Source | Enterprise-Grade Security | **3,667+ Log Parsers (340 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 3,617+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 3,667+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,617+ parsers, all formats)   │
+  ──────────────────►  Log Parser (3,667+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,617+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,667+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,617+ log parsers** built across **335 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,667+ log parsers** built across **340 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -472,6 +472,11 @@ All formats produce the same normalized output:
 | 333 | Extended Storage Security (Pure Storage Audit, NetApp ONTAP Audit ext, Dell EMC Audit ext, HPE 3PAR Audit, Hitachi Vantara Audit) |
 | 334 | Extended Backup Verification (Veeam Backup Verification ext, Cohesity DataLock, Rubrik Air-Gap, Commvault Air-Gap Backup, Druva Inviolable Backup) |
 | 335 | Extended Cloud Network Detection (AWS GuardDuty Network ext, Azure Network Watcher Threat, GCP VPC Service Controls ext, AWS VPC Lattice, Azure Application Gateway WAF ext) |
+| 336 | Extended XDR (CrowdStrike Falcon Insight XDR, SentinelOne Singularity XDR, Microsoft Sentinel XDR, Cortex XDR ext, Trellix XDR/FireEye-McAfee) |
+| 337 | Extended Email Gateway (Proofpoint Email Protection ext, Mimecast Email Security ext, Cisco Secure Email ext, MS Defender for O365 ext, Barracuda Email Gateway ext) |
+| 338 | Extended Cloud Audit Logs (AWS CloudTrail Lake, Azure Monitor Activity Logs, GCP Cloud Logging Audit, Oracle Cloud Activity, IBM Cloud Activity Tracker ext) |
+| 339 | Extended Identity Threat Detection (MS Defender for Identity ext ITDR, CrowdStrike Falcon Identity Protection, Silverfort, Authomize ITDR, Oort Identity) |
+| 340 | Extended Public Cloud Native Security (AWS Inspector ext, AWS Detective ext, Azure Sentinel Fusion, GCP Chronicle ext, AWS Config Conformance Pack) |
 
 ### Platform Coverage by Category
 
@@ -1095,6 +1100,21 @@ Veeam Backup Verification (extended), Cohesity DataLock, Rubrik Air-Gap, Commvau
 
 **Extended Cloud Network Detection**
 AWS GuardDuty Network (extended), Azure Network Watcher Threat, GCP VPC Service Controls (extended), AWS VPC Lattice, Azure Application Gateway WAF (extended)
+
+**Extended XDR**
+CrowdStrike Falcon Insight XDR, SentinelOne Singularity XDR, Microsoft Sentinel XDR, Cortex XDR (extended), Trellix XDR (FireEye / McAfee)
+
+**Extended Email Gateway**
+Proofpoint Email Protection (extended), Mimecast Email Security (extended), Cisco Secure Email (extended), Microsoft Defender for Office 365 (extended), Barracuda Email Gateway (extended)
+
+**Extended Cloud Audit Logs**
+AWS CloudTrail Lake, Azure Monitor Activity Logs, GCP Cloud Logging Audit, Oracle Cloud Activity, IBM Cloud Activity Tracker (extended)
+
+**Extended Identity Threat Detection**
+Microsoft Defender for Identity (extended ITDR), CrowdStrike Falcon Identity Protection, Silverfort, Authomize ITDR, Oort Identity
+
+**Extended Public Cloud Native Security**
+AWS Inspector (extended), AWS Detective (extended), Azure Sentinel Fusion, GCP Chronicle (extended), AWS Config Conformance Pack
 
 ---
 
