@@ -1,6 +1,6 @@
 # ExSIEM — Open Source SIEM Platform
 
-**Version 1.0.4** | Free & Open Source | Enterprise-Grade Security | **2,467+ Log Parsers (220 Batches)**
+**Version 1.0.5** | Free & Open Source | Enterprise-Grade Security | **2,517+ Log Parsers (225 Batches)**
 
 ExSIEM is a fully open-source Security Information and Event Management platform that rivals commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop with CPU-only AI to massive GPU farms processing millions of events per second.
 
@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 42 out-of-box correlation rules, 2,467+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 2,517+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -139,7 +139,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (2,467+ parsers, all formats)   │
+  ──────────────────►  Log Parser (2,517+ parsers, all formats)   │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Real-Time Pipeline                         │
@@ -193,13 +193,13 @@ Navigate to **AI Analyst** and type a natural language query:
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**2,467+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
+**2,517+ Log Parsers** — see [Log Parser Coverage](#log-parser-coverage) below.
 
 ---
 
 ## Log Parser Coverage
 
-ExSIEM ships with **2,467+ log parsers** built across **220 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **2,517+ log parsers** built across **225 parser batches** in `server/logParsers.ts`. Every parser normalizes its input — regardless of format — into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 ### Supported Input Formats
 
@@ -357,6 +357,11 @@ All formats produce the same normalized output:
 | 218 | Extended WAF / Bot (Cloudflare WAF ext, AWS WAF ext, Akamai Kona ext, Fastly WAF, Signal Sciences ext) |
 | 219 | Security Metrics / KPI (Splunk ITSI, ServiceNow SecOps ext, Devo ext, Swimlane ext, Rapid7 InsightOps) |
 | 220 | Extended Authentication (Duo Security ext, RSA SecurID ext, HYPR, Secret Double Octopus, Beyond Identity) |
+| 221 | API Gateway Security (Kong Gateway, Apigee/Google, AWS API Gateway ext, Azure API Management, MuleSoft Anypoint) |
+| 222 | Database Activity Monitoring Extended (IBM Guardium ext, McAfee Database Security, Imperva Sonar, Trustwave DbProtect, DataSunrise) |
+| 223 | Extended Firewall (Palo Alto ext analytics, FortiGate ext, Check Point ext, Cisco Firepower ext, Juniper SRX ext) |
+| 224 | Security Orchestration Extended (Cortex XSOAR ext, Splunk SOAR ext, Microsoft Sentinel SOAR, IBM SOAR ext, ServiceNow ITSM Security) |
+| 225 | Extended Log Collection (Elastic Beats ext, Fluentd ext, Logstash ext, Vector/Datadog, OpenTelemetry Collector) |
 
 ### Platform Coverage by Category
 
@@ -635,6 +640,21 @@ Splunk ITSI, ServiceNow SecOps (extended), Devo (extended), Swimlane (extended),
 
 **Extended Authentication**
 Duo Security (extended), RSA SecurID (extended), HYPR Passwordless, Secret Double Octopus, Beyond Identity
+
+**API Gateway Security**
+Kong Gateway, Apigee (Google Cloud), AWS API Gateway (extended), Azure API Management, MuleSoft Anypoint
+
+**Database Activity Monitoring Extended**
+IBM Guardium (extended), McAfee Database Security, Imperva Sonar, Trustwave DbProtect, DataSunrise
+
+**Extended Firewall**
+Palo Alto Networks (extended analytics), Fortinet FortiGate (extended), Check Point (extended), Cisco Firepower (extended), Juniper SRX (extended)
+
+**Security Orchestration Extended**
+Cortex XSOAR (extended), Splunk SOAR (extended), Microsoft Sentinel SOAR, IBM SOAR / Resilient (extended), ServiceNow ITSM Security
+
+**Extended Log Collection**
+Elastic Beats (extended), Fluentd (extended), Logstash (extended), Vector (Datadog), OpenTelemetry Collector
 
 ---
 
