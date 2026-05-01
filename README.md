@@ -125,7 +125,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 22 out-of-box correlation rules, 1,330+ log parsers, 60 MITRE technique detectors
+- **Works Day One** — 42 out-of-box correlation rules, 1,330+ log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF (ArcSight), LEEF (QRadar), file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -189,7 +189,7 @@ Navigate to **AI Analyst** and type a natural language query:
 
 ## Out-of-Box Detection
 
-**22 Correlation Rules**: brute force, password spray, lockout, sudo abuse, admin group add, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware, shadow copy deletion, data exfil, DNS tunneling, port scanning.
+**42 Correlation Rules** covering 9 MITRE ATT&CK tactics: brute force (low + critical threshold), password spray, account lockout, sudo/su abuse, admin group add, SQLi, web shells, CVE exploits, encoded PowerShell, reverse shells, log clearing, AV/security tool disabled, credential dumping, shadow file access, PsExec, pass-the-hash, ransomware, shadow copy deletion, data exfiltration, DNS tunneling, port scan — plus: Kerberos ticket attacks (pass-the-ticket, golden/silver ticket), DCOM lateral movement, SMB admin share abuse, LSASS dump, SAM/NTDS access, scheduled task persistence, registry run key persistence, new service installation, AMSI/ETW bypass, UAC bypass, timestomping, Cobalt Strike beacon, C2 beaconing, VPN brute force, phishing link clicked, Active Directory enumeration (BloodHound/SharpHound), cloud storage public exposure, cloud IAM privilege escalation, suspicious cloud API activity, container escape.
 
 **60 MITRE Techniques** across all 14 tactics.
 
