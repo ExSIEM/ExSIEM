@@ -5482,6 +5482,105 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 109 — Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard ─────────────────────
+
+// Notary v2 / TUF syslog
+//   notary-server: artifact=NTV-registry.io/myapp:v1.2.3 signer=ci-key src_ip=10.1.2.3 action=sign result=verified notary_version=1.1.0
+function parseNotarySyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:notary[.\-]server|notary[.\-]signer|tuf[.\-]server|tuf[.\-]client)\b/i.test(line)) return null;
+  if (!/\b(?:artifact=NTV-|notary_alert=|signer=|notary_version=|action=sign|action=verify|result=verified)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const artifact = line.match(/artifact=([\w.\-:/]+)/i)?.[1];
+  const signer = line.match(/signer=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1];
+  const result = line.match(/result=([\w]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error || result === "failed" ? "error" : "info";
+  return {
+    timestamp: ts, source: "notary", level: lvl, category: "supply-chain-security",
+    message: `Notary: artifact=${artifact ?? "?"}${signer ? ` signer=${signer}` : ""}${srcIp ? ` src=${srcIp}` : ""}${action ? ` action=${action}` : ""}${result ? ` result=${result}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, action, rawLine: line, parserUsed: "notary-syslog",
+  };
+}
+
+// Docker Scout syslog
+//   docker-scout: image=DST-registry.io/app:latest cve_count=3 critical_count=1 src_ip=10.2.3.4 policy=allowed scout_version=1.2.0
+function parseDockerScoutSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:docker[.\-]scout|scout[.\-]server|scout[.\-]cli|scout[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:image=DST-|scout_alert=|cve_count=|scout_version=|critical_count=|policy=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const image = line.match(/image=([\w.\-:/]+)/i)?.[1];
+  const cveCount = line.match(/cve_count=(\d+)/i)?.[1];
+  const critCount = line.match(/critical_count=(\d+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const policy = line.match(/policy=([\w]+)/i)?.[1];
+  const lvl = (critCount && parseInt(critCount, 10) > 0) ? "error" : (cveCount && parseInt(cveCount, 10) > 0) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "docker-scout", level: lvl, category: "container-security",
+    message: `DockerScout: image=${image ?? "?"}${cveCount ? ` cves=${cveCount}` : ""}${critCount ? ` critical=${critCount}` : ""}${policy ? ` policy=${policy}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "docker-scout-syslog",
+  };
+}
+
+// Clair vulnerability scanner syslog
+//   clair-server: image=CLR-quay.io/app:v2.0 layer=sha256:abc123 vulnerabilities=8 high_count=2 src_ip=10.3.4.5 clair_version=4.7.0
+function parseClairSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:clair[.\-]server|clair[.\-]indexer|clair[.\-]matcher|clair[.\-]notifier)\b/i.test(line)) return null;
+  if (!/\b(?:image=CLR-|clair_alert=|layer=sha256:|clair_version=|vulnerabilities=|high_count=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const image = line.match(/image=([\w.\-:/]+)/i)?.[1];
+  const vulnCount = line.match(/vulnerabilities=(\d+)/i)?.[1];
+  const highCount = line.match(/high_count=(\d+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : (highCount && parseInt(highCount, 10) > 0) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "clair", level: lvl, category: "container-security",
+    message: `Clair: image=${image ?? "?"}${vulnCount ? ` vulnerabilities=${vulnCount}` : ""}${highCount ? ` high=${highCount}` : ""}${srcIp ? ` src=${srcIp}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "clair-syslog",
+  };
+}
+
+// Zarf (DoD supply chain) syslog
+//   zarf-agent: package=ZRF-my-app-package component=nginx src_ip=10.4.5.6 action=deploy result=success zarf_version=0.32.0
+function parseZarfSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:zarf[.\-]agent|zarf[.\-]server|zarf[.\-]cli|zarf[.\-]registry)\b/i.test(line)) return null;
+  if (!/\b(?:package=ZRF-|zarf_alert=|component=|zarf_version=|action=deploy|action=publish|result=success)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const pkg = line.match(/package=([\w.\-/]+)/i)?.[1];
+  const component = line.match(/component=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1];
+  const result = line.match(/result=([\w]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error || result === "failed" ? "error" : "info";
+  return {
+    timestamp: ts, source: "zarf", level: lvl, category: "supply-chain-security",
+    message: `Zarf: package=${pkg ?? "?"}${component ? ` component=${component}` : ""}${srcIp ? ` src=${srcIp}` : ""}${action ? ` action=${action}` : ""}${result ? ` result=${result}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, action, rawLine: line, parserUsed: "zarf-syslog",
+  };
+}
+
+// OpenSSF Scorecard syslog
+//   scorecard-server: repo=OSS-github.com/org/myrepo score=7.5 src_ip=10.5.6.7 checks_passed=14 checks_failed=3 scorecard_version=5.0.0
+function parseOpenSSFScorecardSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:scorecard[.\-]server|scorecard[.\-]agent|scorecard[.\-]cli|openssf[.\-]scorecard)\b/i.test(line)) return null;
+  if (!/\b(?:repo=OSS-|scorecard_alert=|score=|scorecard_version=|checks_passed=|checks_failed=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const repo = line.match(/repo=([\w.\-/:]+)/i)?.[1];
+  const score = line.match(/score=([\d.]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const checksFailed = line.match(/checks_failed=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : (checksFailed && parseInt(checksFailed, 10) > 5) ? "warn" : "info";
+  return {
+    timestamp: ts, source: "openssf-scorecard", level: lvl, category: "supply-chain-security",
+    message: `OpenSSFScorecard: repo=${repo ?? "?"}${score ? ` score=${score}` : ""}${checksFailed ? ` failed=${checksFailed}` : ""}${srcIp ? ` src=${srcIp}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "openssf-scorecard-syslog",
+  };
+}
+
 // ── Batch 108 — Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA Authentication, Duo Security ─
 
 // Senhasegura PAM syslog
@@ -10736,6 +10835,63 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 109 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Notary v2/TUF JSON event
+//   { "artifact": "NTV-registry.io/myapp:v1.2.3", "signer": "ci-key", "action": "sign", "result": "verified", "notary_version": "1.1.0" }
+function parseNotaryJson(obj: any): NormalizedLog | null {
+  if (!obj?.artifact || !/^NTV-/i.test(obj.artifact)) return null;
+  if (!obj?.notary_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.result === "failed" || obj.error ? "error" : "info");
+  const msg = obj.message ?? `Notary artifact=${obj.artifact} signer=${obj.signer ?? "?"} action=${obj.action ?? "?"} result=${obj.result ?? "?"}`;
+  return { timestamp: ts, source: "notary", level: lvl, category: "supply-chain-security", message: msg, sourceIp: obj.src_ip, action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "notary-json" };
+}
+
+// Docker Scout JSON event
+//   { "image": "DST-registry.io/app:latest", "cve_count": 3, "critical_count": 1, "policy": "allowed", "scout_version": "1.2.0" }
+function parseDockerScoutJson(obj: any): NormalizedLog | null {
+  if (!obj?.image || !/^DST-/i.test(obj.image)) return null;
+  if (!obj?.scout_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.critical_count > 0 ? "error" : obj.cve_count > 0 ? "warn" : "info");
+  const msg = obj.message ?? `DockerScout image=${obj.image} cves=${obj.cve_count ?? 0} critical=${obj.critical_count ?? 0} policy=${obj.policy ?? "?"}`;
+  return { timestamp: ts, source: "docker-scout", level: lvl, category: "container-security", message: msg, sourceIp: obj.src_ip, rawLine: JSON.stringify(obj), parserUsed: "docker-scout-json" };
+}
+
+// Clair vulnerability scanner JSON event
+//   { "image": "CLR-quay.io/app:v2.0", "vulnerabilities": 8, "high_count": 2, "clair_version": "4.7.0" }
+function parseClairJson(obj: any): NormalizedLog | null {
+  if (!obj?.image || !/^CLR-/i.test(obj.image)) return null;
+  if (!obj?.clair_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : obj.high_count > 0 ? "warn" : "info");
+  const msg = obj.message ?? `Clair image=${obj.image} vulnerabilities=${obj.vulnerabilities ?? 0} high=${obj.high_count ?? 0}`;
+  return { timestamp: ts, source: "clair", level: lvl, category: "container-security", message: msg, sourceIp: obj.src_ip, rawLine: JSON.stringify(obj), parserUsed: "clair-json" };
+}
+
+// Zarf supply chain JSON event
+//   { "package": "ZRF-my-app-package", "component": "nginx", "action": "deploy", "result": "success", "zarf_version": "0.32.0" }
+function parseZarfJson(obj: any): NormalizedLog | null {
+  if (!obj?.package || !/^ZRF-/i.test(obj.package)) return null;
+  if (!obj?.zarf_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.result === "failed" || obj.error ? "error" : "info");
+  const msg = obj.message ?? `Zarf package=${obj.package} component=${obj.component ?? "?"} action=${obj.action ?? "?"} result=${obj.result ?? "?"}`;
+  return { timestamp: ts, source: "zarf", level: lvl, category: "supply-chain-security", message: msg, sourceIp: obj.src_ip, action: obj.action, rawLine: JSON.stringify(obj), parserUsed: "zarf-json" };
+}
+
+// OpenSSF Scorecard JSON event
+//   { "repo": "OSS-github.com/org/myrepo", "score": 7.5, "checks_passed": 14, "checks_failed": 3, "scorecard_version": "5.0.0" }
+function parseOpenSSFScorecardJson(obj: any): NormalizedLog | null {
+  if (!obj?.repo || !/^OSS-/i.test(obj.repo)) return null;
+  if (!obj?.scorecard_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : obj.checks_failed > 5 ? "warn" : "info");
+  const msg = obj.message ?? `OpenSSFScorecard repo=${obj.repo} score=${obj.score ?? "?"} failed=${obj.checks_failed ?? 0}`;
+  return { timestamp: ts, source: "openssf-scorecard", level: lvl, category: "supply-chain-security", message: msg, sourceIp: obj.src_ip, rawLine: JSON.stringify(obj), parserUsed: "openssf-scorecard-json" };
 }
 
 // ── Batch 108 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -33579,6 +33735,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 109 JSON parsers — Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard
+    const notaryJ = parseNotaryJson(obj); if (notaryJ) return notaryJ;
+    const dockerScoutJ = parseDockerScoutJson(obj); if (dockerScoutJ) return dockerScoutJ;
+    const clairJ = parseClairJson(obj); if (clairJ) return clairJ;
+    const zarfJ = parseZarfJson(obj); if (zarfJ) return zarfJ;
+    const scorecardJ = parseOpenSSFScorecardJson(obj); if (scorecardJ) return scorecardJ;
+
     // ── Batch 108 JSON parsers — Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA AuthMgr, Duo
     const senhaseguraJ = parseSenhaseguraJson(obj); if (senhaseguraJ) return senhaseguraJ;
     const arconPAMJ = parseArconPAMJson(obj); if (arconPAMJ) return arconPAMJ;
@@ -37388,6 +37551,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 109 — Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard ─────────────────────
+
+  // 692. Notary v2 / TUF
+  if (/\b(?:notary[.\-]server|notary[.\-]signer|tuf[.\-]server|tuf[.\-]client)\b/i.test(trimmed) && /\b(?:artifact=NTV-|notary_alert=|signer=|notary_version=|action=sign|action=verify|result=verified)\b/i.test(trimmed)) {
+    const parsed = parseNotarySyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 693. Docker Scout
+  if (/\b(?:docker[.\-]scout|scout[.\-]server|scout[.\-]cli|scout[.\-]agent)\b/i.test(trimmed) && /\b(?:image=DST-|scout_alert=|cve_count=|scout_version=|critical_count=|policy=)\b/i.test(trimmed)) {
+    const parsed = parseDockerScoutSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 694. Clair vulnerability scanner
+  if (/\b(?:clair[.\-]server|clair[.\-]indexer|clair[.\-]matcher|clair[.\-]notifier)\b/i.test(trimmed) && /\b(?:image=CLR-|clair_alert=|layer=sha256:|clair_version=|vulnerabilities=|high_count=)\b/i.test(trimmed)) {
+    const parsed = parseClairSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 695. Zarf supply chain
+  if (/\b(?:zarf[.\-]agent|zarf[.\-]server|zarf[.\-]cli|zarf[.\-]registry)\b/i.test(trimmed) && /\b(?:package=ZRF-|zarf_alert=|component=|zarf_version=|action=deploy|action=publish|result=success)\b/i.test(trimmed)) {
+    const parsed = parseZarfSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 696. OpenSSF Scorecard
+  if (/\b(?:scorecard[.\-]server|scorecard[.\-]agent|scorecard[.\-]cli|openssf[.\-]scorecard)\b/i.test(trimmed) && /\b(?:repo=OSS-|scorecard_alert=|score=|scorecard_version=|checks_passed=|checks_failed=)\b/i.test(trimmed)) {
+    const parsed = parseOpenSSFScorecardSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 108 — Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA Authentication, Duo Security ─
 
   // 687. Senhasegura PAM
@@ -40662,6 +40857,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 109: Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard ──────────────────────
+  { name: "Notary v2/TUF (syslog)", format: "Syslog/Text", vendors: "Notary v2 / The Update Framework syslog", detector: "notary-server|tuf-server keyword with artifact=NTV-|notary_version=|action=sign|result=verified fields" },
+  { name: "Docker Scout (syslog)", format: "Syslog/Text", vendors: "Docker Scout image vulnerability scanner syslog", detector: "docker-scout|scout-agent keyword with image=DST-|scout_version=|cve_count=|critical_count= fields" },
+  { name: "Clair (syslog)", format: "Syslog/Text", vendors: "Clair container image vulnerability scanner syslog", detector: "clair-server|clair-indexer keyword with image=CLR-|clair_version=|vulnerabilities=|high_count= fields" },
+  { name: "Zarf (syslog)", format: "Syslog/Text", vendors: "Zarf DoD software supply chain tool syslog", detector: "zarf-agent|zarf-cli keyword with package=ZRF-|zarf_version=|action=deploy|result=success fields" },
+  { name: "OpenSSF Scorecard (syslog)", format: "Syslog/Text", vendors: "OpenSSF Scorecard repository security scoring syslog", detector: "scorecard-server|openssf-scorecard keyword with repo=OSS-|scorecard_version=|score=|checks_failed= fields" },
+  { name: "Notary v2/TUF (JSON)", format: "JSON", vendors: "Notary v2/TUF JSON event", detector: "artifact (NTV-*) + signer + action + result + notary_version in JSON" },
+  { name: "Docker Scout (JSON)", format: "JSON", vendors: "Docker Scout image scanning JSON event", detector: "image (DST-*) + cve_count + critical_count + policy + scout_version in JSON" },
+  { name: "Clair (JSON)", format: "JSON", vendors: "Clair container vulnerability scanner JSON event", detector: "image (CLR-*) + vulnerabilities + high_count + clair_version in JSON" },
+  { name: "Zarf (JSON)", format: "JSON", vendors: "Zarf supply chain tool JSON event", detector: "package (ZRF-*) + component + action + result + zarf_version in JSON" },
+  { name: "OpenSSF Scorecard (JSON)", format: "JSON", vendors: "OpenSSF Scorecard JSON scan result", detector: "repo (OSS-*) + score + checks_passed + checks_failed + scorecard_version in JSON" },
 
   // ── Batch 108: Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA Authentication, Duo Security ──
   { name: "Senhasegura PAM (syslog)", format: "Syslog/Text", vendors: "Senhasegura privileged access management syslog", detector: "senhasegura-pam|senhasegura-proxy keyword with credential=SHG-|senhasegura_version=|action=checkout fields" },
