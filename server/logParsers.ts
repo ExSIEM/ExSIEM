@@ -5379,6 +5379,109 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 102 — Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid ────────────────────────
+
+// Milvus Vector DB syslog
+//   milvus-server: collection=MLV-col001 operation=search top_k=20 src_ip=10.1.2.3 latency_ms=80 nprobe=16 milvus_version=2.3 milvus_alert=0
+function parseMilvusSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:milvus[.\-]server|milvus[.\-]node|milvus[.\-]standalone|milvus[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:collection=MLV-|milvus_alert=|operation=search|operation=insert|operation=delete|milvus_version=|nprobe=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const collection = line.match(/collection=(MLV-\S+)/)?.[1] ?? line.match(/collection=(\S+)/)?.[1];
+  const operation = line.match(/operation=(\S+)/)?.[1];
+  const topK = line.match(/top_k=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  return {
+    timestamp: ts, source: "milvus", level: "info", category: "vector-database",
+    message: `Milvus: collection=${collection ?? "?"}${operation ? ` op=${operation}` : ""}${topK ? ` top_k=${topK}` : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "milvus-syslog",
+  };
+}
+
+// Meilisearch syslog
+//   meilisearch-server: index=MEI-products-001 operation=search query_length=24 hits=15 latency_ms=12 src_ip=10.2.3.4 status=200 meilisearch_version=1.6 meilisearch_alert=0
+function parseMeilisearchSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:meilisearch[.\-]server|meilisearch[.\-]node|meilisearch[.\-]proxy|meilisearch[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:index=MEI-|meilisearch_alert=|operation=search|operation=add_documents|operation=update_index|meilisearch_version=|hits=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const index = line.match(/index=(MEI-\S+)/)?.[1] ?? line.match(/index=(\S+)/)?.[1];
+  const operation = line.match(/operation=(\S+)/)?.[1];
+  const hits = line.match(/hits=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /4\d{2}|5\d{2}/.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts, source: "meilisearch", level, category: "search-engine",
+    message: `Meilisearch: index=${index ?? "?"}${operation ? ` op=${operation}` : ""}${hits ? ` hits=${hits}` : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""} status=${status ?? "?"}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "meilisearch-syslog",
+  };
+}
+
+// Typesense syslog
+//   typesense-server: collection=TYP-products operation=search q=laptop results=8 latency_ms=6 src_ip=10.3.4.5 status=200 typesense_version=0.25 typesense_alert=0
+function parseTypesenseSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:typesense[.\-]server|typesense[.\-]node|typesense[.\-]cluster|typesense[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:collection=TYP-|typesense_alert=|operation=search|operation=index|operation=delete|typesense_version=|results=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const collection = line.match(/collection=(TYP-\S+)/)?.[1] ?? line.match(/collection=(\S+)/)?.[1];
+  const operation = line.match(/operation=(\S+)/)?.[1];
+  const results = line.match(/results=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const status = line.match(/status=(\d+)/)?.[1];
+  const level = /4\d{2}|5\d{2}/.test(status ?? "") ? "warning" : "info";
+  return {
+    timestamp: ts, source: "typesense", level, category: "search-engine",
+    message: `Typesense: collection=${collection ?? "?"}${operation ? ` op=${operation}` : ""}${results ? ` results=${results}` : ""}${latency ? ` lat=${latency}ms` : ""}${srcIp ? ` src=${srcIp}` : ""} status=${status ?? "?"}`,
+    sourceIp: srcIp, rawLine: line, parserUsed: "typesense-syslog",
+  };
+}
+
+// ClickHouse syslog
+//   clickhouse-server: user=analyst src_ip=10.4.5.6 database=analytics table=events query_kind=SELECT rows_read=1000000 latency_ms=320 error=access_denied ch_version=23.8 clickhouse_alert=1
+function parseClickHouseSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:clickhouse[.\-]server|clickhouse[.\-]keeper|clickhouse[.\-]cluster|ch[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:clickhouse_alert=|query_kind=SELECT|query_kind=INSERT|rows_read=|error=access_denied|ch_version=|clickhouse_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const database = line.match(/database=(\S+)/)?.[1];
+  const table = line.match(/table=(\S+)/)?.[1];
+  const queryKind = line.match(/query_kind=(\S+)/)?.[1];
+  const rowsRead = line.match(/rows_read=(\d+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const error = line.match(/error=(\S+)/)?.[1];
+  const level = error ? "warning" : "info";
+  return {
+    timestamp: ts, source: "clickhouse", level, category: "database",
+    message: `ClickHouse: user=${user ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${database ? ` db=${database}` : ""}${table ? `.${table}` : ""}${queryKind ? ` kind=${queryKind}` : ""}${rowsRead ? ` rows=${rowsRead}` : ""}${latency ? ` lat=${latency}ms` : ""}${error ? ` err=${error}` : ""}`,
+    user, sourceIp: srcIp, rawLine: line, parserUsed: "clickhouse-syslog",
+  };
+}
+
+// Apache Druid syslog
+//   druid-broker: user=etl_user src_ip=10.5.6.7 datasource=DRD-events query_type=topN latency_ms=450 rows_scanned=500000 error=query_timeout druid_version=28.0 druid_alert=1
+function parseApacheDruidSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:druid[.\-]broker|druid[.\-]coordinator|druid[.\-]overlord|druid[.\-]historical)\b/i.test(line)) return null;
+  if (!/\b(?:datasource=DRD-|druid_alert=|query_type=topN|query_type=groupBy|error=query_timeout|druid_version=|rows_scanned=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const user = line.match(/user=(\S+)/)?.[1];
+  const srcIp = line.match(/src_ip=(\S+)/)?.[1];
+  const datasource = line.match(/datasource=(DRD-\S+)/)?.[1] ?? line.match(/datasource=(\S+)/)?.[1];
+  const queryType = line.match(/query_type=(\S+)/)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/)?.[1];
+  const rowsScanned = line.match(/rows_scanned=(\d+)/)?.[1];
+  const error = line.match(/error=(\S+)/)?.[1];
+  const level = error ? "warning" : "info";
+  return {
+    timestamp: ts, source: "apache-druid", level, category: "analytics-database",
+    message: `ApacheDruid: datasource=${datasource ?? "?"}${user ? ` user=${user}` : ""}${srcIp ? ` src=${srcIp}` : ""}${queryType ? ` type=${queryType}` : ""}${rowsScanned ? ` rows=${rowsScanned}` : ""}${latency ? ` lat=${latency}ms` : ""}${error ? ` err=${error}` : ""}`,
+    user, sourceIp: srcIp, rawLine: line, parserUsed: "apache-druid-syslog",
+  };
+}
+
 // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
 
 // AWS Bedrock syslog
@@ -10025,6 +10128,67 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 102 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Milvus JSON event
+//   { "collection": "MLV-embeddings", "operation": "search", "nprobe": 16, "latency_ms": 42, "milvus_version": "2.3.4" }
+function parseMilvusJson(obj: any): NormalizedLog | null {
+  if (!obj?.collection || !/^MLV-/i.test(obj.collection)) return null;
+  if (!obj?.milvus_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const op = obj.operation ?? "query";
+  const msg = obj.message ?? `Milvus ${op} on collection ${obj.collection}`;
+  return { timestamp: ts, source: "milvus", level: lvl, category: "vector-database", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.node ?? obj.host, rawLine: JSON.stringify(obj), parserUsed: "milvus-json" };
+}
+
+// Meilisearch JSON event
+//   { "index": "MEI-products", "operation": "search", "hits": 14, "processingTimeMs": 5, "meilisearch_version": "1.5.0" }
+function parseMeilisearchJson(obj: any): NormalizedLog | null {
+  if (!obj?.index || !/^MEI-/i.test(obj.index)) return null;
+  if (!obj?.meilisearch_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const op = obj.operation ?? "search";
+  const msg = obj.message ?? `Meilisearch ${op} on index ${obj.index}`;
+  return { timestamp: ts, source: "meilisearch", level: lvl, category: "search-engine", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "meilisearch-json" };
+}
+
+// Typesense JSON event
+//   { "collection": "TYP-catalog", "operation": "search", "results": 8, "search_time_ms": 3, "typesense_version": "0.25.2" }
+function parseTypesenseJson(obj: any): NormalizedLog | null {
+  if (!obj?.collection || !/^TYP-/i.test(obj.collection)) return null;
+  if (!obj?.typesense_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const op = obj.operation ?? "search";
+  const msg = obj.message ?? `Typesense ${op} on collection ${obj.collection}`;
+  return { timestamp: ts, source: "typesense", level: lvl, category: "search-engine", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.host, rawLine: JSON.stringify(obj), parserUsed: "typesense-json" };
+}
+
+// ClickHouse JSON event
+//   { "query_kind": "SELECT", "rows_read": 50000, "memory_usage": 1048576, "query_duration_ms": 120, "ch_version": "23.8.5" }
+function parseClickHouseJson(obj: any): NormalizedLog | null {
+  if (!obj?.query_kind || !obj?.ch_version) return null;
+  if (!["SELECT","INSERT","CREATE","ALTER","DROP","TRUNCATE"].includes(obj.query_kind)) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `ClickHouse ${obj.query_kind} rows_read=${obj.rows_read ?? 0}`;
+  return { timestamp: ts, source: "clickhouse", level: lvl, category: "analytics-database", message: msg, sourceIp: obj.client_address, user: obj.user, hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "clickhouse-json" };
+}
+
+// Apache Druid JSON event
+//   { "datasource": "DRD-events", "query_type": "groupBy", "rows": 2000, "query_time_ms": 300, "druid_version": "28.0.0" }
+function parseApacheDruidJson(obj: any): NormalizedLog | null {
+  if (!obj?.datasource || !/^DRD-/i.test(obj.datasource)) return null;
+  if (!obj?.druid_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const qtype = obj.query_type ?? "query";
+  const msg = obj.message ?? `Druid ${qtype} on datasource ${obj.datasource}`;
+  return { timestamp: ts, source: "apache-druid", level: lvl, category: "analytics-database", message: msg, sourceIp: obj.client_ip, user: obj.user, hostname: obj.host ?? obj.node, rawLine: JSON.stringify(obj), parserUsed: "apache-druid-json" };
 }
 
 // ── Batch 101 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -32464,6 +32628,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 102 JSON parsers — Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid
+    const milvusJ = parseMilvusJson(obj); if (milvusJ) return milvusJ;
+    const meilisearchJ = parseMeilisearchJson(obj); if (meilisearchJ) return meilisearchJ;
+    const typesenseJ = parseTypesenseJson(obj); if (typesenseJ) return typesenseJ;
+    const clickhouseJ = parseClickHouseJson(obj); if (clickhouseJ) return clickhouseJ;
+    const druidJ = parseApacheDruidJson(obj); if (druidJ) return druidJ;
+
     // ── Batch 101 JSON parsers — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere
     const awsBedrockJ = parseAWSBedrockJson(obj); if (awsBedrockJ) return awsBedrockJ;
     const azureOpenAIJ = parseAzureOpenAIJson(obj); if (azureOpenAIJ) return azureOpenAIJ;
@@ -36224,6 +36395,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 102 — Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid ────────────────────────
+
+  // 657. Milvus vector database
+  if (/\b(?:milvus[.\-]server|milvus[.\-]node|milvus[.\-]standalone|milvus[.\-]proxy)\b/i.test(trimmed) && /\b(?:collection=MLV-|milvus_alert=|operation=search|milvus_version=|nprobe=)\b/i.test(trimmed)) {
+    const parsed = parseMilvusSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 658. Meilisearch
+  if (/\b(?:meilisearch[.\-]server|meilisearch[.\-]node|meilisearch[.\-]proxy|meilisearch[.\-]cloud)\b/i.test(trimmed) && /\b(?:index=MEI-|meilisearch_alert=|operation=search|meilisearch_version=|hits=)\b/i.test(trimmed)) {
+    const parsed = parseMeilisearchSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 659. Typesense
+  if (/\b(?:typesense[.\-]server|typesense[.\-]node|typesense[.\-]cluster|typesense[.\-]proxy)\b/i.test(trimmed) && /\b(?:collection=TYP-|typesense_alert=|operation=search|typesense_version=|results=)\b/i.test(trimmed)) {
+    const parsed = parseTypesenseSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 660. ClickHouse
+  if (/\b(?:clickhouse[.\-]server|clickhouse[.\-]keeper|clickhouse[.\-]cluster|ch[.\-]server)\b/i.test(trimmed) && /\b(?:clickhouse_alert=|query_kind=SELECT|query_kind=INSERT|rows_read=|error=access_denied|ch_version=)\b/i.test(trimmed)) {
+    const parsed = parseClickHouseSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 661. Apache Druid
+  if (/\b(?:druid[.\-]broker|druid[.\-]coordinator|druid[.\-]overlord|druid[.\-]historical)\b/i.test(trimmed) && /\b(?:datasource=DRD-|druid_alert=|query_type=topN|query_type=groupBy|error=query_timeout|druid_version=)\b/i.test(trimmed)) {
+    const parsed = parseApacheDruidSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
 
   // 652. AWS Bedrock
@@ -39274,6 +39477,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 102: Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid ──────────────────────────────
+  { name: "Milvus (syslog)", format: "Syslog/Text", vendors: "Milvus vector database server/proxy syslog", detector: "milvus-server|milvus-standalone keyword with collection=MLV-|milvus_version=|nprobe= fields" },
+  { name: "Meilisearch (syslog)", format: "Syslog/Text", vendors: "Meilisearch search engine server syslog", detector: "meilisearch-server|meilisearch-cloud keyword with index=MEI-|meilisearch_version=|hits= fields" },
+  { name: "Typesense (syslog)", format: "Syslog/Text", vendors: "Typesense search engine server syslog", detector: "typesense-server|typesense-cluster keyword with collection=TYP-|typesense_version=|results= fields" },
+  { name: "ClickHouse (syslog)", format: "Syslog/Text", vendors: "ClickHouse OLAP database server syslog", detector: "clickhouse-server|clickhouse-keeper keyword with clickhouse_alert=|query_kind=SELECT|rows_read=|ch_version= fields" },
+  { name: "Apache Druid (syslog)", format: "Syslog/Text", vendors: "Apache Druid analytics database syslog", detector: "druid-broker|druid-coordinator|druid-overlord keyword with datasource=DRD-|druid_version=|query_type=topN fields" },
+  { name: "Milvus (JSON)", format: "JSON", vendors: "Milvus vector database JSON event", detector: "collection (MLV-*) + operation + nprobe + milvus_version in JSON" },
+  { name: "Meilisearch (JSON)", format: "JSON", vendors: "Meilisearch search engine JSON event", detector: "index (MEI-*) + operation + hits + meilisearch_version in JSON" },
+  { name: "Typesense (JSON)", format: "JSON", vendors: "Typesense search engine JSON event", detector: "collection (TYP-*) + operation + results + typesense_version in JSON" },
+  { name: "ClickHouse (JSON)", format: "JSON", vendors: "ClickHouse OLAP database JSON event", detector: "query_kind (SELECT|INSERT) + rows_read + memory_usage + ch_version in JSON" },
+  { name: "Apache Druid (JSON)", format: "JSON", vendors: "Apache Druid analytics database JSON event", detector: "datasource (DRD-*) + query_type + rows + druid_version in JSON" },
 
   // ── Batch 101: AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ──────────────────────────────
   { name: "AWS Bedrock (syslog)", format: "Syslog/Text", vendors: "AWS Bedrock AI gateway / audit syslog", detector: "aws-bedrock-gateway|bedrock-runtime keyword with account_id=BDR-|bedrock_alert=|model_id=anthropic.|input_tokens= fields" },
