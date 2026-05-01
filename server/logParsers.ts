@@ -5379,6 +5379,130 @@ function parseSnykSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 96 — FleetDM, MobileIron/Ivanti Neurons, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM ─
+
+// FleetDM syslog
+//   fleetdm-server: host_id=FDM-host001 hostname=laptop01.corp policy_name=cis_level1 policy_result=fail platform=darwin fleet_version=4.45 fleetdm_alert=1
+function parseFleetDMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:fleetdm[.\-]server|fleetdm[.\-]agent|fleet[.\-]osquery|fleetdm[.\-]orbit)\b/i.test(line)) return null;
+  if (!/\b(?:host_id=FDM-|policy_name=|fleetdm_alert=|policy_result=fail|policy_result=pass|fleet_version=|osquery_version=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const hostId = line.match(/host_id=(FDM-\S+)/)?.[1] ?? line.match(/host_id=(\S+)/)?.[1];
+  const hostname = line.match(/hostname=(\S+)/)?.[1];
+  const policy = line.match(/policy_name=(\S+)/)?.[1] ?? "unknown";
+  const result = line.match(/policy_result=(\S+)/)?.[1] ?? "unknown";
+  const platform = line.match(/platform=(\S+)/)?.[1];
+  const level = /fail/i.test(result) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "fleetdm",
+    level,
+    category: "mdm",
+    message: `FleetDM: host=${hostname ?? hostId ?? "?"} policy=${policy} result=${result}${platform ? ` platform=${platform}` : ""}`,
+    hostname,
+    rawLine: line,
+    parserUsed: "fleetdm-syslog",
+  };
+}
+
+// MobileIron / Ivanti Neurons MDM syslog
+//   mobileiron-core: device_id=MI-dev001 device_name=iPhone-john user=john@corp.com policy_violation=non_compliant action=quarantine mdm_version=11.9 mobileiron_alert=1
+function parseMobileIronSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:mobileiron[.\-]core|mobileiron[.\-]sentry|ivanti[.\-]neurons[.\-]mdm|mobileiron[.\-]cloud)\b/i.test(line)) return null;
+  if (!/\b(?:device_id=MI-|mobileiron_alert=|policy_violation=|action=quarantine|action=wipe|action=lock|mdm_version=|compliance_status=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const deviceId = line.match(/device_id=(MI-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
+  const deviceName = line.match(/device_name=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const violation = line.match(/policy_violation=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1];
+  const level = /quarantine|wipe|non_compliant/i.test(line) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "mobileiron",
+    level,
+    category: "mdm",
+    message: `MobileIron: device=${deviceName ?? deviceId ?? "?"}${user ? ` user=${user}` : ""}${violation ? ` violation=${violation}` : ""}${action ? ` action=${action}` : ""}`,
+    user,
+    rawLine: line,
+    parserUsed: "mobileiron-syslog",
+  };
+}
+
+// VMware Workspace ONE (AirWatch) syslog
+//   workspace-one-uem: device_id=WS1-dev002 device_model=Samsung_Galaxy user=jane@corp.com event_type=compliance_check compliance_status=non_compliant enrollment_status=enrolled ws1_alert=1
+function parseWorkspaceONESyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:workspace[.\-]one[.\-]uem|airwatch[.\-]server|workspace[.\-]one[.\-]intelligence|airwatch[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:device_id=WS1-|ws1_alert=|event_type=compliance|compliance_status=non_compliant|enrollment_status=|airwatch_version=|action=enterprise_wipe)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const deviceId = line.match(/device_id=(WS1-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
+  const deviceModel = line.match(/device_model=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const eventType = line.match(/event_type=(\S+)/)?.[1];
+  const complianceStatus = line.match(/compliance_status=(\S+)/)?.[1];
+  const action = line.match(/action=(\S+)/)?.[1];
+  const level = /non_compliant|enterprise_wipe/i.test(line) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "workspace-one",
+    level,
+    category: "mdm",
+    message: `WorkspaceONE: device=${deviceId ?? "?"}${deviceModel ? ` model=${deviceModel}` : ""}${user ? ` user=${user}` : ""}${eventType ? ` event=${eventType}` : ""}${complianceStatus ? ` compliance=${complianceStatus}` : ""}${action ? ` action=${action}` : ""}`,
+    user,
+    rawLine: line,
+    parserUsed: "workspace-one-syslog",
+  };
+}
+
+// IBM MaaS360 syslog
+//   maas360-server: device_id=M360-dev003 device_name=iPad-hr user=hr@corp.com event=policy_violation policy=encrypt_storage severity=high maas360_version=10.80 maas360_alert=1
+function parseMaaS360Syslog(line: string): NormalizedLog | null {
+  if (!/\b(?:maas360[.\-]server|maas360[.\-]agent|ibm[.\-]maas360|maas360[.\-]gateway)\b/i.test(line)) return null;
+  if (!/\b(?:device_id=M360-|maas360_alert=|event=policy_violation|event=device_wipe|event=compliance_fail|maas360_version=|severity=high)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const deviceId = line.match(/device_id=(M360-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
+  const deviceName = line.match(/device_name=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
+  const policy = line.match(/policy=(\S+)/)?.[1];
+  const severity = line.match(/severity=(\S+)/)?.[1];
+  const level = /high|critical|wipe/i.test(line) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "ibm-maas360",
+    level,
+    category: "mdm",
+    message: `MaaS360: device=${deviceName ?? deviceId ?? "?"}${user ? ` user=${user}` : ""} event=${event}${policy ? ` policy=${policy}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    user,
+    rawLine: line,
+    parserUsed: "maas360-syslog",
+  };
+}
+
+// BlackBerry UEM syslog
+//   blackberry-uem: device_id=BB-dev004 user=exec@corp.com os=BlackBerry event=activation_failed reason=auth_failure bbpolicy=Good_for_Enterprise uem_version=12.19 blackberry_alert=1
+function parseBlackBerryUEMSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:blackberry[.\-]uem|blackberry[.\-]uem[.\-]core|blackberry[.\-]work|bes12[.\-]server)\b/i.test(line)) return null;
+  if (!/\b(?:device_id=BB-|blackberry_alert=|event=activation_failed|event=device_blocked|bbpolicy=|uem_version=|reason=auth_failure)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const deviceId = line.match(/device_id=(BB-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
+  const user = line.match(/user=(\S+)/)?.[1];
+  const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
+  const reason = line.match(/reason=(\S+)/)?.[1];
+  const policy = line.match(/bbpolicy=(\S+)/)?.[1];
+  const level = /failed|blocked|violation/i.test(event) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "blackberry-uem",
+    level,
+    category: "mdm",
+    message: `BlackBerryUEM: device=${deviceId ?? "?"}${user ? ` user=${user}` : ""} event=${event}${reason ? ` reason=${reason}` : ""}${policy ? ` policy=${policy}` : ""}`,
+    user,
+    rawLine: line,
+    parserUsed: "blackberry-uem-syslog",
+  };
+}
+
 // ── Batch 95 — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ───────────────────────
 
 // CodeQL syslog
@@ -9256,6 +9380,130 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     action,
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
+  };
+}
+
+// ── Batch 96 JSON parsers ─────────────────────────────────────────────────────────────────────────
+
+// FleetDM JSON event
+//   { "host_id": "FDM-host001", "hostname": "laptop01.corp", "policy_name": "cis_level1", "policy_result": "fail", "platform": "darwin", "fleet_version": "4.45" }
+function parseFleetDMJson(obj: any): NormalizedLog | null {
+  if (!obj?.host_id || !/^FDM-/i.test(obj.host_id)) return null;
+  if (!obj?.policy_name && !obj?.fleet_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const hostId = obj.host_id;
+  const hostname = obj.hostname;
+  const policy = obj.policy_name ?? "unknown";
+  const result = obj.policy_result ?? "unknown";
+  const platform = obj.platform;
+  const level = /fail/i.test(result) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "fleetdm",
+    level,
+    category: "mdm",
+    message: `FleetDM: host=${hostname ?? hostId} policy=${policy} result=${result}${platform ? ` platform=${platform}` : ""}`,
+    hostname: hostname ?? hostId,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "fleetdm-json",
+  };
+}
+
+// MobileIron / Ivanti Neurons MDM JSON event
+//   { "device_id": "MI-dev001", "device_name": "iPhone-john", "user": "john@corp.com", "policy_violation": "non_compliant", "action": "quarantine", "mdm_version": "11.9" }
+function parseMobileIronJson(obj: any): NormalizedLog | null {
+  if (!obj?.device_id || !/^MI-/i.test(obj.device_id)) return null;
+  if (!obj?.policy_violation && !obj?.mdm_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const deviceId = obj.device_id;
+  const deviceName = obj.device_name;
+  const user = obj.user;
+  const violation = obj.policy_violation;
+  const action = obj.action;
+  const level = /quarantine|wipe|non_compliant/i.test(String(violation ?? action ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "mobileiron",
+    level,
+    category: "mdm",
+    message: `MobileIron: device=${deviceName ?? deviceId}${user ? ` user=${user}` : ""}${violation ? ` violation=${violation}` : ""}${action ? ` action=${action}` : ""}`,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "mobileiron-json",
+  };
+}
+
+// VMware Workspace ONE (AirWatch) JSON event
+//   { "device_id": "WS1-dev002", "device_model": "Samsung_Galaxy", "user": "jane@corp.com", "event_type": "compliance_check", "compliance_status": "non_compliant", "enrollment_status": "enrolled" }
+function parseWorkspaceONEJson(obj: any): NormalizedLog | null {
+  if (!obj?.device_id || !/^WS1-/i.test(obj.device_id)) return null;
+  if (!obj?.compliance_status && !obj?.enrollment_status) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const deviceId = obj.device_id;
+  const deviceModel = obj.device_model;
+  const user = obj.user;
+  const eventType = obj.event_type;
+  const complianceStatus = obj.compliance_status;
+  const action = obj.action;
+  const level = /non_compliant|enterprise_wipe/i.test(String(complianceStatus ?? action ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "workspace-one",
+    level,
+    category: "mdm",
+    message: `WorkspaceONE: device=${deviceId}${deviceModel ? ` model=${deviceModel}` : ""}${user ? ` user=${user}` : ""}${eventType ? ` event=${eventType}` : ""}${complianceStatus ? ` compliance=${complianceStatus}` : ""}${action ? ` action=${action}` : ""}`,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "workspace-one-json",
+  };
+}
+
+// IBM MaaS360 JSON event
+//   { "device_id": "M360-dev003", "device_name": "iPad-hr", "user": "hr@corp.com", "event": "policy_violation", "policy": "encrypt_storage", "severity": "high", "maas360_version": "10.80" }
+function parseMaaS360Json(obj: any): NormalizedLog | null {
+  if (!obj?.device_id || !/^M360-/i.test(obj.device_id)) return null;
+  if (!obj?.event && !obj?.maas360_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const deviceId = obj.device_id;
+  const deviceName = obj.device_name;
+  const user = obj.user;
+  const event = obj.event ?? "unknown";
+  const policy = obj.policy;
+  const severity = obj.severity;
+  const level = /high|critical|wipe/i.test(String(severity ?? event ?? "")) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "ibm-maas360",
+    level,
+    category: "mdm",
+    message: `MaaS360: device=${deviceName ?? deviceId}${user ? ` user=${user}` : ""} event=${event}${policy ? ` policy=${policy}` : ""}${severity ? ` severity=${severity}` : ""}`,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "maas360-json",
+  };
+}
+
+// BlackBerry UEM JSON event
+//   { "device_id": "BB-dev004", "user": "exec@corp.com", "os": "BlackBerry", "event": "activation_failed", "reason": "auth_failure", "bbpolicy": "Good_for_Enterprise", "uem_version": "12.19" }
+function parseBlackBerryUEMJson(obj: any): NormalizedLog | null {
+  if (!obj?.device_id || !/^BB-/i.test(obj.device_id)) return null;
+  if (!obj?.bbpolicy && !obj?.uem_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const deviceId = obj.device_id;
+  const user = obj.user;
+  const event = obj.event ?? "unknown";
+  const reason = obj.reason;
+  const policy = obj.bbpolicy;
+  const level = /failed|blocked|violation/i.test(event) ? "warning" : "info";
+  return {
+    timestamp: ts,
+    source: "blackberry-uem",
+    level,
+    category: "mdm",
+    message: `BlackBerryUEM: device=${deviceId}${user ? ` user=${user}` : ""} event=${event}${reason ? ` reason=${reason}` : ""}${policy ? ` policy=${policy}` : ""}`,
+    user,
+    rawLine: JSON.stringify(obj),
+    parserUsed: "blackberry-uem-json",
   };
 }
 
@@ -30949,6 +31197,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 96 JSON parsers — FleetDM, MobileIron, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM
+    const fleetdmJ = parseFleetDMJson(obj); if (fleetdmJ) return fleetdmJ;
+    const mobileIronJ = parseMobileIronJson(obj); if (mobileIronJ) return mobileIronJ;
+    const workspaceOneJ = parseWorkspaceONEJson(obj); if (workspaceOneJ) return workspaceOneJ;
+    const maaS360J = parseMaaS360Json(obj); if (maaS360J) return maaS360J;
+    const blackberryUEMJ = parseBlackBerryUEMJson(obj); if (blackberryUEMJ) return blackberryUEMJ;
+
     // ── Batch 95 JSON parsers — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman
     const codeqlJ = parseCodeQLJson(obj); if (codeqlJ) return codeqlJ;
     const ghasJ = parseGHASJson(obj); if (ghasJ) return ghasJ;
@@ -34667,6 +34922,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 96 — FleetDM, MobileIron/Ivanti Neurons, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM
+
+  // 627. FleetDM
+  if (/\b(?:fleetdm[.\-]server|fleetdm[.\-]agent|fleet[.\-]osquery|fleetdm[.\-]orbit)\b/i.test(trimmed) && /\b(?:host_id=FDM-|policy_name=|fleetdm_alert=|policy_result=fail|policy_result=pass|fleet_version=)\b/i.test(trimmed)) {
+    const parsed = parseFleetDMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 628. MobileIron / Ivanti Neurons MDM
+  if (/\b(?:mobileiron[.\-]core|mobileiron[.\-]sentry|ivanti[.\-]neurons[.\-]mdm|mobileiron[.\-]cloud)\b/i.test(trimmed) && /\b(?:device_id=MI-|mobileiron_alert=|policy_violation=|action=quarantine|action=wipe|mdm_version=)\b/i.test(trimmed)) {
+    const parsed = parseMobileIronSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 629. VMware Workspace ONE (AirWatch)
+  if (/\b(?:workspace[.\-]one[.\-]uem|airwatch[.\-]server|workspace[.\-]one[.\-]intelligence|airwatch[.\-]agent)\b/i.test(trimmed) && /\b(?:device_id=WS1-|ws1_alert=|event_type=compliance|compliance_status=non_compliant|airwatch_version=|action=enterprise_wipe)\b/i.test(trimmed)) {
+    const parsed = parseWorkspaceONESyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 630. IBM MaaS360
+  if (/\b(?:maas360[.\-]server|maas360[.\-]agent|ibm[.\-]maas360|maas360[.\-]gateway)\b/i.test(trimmed) && /\b(?:device_id=M360-|maas360_alert=|event=policy_violation|event=device_wipe|event=compliance_fail|maas360_version=)\b/i.test(trimmed)) {
+    const parsed = parseMaaS360Syslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 631. BlackBerry UEM
+  if (/\b(?:blackberry[.\-]uem|blackberry[.\-]uem[.\-]core|blackberry[.\-]work|bes12[.\-]server)\b/i.test(trimmed) && /\b(?:device_id=BB-|blackberry_alert=|event=activation_failed|event=device_blocked|bbpolicy=|uem_version=)\b/i.test(trimmed)) {
+    const parsed = parseBlackBerryUEMSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 95 — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ────────────────────────
 
   // 622. CodeQL
@@ -37525,6 +37812,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 96: FleetDM, MobileIron/Ivanti Neurons, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM ─────────
+  { name: "FleetDM (syslog)", format: "Syslog/Text", vendors: "FleetDM device management server syslog", detector: "fleetdm-server|fleet-osquery keyword with host_id=FDM-|policy_name=|fleetdm_alert=|policy_result= fields" },
+  { name: "MobileIron / Ivanti Neurons MDM (syslog)", format: "Syslog/Text", vendors: "MobileIron Core / Ivanti Neurons MDM syslog", detector: "mobileiron-core|ivanti-neurons-mdm keyword with device_id=MI-|mobileiron_alert=|policy_violation=|action=quarantine fields" },
+  { name: "VMware Workspace ONE (syslog)", format: "Syslog/Text", vendors: "VMware Workspace ONE UEM / AirWatch syslog", detector: "workspace-one-uem|airwatch-server keyword with device_id=WS1-|ws1_alert=|compliance_status=non_compliant|action=enterprise_wipe fields" },
+  { name: "IBM MaaS360 (syslog)", format: "Syslog/Text", vendors: "IBM MaaS360 MDM syslog", detector: "maas360-server|ibm-maas360 keyword with device_id=M360-|maas360_alert=|event=policy_violation|event=device_wipe fields" },
+  { name: "BlackBerry UEM (syslog)", format: "Syslog/Text", vendors: "BlackBerry UEM / BES12 server syslog", detector: "blackberry-uem|bes12-server keyword with device_id=BB-|blackberry_alert=|event=activation_failed|bbpolicy= fields" },
+  { name: "FleetDM (JSON)", format: "JSON", vendors: "FleetDM JSON event", detector: "host_id (FDM-*) + policy_name + policy_result + platform + fleet_version in JSON" },
+  { name: "MobileIron / Ivanti Neurons MDM (JSON)", format: "JSON", vendors: "MobileIron / Ivanti Neurons MDM JSON event", detector: "device_id (MI-*) + policy_violation + action + mdm_version in JSON" },
+  { name: "VMware Workspace ONE (JSON)", format: "JSON", vendors: "VMware Workspace ONE / AirWatch JSON event", detector: "device_id (WS1-*) + compliance_status + enrollment_status + event_type in JSON" },
+  { name: "IBM MaaS360 (JSON)", format: "JSON", vendors: "IBM MaaS360 JSON event", detector: "device_id (M360-*) + event + policy + severity + maas360_version in JSON" },
+  { name: "BlackBerry UEM (JSON)", format: "JSON", vendors: "BlackBerry UEM JSON event", detector: "device_id (BB-*) + event + bbpolicy + reason + uem_version in JSON" },
 
   // ── Batch 95: CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ────────────────────────────────────
   { name: "CodeQL (syslog)", format: "Syslog/Text", vendors: "GitHub CodeQL SAST scanner syslog", detector: "codeql-runner|codeql-cli keyword with alert_id=CQL-|codeql_alert=|rule_id=|severity=high|codeql_version= fields" },
