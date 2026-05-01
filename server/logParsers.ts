@@ -5482,6 +5482,110 @@ function parseApacheDruidSyslog(line: string): NormalizedLog | null {
   };
 }
 
+// ── Batch 105 — Cilium, Hubble, Pixie, Falco syslog, Sysdig Enterprise syslog ───────────────────
+
+// Cilium CNI syslog
+//   cilium-agent: policy=CIL-allow-web src_ip=10.1.2.3 dst_ip=10.4.5.6 port=443 proto=TCP action=ALLOW cilium_version=1.15.3
+function parseCiliumSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:cilium[.\-]agent|cilium[.\-]operator|cilium[.\-]node|cilium[.\-]proxy)\b/i.test(line)) return null;
+  if (!/\b(?:policy=CIL-|cilium_alert=|endpoint_id=|cilium_version=|action=ALLOW|action=DENY|verdict=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const port = line.match(/port=(\d+)/i)?.[1];
+  const proto = line.match(/proto=([\w]+)/i)?.[1];
+  const action = line.match(/action=([\w]+)/i)?.[1] ?? line.match(/verdict=([\w]+)/i)?.[1];
+  const lvl = action === "DENY" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "cilium", level: lvl, category: "network-security",
+    message: `Cilium: policy=${policy ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${port ? ` port=${port}` : ""}${proto ? ` proto=${proto}` : ""}${action ? ` action=${action}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, port: port ? parseInt(port, 10) : undefined, protocol: proto, action,
+    rawLine: line, parserUsed: "cilium-syslog",
+  };
+}
+
+// Hubble (Cilium observability) syslog
+//   hubble-relay: flow_id=HBL-abc123 src_ip=10.2.3.4 dst_ip=10.5.6.7 port=8080 proto=TCP verdict=FORWARDED hubble_version=1.15.3
+function parseHubbleSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:hubble[.\-]relay|hubble[.\-]ui|hubble[.\-]server|hubble[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:flow_id=HBL-|hubble_alert=|verdict=FORWARDED|verdict=DROPPED|hubble_version=|l7_type=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const flowId = line.match(/flow_id=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const port = line.match(/port=(\d+)/i)?.[1];
+  const proto = line.match(/proto=([\w]+)/i)?.[1];
+  const verdict = line.match(/verdict=([\w]+)/i)?.[1];
+  const lvl = verdict === "DROPPED" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "hubble", level: lvl, category: "network-observability",
+    message: `Hubble: flow=${flowId ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${port ? ` port=${port}` : ""}${proto ? ` proto=${proto}` : ""}${verdict ? ` verdict=${verdict}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, port: port ? parseInt(port, 10) : undefined, protocol: proto, action: verdict,
+    rawLine: line, parserUsed: "hubble-syslog",
+  };
+}
+
+// Pixie eBPF observability syslog
+//   pixie-vizier: script=PXL-http-data src_ip=10.3.4.5 dst_ip=10.6.7.8 latency_ms=25 status=200 pixie_version=0.11.4
+function parsePixieSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:pixie[.\-]vizier|pixie[.\-]agent|pixie[.\-]cloud|pem[.\-]agent)\b/i.test(line)) return null;
+  if (!/\b(?:script=PXL-|pixie_alert=|cluster_id=|pixie_version=|latency_ms=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const script = line.match(/script=([\w.\-]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const dstIp = line.match(/dst_ip=([\d.]+)/i)?.[1];
+  const latency = line.match(/latency_ms=(\d+)/i)?.[1];
+  const status = line.match(/status=(\d+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "info";
+  return {
+    timestamp: ts, source: "pixie", level: lvl, category: "network-observability",
+    message: `Pixie: script=${script ?? "?"}${srcIp ? ` src=${srcIp}` : ""}${dstIp ? ` dst=${dstIp}` : ""}${latency ? ` lat=${latency}ms` : ""}${status ? ` status=${status}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, destinationIp: dstIp, rawLine: line, parserUsed: "pixie-syslog",
+  };
+}
+
+// Falco syslog text format
+//   falco-runtime: rule=FAL-WriteEtc priority=WARNING proc_name=bash user=root container_id=abc123 src_ip=10.4.5.6 falco_version=0.37.0
+function parseFalcoSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:falco[.\-]runtime|falco[.\-]agent|falco[.\-]engine|falco[.\-]daemonset)\b/i.test(line)) return null;
+  if (!/\b(?:rule=FAL-|falco_alert=|proc_name=|falco_version=|priority=WARNING|priority=CRITICAL|container_id=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const rule = line.match(/rule=([\w.\-]+)/i)?.[1];
+  const priority = line.match(/priority=([\w]+)/i)?.[1];
+  const procName = line.match(/proc_name=([\w.\-]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const containerId = line.match(/container_id=([\w]+)/i)?.[1];
+  const lvl = priority === "CRITICAL" || priority === "ERROR" ? "error" : priority === "WARNING" ? "warn" : "info";
+  return {
+    timestamp: ts, source: "falco", level: lvl, category: "runtime-security",
+    message: `Falco: rule=${rule ?? "?"}${priority ? ` priority=${priority}` : ""}${procName ? ` proc=${procName}` : ""}${user ? ` user=${user}` : ""}${containerId ? ` container=${containerId}` : ""}${srcIp ? ` src=${srcIp}` : ""}`,
+    sourceIp: srcIp, user, rawLine: line, parserUsed: "falco-syslog",
+  };
+}
+
+// Sysdig Enterprise syslog
+//   sysdig-agent: policy=SDG-container-escape container=sysdig-agent-pod proc=nsenter user=root src_ip=10.5.6.7 sysdig_version=13.2.1
+function parseSysdigEnterpriseSyslog(line: string): NormalizedLog | null {
+  if (!/\b(?:sysdig[.\-]agent|sysdig[.\-]backend|sysdig[.\-]collector|sysdig[.\-]monitor)\b/i.test(line)) return null;
+  if (!/\b(?:policy=SDG-|sysdig_alert=|container=|sysdig_version=|syscall=|proc=)\b/i.test(line)) return null;
+  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
+  const policy = line.match(/policy=([\w.\-]+)/i)?.[1];
+  const proc = line.match(/proc=([\w.\-]+)/i)?.[1];
+  const user = line.match(/user=([\w.\-@]+)/i)?.[1];
+  const srcIp = line.match(/src_ip=([\d.]+)/i)?.[1];
+  const container = line.match(/container=([\w.\-/]+)/i)?.[1];
+  const error = line.match(/error=([\w_]+)/i)?.[1];
+  const lvl = error ? "error" : "warn";
+  return {
+    timestamp: ts, source: "sysdig", level: lvl, category: "runtime-security",
+    message: `Sysdig: policy=${policy ?? "?"}${proc ? ` proc=${proc}` : ""}${user ? ` user=${user}` : ""}${container ? ` container=${container}` : ""}${srcIp ? ` src=${srcIp}` : ""}${error ? ` err=${error}` : ""}`,
+    sourceIp: srcIp, user, rawLine: line, parserUsed: "sysdig-enterprise-syslog",
+  };
+}
+
 // ── Batch 104 — Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel ───────────────────────────
 
 // Temporal workflow engine syslog
@@ -10327,6 +10431,64 @@ function parseRSANetWitnessSyslog(line: string): NormalizedLog | null {
     rawLine: line,
     parserUsed: "parseRSANetWitnessSyslog",
   };
+}
+
+// ── Batch 105 JSON parsers ────────────────────────────────────────────────────────────────────────
+
+// Cilium CNI JSON event
+//   { "policy": "CIL-allow-web", "src_ip": "10.1.2.3", "dst_ip": "10.4.5.6", "port": 443, "proto": "TCP", "action": "ALLOW", "cilium_version": "1.15.3" }
+function parseCiliumJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy || !/^CIL-/i.test(obj.policy)) return null;
+  if (!obj?.cilium_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const action = obj.action ?? obj.verdict;
+  const lvl = obj.level ?? (action === "DENY" ? "warn" : "info");
+  const msg = obj.message ?? `Cilium policy=${obj.policy} src=${obj.src_ip ?? "?"} dst=${obj.dst_ip ?? "?"} action=${action ?? "?"}`;
+  return { timestamp: ts, source: "cilium", level: lvl, category: "network-security", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, port: obj.port, protocol: obj.proto, action, rawLine: JSON.stringify(obj), parserUsed: "cilium-json" };
+}
+
+// Hubble observability JSON event
+//   { "flow_id": "HBL-abc123", "src_ip": "10.2.3.4", "dst_ip": "10.5.6.7", "port": 8080, "verdict": "FORWARDED", "hubble_version": "1.15.3" }
+function parseHubbleJson(obj: any): NormalizedLog | null {
+  if (!obj?.flow_id || !/^HBL-/i.test(obj.flow_id)) return null;
+  if (!obj?.hubble_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.verdict === "DROPPED" ? "warn" : "info");
+  const msg = obj.message ?? `Hubble flow=${obj.flow_id} src=${obj.src_ip ?? "?"} dst=${obj.dst_ip ?? "?"} verdict=${obj.verdict ?? "?"}`;
+  return { timestamp: ts, source: "hubble", level: lvl, category: "network-observability", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, port: obj.port, protocol: obj.proto, action: obj.verdict, rawLine: JSON.stringify(obj), parserUsed: "hubble-json" };
+}
+
+// Pixie eBPF observability JSON event
+//   { "script": "PXL-http-data", "src_ip": "10.3.4.5", "dst_ip": "10.6.7.8", "latency_ms": 25, "status": 200, "pixie_version": "0.11.4" }
+function parsePixieJson(obj: any): NormalizedLog | null {
+  if (!obj?.script || !/^PXL-/i.test(obj.script)) return null;
+  if (!obj?.pixie_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "info");
+  const msg = obj.message ?? `Pixie script=${obj.script} src=${obj.src_ip ?? "?"} dst=${obj.dst_ip ?? "?"} status=${obj.status ?? "?"}`;
+  return { timestamp: ts, source: "pixie", level: lvl, category: "network-observability", message: msg, sourceIp: obj.src_ip, destinationIp: obj.dst_ip, rawLine: JSON.stringify(obj), parserUsed: "pixie-json" };
+}
+
+// Falco runtime security JSON event (syslog-format variant already captured above; this covers structured JSON)
+//   { "rule": "FAL-WriteEtc", "priority": "WARNING", "proc_name": "bash", "user": "root", "container_id": "abc123", "falco_version": "0.37.0" }
+function parseFalcoSyslogJson(obj: any): NormalizedLog | null {
+  if (!obj?.rule || !/^FAL-/i.test(obj.rule)) return null;
+  if (!obj?.falco_version || !obj?.proc_name) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.priority === "CRITICAL" || obj.priority === "ERROR" ? "error" : obj.priority === "WARNING" ? "warn" : "info");
+  const msg = obj.message ?? `Falco rule=${obj.rule} priority=${obj.priority ?? "?"} proc=${obj.proc_name ?? "?"} user=${obj.user ?? "?"}`;
+  return { timestamp: ts, source: "falco", level: lvl, category: "runtime-security", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.hostname ?? obj.container_id, rawLine: JSON.stringify(obj), parserUsed: "falco-syslog-json" };
+}
+
+// Sysdig Enterprise JSON event
+//   { "policy": "SDG-container-escape", "proc": "nsenter", "user": "root", "container": "agent-pod", "sysdig_version": "13.2.1" }
+function parseSysdigEnterpriseJson(obj: any): NormalizedLog | null {
+  if (!obj?.policy || !/^SDG-/i.test(obj.policy)) return null;
+  if (!obj?.sysdig_version) return null;
+  const ts = obj.timestamp ?? new Date().toISOString();
+  const lvl = obj.level ?? (obj.error ? "error" : "warn");
+  const msg = obj.message ?? `Sysdig policy=${obj.policy} proc=${obj.proc ?? "?"} user=${obj.user ?? "?"} container=${obj.container ?? "?"}`;
+  return { timestamp: ts, source: "sysdig", level: lvl, category: "runtime-security", message: msg, sourceIp: obj.src_ip, user: obj.user, hostname: obj.host ?? obj.container, rawLine: JSON.stringify(obj), parserUsed: "sysdig-enterprise-json" };
 }
 
 // ── Batch 104 JSON parsers ────────────────────────────────────────────────────────────────────────
@@ -32941,6 +33103,13 @@ function parseJSON(line: string): NormalizedLog | null {
     const obsidian = parseObsidian(obj);
     if (obsidian) return obsidian;
 
+    // ── Batch 105 JSON parsers — Cilium, Hubble, Pixie, Falco syslog JSON, Sysdig Enterprise
+    const ciliumJ = parseCiliumJson(obj); if (ciliumJ) return ciliumJ;
+    const hubbleJ = parseHubbleJson(obj); if (hubbleJ) return hubbleJ;
+    const pixieJ = parsePixieJson(obj); if (pixieJ) return pixieJ;
+    const falcoSyslogJ = parseFalcoSyslogJson(obj); if (falcoSyslogJ) return falcoSyslogJ;
+    const sysdigEnterpriseJ = parseSysdigEnterpriseJson(obj); if (sysdigEnterpriseJ) return sysdigEnterpriseJ;
+
     // ── Batch 104 JSON parsers — Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel
     const temporalJ = parseTemporalJson(obj); if (temporalJ) return temporalJ;
     const conductorJ = parseConductorJson(obj); if (conductorJ) return conductorJ;
@@ -36722,6 +36891,38 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // ── Batch 105 — Cilium, Hubble, Pixie, Falco syslog, Sysdig Enterprise syslog ───────────────────
+
+  // 672. Cilium CNI
+  if (/\b(?:cilium[.\-]agent|cilium[.\-]operator|cilium[.\-]node|cilium[.\-]proxy)\b/i.test(trimmed) && /\b(?:policy=CIL-|cilium_alert=|endpoint_id=|cilium_version=|action=ALLOW|action=DENY|verdict=)\b/i.test(trimmed)) {
+    const parsed = parseCiliumSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 673. Hubble observability
+  if (/\b(?:hubble[.\-]relay|hubble[.\-]ui|hubble[.\-]server|hubble[.\-]agent)\b/i.test(trimmed) && /\b(?:flow_id=HBL-|hubble_alert=|verdict=FORWARDED|verdict=DROPPED|hubble_version=|l7_type=)\b/i.test(trimmed)) {
+    const parsed = parseHubbleSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 674. Pixie eBPF observability
+  if (/\b(?:pixie[.\-]vizier|pixie[.\-]agent|pixie[.\-]cloud|pem[.\-]agent)\b/i.test(trimmed) && /\b(?:script=PXL-|pixie_alert=|cluster_id=|pixie_version=|latency_ms=)\b/i.test(trimmed)) {
+    const parsed = parsePixieSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 675. Falco runtime security syslog
+  if (/\b(?:falco[.\-]runtime|falco[.\-]agent|falco[.\-]engine|falco[.\-]daemonset)\b/i.test(trimmed) && /\b(?:rule=FAL-|falco_alert=|proc_name=|falco_version=|priority=WARNING|priority=CRITICAL|container_id=)\b/i.test(trimmed)) {
+    const parsed = parseFalcoSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
+  // 676. Sysdig Enterprise syslog
+  if (/\b(?:sysdig[.\-]agent|sysdig[.\-]backend|sysdig[.\-]collector|sysdig[.\-]monitor)\b/i.test(trimmed) && /\b(?:policy=SDG-|sysdig_alert=|container=|sysdig_version=|syscall=|proc=)\b/i.test(trimmed)) {
+    const parsed = parseSysdigEnterpriseSyslog(trimmed);
+    if (parsed) return parsed;
+  }
+
   // ── Batch 104 — Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel ───────────────────────────
 
   // 667. Temporal workflow engine
@@ -39868,6 +40069,18 @@ export const PARSER_REGISTRY = [
   { name: "MSSQL Extended Events (JSON)", format: "JSON", vendors: "Microsoft SQL Server Extended Events JSON session export", detector: "name=sql_statement_completed|login_failed + server_principal_name + timestamp in JSON" },
   { name: "Grafana Loki (JSON)", format: "JSON", vendors: "Grafana Loki push API batch (Promtail / fluentbit output)", detector: "streams[].stream.job + streams[].values[[timestamp,logline]] in JSON" },
   { name: "OpenTelemetry (OTLP JSON)", format: "JSON", vendors: "OpenTelemetry Protocol (OTLP) trace spans JSON", detector: "resourceSpans[].scopeSpans[].spans[].traceId + service.name attribute in JSON" },
+
+  // ── Batch 105: Cilium, Hubble, Pixie, Falco syslog, Sysdig Enterprise syslog ──────────────────────────────
+  { name: "Cilium CNI (syslog)", format: "Syslog/Text", vendors: "Cilium Kubernetes CNI agent syslog", detector: "cilium-agent|cilium-operator keyword with policy=CIL-|cilium_version=|action=ALLOW|verdict= fields" },
+  { name: "Hubble (syslog)", format: "Syslog/Text", vendors: "Hubble Cilium observability relay syslog", detector: "hubble-relay|hubble-server keyword with flow_id=HBL-|hubble_version=|verdict=FORWARDED fields" },
+  { name: "Pixie (syslog)", format: "Syslog/Text", vendors: "Pixie eBPF observability vizier syslog", detector: "pixie-vizier|pem-agent keyword with script=PXL-|pixie_version=|latency_ms= fields" },
+  { name: "Falco (syslog)", format: "Syslog/Text", vendors: "Falco runtime security engine syslog", detector: "falco-runtime|falco-agent keyword with rule=FAL-|falco_version=|proc_name=|priority=WARNING fields" },
+  { name: "Sysdig Enterprise (syslog)", format: "Syslog/Text", vendors: "Sysdig Enterprise agent syslog", detector: "sysdig-agent|sysdig-backend keyword with policy=SDG-|sysdig_version=|proc=|syscall= fields" },
+  { name: "Cilium CNI (JSON)", format: "JSON", vendors: "Cilium CNI JSON event", detector: "policy (CIL-*) + src_ip + dst_ip + action + cilium_version in JSON" },
+  { name: "Hubble (JSON)", format: "JSON", vendors: "Hubble Cilium observability JSON flow event", detector: "flow_id (HBL-*) + src_ip + dst_ip + verdict + hubble_version in JSON" },
+  { name: "Pixie (JSON)", format: "JSON", vendors: "Pixie eBPF observability JSON event", detector: "script (PXL-*) + src_ip + latency_ms + pixie_version in JSON" },
+  { name: "Falco (JSON variant)", format: "JSON", vendors: "Falco runtime security structured JSON", detector: "rule (FAL-*) + priority + proc_name + falco_version in JSON" },
+  { name: "Sysdig Enterprise (JSON)", format: "JSON", vendors: "Sysdig Enterprise JSON policy event", detector: "policy (SDG-*) + proc + user + sysdig_version in JSON" },
 
   // ── Batch 104: Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel ──────────────────────────────
   { name: "Temporal (syslog)", format: "Syslog/Text", vendors: "Temporal workflow engine syslog", detector: "temporal-frontend|temporal-history keyword with namespace=TMP-|temporal_version=|workflow_id= fields" },
