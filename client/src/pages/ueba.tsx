@@ -163,6 +163,10 @@ export default function UebaPage() {
       apiJson(`/api/ueba/anomalies/${id}`, "PATCH", { status }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/ueba/anomalies"] });
+      toast({ title: "Anomaly status updated" });
+    },
+    onError: (e: any) => {
+      toast({ title: "Failed to update anomaly", description: e?.message, variant: "destructive" });
     },
   });
 
@@ -172,6 +176,9 @@ export default function UebaPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/ueba/user-profiles"] });
       toast({ title: "User watch status updated" });
+    },
+    onError: (e: any) => {
+      toast({ title: "Failed to update watch status", description: e?.message, variant: "destructive" });
     },
   });
 
