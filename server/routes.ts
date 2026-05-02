@@ -3562,8 +3562,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
+      // Client sends 'configuration', DB column is 'config'
+      const { configuration, ...bodyRest } = req.body;
       const channelData = insertNotificationChannelSchema.parse({
-        ...req.body,
+        ...bodyRest,
+        config: configuration ?? bodyRest.config ?? {},
         tenantId: user?.tenantId,
         createdBy: userId,
       });
@@ -3583,7 +3586,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existing || (existing as any).tenantId !== tenantId) {
         return res.status(404).json({ message: "Notification channel not found" });
       }
-      const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(req.body);
+      // Client sends 'configuration', DB column is 'config'
+      const { configuration, ...patchRest } = req.body;
+      const patchBody = { ...patchRest, ...(configuration !== undefined && { config: configuration }) };
+      const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(patchBody);
       const channel = await storage.updateNotificationChannel(id, updateData);
       res.json(channel);
     } catch (error: any) {

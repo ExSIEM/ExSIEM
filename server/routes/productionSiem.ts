@@ -64,7 +64,7 @@ const alertCreateSchema = z.object({
   sourceRuleId: z.string().uuid().optional(),
   mitreTechniqueIds: z.array(z.string()).optional(),
   threatScore: z.number().min(0).max(100).optional(),
-  confidence: z.number().min(0).max(1).optional()
+  confidenceScore: z.number().min(0).max(100).optional(),
 });
 
 const alertUpdateSchema = z.object({
@@ -128,7 +128,9 @@ const integrationConnectorSchema = z.object({
   connectorType: z.enum(['source', 'destination', 'bidirectional']).optional().default('source'),
   config: z.record(z.unknown()).optional().default({}),
   isEnabled: z.boolean().optional().default(true),
-  syncFrequency: z.number().int().min(60).max(86400).optional().default(300)
+  apiEndpoint: z.string().url().optional(),
+  apiVersion: z.string().max(50).optional(),
+  rateLimit: z.number().int().min(1).optional(),
 });
 
 // SLA configuration aligned with slaConfigurations DB table columns
@@ -192,7 +194,12 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
       return res.status(400).json({ error: "Tenant context required" });
     }
     const sources = await db.select().from(logIngestionSources).where(eq(logIngestionSources.tenantId, tenantId));
-    res.json(sources);
+    // Map DB column names to what the frontend expects
+    res.json(sources.map((s: any) => ({
+      ...s,
+      errorCount: s.eventsDropped ?? 0,
+      lastError: s.errorMessage ?? null,
+    })));
   } catch (error: any) {
     siemLog.error("Error fetching log sources:", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch log sources" });
@@ -1147,12 +1154,12 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       .where(eq(correlationRules.tenantId, tenantId))
       .orderBy(desc(correlationRules.createdAt));
     
-    // Map field names to what the frontend expects
+    // Map DB column names to what the frontend expects
     const enriched = rules.map((rule: any) => ({
       ...rule,
-      severity: (rule as any).outputSeverity || rule.ruleType,
-      category: (rule as any).outputCategory || rule.ruleType,
-      matchCount: (rule as any).triggerCount || 0,
+      severity: rule.outputSeverity || 'medium',
+      category: rule.outputCategory || 'threat_detection',
+      matchCount: rule.triggerCount || 0,
       mitreAttackIds: rule.mitreTechniqueIds || [],
     }));
     
@@ -1215,19 +1222,33 @@ router.post("/correlation-rules", isAuthenticated, enforceTenantIsolation, async
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
     
+    const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, ...rest } = validation.data as any;
+
     const [rule] = await db.insert(correlationRules).values({
-      ...validation.data,
+      ...rest,
       tenantId,
-      createdBy: userId
+      createdBy: userId,
+      outputSeverity: severity || 'medium',
+      outputCategory: category || 'threat_detection',
+      mitreTechniqueIds: mitreTechniqueIds || mitreAttackIds || [],
+      timeWindowMinutes: timeWindow || ruleLogic?.timeWindow || 5,
+      conditions: (conditions?.length ? conditions : null) ?? ruleLogic?.conditions ?? [],
+      ruleLogic: ruleLogic || null,
     }).returning();
-    
+
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
       action: 'correlation_rule_created',
       ruleId: rule.id,
       tenantId
     });
-    
-    res.status(201).json(rule);
+
+    res.status(201).json({
+      ...rule,
+      severity: rule.outputSeverity,
+      category: rule.outputCategory,
+      matchCount: rule.triggerCount || 0,
+      mitreAttackIds: rule.mitreTechniqueIds || [],
+    });
   } catch (error: any) {
     siemLog.error("Error creating correlation rule:", { error: error?.message });
     res.status(500).json({ error: "Failed to create rule" });
@@ -1246,23 +1267,43 @@ router.patch("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, 
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+
+    const { severity, category, mitreAttackIds, timeWindow, threshold, ruleLogic, conditions, mitreTechniqueIds, ...rest } = validation.data as any;
+    const updateFields: any = { ...rest, updatedAt: new Date() };
+    if (severity !== undefined) updateFields.outputSeverity = severity;
+    if (category !== undefined) updateFields.outputCategory = category;
+    if (mitreTechniqueIds !== undefined || mitreAttackIds !== undefined) {
+      updateFields.mitreTechniqueIds = mitreTechniqueIds ?? mitreAttackIds;
+    }
+    if (timeWindow !== undefined) updateFields.timeWindowMinutes = timeWindow;
+    else if (ruleLogic?.timeWindow !== undefined) updateFields.timeWindowMinutes = ruleLogic.timeWindow;
+    if (conditions !== undefined || ruleLogic?.conditions !== undefined) {
+      updateFields.conditions = (conditions?.length ? conditions : null) ?? ruleLogic?.conditions ?? [];
+    }
+    if (ruleLogic !== undefined) updateFields.ruleLogic = ruleLogic;
+
     const [rule] = await db.update(correlationRules)
-      .set({ ...validation.data, updatedAt: new Date() })
+      .set(updateFields)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();
-    
+
     if (!rule) {
       return res.status(404).json({ error: "Rule not found" });
     }
-    
+
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
       action: 'correlation_rule_updated',
       ruleId: rule.id,
       tenantId
     });
-    
-    res.json(rule);
+
+    res.json({
+      ...rule,
+      severity: rule.outputSeverity,
+      category: rule.outputCategory,
+      matchCount: rule.triggerCount || 0,
+      mitreAttackIds: rule.mitreTechniqueIds || [],
+    });
   } catch (error: any) {
     siemLog.error("Error updating correlation rule:", { error: error?.message });
     res.status(500).json({ error: "Failed to update rule" });
