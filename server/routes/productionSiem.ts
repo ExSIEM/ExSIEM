@@ -931,7 +931,7 @@ router.post("/alerts/:id/resolve", isAuthenticated, enforceTenantIsolation, asyn
     await db.insert(alertNotes).values({
       alertId: req.params.id,
       userId,
-      noteType: 'resolution',
+      noteType: 'action',
       content: `Resolution: ${validation.data.resolution}${validation.data.rootCause ? `\nRoot Cause: ${validation.data.rootCause}` : ''}`
     });
     
