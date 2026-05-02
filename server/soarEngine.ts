@@ -329,7 +329,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
               title: `SOAR: User account disabled — ${username}`,
               description: `Playbook "${context.playbookName}" requested account disable for user ${username}. Manual action may be required.`,
               severity: "high",
-              category: "identity",
+              category: "policy_violation",
               status: "new",
             } as any);
           }

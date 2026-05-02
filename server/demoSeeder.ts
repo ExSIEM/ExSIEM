@@ -111,7 +111,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
     description: `${attackerIp} attempted ${50} failed SSH logins as ${targetUser} on ${targetServer}, then successfully authenticated. Multiple suspicious commands executed post-breach including reading /etc/shadow and downloading external payload.`,
     severity: "critical",
     status: "new",
-    category: "authentication",
+    category: "intrusion",
     sourceIp: attackerIp,
     mitreTechniqueIds: ["T1110.001", "T1078", "T1059.004"],
   } as any).returning();
@@ -317,7 +317,7 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
     description: `User ${user} downloaded ${25} customer record files (~1.1GB total) outside normal business hours, then inserted a USB mass storage device. Behavior deviates significantly from 30-day baseline.`,
     severity: "high",
     status: "new",
-    category: "insider_threat",
+    category: "data_exfil",
     mitreTechniqueIds: ["T1530", "T1052.001"],
   } as any).returning();
 

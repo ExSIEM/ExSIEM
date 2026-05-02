@@ -218,7 +218,7 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
               description: `IP ${ip} matched threat intelligence feed "${ioc?.feedName || "unknown"}". ${ioc?.description || ""} Tags: ${ioc?.tags?.join(", ") || "none"}. Seen in log from ${logMatch.source} at ${logMatch.timestamp}.`,
               severity: ioc?.threatLevel === "critical" ? "critical" : ioc?.threatLevel === "high" ? "high" : "medium",
               status: "new",
-              category: "threat_intelligence",
+              category: "intrusion",
               threatScore: ioc?.confidence ? ioc.confidence / 10 : 7,
             } as any);
           }

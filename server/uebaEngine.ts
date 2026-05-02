@@ -1284,7 +1284,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
                 description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
                 severity: anomaly.severity,
                 status: "new",
-                category: anomaly.mitreTactic || "behavioral_anomaly",
+                category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion") as any,
                 sourceLogIds: anomaly.relatedLogIds || [],
                 mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
               } as any);

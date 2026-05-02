@@ -64,7 +64,7 @@ async function checkSourceHealth(): Promise<void> {
             description: `Log source "${source.name}" (${source.sourceType}) has not received any events for ${humanTime}. This may indicate: (1) attacker disabled logging on a compromised host, (2) forwarder misconfiguration or crash, (3) network connectivity issue, or (4) legitimate maintenance. Last event: ${source.lastEventAt?.toISOString()}.`,
             severity: severity as any,
             status: "new",
-            category: "log_source_health",
+            category: "other",
             sourceLogIds: [],
             mitreTechniqueIds: ["T1562.006"], // Indicator Blocking
           } as any);

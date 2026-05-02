@@ -368,7 +368,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
           description: `IP ${hitIp} matched a known threat indicator. ${matchedIoc.description || ""} Seen in log from ${(log as any).source} (${log.message?.substring(0, 120)}).`,
           severity: matchedIoc.severity as any || "high",
           status: "new",
-          category: "threat_intelligence",
+          category: "intrusion",
           threatScore: 8,
         } as any).catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
         pipelineStats.alertsCreated++;
