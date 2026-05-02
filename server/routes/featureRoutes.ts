@@ -55,6 +55,7 @@ const playbookCreateSchema = z.object({
   isEnabled: z.boolean().optional(),
   priority: z.number().int().min(1).max(10).optional(),
   requiresApproval: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
   steps: z.array(z.object({
     name: z.string().min(1),
     actionType: z.string().min(1),
@@ -122,7 +123,7 @@ router.get("/soar/playbooks/:id", isAuthenticated, enforceTenantIsolation, async
 
 const playbookUpdateSchema = z.object({
   name: z.string().min(1).max(200).optional(),
-  description: z.string().max(1000).optional(),
+  description: z.string().max(2000).optional(),
   category: z.string().optional(),
   triggerType: z.string().optional(),
   triggerConditions: z.any().optional(),
