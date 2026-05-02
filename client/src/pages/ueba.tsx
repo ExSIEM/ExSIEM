@@ -552,21 +552,55 @@ export default function UebaPage() {
                         <div className="flex gap-2">
                           {anomaly.status === "new" && (
                             <>
-                              <Button 
-                                variant="outline" 
+                              <Button
+                                variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "investigating" })}
                               >
                                 Investigate
                               </Button>
-                              <Button 
-                                variant="ghost" 
+                              <Button
+                                variant="ghost"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "false_positive" })}
                               >
                                 False Positive
                               </Button>
                             </>
+                          )}
+                          {anomaly.status === "investigating" && (
+                            <>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "confirmed" })}
+                              >
+                                Confirm
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
+                              >
+                                Resolve
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "false_positive" })}
+                              >
+                                False Positive
+                              </Button>
+                            </>
+                          )}
+                          {anomaly.status === "confirmed" && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
+                            >
+                              Resolve
+                            </Button>
                           )}
                         </div>
                       </div>

@@ -278,7 +278,7 @@ router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (re
 });
 
 const anomalyUpdateSchema = z.object({
-  status: z.enum(["open", "investigating", "resolved", "false_positive"]).optional(),
+  status: z.enum(["new", "investigating", "confirmed", "false_positive", "resolved"]).optional(),
   assignedTo: z.string().optional(),
   notes: z.string().optional(),
 }).strict();
