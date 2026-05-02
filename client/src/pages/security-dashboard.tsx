@@ -54,7 +54,7 @@ interface DashboardSummary {
 }
 
 interface ActiveSession {
-  id: number;
+  id: string;
   sessionId: string;
   userId: string;
   tenantId: string;
@@ -299,7 +299,7 @@ export default function SecurityDashboard() {
                             variant="ghost"
                             size="sm"
                             className="text-red-400 hover:text-red-300 hover:bg-red-500/10"
-                            onClick={() => revokeMutation.mutate(session.sessionId)}
+                            onClick={() => revokeMutation.mutate(session.id)}
                             disabled={revokeMutation.isPending}
                           >
                             <Trash2 className="h-4 w-4 mr-1" />
