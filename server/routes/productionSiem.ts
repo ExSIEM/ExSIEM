@@ -88,7 +88,7 @@ const alertEscalateSchema = z.object({
 const correlationRuleSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
-  ruleType: z.enum(['threshold', 'sequence', 'aggregation', 'pattern']).optional().default('threshold'),
+  ruleType: z.enum(['threshold', 'sequence', 'aggregation', 'pattern_match', 'baseline_deviation']).optional().default('threshold'),
   isEnabled: z.boolean().optional().default(true),
   severity: z.enum(['critical', 'high', 'medium', 'low']).optional().default('medium'),
   category: z.string().max(100).optional().default('threat_detection'),
