@@ -124,8 +124,8 @@ const complianceGenerateSchema = z.object({
 const integrationConnectorSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
-  provider: z.string().min(1).max(100),
-  connectorType: z.enum(['source', 'destination', 'bidirectional']).optional().default('source'),
+  provider: z.enum(['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio', 'stix_taxii']),
+  connectorType: z.enum(['ticketing', 'notification', 'threat_intel', 'siem_export', 'soar', 'email', 'sms', 'chat']).optional().default('notification'),
   config: z.record(z.unknown()).optional().default({}),
   isEnabled: z.boolean().optional().default(true),
   apiEndpoint: z.string().url().optional(),
@@ -2143,19 +2143,43 @@ router.post("/integrations/from-provider", isAuthenticated, enforceTenantIsolati
       provider: z.string().min(1).max(100),
       name: z.string().min(1).max(255),
       config: z.record(z.unknown()),
-      connectorType: z.enum(['source', 'destination', 'bidirectional']).optional().default('destination'),
       isEnabled: z.boolean().optional().default(true)
     });
-    
+
     const validation = providerSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+
+    // Map provider IDs to DB enum values
+    const providerToDbProvider: Record<string, string> = {
+      microsoft_teams: 'teams', teams: 'teams',
+      email: 'email_smtp', email_smtp: 'email_smtp',
+    };
+    const dbProvider = (providerToDbProvider[validation.data.provider] || validation.data.provider) as any;
+
+    // Derive connectorType from provider
+    const notificationProviders = ['slack', 'discord', 'teams', 'telegram', 'mattermost', 'pagerduty', 'opsgenie', 'ntfy', 'custom_webhook'];
+    const ticketingProviders = ['jira', 'servicenow'];
+    const emailProviders = ['email_smtp'];
+    const smsProviders = ['twilio'];
+    const threatIntelProviders = ['stix_taxii'];
+    const siemExportProviders = ['aws_security_hub', 'azure_sentinel'];
+    let connectorType: string = 'notification';
+    if (ticketingProviders.includes(dbProvider)) connectorType = 'ticketing';
+    else if (emailProviders.includes(dbProvider)) connectorType = 'email';
+    else if (smsProviders.includes(dbProvider)) connectorType = 'sms';
+    else if (threatIntelProviders.includes(dbProvider)) connectorType = 'threat_intel';
+    else if (siemExportProviders.includes(dbProvider)) connectorType = 'siem_export';
+
+    // Fall back to custom_webhook for unknown providers not in the DB enum
+    const validProviders = ['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio', 'stix_taxii'];
+    const finalProvider = validProviders.includes(dbProvider) ? dbProvider : 'custom_webhook';
+
     const [connector] = await db.insert(integrationConnectors).values({
       name: validation.data.name,
-      provider: validation.data.provider,
-      connectorType: validation.data.connectorType,
+      provider: finalProvider,
+      connectorType: connectorType as any,
       config: validation.data.config,
       isEnabled: validation.data.isEnabled,
       status: 'configuring',
