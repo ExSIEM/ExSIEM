@@ -35,13 +35,12 @@ interface ComplianceReport {
   name: string;
   framework: string;
   description?: string;
-  version?: string;
-  reportType?: string;
-  schedule?: string;
-  lastRunAt?: string;
-  nextRunAt?: string;
-  status?: string;
-  isEnabled: boolean;
+  frameworkVersion?: string;
+  scheduleFrequency?: string;
+  isScheduled?: boolean;
+  lastGeneratedAt?: string;
+  nextScheduledRun?: string;
+  generationCount?: number;
   tenantId: string;
   createdBy?: string;
   createdAt: string;
@@ -105,8 +104,8 @@ export default function Compliance() {
     name: "",
     framework: "",
     reportType: "assessment",
-    schedule: "monthly",
-    isEnabled: true
+    scheduleFrequency: "monthly" as "daily" | "weekly" | "monthly" | "quarterly" | "annually",
+    isScheduled: false
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -177,8 +176,8 @@ export default function Compliance() {
       name: "",
       framework: "",
       reportType: "assessment",
-      schedule: "monthly",
-      isEnabled: true
+      scheduleFrequency: "monthly",
+      isScheduled: false
     });
   };
 
@@ -259,8 +258,8 @@ export default function Compliance() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Active Reports</p>
-                    <p className="text-3xl font-bold text-green-600">{reports.filter((r: ComplianceReport) => r.isEnabled).length}</p>
+                    <p className="text-sm font-medium text-gray-500">Scheduled Reports</p>
+                    <p className="text-3xl font-bold text-green-600">{reports.filter((r: ComplianceReport) => r.isScheduled).length}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
                 </div>
@@ -270,8 +269,8 @@ export default function Compliance() {
               <CardContent className="pt-6">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-500">Disabled Reports</p>
-                    <p className="text-3xl font-bold text-gray-600">{reports.filter((r: ComplianceReport) => !r.isEnabled).length}</p>
+                    <p className="text-sm font-medium text-gray-500">Manual Reports</p>
+                    <p className="text-3xl font-bold text-gray-600">{reports.filter((r: ComplianceReport) => !r.isScheduled).length}</p>
                   </div>
                   <ClipboardCheck className="h-8 w-8 text-gray-500" />
                 </div>
@@ -381,17 +380,17 @@ export default function Compliance() {
                             <Badge className={frameworkColors[report.framework] || 'bg-gray-500'}>
                               {report.framework?.toUpperCase().replace('_', '-')}
                             </Badge>
-                            {report.schedule && <Badge variant="outline">{report.schedule}</Badge>}
-                            {!report.isEnabled && <Badge variant="secondary">Disabled</Badge>}
+                            {report.scheduleFrequency && <Badge variant="outline">{report.scheduleFrequency}</Badge>}
+                            {report.isScheduled && <Badge variant="outline">Scheduled</Badge>}
                           </div>
                           {report.description && (
                             <p className="text-sm text-gray-500 mb-1">{report.description}</p>
                           )}
                           <div className="flex items-center gap-4 text-xs text-gray-500">
-                            {report.schedule && (
+                            {report.scheduleFrequency && (
                               <span className="flex items-center gap-1">
                                 <Calendar className="h-3 w-3" />
-                                Schedule: {report.schedule}
+                                Schedule: {report.scheduleFrequency}
                               </span>
                             )}
                             <span>Created: {new Date(report.createdAt).toLocaleDateString()}</span>
@@ -512,8 +511,8 @@ export default function Compliance() {
               </Select>
             </div>
             <div>
-              <Label htmlFor="schedule">Schedule</Label>
-              <Select value={formData.schedule} onValueChange={(v) => setFormData({ ...formData, schedule: v })}>
+              <Label htmlFor="schedule">Schedule Frequency</Label>
+              <Select value={formData.scheduleFrequency} onValueChange={(v) => setFormData({ ...formData, scheduleFrequency: v as any })}>
                 <SelectTrigger data-testid="select-schedule">
                   <SelectValue />
                 </SelectTrigger>
@@ -522,14 +521,14 @@ export default function Compliance() {
                   <SelectItem value="weekly">Weekly</SelectItem>
                   <SelectItem value="monthly">Monthly</SelectItem>
                   <SelectItem value="quarterly">Quarterly</SelectItem>
-                  <SelectItem value="manual">Manual Only</SelectItem>
+                  <SelectItem value="annually">Annually</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="flex items-center gap-2">
               <Switch
-                checked={formData.isEnabled}
-                onCheckedChange={(checked) => setFormData({ ...formData, isEnabled: checked })}
+                checked={formData.isScheduled}
+                onCheckedChange={(checked) => setFormData({ ...formData, isScheduled: checked })}
                 data-testid="switch-enabled"
               />
               <Label>Enable Scheduled Runs</Label>
@@ -546,8 +545,8 @@ export default function Compliance() {
               onClick={() => createMutation.mutate({
                 name: formData.name,
                 framework: formData.framework,
-                schedule: formData.schedule,
-                isEnabled: formData.isEnabled
+                scheduleFrequency: formData.scheduleFrequency,
+                isScheduled: formData.isScheduled
               })}
               disabled={createMutation.isPending || !formData.name || !formData.framework}
               data-testid="btn-save-report"

@@ -110,9 +110,9 @@ const complianceReportSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
   framework: z.enum(['soc2', 'hipaa', 'pci_dss', 'nist_csf', 'iso27001', 'gdpr', 'cis_controls', 'custom']).default('custom'),
-  version: z.string().max(50).optional(),
-  isEnabled: z.boolean().optional().default(true),
-  schedule: z.string().max(100).optional()
+  frameworkVersion: z.string().max(50).optional(),
+  isScheduled: z.boolean().optional().default(false),
+  scheduleFrequency: z.enum(['daily', 'weekly', 'monthly', 'quarterly', 'annually']).optional(),
 });
 
 const complianceGenerateSchema = z.object({
@@ -1724,7 +1724,8 @@ router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantI
     const templateSchema = z.object({
       framework: z.enum(['soc2', 'hipaa', 'pci_dss', 'nist_csf', 'iso27001', 'gdpr', 'cis_controls', 'custom']),
       name: z.string().min(1).max(255).optional(),
-      schedule: z.string().max(100).optional()
+      schedule: z.string().max(100).optional(),
+      scheduleFrequency: z.enum(['daily', 'weekly', 'monthly', 'quarterly', 'annually']).optional(),
     });
 
     const validation = templateSchema.safeParse(req.body);
@@ -1744,12 +1745,13 @@ router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantI
     };
     
     const [report] = await db.insert(complianceReports).values({
+      sections: [],
       name: validation.data.name || frameworkNames[validation.data.framework],
       description: `Automated compliance report for ${frameworkNames[validation.data.framework]}`,
       framework: validation.data.framework,
-      version: '1.0',
-      isEnabled: true,
-      schedule: validation.data.schedule || 'monthly',
+      frameworkVersion: '1.0',
+      isScheduled: !!(validation.data.scheduleFrequency || validation.data.schedule),
+      scheduleFrequency: (validation.data.scheduleFrequency || validation.data.schedule || 'monthly') as any,
       tenantId,
       createdBy: userId
     }).returning();
@@ -1798,11 +1800,12 @@ router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, asyn
     }
     
     const [report] = await db.insert(complianceReports).values({
+      sections: [],
       ...validation.data,
       tenantId,
       createdBy: userId
     }).returning();
-    
+
     auditLog(userId, SecurityEvents.DATA_MODIFIED, {
       action: 'compliance_report_created',
       reportId: report.id,
