@@ -204,7 +204,7 @@ export default function SIEMAlerts() {
 
   const escalateMutation = useMutation({
     mutationFn: async ({ alertId, escalateTo, reason }: { alertId: string; escalateTo: string; reason: string }) => {
-      return apiJson(`/api/siem/alerts/${alertId}/escalate`, 'POST', { escalateTo, reason });
+      return apiJson(`/api/siem/alerts/${alertId}/escalate`, 'POST', { escalatedTo: escalateTo, reason });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
