@@ -50,7 +50,9 @@ const logSourceCreateSchema = z.object({
   isEnabled: z.boolean().optional().default(true),
 });
 
-const logSourceUpdateSchema = logSourceCreateSchema.partial();
+const logSourceUpdateSchema = logSourceCreateSchema.partial().extend({
+  status: z.enum(['active', 'paused', 'error', 'configuring']).optional(),
+});
 
 // Alert severity: critical, high, medium, low, informational
 // Alert status: new, acknowledged, investigating, escalated, resolved, closed, false_positive

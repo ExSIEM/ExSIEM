@@ -10,6 +10,7 @@ import { users } from '../shared/schema';
 import { eq, count, sql } from 'drizzle-orm';
 import { authLimiter as authRateLimiter } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
+import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
 
 const SALT_ROUNDS = 12;
 
@@ -80,8 +81,9 @@ export function setupLocalAuth(app: Express) {
       (req.session as any).nativeUserId = user.id;
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
-      // Seed out-of-box correlation rules for the new tenant (first-run setup)
+      // Seed out-of-box correlation rules and SOAR playbooks for the new tenant
       seedOutOfBoxRules().catch((e: any) => authLog.warn("Rule seeding skipped", { error: e?.message }));
+      seedOutOfBoxPlaybooks().catch((e: any) => authLog.warn("Playbook seeding skipped", { error: e?.message }));
 
       res.json({
         success: true,

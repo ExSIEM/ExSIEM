@@ -14,6 +14,7 @@ import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
 import { startRealtimePipeline } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
+import { seedOutOfBoxPlaybooks } from "./outOfBoxPlaybooks";
 import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
@@ -115,6 +116,11 @@ async function startServer(): Promise<void> {
       if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
       if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
     }).catch((err: any) => startLog.error("[Seed] Rule seeding error:", { error: err?.message }));
+
+    seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {
+      if (seeded > 0) log(`Seeded ${seeded} out-of-box SOAR playbooks`);
+      if (skipped > 0) log(`Skipped ${skipped} playbooks (already exist)`);
+    }).catch((err: any) => startLog.error("[Seed] Playbook seeding error:", { error: err?.message }));
 
     // Apply database performance optimizations (indexes, vacuum tuning)
     optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
