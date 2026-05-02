@@ -3694,7 +3694,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
       const segments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
-      res.json(segments);
+      const adapted = segments.map((s: any) => ({ ...s, cidr: s.networkRange, parentId: s.parentSegmentId }));
+      res.json(adapted);
     } catch (error: any) {
       routeLog.error("Error fetching network segments:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch network segments" });
@@ -3705,8 +3706,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
+      const { cidr, parentId, ...rest } = req.body;
       const segmentData = insertNetworkSegmentSchema.parse({
-        ...req.body,
+        ...rest,
+        networkRange: cidr ?? rest.networkRange,
+        parentSegmentId: parentId ?? rest.parentSegmentId,
         tenantId: user?.tenantId,
       });
       const segment = await storage.createNetworkSegment(segmentData);
@@ -3725,7 +3729,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existing || existing.tenantId !== tenantId) {
         return res.status(404).json({ message: "Network segment not found" });
       }
-      const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const { cidr, parentId, ...rest } = req.body;
+      const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse({
+        ...rest,
+        ...(cidr !== undefined && { networkRange: cidr }),
+        ...(parentId !== undefined && { parentSegmentId: parentId }),
+      });
       const segment = await storage.updateNetworkSegment(id, updateData);
       res.json(segment);
     } catch (error: any) {
