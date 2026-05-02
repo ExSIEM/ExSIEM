@@ -194,7 +194,7 @@ export default function LogSources() {
 
   const statusMutation = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: string }) => {
-      return apiJson(`/api/siem/log-sources/${id}`, 'PUT', { status });
+      return apiJson(`/api/siem/log-sources/${id}`, 'PATCH', { status });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });

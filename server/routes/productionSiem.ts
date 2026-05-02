@@ -2274,6 +2274,22 @@ router.post("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req:
   }
 });
 
+router.delete("/sla-configs/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const { id } = req.params;
+    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+    const [deleted] = await db.delete(slaConfigurations)
+      .where(and(eq(slaConfigurations.id, id), eq(slaConfigurations.tenantId, tenantId)))
+      .returning();
+    if (!deleted) return res.status(404).json({ error: "SLA config not found" });
+    res.json({ success: true });
+  } catch (error: any) {
+    siemLog.error("Error deleting SLA config:", { error: error?.message });
+    res.status(500).json({ error: "Failed to delete SLA config" });
+  }
+});
+
 // SLA metrics alias — frontend calls /sla-metrics, actual handler is at /alerts/sla/metrics
 router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   // Forward to the real handler by calling the same logic

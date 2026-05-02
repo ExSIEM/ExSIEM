@@ -208,9 +208,9 @@ export default function CorrelationRules() {
 
   const updateMutation = useMutation({
     mutationFn: async ({ id, data }: { id: string; data: any }) => {
-      return apiJson(`/api/siem/correlation-rules/${id}`, 'PUT', {
+      return apiJson(`/api/siem/correlation-rules/${id}`, 'PATCH', {
         ...data,
-        mitreAttackIds: typeof data.mitreAttackIds === 'string' 
+        mitreAttackIds: typeof data.mitreAttackIds === 'string'
           ? data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean)
           : data.mitreAttackIds
       });
@@ -240,7 +240,7 @@ export default function CorrelationRules() {
 
   const toggleMutation = useMutation({
     mutationFn: async ({ id, isEnabled }: { id: string; isEnabled: boolean }) => {
-      return apiJson(`/api/siem/correlation-rules/${id}`, 'PUT', { isEnabled });
+      return apiJson(`/api/siem/correlation-rules/${id}`, 'PATCH', { isEnabled });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });

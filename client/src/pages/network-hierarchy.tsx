@@ -133,6 +133,26 @@ export default function NetworkHierarchy() {
     },
   });
 
+  const updateSegmentMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      return apiJson(`/api/network-segments/${id}`, "PATCH", data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
+      setShowSegmentForm(false);
+      setEditingSegment(null);
+      toast({ title: "Success", description: "Network segment updated successfully" });
+    },
+    onError: (error) => {
+      if (isUnauthorizedError(error)) {
+        toast({ title: "Unauthorized", description: "You are logged out. Logging in again...", variant: "destructive" });
+        setTimeout(() => { window.location.href = "/api/login"; }, 500);
+        return;
+      }
+      toast({ title: "Error", description: "Failed to update network segment", variant: "destructive" });
+    },
+  });
+
   const createAssetMutation = useMutation({
     mutationFn: async (assetData: any) => {
       return apiJson("/api/network-assets", "POST", assetData);
@@ -600,9 +620,13 @@ export default function NetworkHierarchy() {
             setEditingSegment(null);
           }}
           onSubmit={(data) => {
-            createSegmentMutation.mutate(data);
+            if (editingSegment) {
+              updateSegmentMutation.mutate({ id: editingSegment.id, data });
+            } else {
+              createSegmentMutation.mutate(data);
+            }
           }}
-          isSubmitting={createSegmentMutation.isPending}
+          isSubmitting={createSegmentMutation.isPending || updateSegmentMutation.isPending}
         />
       )}
 
@@ -968,7 +992,7 @@ function NetworkSegmentForm({
     const submitData = {
       ...formData,
       vlanId: formData.vlanId ? parseInt(formData.vlanId) : undefined,
-      parentId: formData.parentId || undefined
+      parentId: (formData.parentId && formData.parentId !== "none") ? formData.parentId : undefined
     };
     onSubmit(submitData);
   };
