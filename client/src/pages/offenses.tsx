@@ -109,7 +109,7 @@ interface OffenseNote {
   authorId: string;
   title: string;
   content: string;
-  noteType: 'investigation' | 'resolution' | 'escalation' | 'general';
+  noteType: 'investigation' | 'analysis' | 'evidence' | 'action_taken' | 'decision' | 'communication' | 'technical' | 'general';
   priority: 'low' | 'medium' | 'high' | 'critical';
   tags: string[];
   aiAccessible: boolean;
@@ -433,7 +433,7 @@ export default function OffensesPage() {
   const [noteForm, setNoteForm] = useState<{
     title: string;
     content: string;
-    noteType: 'investigation' | 'resolution' | 'escalation' | 'general';
+    noteType: 'investigation' | 'analysis' | 'evidence' | 'action_taken' | 'decision' | 'communication' | 'technical' | 'general';
     priority: 'low' | 'medium' | 'high' | 'critical';
     tags: string[];
     aiAccessible: boolean;
@@ -2081,8 +2081,12 @@ export default function OffensesPage() {
                     <SelectContent>
                       <SelectItem value="general">General</SelectItem>
                       <SelectItem value="investigation">Investigation</SelectItem>
-                      <SelectItem value="resolution">Resolution</SelectItem>
-                      <SelectItem value="escalation">Escalation</SelectItem>
+                      <SelectItem value="analysis">Analysis</SelectItem>
+                      <SelectItem value="evidence">Evidence</SelectItem>
+                      <SelectItem value="action_taken">Action Taken</SelectItem>
+                      <SelectItem value="decision">Decision</SelectItem>
+                      <SelectItem value="communication">Communication</SelectItem>
+                      <SelectItem value="technical">Technical</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

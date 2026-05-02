@@ -4277,7 +4277,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       const artifact = await storage.createOffenseArtifact({
         offenseId,
-        artifactType: artifactType || "other",
+        artifactType: artifactType || "ip_address",
         value,
         description: description || "",
         source: "user_added",
@@ -5061,8 +5061,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/misp-configs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const { isActive, description: _desc, ...bodyRest } = req.body;
       const configData = {
-        ...req.body,
+        ...bodyRest,
+        isEnabled: isActive ?? bodyRest.isEnabled ?? true,
         tenantId: (req as any).tenantId,
         createdBy: (req as any).user.claims.sub
       };
@@ -5478,10 +5480,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
   app.post("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const userId = (req as any).user.claims.sub;
       const refSetData = {
         ...req.body,
+        owner: req.body.owner || userId,
         tenantId: (req as any).tenantId,
-        createdBy: (req as any).user.claims.sub
+        createdBy: userId
       };
 
       const result = insertReferenceSetSchema.safeParse(refSetData);
