@@ -21,8 +21,9 @@ import {
   offenseNotes, networkAssets, networkSegments,
   securityAuditEvents, slaConfigurations,
   entityProfiles, entitySightings, entityProfilingConfigs,
+  sessionAudit,
 } from "@shared/schema";
-import { eq, and, desc, sql, count, gte } from "drizzle-orm";
+import { eq, and, desc, sql, count, gte, isNull } from "drizzle-orm";
 import os from "os";
 import { getPipelineStats } from "../realtimePipeline";
 import { batchLogWriter } from "../batchLogWriter";
@@ -929,6 +930,140 @@ router.patch("/entity-profiling-configs/:id", isAuthenticated, enforceTenantIsol
     res.json(updated);
   } catch {
     res.status(500).json({ error: "Failed to update entity profiling config" });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SECURITY DASHBOARD SUMMARY
+// ═══════════════════════════════════════════════════════════════════════════
+
+router.get("/security/dashboard-summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const [loginSuccessCount] = await db.select({ n: count() }).from(loginEvents)
+      .where(and(eq(loginEvents.tenantId, tenantId), eq(loginEvents.success, true), gte(loginEvents.createdAt, since24h)));
+    const [loginFailCount] = await db.select({ n: count() }).from(loginEvents)
+      .where(and(eq(loginEvents.tenantId, tenantId), eq(loginEvents.success, false), gte(loginEvents.createdAt, since24h)));
+    const [totalEventsCount] = await db.select({ n: count() }).from(securityAuditEvents)
+      .where(and(eq(securityAuditEvents.tenantId, tenantId), gte(securityAuditEvents.createdAt, since24h)));
+    const [criticalEventsCount] = await db.select({ n: count() }).from(securityAuditEvents)
+      .where(and(eq(securityAuditEvents.tenantId, tenantId), eq(securityAuditEvents.severity, 'critical'), gte(securityAuditEvents.createdAt, since24h)));
+
+    const suspiciousLogins = await db.select().from(loginEvents)
+      .where(and(eq(loginEvents.tenantId, tenantId), eq(loginEvents.suspicious, true)))
+      .orderBy(desc(loginEvents.createdAt))
+      .limit(10);
+
+    const recentCriticalEvents = await db.select({
+      id: securityAuditEvents.id,
+      type: securityAuditEvents.eventType,
+      message: securityAuditEvents.description,
+      severity: securityAuditEvents.severity,
+      timestamp: securityAuditEvents.createdAt,
+      source: securityAuditEvents.source,
+    }).from(securityAuditEvents)
+      .where(and(eq(securityAuditEvents.tenantId, tenantId), eq(securityAuditEvents.severity, 'critical')))
+      .orderBy(desc(securityAuditEvents.createdAt))
+      .limit(10);
+
+    // Event type breakdown for bar chart
+    const eventTypeRows = await db.select({
+      type: securityAuditEvents.eventType,
+      severity: securityAuditEvents.severity,
+      n: count(),
+    }).from(securityAuditEvents)
+      .where(and(eq(securityAuditEvents.tenantId, tenantId), gte(securityAuditEvents.createdAt, since24h)))
+      .groupBy(securityAuditEvents.eventType, securityAuditEvents.severity)
+      .limit(20);
+
+    const eventSummary = eventTypeRows.map((r: any) => ({
+      type: r.type,
+      count: Number(r.n),
+      severity: r.severity,
+    }));
+
+    res.json({
+      last24Hours: {
+        loginSuccesses: Number(loginSuccessCount?.n || 0),
+        loginFailures: Number(loginFailCount?.n || 0),
+        totalSecurityEvents: Number(totalEventsCount?.n || 0),
+        criticalEvents: Number(criticalEventsCount?.n || 0),
+      },
+      suspiciousLogins: suspiciousLogins.map((e: any) => ({
+        id: e.id,
+        ipAddress: e.ipAddress,
+        userAgent: e.userAgent,
+        reason: Array.isArray(e.suspiciousReasons) ? e.suspiciousReasons.join(', ') : String(e.suspiciousReasons || ''),
+        timestamp: e.createdAt,
+        username: e.email,
+      })),
+      recentCriticalEvents,
+      eventSummary,
+    });
+  } catch {
+    res.json({
+      last24Hours: { loginSuccesses: 0, loginFailures: 0, totalSecurityEvents: 0, criticalEvents: 0 },
+      suspiciousLogins: [],
+      recentCriticalEvents: [],
+      eventSummary: [],
+    });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SESSION MANAGEMENT
+// ═══════════════════════════════════════════════════════════════════════════
+
+router.get("/security/sessions/active", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const currentSessionId = (req.session as any)?.id || req.sessionID;
+    const activeSessions = await db.select().from(sessionAudit)
+      .where(and(eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt)))
+      .orderBy(desc(sessionAudit.lastSeenAt))
+      .limit(100);
+
+    res.json(activeSessions.map((s: any) => ({
+      ...s,
+      isCurrent: s.sessionId === currentSessionId,
+    })));
+  } catch {
+    res.json([]);
+  }
+});
+
+router.post("/security/sessions/:id/revoke", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const revokedBy = (req.user as any)?.claims?.sub || (req.user as any)?.id || (req.session as any)?.nativeUserId;
+    const [updated] = await db.update(sessionAudit)
+      .set({ revokedAt: new Date(), revokedBy, revokeReason: 'manual_revoke' })
+      .where(and(eq(sessionAudit.id, req.params.id), eq(sessionAudit.tenantId, tenantId), isNull(sessionAudit.revokedAt)))
+      .returning();
+    if (!updated) return res.status(404).json({ message: "Session not found or already revoked" });
+    res.json({ success: true });
+  } catch {
+    res.status(500).json({ message: "Failed to revoke session" });
+  }
+});
+
+router.post("/security/sessions/revoke-all", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const currentSessionId = (req.session as any)?.id || req.sessionID;
+    const revokedBy = (req.user as any)?.claims?.sub || (req.user as any)?.id || (req.session as any)?.nativeUserId;
+    await db.update(sessionAudit)
+      .set({ revokedAt: new Date(), revokedBy, revokeReason: 'revoke_all' })
+      .where(and(
+        eq(sessionAudit.tenantId, tenantId),
+        isNull(sessionAudit.revokedAt),
+        sql`${sessionAudit.sessionId} != ${currentSessionId}`,
+      ));
+    res.json({ success: true });
+  } catch {
+    res.status(500).json({ message: "Failed to revoke sessions" });
   }
 });
 
