@@ -1014,7 +1014,6 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
       },
     ],
   },
-];
 
   // ── 13. DDoS Mitigation ──────────────────────────────────────────────────
   {
