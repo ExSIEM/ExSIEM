@@ -34,7 +34,8 @@ import {
   HelpCircle,
   Info,
   AlertCircle,
-  Code
+  Code,
+  Copy
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
@@ -43,8 +44,9 @@ interface LogSource {
   name: string;
   description?: string;
   sourceType: string;
-  protocol: string;
-  config: any;
+  parserType?: string;
+  listenPort?: number;
+  isEnabled?: boolean;
   status: string;
   lastEventAt?: string;
   eventsReceived: number;
@@ -478,10 +480,33 @@ export default function LogSources() {
                                 {source.lastEventAt && (
                                   <span>Last event: {new Date(source.lastEventAt).toLocaleString()}</span>
                                 )}
+                                {source.listenPort && (
+                                  <span>Port: {source.listenPort}</span>
+                                )}
+                                {source.parserType && source.parserType !== 'auto' && (
+                                  <span>Parser: {PARSER_TYPE_LABELS[source.parserType] ?? source.parserType}</span>
+                                )}
                                 {source.errorCount > 0 && (
                                   <span className="text-red-500">Errors: {source.errorCount}</span>
                                 )}
                               </div>
+                              {source.sourceType === 'webhook' && (
+                                <div className="flex items-center gap-2 mt-1">
+                                  <code className="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded font-mono">
+                                    POST {window.location.origin}/api/siem/log-sources/{source.id}/webhook
+                                  </code>
+                                  <button
+                                    className="text-gray-400 hover:text-gray-600"
+                                    title="Copy webhook URL"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(`${window.location.origin}/api/siem/log-sources/${source.id}/webhook`);
+                                      toast({ title: "Copied", description: "Webhook URL copied to clipboard" });
+                                    }}
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
                               {source.lastError && (
                                 <p className="text-xs text-red-500 mt-1">{source.lastError}</p>
                               )}
