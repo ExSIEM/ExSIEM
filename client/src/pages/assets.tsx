@@ -268,6 +268,35 @@ export default function AssetsPage() {
     },
   });
 
+  const updateSegmentMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: Partial<NetworkSegment> }) => {
+      return apiJson<NetworkSegment>(`/api/network-segments/${id}`, "PATCH", data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
+      setEditingSegment(null);
+      setSegmentDialogOpen(false);
+      segmentForm.reset();
+      toast({ title: "Success", description: "Segment updated successfully" });
+    },
+    onError: (error) => {
+      toast({ title: "Error", description: (error as any).message, variant: "destructive" });
+    },
+  });
+
+  const deleteSegmentMutation = useMutation({
+    mutationFn: async (segmentId: string) => {
+      return apiJson(`/api/network-segments/${segmentId}`, "DELETE");
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/network-segments"] });
+      toast({ title: "Success", description: "Segment deleted successfully" });
+    },
+    onError: (error) => {
+      toast({ title: "Error", description: (error as any).message, variant: "destructive" });
+    },
+  });
+
   const discoverMutation = useMutation({
     mutationFn: () => apiJson("/api/network-assets/discover", "POST"),
     onSuccess: () => {
@@ -315,8 +344,25 @@ export default function AssetsPage() {
     }
   };
 
+  const handleEditSegment = (segment: NetworkSegment) => {
+    setEditingSegment(segment);
+    segmentForm.reset({
+      name: segment.name,
+      description: segment.description || "",
+      networkRange: segment.networkRange || "",
+      vlanId: segment.vlanId || 0,
+      segmentType: segment.segmentType || "internal",
+      securityZone: segment.securityZone || "trusted",
+    });
+    setSegmentDialogOpen(true);
+  };
+
   const onSubmitSegment = (data: CreateSegmentForm) => {
-    createSegmentMutation.mutate(data);
+    if (editingSegment) {
+      updateSegmentMutation.mutate({ id: editingSegment.id, data });
+    } else {
+      createSegmentMutation.mutate(data);
+    }
   };
 
   const handleGetUploadParameters = async () => {
@@ -484,7 +530,10 @@ export default function AssetsPage() {
             {discoverMutation.isPending ? "Scanning..." : "Auto-Discover"}
           </Button>
 
-          <Dialog open={segmentDialogOpen} onOpenChange={setSegmentDialogOpen}>
+          <Dialog open={segmentDialogOpen} onOpenChange={(open) => {
+            setSegmentDialogOpen(open);
+            if (!open) { setEditingSegment(null); segmentForm.reset(); }
+          }}>
             <DialogTrigger asChild>
               <Button variant="outline">
                 <Network className="h-4 w-4 mr-2" />
@@ -493,9 +542,9 @@ export default function AssetsPage() {
             </DialogTrigger>
             <DialogContent>
               <DialogHeader>
-                <DialogTitle>Create Network Segment</DialogTitle>
+                <DialogTitle>{editingSegment ? "Edit Network Segment" : "Create Network Segment"}</DialogTitle>
                 <DialogDescription>
-                  Define a network segment to organize your assets.
+                  {editingSegment ? "Update this network segment." : "Define a network segment to organize your assets."}
                 </DialogDescription>
               </DialogHeader>
 
@@ -610,8 +659,8 @@ export default function AssetsPage() {
                     >
                       Cancel
                     </Button>
-                    <Button type="submit" disabled={createSegmentMutation.isPending}>
-                      Create Segment
+                    <Button type="submit" disabled={createSegmentMutation.isPending || updateSegmentMutation.isPending}>
+                      {editingSegment ? "Update Segment" : "Create Segment"}
                     </Button>
                   </div>
                 </form>
@@ -619,7 +668,10 @@ export default function AssetsPage() {
             </DialogContent>
           </Dialog>
 
-          <Dialog open={assetDialogOpen} onOpenChange={setAssetDialogOpen}>
+          <Dialog open={assetDialogOpen} onOpenChange={(open) => {
+            setAssetDialogOpen(open);
+            if (!open) { setEditingAsset(null); assetForm.reset(); }
+          }}>
             <DialogTrigger asChild>
               <Button>
                 <Plus className="h-4 w-4 mr-2" />
@@ -996,6 +1048,25 @@ export default function AssetsPage() {
                     <div className="flex items-center space-x-2">
                       <Badge variant="outline">{segment.segmentType}</Badge>
                       <Badge variant="secondary">{segment.securityZone}</Badge>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleEditSegment(segment)}
+                      >
+                        <Edit className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          if (confirm("Delete this network segment?")) {
+                            deleteSegmentMutation.mutate(segment.id);
+                          }
+                        }}
+                        disabled={deleteSegmentMutation.isPending}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
                     </div>
                   </div>
                 </CardHeader>
