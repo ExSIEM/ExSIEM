@@ -20,6 +20,7 @@ import {
   uploadedFiles, tenants, loginEvents, apiKeys,
   offenseNotes, networkAssets, networkSegments,
   securityAuditEvents, slaConfigurations,
+  entityProfiles, entitySightings, entityProfilingConfigs,
 } from "@shared/schema";
 import { eq, and, desc, sql, count, gte } from "drizzle-orm";
 import os from "os";
@@ -761,6 +762,173 @@ router.get("/agents/recent-logs", isAuthenticated, enforceTenantIsolation, async
     res.json(recent);
   } catch {
     res.json([]);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SECURITY AUDIT EVENTS & LOGIN EVENTS
+// ═══════════════════════════════════════════════════════════════════════════
+
+router.get("/security/audit-events", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const limit = Math.min(parseInt(req.query.limit as string) || 500, 2000);
+    const events = await db.select().from(securityAuditEvents)
+      .where(eq(securityAuditEvents.tenantId, tenantId))
+      .orderBy(desc(securityAuditEvents.createdAt))
+      .limit(limit);
+    res.json(events);
+  } catch {
+    res.json([]);
+  }
+});
+
+router.get("/security/login-events", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const limit = Math.min(parseInt(req.query.limit as string) || 500, 2000);
+    const events = await db.select().from(loginEvents)
+      .where(eq(loginEvents.tenantId, tenantId))
+      .orderBy(desc(loginEvents.createdAt))
+      .limit(limit);
+    res.json(events);
+  } catch {
+    res.json([]);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ENTITY PROFILING
+// ═══════════════════════════════════════════════════════════════════════════
+
+router.get("/entity-profiling/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const [totalCount] = await db.select({ n: count() }).from(entityProfiles).where(eq(entityProfiles.tenantId, tenantId));
+    const [criticalCount] = await db.select({ n: count() }).from(entityProfiles)
+      .where(and(eq(entityProfiles.tenantId, tenantId), eq(entityProfiles.riskLevel, 'critical')));
+    const [highCount] = await db.select({ n: count() }).from(entityProfiles)
+      .where(and(eq(entityProfiles.tenantId, tenantId), eq(entityProfiles.riskLevel, 'high')));
+    res.json({
+      total: Number(totalCount?.n || 0),
+      critical: Number(criticalCount?.n || 0),
+      high: Number(highCount?.n || 0),
+    });
+  } catch {
+    res.json({ total: 0, critical: 0, high: 0 });
+  }
+});
+
+router.get("/entity-profiles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const filters: any[] = [eq(entityProfiles.tenantId, tenantId)];
+    if (req.query.entityType) filters.push(eq(entityProfiles.entityType, req.query.entityType as any));
+    if (req.query.riskLevel) filters.push(eq(entityProfiles.riskLevel, req.query.riskLevel as any));
+    if (req.query.status) filters.push(eq(entityProfiles.status, req.query.status as any));
+    const profiles = await db.select().from(entityProfiles)
+      .where(and(...filters))
+      .orderBy(desc(entityProfiles.riskScore))
+      .limit(500);
+    res.json(profiles);
+  } catch {
+    res.json([]);
+  }
+});
+
+router.get("/entity-profiles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const [profile] = await db.select().from(entityProfiles)
+      .where(and(eq(entityProfiles.id, req.params.id), eq(entityProfiles.tenantId, tenantId)));
+    if (!profile) return res.status(404).json({ error: "Entity profile not found" });
+    res.json(profile);
+  } catch {
+    res.status(500).json({ error: "Failed to fetch entity profile" });
+  }
+});
+
+router.get("/entity-profiles/:id/sightings", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const sightings = await db.select().from(entitySightings)
+      .where(and(eq(entitySightings.entityProfileId, req.params.id), eq(entitySightings.tenantId, tenantId)))
+      .orderBy(desc(entitySightings.seenAt))
+      .limit(100);
+    res.json(sightings);
+  } catch {
+    res.json([]);
+  }
+});
+
+router.patch("/entity-profiles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const { status, tags, mlSummary } = req.body;
+    const updateData: Record<string, any> = { updatedAt: new Date() };
+    if (status !== undefined) updateData.status = status;
+    if (tags !== undefined) updateData.tags = tags;
+    if (mlSummary !== undefined) updateData.mlSummary = mlSummary;
+    const [updated] = await db.update(entityProfiles)
+      .set(updateData)
+      .where(and(eq(entityProfiles.id, req.params.id), eq(entityProfiles.tenantId, tenantId)))
+      .returning();
+    if (!updated) return res.status(404).json({ error: "Entity profile not found" });
+    res.json(updated);
+  } catch {
+    res.status(500).json({ error: "Failed to update entity profile" });
+  }
+});
+
+router.post("/entity-profiling/aggregate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  // Trigger re-aggregation — the engine does this on its own cycle; return current stats
+  try {
+    const tenantId = (req as any).tenantId;
+    const profiles = await db.select().from(entityProfiles)
+      .where(eq(entityProfiles.tenantId, tenantId))
+      .orderBy(desc(entityProfiles.riskScore))
+      .limit(100);
+    res.json({ triggered: true, profiles });
+  } catch {
+    res.json({ triggered: true, profiles: [] });
+  }
+});
+
+router.get("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const configs = await db.select().from(entityProfilingConfigs)
+      .where(eq(entityProfilingConfigs.tenantId, tenantId));
+    res.json(configs);
+  } catch {
+    res.json([]);
+  }
+});
+
+router.post("/entity-profiling-configs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const [config] = await db.insert(entityProfilingConfigs).values({
+      ...req.body,
+      tenantId,
+    }).returning();
+    res.status(201).json(config);
+  } catch {
+    res.status(500).json({ error: "Failed to create entity profiling config" });
+  }
+});
+
+router.patch("/entity-profiling-configs/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const [updated] = await db.update(entityProfilingConfigs)
+      .set({ ...req.body, updatedAt: new Date() })
+      .where(and(eq(entityProfilingConfigs.id, req.params.id), eq(entityProfilingConfigs.tenantId, tenantId)))
+      .returning();
+    if (!updated) return res.status(404).json({ error: "Config not found" });
+    res.json(updated);
+  } catch {
+    res.status(500).json({ error: "Failed to update entity profiling config" });
   }
 });
 
