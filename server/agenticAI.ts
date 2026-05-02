@@ -300,7 +300,7 @@ reg({
   parameters: "hostname: string, reason: string",
   execute: async (params, ctx) => {
     const t0 = Date.now();
-    await db.insert(alerts).values({ tenantId: ctx.tenantId, title: `Host Isolation: ${params.hostname}`, description: `AI: ${params.reason}`, severity: "critical", status: "new", category: "containment" } as any);
+    await db.insert(alerts).values({ tenantId: ctx.tenantId, title: `Host Isolation: ${params.hostname}`, description: `AI: ${params.reason}`, severity: "critical", status: "new", category: "intrusion" } as any);
     return { actionName: "isolate_host", success: true, duration: Date.now() - t0, summary: `Isolation requested for ${params.hostname}`, data: { hostname: params.hostname } };
   },
 });

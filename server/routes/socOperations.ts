@@ -191,7 +191,7 @@ router.post("/response/block-ip", isAuthenticated, enforceTenantIsolation, async
     await db.insert(alerts).values({
       tenantId, title: `IP Blocked: ${ip}`,
       description: `IP ${ip} blocked via SOC API. Reason: ${reason || "manual"}`,
-      severity: "high", status: "new", category: "containment",
+      severity: "high", status: "new", category: "other",
     } as any);
 
     log.info("IP blocked via API", { tenantId, ip, reason });
@@ -229,7 +229,7 @@ router.post("/response/isolate-host", isAuthenticated, enforceTenantIsolation, a
     await db.insert(alerts).values({
       tenantId, title: `Host Isolation: ${hostname || ip}`,
       description: `Isolation requested via SOC API. Target: ${hostname || ip}. Reason: ${reason || "manual isolation"}`,
-      severity: "critical", status: "new", category: "containment",
+      severity: "critical", status: "new", category: "intrusion",
     } as any);
 
     log.info("Host isolation requested", { tenantId, hostname, ip, reason });
