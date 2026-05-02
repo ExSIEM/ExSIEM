@@ -71,7 +71,8 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     try {
       const tenantId = req.tenantId;
       const rules = await storage.getIpAccessRules(tenantId);
-      res.json(rules);
+      // Map isActive boolean to status string expected by the client
+      res.json(rules.map((r: any) => ({ ...r, status: r.isActive ? 'active' : 'inactive' })));
     } catch (error: any) {
       apiKeyLog.error("Error fetching IP access rules:", { error: error?.message });
       res.status(500).json({ error: "Failed to fetch IP access rules" });
@@ -95,7 +96,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         createdBy: userId,
         expiresAt: expiresAt ? new Date(expiresAt) : null,
       });
-      res.json(rule);
+      res.json({ ...rule, status: 'active' });
     } catch (error: any) {
       apiKeyLog.error("Error creating IP access rule:", { error: error?.message });
       res.status(500).json({ error: "Failed to create IP access rule" });
@@ -110,17 +111,21 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         return res.status(404).json({ error: "Rule not found" });
       }
       // Whitelist allowed fields to prevent arbitrary field injection into DB rows
-      const { ruleType, ipAddress, cidrRange, description, isActive, expiresAt } = req.body;
+      const { ruleType, ipAddress, cidrRange, description, isActive, status, expiresAt } = req.body;
+      // Accept both isActive (boolean) and status ('active'/'inactive') from the client
+      const resolvedIsActive = isActive !== undefined ? isActive
+        : status !== undefined ? status === 'active'
+        : undefined;
       const rule = await storage.updateIpAccessRule(req.params.id, {
         ...(ruleType !== undefined && { ruleType }),
         ...(ipAddress !== undefined && { ipAddress }),
         ...(cidrRange !== undefined && { cidrRange }),
         ...(description !== undefined && { description }),
-        ...(isActive !== undefined && { isActive }),
+        ...(resolvedIsActive !== undefined && { isActive: resolvedIsActive }),
         ...(expiresAt !== undefined && { expiresAt: expiresAt ? new Date(expiresAt) : null }),
       });
       if (!rule) return res.status(404).json({ error: "Rule not found" });
-      res.json(rule);
+      res.json({ ...rule, status: rule.isActive ? 'active' : 'inactive' });
     } catch (error: any) {
       apiKeyLog.error("Error updating IP access rule:", { error: error?.message });
       res.status(500).json({ error: "Failed to update IP access rule" });
