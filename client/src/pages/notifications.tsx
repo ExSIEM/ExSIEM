@@ -34,7 +34,7 @@ import { NotificationSettings } from "@/components/NotificationSettings";
 interface NotificationChannel {
   id: string;
   name: string;
-  type: "email" | "slack" | "webhook" | "sms" | "mobile_push";
+  type: "email" | "slack" | "webhook" | "sms" | "push";
   isEnabled: boolean;
   configuration: {
     email?: string;
@@ -194,7 +194,7 @@ export default function Notifications() {
       case "slack": return MessageSquare;
       case "webhook": return Webhook;
       case "sms": return Smartphone;
-      case "mobile_push": return Bell;
+      case "push": return Bell;
       default: return Bell;
     }
   };
@@ -205,7 +205,7 @@ export default function Notifications() {
       case "slack": return "Slack";
       case "webhook": return "Webhook";
       case "sms": return "SMS";
-      case "mobile_push": return "Mobile Push";
+      case "push": return "Mobile Push";
       default: return type;
     }
   };
@@ -301,7 +301,7 @@ export default function Notifications() {
                       {channel.type === "slack" && "Slack webhook configured"}
                       {channel.type === "webhook" && `URL: ${channel.configuration.webhookUrl}`}
                       {channel.type === "sms" && `Phone: ${channel.configuration.phoneNumber}`}
-                      {channel.type === "mobile_push" && "Mobile device configured"}
+                      {channel.type === "push" && "Mobile device configured"}
                     </div>
                     
                     {channel.testStatus && (
@@ -458,7 +458,7 @@ function NotificationChannelForm({
                   <SelectItem value="slack">Slack</SelectItem>
                   <SelectItem value="webhook">Webhook</SelectItem>
                   <SelectItem value="sms">SMS</SelectItem>
-                  <SelectItem value="mobile_push">Mobile Push</SelectItem>
+                  <SelectItem value="push">Mobile Push</SelectItem>
                 </SelectContent>
               </Select>
             </div>
