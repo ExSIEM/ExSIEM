@@ -41,7 +41,7 @@ import SIEMNavigation from "@/components/SIEMNavigation";
 import type { LogStorageConfig, LogStorageBucket } from "@shared/schema";
 
 type StorageBackend = "local" | "gcs" | "s3" | "azure_blob" | "minio";
-type BucketRole = "hot" | "cold" | "archive" | "ingest" | "export" | "general";
+type BucketRole = "hot" | "warm" | "cold" | "frozen" | "ingest" | "export" | "general";
 
 interface StorageUsage {
   totalSize: number;
@@ -169,7 +169,7 @@ const getRoleBadgeColor = (role: string) => {
   switch (role) {
     case 'hot': return 'bg-green-500/20 text-green-400 border-green-500/30';
     case 'cold': return 'bg-blue-500/20 text-blue-400 border-blue-500/30';
-    case 'archive': return 'bg-purple-500/20 text-purple-400 border-purple-500/30';
+    case 'frozen': return 'bg-purple-500/20 text-purple-400 border-purple-500/30';
     case 'ingest': return 'bg-amber-500/20 text-amber-400 border-amber-500/30';
     case 'export': return 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30';
     case 'general': return 'bg-gray-500/20 text-gray-400 border-gray-500/30';
@@ -548,8 +548,9 @@ export default function StorageSettingsPage() {
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="hot">Hot Tier (Fast Access)</SelectItem>
+                                <SelectItem value="warm">Warm Tier (Moderate Access)</SelectItem>
                                 <SelectItem value="cold">Cold Tier (Infrequent)</SelectItem>
-                                <SelectItem value="archive">Archive (Long-term)</SelectItem>
+                                <SelectItem value="frozen">Frozen Tier (Long-term Archive)</SelectItem>
                                 <SelectItem value="ingest">Ingest (Data Landing)</SelectItem>
                                 <SelectItem value="export">Export (Reports/Backups)</SelectItem>
                                 <SelectItem value="general">General Purpose</SelectItem>

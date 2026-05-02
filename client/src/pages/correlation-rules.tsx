@@ -573,7 +573,6 @@ export default function CorrelationRules() {
                     <SelectItem value="high">High</SelectItem>
                     <SelectItem value="medium">Medium</SelectItem>
                     <SelectItem value="low">Low</SelectItem>
-                    <SelectItem value="informational">Informational</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
