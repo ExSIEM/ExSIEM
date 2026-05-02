@@ -63,35 +63,67 @@ const statusColors: Record<string, string> = {
   error: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
 };
 
-const protocolIcons: Record<string, any> = {
-  syslog: Server,
+const sourceTypeIcons: Record<string, any> = {
+  syslog_udp: Server,
+  syslog_tcp: Server,
+  syslog_tls: Server,
   webhook: Globe,
-  api: Wifi
+  agent: Wifi,
+  cloud_api: Globe,
+  file_watch: Server,
+  kafka: Server,
+  beats: Server,
 };
 
-const CSV_TEMPLATE = `name,description,sourceType,protocol,port,format
-Main Firewall,Primary perimeter firewall,firewall,syslog,514,rfc5424
-Web Server 1,Production web server,server,syslog,514,rfc3164
-API Gateway,Cloud API gateway logs,cloud,webhook,,
-Network Switch,Core network switch,network,syslog,1514,cef`;
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  syslog_udp: "Syslog UDP",
+  syslog_tcp: "Syslog TCP",
+  syslog_tls: "Syslog TLS",
+  webhook: "Webhook",
+  agent: "Agent",
+  cloud_api: "Cloud API",
+  file_watch: "File Watch",
+  kafka: "Kafka",
+  beats: "Beats",
+};
+
+const PARSER_TYPE_LABELS: Record<string, string> = {
+  auto: "Auto-detect",
+  syslog_rfc3164: "Syslog RFC 3164",
+  syslog_rfc5424: "Syslog RFC 5424",
+  json: "JSON",
+  cef: "CEF",
+  leef: "LEEF",
+  csv: "CSV",
+  regex: "Regex",
+  grok: "Grok",
+};
+
+const VALID_SOURCE_TYPES = Object.keys(SOURCE_TYPE_LABELS);
+const VALID_PARSER_TYPES = Object.keys(PARSER_TYPE_LABELS);
+
+const CSV_TEMPLATE = `name,description,sourceType,parserType,listenPort
+Main Firewall,Primary perimeter firewall,syslog_udp,syslog_rfc5424,514
+Web Server 1,Production web server,syslog_tcp,syslog_rfc3164,514
+API Gateway,Cloud API gateway logs,webhook,auto,
+Network Switch,Core network switch,syslog_udp,cef,1514`;
 
 const CSV_FORMAT_INSTRUCTIONS = `
-Your CSV file should have these columns in order:
+Your CSV file should have these columns:
 
 1. name (required) - A unique name for the log source
-2. description (optional) - Brief description of the log source  
-3. sourceType (required) - One of: firewall, server, network, endpoint, application, cloud
-4. protocol (required) - One of: syslog, webhook, api
-5. port (optional) - Port number for syslog (default: 514)
-6. format (optional) - For syslog: rfc5424, rfc3164, cef, leef (default: rfc5424)
+2. description (optional) - Brief description of the log source
+3. sourceType (required) - One of: ${VALID_SOURCE_TYPES.join(', ')}
+4. parserType (optional) - One of: ${VALID_PARSER_TYPES.join(', ')} (default: auto)
+5. listenPort (optional) - TCP/UDP port for syslog receivers (default: 514)
 `;
 
 interface ParsedLogSource {
   name: string;
   description: string;
   sourceType: string;
-  protocol: string;
-  config: { port?: number; format?: string };
+  parserType: string;
+  listenPort?: number;
   isValid: boolean;
   errors: string[];
 }
@@ -107,12 +139,9 @@ export default function LogSources() {
   const [formData, setFormData] = useState({
     name: "",
     description: "",
-    sourceType: "firewall",
-    protocol: "syslog",
-    config: {
-      port: 514,
-      format: "rfc5424"
-    }
+    sourceType: "syslog_udp",
+    parserType: "auto",
+    listenPort: 514,
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -138,7 +167,7 @@ export default function LogSources() {
 
   const updateMutation = useMutation({
     mutationFn: async ({ id, data }: { id: string; data: any }) => {
-      return apiJson(`/api/siem/log-sources/${id}`, 'PUT', data);
+      return apiJson(`/api/siem/log-sources/${id}`, 'PATCH', data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
@@ -198,41 +227,34 @@ export default function LogSources() {
   const parseCSV = (content: string): ParsedLogSource[] => {
     const lines = content.trim().split('\n');
     if (lines.length < 2) return [];
-    
-    const validSourceTypes = ['firewall', 'server', 'network', 'endpoint', 'application', 'cloud'];
-    const validProtocols = ['syslog', 'webhook', 'api'];
-    const validFormats = ['rfc5424', 'rfc3164', 'cef', 'leef'];
-    
+
     return lines.slice(1).map((line, index) => {
       const values = line.split(',').map(v => v.trim());
-      const [name, description, sourceType, protocol, port, format] = values;
+      const [name, description, sourceType, parserType, listenPortStr] = values;
       const errors: string[] = [];
-      
+
       if (!name) errors.push('Name is required');
-      if (!sourceType || !validSourceTypes.includes(sourceType.toLowerCase())) {
-        errors.push(`Invalid source type. Must be one of: ${validSourceTypes.join(', ')}`);
+      if (!sourceType || !VALID_SOURCE_TYPES.includes(sourceType.toLowerCase())) {
+        errors.push(`Invalid sourceType. Must be one of: ${VALID_SOURCE_TYPES.join(', ')}`);
       }
-      if (!protocol || !validProtocols.includes(protocol.toLowerCase())) {
-        errors.push(`Invalid protocol. Must be one of: ${validProtocols.join(', ')}`);
+      if (parserType && !VALID_PARSER_TYPES.includes(parserType.toLowerCase())) {
+        errors.push(`Invalid parserType. Must be one of: ${VALID_PARSER_TYPES.join(', ')}`);
       }
-      if (format && !validFormats.includes(format.toLowerCase())) {
-        errors.push(`Invalid format. Must be one of: ${validFormats.join(', ')}`);
-      }
-      
+
+      const listenPort = listenPortStr ? (parseInt(listenPortStr) || undefined) : undefined;
+
       return {
         name: name || `Row ${index + 2}`,
         description: description || '',
-        sourceType: sourceType?.toLowerCase() || 'server',
-        protocol: protocol?.toLowerCase() || 'syslog',
-        config: {
-          port: port ? parseInt(port) || 514 : 514,
-          format: format?.toLowerCase() || 'rfc5424'
-        },
+        sourceType: VALID_SOURCE_TYPES.includes(sourceType?.toLowerCase()) ? sourceType.toLowerCase() : 'syslog_udp',
+        parserType: parserType?.toLowerCase() || 'auto',
+        listenPort,
         isValid: errors.length === 0,
-        errors
+        errors,
       };
-    }).filter(s => s.name && s.name !== `Row ${lines.indexOf(s.name)}`);
+    });
   };
+
 
   const onDropCSV = useCallback((acceptedFiles: File[]) => {
     const file = acceptedFiles[0];
@@ -289,8 +311,8 @@ export default function LogSources() {
       name: s.name,
       description: s.description,
       sourceType: s.sourceType,
-      protocol: s.protocol,
-      config: s.config
+      parserType: s.parserType,
+      listenPort: s.listenPort,
     })));
   };
 
@@ -298,9 +320,9 @@ export default function LogSources() {
     setFormData({
       name: "",
       description: "",
-      sourceType: "firewall",
-      protocol: "syslog",
-      config: { port: 514, format: "rfc5424" }
+      sourceType: "syslog_udp",
+      parserType: "auto",
+      listenPort: 514,
     });
   };
 
@@ -430,7 +452,7 @@ export default function LogSources() {
               ) : (
                 <div className="space-y-3">
                   {filteredSources.map((source: LogSource) => {
-                    const ProtocolIcon = protocolIcons[source.protocol] || Server;
+                    const ProtocolIcon = sourceTypeIcons[source.sourceType] || Server;
                     return (
                       <div
                         key={source.id}
@@ -446,8 +468,7 @@ export default function LogSources() {
                               <div className="flex items-center gap-2 mb-1">
                                 <span className="font-medium text-gray-900 dark:text-white">{source.name}</span>
                                 <Badge className={statusColors[source.status]}>{source.status}</Badge>
-                                <Badge variant="outline">{source.protocol}</Badge>
-                                <Badge variant="secondary">{source.sourceType}</Badge>
+                                <Badge variant="secondary">{SOURCE_TYPE_LABELS[source.sourceType] ?? source.sourceType}</Badge>
                               </div>
                               {source.description && (
                                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{source.description}</p>
@@ -495,8 +516,8 @@ export default function LogSources() {
                                   name: source.name,
                                   description: source.description || "",
                                   sourceType: source.sourceType,
-                                  protocol: source.protocol,
-                                  config: source.config || {}
+                                  parserType: (source as any).parserType || "auto",
+                                  listenPort: (source as any).listenPort || 514,
                                 });
                               }}
                               data-testid={`btn-edit-${source.id}`}
@@ -567,64 +588,45 @@ export default function LogSources() {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label htmlFor="sourceType">Source Type</Label>
+                <Label htmlFor="sourceType">Ingestion Type</Label>
                 <Select value={formData.sourceType} onValueChange={(v) => setFormData({ ...formData, sourceType: v })}>
                   <SelectTrigger data-testid="select-source-type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="firewall">Firewall</SelectItem>
-                    <SelectItem value="server">Server</SelectItem>
-                    <SelectItem value="network">Network Device</SelectItem>
-                    <SelectItem value="endpoint">Endpoint</SelectItem>
-                    <SelectItem value="application">Application</SelectItem>
-                    <SelectItem value="cloud">Cloud Service</SelectItem>
+                    {Object.entries(SOURCE_TYPE_LABELS).map(([val, label]) => (
+                      <SelectItem key={val} value={val}>{label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
               <div>
-                <Label htmlFor="protocol">Protocol</Label>
-                <Select value={formData.protocol} onValueChange={(v) => setFormData({ ...formData, protocol: v })}>
-                  <SelectTrigger data-testid="select-protocol">
+                <Label htmlFor="parserType">Parser Format</Label>
+                <Select value={formData.parserType} onValueChange={(v) => setFormData({ ...formData, parserType: v })}>
+                  <SelectTrigger data-testid="select-parser-type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="syslog">Syslog</SelectItem>
-                    <SelectItem value="webhook">Webhook</SelectItem>
-                    <SelectItem value="api">API</SelectItem>
+                    {Object.entries(PARSER_TYPE_LABELS).map(([val, label]) => (
+                      <SelectItem key={val} value={val}>{label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
             </div>
-            {formData.protocol === 'syslog' && (
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <Label htmlFor="port">Port</Label>
-                  <Input
-                    id="port"
-                    type="number"
-                    value={formData.config.port || 514}
-                    onChange={(e) => setFormData({ 
-                      ...formData, 
-                      config: { ...formData.config, port: parseInt(e.target.value) || 514 }
-                    })}
-                    data-testid="input-port"
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="format">Format</Label>
-                  <Select value={formData.config.format || 'rfc5424'} onValueChange={(v) => setFormData({ ...formData, config: { ...formData.config, format: v } })}>
-                    <SelectTrigger data-testid="select-format">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="rfc5424">RFC 5424</SelectItem>
-                      <SelectItem value="rfc3164">RFC 3164</SelectItem>
-                      <SelectItem value="cef">CEF</SelectItem>
-                      <SelectItem value="leef">LEEF</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+            {['syslog_udp', 'syslog_tcp', 'syslog_tls'].includes(formData.sourceType) && (
+              <div>
+                <Label htmlFor="listenPort">Listen Port</Label>
+                <Input
+                  id="listenPort"
+                  type="number"
+                  value={formData.listenPort || 514}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    listenPort: parseInt(e.target.value) || 514,
+                  })}
+                  data-testid="input-port"
+                />
               </div>
             )}
           </div>
@@ -691,10 +693,9 @@ export default function LogSources() {
                     <div className="bg-gray-100 dark:bg-gray-800 p-3 rounded-lg space-y-2 text-xs">
                       <div><span className="font-semibold text-blue-600">name</span> (required) - Unique name for the log source</div>
                       <div><span className="font-semibold text-gray-500">description</span> (optional) - Brief description</div>
-                      <div><span className="font-semibold text-blue-600">sourceType</span> (required) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">firewall, server, network, endpoint, application, cloud</code></div>
-                      <div><span className="font-semibold text-blue-600">protocol</span> (required) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">syslog, webhook, api</code></div>
-                      <div><span className="font-semibold text-gray-500">port</span> (optional) - Port number for syslog, default is 514</div>
-                      <div><span className="font-semibold text-gray-500">format</span> (optional) - For syslog: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">rfc5424, rfc3164, cef, leef</code></div>
+                      <div><span className="font-semibold text-blue-600">sourceType</span> (required) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{VALID_SOURCE_TYPES.join(', ')}</code></div>
+                      <div><span className="font-semibold text-gray-500">parserType</span> (optional) - One of: <code className="bg-gray-200 dark:bg-gray-700 px-1 rounded">{VALID_PARSER_TYPES.join(', ')}</code> (default: auto)</div>
+                      <div><span className="font-semibold text-gray-500">listenPort</span> (optional) - TCP/UDP port for syslog receivers (default: 514)</div>
                     </div>
                   </div>
                 </AlertDescription>
@@ -792,8 +793,8 @@ export default function LogSources() {
                               )}
                             </td>
                             <td className="px-3 py-2 font-medium">{source.name}</td>
-                            <td className="px-3 py-2">{source.sourceType}</td>
-                            <td className="px-3 py-2">{source.protocol}</td>
+                            <td className="px-3 py-2">{SOURCE_TYPE_LABELS[source.sourceType] ?? source.sourceType}</td>
+                            <td className="px-3 py-2">{source.parserType}</td>
                             <td className="px-3 py-2 text-xs text-red-600">
                               {source.errors.join(', ')}
                             </td>

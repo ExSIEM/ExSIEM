@@ -43,6 +43,7 @@ import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
+import { startAssetDiscovery } from './assetDiscovery';
 import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } from '@shared/schema';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
@@ -4075,6 +4076,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error("Error processing CSV import:", { error: error?.message });
       res.status(500).json({ message: "Failed to process CSV import" });
+    }
+  });
+
+  // Manually trigger asset auto-discovery for the current tenant (scans last 24h of logs)
+  app.post('/api/network-assets/discover', apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+    try {
+      // Run a one-shot discovery pass covering the last 24 hours
+      startAssetDiscovery(24 * 60 * 60 * 1000);
+      res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to trigger asset discovery", details: error?.message });
     }
   });
 

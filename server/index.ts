@@ -29,6 +29,7 @@ import { startCausalityEngine } from "./causalityEngine";
 import { startThreatIntelHub } from "./threatIntelHub";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startSavedSearchScheduler } from "./savedSearches";
+import { startAssetDiscovery } from "./assetDiscovery";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -177,6 +178,9 @@ async function startServer(): Promise<void> {
 
       // Start artifact lifecycle engine (correlation 5min, relevance decay + retention hourly, max 1yr)
       startArtifactLifecycle();
+
+      // Auto-discover assets from ingested log IPs every 5 minutes
+      startAssetDiscovery(5 * 60 * 1000);
     }
 
     // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)

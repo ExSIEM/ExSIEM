@@ -268,7 +268,18 @@ export default function AssetsPage() {
     },
   });
 
-  const filteredAssets = selectedSegment === "all" 
+  const discoverMutation = useMutation({
+    mutationFn: () => apiJson("/api/network-assets/discover", "POST"),
+    onSuccess: () => {
+      toast({ title: "Discovery Triggered", description: "Scanning recent logs for new assets. Refresh in a moment." });
+      setTimeout(() => queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] }), 4000);
+    },
+    onError: (error) => {
+      toast({ title: "Discovery Failed", description: (error as any).message, variant: "destructive" });
+    },
+  });
+
+  const filteredAssets = selectedSegment === "all"
     ? assets 
     : assets.filter(asset => asset.parentAssetId === selectedSegment);
 
@@ -463,6 +474,15 @@ export default function AssetsPage() {
               <SelectItem value="segments">Segments</SelectItem>
             </SelectContent>
           </Select>
+
+          <Button
+            variant="outline"
+            onClick={() => discoverMutation.mutate()}
+            disabled={discoverMutation.isPending}
+          >
+            <Wifi className="h-4 w-4 mr-2" />
+            {discoverMutation.isPending ? "Scanning..." : "Auto-Discover"}
+          </Button>
 
           <Dialog open={segmentDialogOpen} onOpenChange={setSegmentDialogOpen}>
             <DialogTrigger asChild>

@@ -1,13 +1,11 @@
 #!/bin/bash
 
 # ExSIEM - Comprehensive Uninstaller
-# Version: 0.8.2 (March 2026)
 # Complete removal of ExSIEM installation
 # Supports safe uninstallation with backup options
 #
-# Compatible with ExSIEM 0.2.0 including:
-# - AI Task Assignment System (BYOA) configurations
-# - All SIEM components, correlation rules, and alert data
+# Usage: sudo bash uninstall.sh [OPTIONS]
+# All defaults match install.sh defaults; override with the same flags/env vars.
 
 # Do NOT use set -e — cleanup commands legitimately return non-zero
 # (pkill when nothing running, certbot when cert absent, etc.)
@@ -20,13 +18,13 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 PURPLE='\033[0;35m'
 CYAN='\033[0;36m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-# Configuration
-INSTALL_DIR="/opt/exsiem"
-SERVICE_USER="exsiem"
-DB_NAME="exsiem_db"
-DB_USER="exsiem_user"
+# Configuration — match install.sh defaults; all overridable via env or CLI flag
+INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
+SERVICE_USER="${EXSIEM_SERVICE_USER:-exsiem}"
+DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
+DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 LOG_DIR="/var/log/exsiem-installer"
 UNINSTALL_LOG="$LOG_DIR/uninstall.log"
 BACKUP_DIR="/opt/exsiem-backups"
@@ -105,14 +103,24 @@ OPTIONS:
     -b, --remove-backups     Remove all backup files
     -r, --remove-deps        Remove installed dependencies (Node.js, PostgreSQL, etc.)
     --no-interactive         Run in non-interactive mode
-    -h, --help              Show this help message
+    --dir <path>             Installation directory (default: /opt/exsiem)
+    --service-user <user>    Service user name       (default: exsiem)
+    --db-name <name>         Database name           (default: exsiem_db)
+    --db-user <user>         Database user           (default: exsiem_user)
+    -h, --help               Show this help message
+
+ENV VARS: EXSIEM_INSTALL_DIR, EXSIEM_SERVICE_USER, EXSIEM_DB_NAME, EXSIEM_DB_USER
+  (these are read before CLI flags — CLI flags take precedence)
 
 EXAMPLES:
-    # Interactive uninstall with data backup
+    # Interactive uninstall (auto-detects settings from installed .env)
     sudo bash uninstall.sh
 
     # Force uninstall keeping data
     sudo bash uninstall.sh --force --keep-data
+
+    # Custom install path
+    sudo bash uninstall.sh --dir /srv/exsiem --force
 
     # Complete removal including dependencies
     sudo bash uninstall.sh --force --remove-deps --remove-backups
@@ -123,6 +131,24 @@ WARNINGS:
     - Always backup important data before uninstalling
 
 EOF
+}
+
+# Auto-detect installation settings from the installed .env file
+detect_installed_config() {
+    local env_file="${INSTALL_DIR}/.env"
+    if [[ -f "$env_file" ]]; then
+        local db_url
+        db_url=$(grep '^DATABASE_URL=' "$env_file" 2>/dev/null | cut -d= -f2-)
+        if [[ -n "$db_url" ]]; then
+            # postgresql://user:password@host:port/dbname
+            local detected_user detected_db
+            detected_user=$(echo "$db_url" | sed 's|postgresql://||' | cut -d: -f1)
+            detected_db=$(echo "$db_url" | sed 's|.*/||' | cut -d? -f1)
+            [[ -n "$detected_user" ]] && DB_USER="$detected_user"
+            [[ -n "$detected_db"   ]] && DB_NAME="$detected_db"
+            print_info "Detected from .env: DB_USER=$DB_USER  DB_NAME=$DB_NAME"
+        fi
+    fi
 }
 
 # Parse command line arguments
@@ -149,6 +175,22 @@ parse_uninstall_args() {
             --no-interactive)
                 INTERACTIVE=false
                 shift
+                ;;
+            --dir)
+                INSTALL_DIR="$2"
+                shift 2
+                ;;
+            --service-user)
+                SERVICE_USER="$2"
+                shift 2
+                ;;
+            --db-name)
+                DB_NAME="$2"
+                shift 2
+                ;;
+            --db-user)
+                DB_USER="$2"
+                shift 2
                 ;;
             -h|--help)
                 usage
@@ -214,13 +256,27 @@ create_final_backup() {
                 -C "$INSTALL_DIR" . 2>/dev/null || true
         fi
         
-        # Backup database
-        if [[ "$KEEP_DATA" == true ]] && command -v pg_dump &>/dev/null; then
+        # Backup database — use PGPASSFILE if available so pg_dump doesn't prompt
+        if command -v pg_dump &>/dev/null; then
             print_info "Backing up database..."
-            if sudo -u postgres pg_dump "$DB_NAME" > "$final_backup_dir/database.sql" 2>/dev/null; then
+            local pgpass_file="${INSTALL_DIR}/.pgpass"
+            local pg_dump_ok=false
+            if [[ -f "$pgpass_file" ]]; then
+                if PGPASSFILE="$pgpass_file" pg_dump \
+                        -U "$DB_USER" -h localhost "$DB_NAME" \
+                        > "$final_backup_dir/database.sql" 2>/dev/null; then
+                    pg_dump_ok=true
+                fi
+            fi
+            if [[ "$pg_dump_ok" == false ]]; then
+                # Fallback: run as postgres superuser
+                sudo -u postgres pg_dump "$DB_NAME" \
+                    > "$final_backup_dir/database.sql" 2>/dev/null && pg_dump_ok=true
+            fi
+            if [[ "$pg_dump_ok" == true ]]; then
                 print_success "Database backup created"
             else
-                print_warning "Database backup failed"
+                print_warning "Database backup failed — continuing anyway"
             fi
         fi
         
@@ -460,7 +516,7 @@ remove_ssl_certificates() {
 # Remove application files
 remove_application() {
     print_step "Removing application files..."
-    
+
     if [[ -d "$INSTALL_DIR" ]]; then
         print_info "Removing application directory: $INSTALL_DIR"
         rm -rf "$INSTALL_DIR"
@@ -468,7 +524,43 @@ remove_application() {
     else
         print_info "Application directory not found"
     fi
-    
+
+    # Remove the exsiem-update helper installed by install.sh
+    if [[ -f /usr/local/bin/exsiem-update ]]; then
+        rm -f /usr/local/bin/exsiem-update
+        print_info "Removed /usr/local/bin/exsiem-update"
+    fi
+
+    # Remove the backup directory and its cron script
+    if [[ -d /opt/exsiem-backup ]]; then
+        rm -rf /opt/exsiem-backup
+        print_info "Removed /opt/exsiem-backup"
+    fi
+
+    # Remove .pgpass credential file written by install.sh
+    local pgpass_home="/home/${SERVICE_USER}/.pgpass"
+    local pgpass_root="${INSTALL_DIR}/.pgpass"
+    for pgpass in "$pgpass_home" "$pgpass_root"; do
+        if [[ -f "$pgpass" ]]; then
+            rm -f "$pgpass"
+            print_info "Removed $pgpass"
+        fi
+    done
+
+    # Remove kernel tuning applied by installer
+    if [[ -f /etc/sysctl.d/99-exsiem.conf ]]; then
+        rm -f /etc/sysctl.d/99-exsiem.conf
+        sysctl --system >/dev/null 2>&1 || true
+        print_info "Removed /etc/sysctl.d/99-exsiem.conf"
+    fi
+
+    # Remove fd limits added to /etc/security/limits.conf
+    if grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
+        sed -i '/# ExSIEM SIEM high-throughput limits/,/^exsiem hard nproc.*65536/d' \
+            /etc/security/limits.conf
+        print_info "Removed ExSIEM limits from /etc/security/limits.conf"
+    fi
+
     log_message "SUCCESS" "Application files removed"
 }
 
@@ -980,6 +1072,7 @@ main() {
     
     parse_uninstall_args "$@"
     check_root
+    detect_installed_config
     confirm_uninstall
     
     log_message "INIT" "Starting uninstallation process"

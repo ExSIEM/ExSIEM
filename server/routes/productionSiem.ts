@@ -36,15 +36,18 @@ const router = Router();
 
 // ===== VALIDATION SCHEMAS (aligned with database enums) =====
 
-// Log source types: syslog_udp, syslog_tcp, syslog_tls, webhook, agent, cloud_api, file_watch, kafka, beats
+// Log source ingestion types map to DB enum: syslog_udp, syslog_tcp, syslog_tls,
+// webhook, agent, cloud_api, file_watch, kafka, beats
+const LOG_SOURCE_TYPES = ['syslog_udp', 'syslog_tcp', 'syslog_tls', 'webhook', 'agent', 'cloud_api', 'file_watch', 'kafka', 'beats'] as const;
+const PARSER_TYPES = ['auto', 'syslog_rfc3164', 'syslog_rfc5424', 'json', 'cef', 'leef', 'csv', 'regex', 'grok'] as const;
+
 const logSourceCreateSchema = z.object({
   name: z.string().min(1).max(255),
-  sourceType: z.enum(['syslog_udp', 'syslog_tcp', 'syslog_tls', 'webhook', 'agent', 'cloud_api', 'file_watch', 'kafka', 'beats']),
-  protocol: z.enum(['tcp', 'udp', 'http', 'https']).optional(),
-  host: z.string().max(255).optional(),
-  port: z.number().int().min(1).max(65535).optional(),
+  description: z.string().max(500).optional(),
+  sourceType: z.enum(LOG_SOURCE_TYPES),
+  listenPort: z.number().int().min(1).max(65535).optional(),
+  parserType: z.enum(PARSER_TYPES).optional().default('auto'),
   isEnabled: z.boolean().optional().default(true),
-  metadata: z.record(z.unknown()).optional()
 });
 
 const logSourceUpdateSchema = logSourceCreateSchema.partial();
