@@ -88,8 +88,12 @@ const frameworkColors: Record<string, string> = {
   'hipaa': "bg-green-500 text-white",
   'soc2': "bg-purple-500 text-white",
   'nist': "bg-orange-500 text-white",
+  'nist_csf': "bg-orange-500 text-white",
   'nist-csf': "bg-orange-500 text-white",
-  'iso27001': "bg-red-500 text-white"
+  'iso27001': "bg-red-500 text-white",
+  'gdpr': "bg-yellow-500 text-white",
+  'cis_controls': "bg-teal-500 text-white",
+  'custom': "bg-gray-500 text-white"
 };
 
 export default function Compliance() {

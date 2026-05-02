@@ -109,7 +109,7 @@ const correlationRuleSchema = z.object({
 const complianceReportSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
-  framework: z.enum(['soc2', 'hipaa', 'pci_dss', 'nist', 'iso27001', 'custom']).default('custom'),
+  framework: z.enum(['soc2', 'hipaa', 'pci_dss', 'nist_csf', 'iso27001', 'gdpr', 'cis_controls', 'custom']).default('custom'),
   version: z.string().max(50).optional(),
   isEnabled: z.boolean().optional().default(true),
   schedule: z.string().max(100).optional()
@@ -1566,7 +1566,7 @@ router.get("/compliance-frameworks", isAuthenticated, async (req: Request, res: 
         totalControls: 113
       },
       {
-        id: 'nist',
+        id: 'nist_csf',
         name: 'NIST Cybersecurity Framework',
         description: 'National Institute of Standards and Technology CSF',
         version: '2.0',
@@ -1591,9 +1591,34 @@ router.get("/compliance-frameworks", isAuthenticated, async (req: Request, res: 
           { id: 'tech', name: 'Technological Controls', controlCount: 34 }
         ],
         totalControls: 93
+      },
+      {
+        id: 'gdpr',
+        name: 'GDPR',
+        description: 'General Data Protection Regulation (EU) 2016/679',
+        version: '2018',
+        controlCategories: [
+          { id: 'lawfulness', name: 'Lawfulness & Transparency', controlCount: 12 },
+          { id: 'data_subject', name: 'Data Subject Rights', controlCount: 10 },
+          { id: 'security', name: 'Security of Processing', controlCount: 8 },
+          { id: 'accountability', name: 'Accountability & Governance', controlCount: 9 }
+        ],
+        totalControls: 39
+      },
+      {
+        id: 'cis_controls',
+        name: 'CIS Controls v8',
+        description: 'Center for Internet Security Critical Security Controls',
+        version: '8.0',
+        controlCategories: [
+          { id: 'basic', name: 'Basic Controls (IG1)', controlCount: 6 },
+          { id: 'foundational', name: 'Foundational Controls (IG2)', controlCount: 10 },
+          { id: 'organizational', name: 'Organizational Controls (IG3)', controlCount: 2 }
+        ],
+        totalControls: 18
       }
     ];
-    
+
     res.json(frameworks);
   } catch (error: any) {
     siemLog.error("Error fetching compliance frameworks:", { error: error?.message });
@@ -1633,7 +1658,7 @@ router.get("/compliance-frameworks/:framework/controls", isAuthenticated, async 
         { id: '10.1.1', name: 'Audit Logs', category: 'req10', description: 'Log all user access to cardholder data', required: true },
         { id: '11.3.1', name: 'Vulnerability Scanning', category: 'req11', description: 'Perform internal and external scans quarterly', required: true }
       ],
-      'nist': [
+      'nist_csf': [
         { id: 'ID.AM-1', name: 'Physical Device Inventory', category: 'identify', description: 'Inventory of physical devices and systems', required: true },
         { id: 'ID.RA-1', name: 'Asset Vulnerabilities', category: 'identify', description: 'Asset vulnerabilities identified and documented', required: true },
         { id: 'PR.AC-1', name: 'Identity Management', category: 'protect', description: 'Identities and credentials managed', required: true },
@@ -1641,6 +1666,28 @@ router.get("/compliance-frameworks/:framework/controls", isAuthenticated, async 
         { id: 'DE.AE-1', name: 'Network Operations Baseline', category: 'detect', description: 'Baseline of network operations established', required: true },
         { id: 'DE.CM-1', name: 'Network Monitoring', category: 'detect', description: 'Network is monitored for events', required: true },
         { id: 'RS.AN-1', name: 'Incident Investigation', category: 'respond', description: 'Notifications from detection systems investigated', required: true }
+      ],
+      'gdpr': [
+        { id: 'Art.5', name: 'Principles of Processing', category: 'lawfulness', description: 'Personal data processed lawfully, fairly, and transparently', required: true },
+        { id: 'Art.6', name: 'Lawfulness of Processing', category: 'lawfulness', description: 'Legal basis for processing established', required: true },
+        { id: 'Art.13', name: 'Transparency at Collection', category: 'lawfulness', description: 'Information provided at time of data collection', required: true },
+        { id: 'Art.17', name: 'Right to Erasure', category: 'data_subject', description: 'Data subjects can request deletion of personal data', required: true },
+        { id: 'Art.20', name: 'Data Portability', category: 'data_subject', description: 'Data subjects can receive and transfer their data', required: true },
+        { id: 'Art.25', name: 'Data Protection by Design', category: 'security', description: 'Privacy built into system design', required: true },
+        { id: 'Art.32', name: 'Security of Processing', category: 'security', description: 'Appropriate technical and organizational measures implemented', required: true },
+        { id: 'Art.33', name: 'Breach Notification', category: 'security', description: 'Personal data breaches reported within 72 hours', required: true },
+        { id: 'Art.37', name: 'DPO Designation', category: 'accountability', description: 'Data Protection Officer designated where required', required: false },
+        { id: 'Art.30', name: 'Records of Processing', category: 'accountability', description: 'Records of processing activities maintained', required: true }
+      ],
+      'cis_controls': [
+        { id: 'CIS-1', name: 'Inventory of Enterprise Assets', category: 'basic', description: 'Actively manage all enterprise assets', required: true },
+        { id: 'CIS-2', name: 'Inventory of Software Assets', category: 'basic', description: 'Actively manage all software assets', required: true },
+        { id: 'CIS-3', name: 'Data Protection', category: 'basic', description: 'Develop processes and controls to protect data', required: true },
+        { id: 'CIS-4', name: 'Secure Configuration', category: 'basic', description: 'Establish and maintain secure configurations', required: true },
+        { id: 'CIS-5', name: 'Account Management', category: 'basic', description: 'Use processes and tools to assign and manage credentials', required: true },
+        { id: 'CIS-6', name: 'Access Control Management', category: 'basic', description: 'Use processes and tools to create, assign, and revoke access', required: true },
+        { id: 'CIS-8', name: 'Audit Log Management', category: 'foundational', description: 'Collect, alert, review, and retain audit logs', required: true },
+        { id: 'CIS-13', name: 'Network Monitoring and Defense', category: 'foundational', description: 'Operate processes and tooling to establish and monitor network infrastructure', required: true }
       ],
       'iso27001': [
         { id: 'A.5.1', name: 'Policies for Information Security', category: 'org', description: 'Information security policy defined and approved', required: true },
@@ -1675,22 +1722,25 @@ router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantI
     }
     
     const templateSchema = z.object({
-      framework: z.enum(['soc2', 'hipaa', 'pci_dss', 'nist', 'iso27001']),
+      framework: z.enum(['soc2', 'hipaa', 'pci_dss', 'nist_csf', 'iso27001', 'gdpr', 'cis_controls', 'custom']),
       name: z.string().min(1).max(255).optional(),
       schedule: z.string().max(100).optional()
     });
-    
+
     const validation = templateSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+
     const frameworkNames: Record<string, string> = {
       'soc2': 'SOC 2 Type II Compliance Report',
       'hipaa': 'HIPAA Security Rule Compliance Report',
       'pci_dss': 'PCI DSS Compliance Report',
-      'nist': 'NIST CSF Compliance Report',
-      'iso27001': 'ISO 27001 Compliance Report'
+      'nist_csf': 'NIST CSF Compliance Report',
+      'iso27001': 'ISO 27001 Compliance Report',
+      'gdpr': 'GDPR Compliance Report',
+      'cis_controls': 'CIS Controls v8 Compliance Report',
+      'custom': 'Custom Compliance Report'
     };
     
     const [report] = await db.insert(complianceReports).values({
