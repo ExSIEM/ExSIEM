@@ -131,14 +131,20 @@ const integrationConnectorSchema = z.object({
   syncFrequency: z.number().int().min(60).max(86400).optional().default(300)
 });
 
-// SLA severity aligned with alert severity
+// SLA configuration aligned with slaConfigurations DB table columns
 const slaConfigSchema = z.object({
   name: z.string().min(1).max(255),
-  severity: z.enum(['critical', 'high', 'medium', 'low', 'informational']),
-  acknowledgeTime: z.number().int().min(1),
-  resolveTime: z.number().int().min(1),
-  escalationTime: z.number().int().min(1).optional(),
-  isEnabled: z.boolean().optional().default(true)
+  description: z.string().max(2000).optional(),
+  criticalResponseMinutes: z.number().int().min(1).optional().default(15),
+  highResponseMinutes: z.number().int().min(1).optional().default(60),
+  mediumResponseMinutes: z.number().int().min(1).optional().default(240),
+  lowResponseMinutes: z.number().int().min(1).optional().default(480),
+  criticalResolutionMinutes: z.number().int().min(1).optional().default(240),
+  highResolutionMinutes: z.number().int().min(1).optional().default(480),
+  mediumResolutionMinutes: z.number().int().min(1).optional().default(1440),
+  lowResolutionMinutes: z.number().int().min(1).optional().default(2880),
+  businessHoursOnly: z.boolean().optional().default(true),
+  isDefault: z.boolean().optional().default(false),
 });
 
 const webhookLogSchema = z.object({
