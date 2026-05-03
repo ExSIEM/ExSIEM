@@ -8313,7 +8313,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects SQL injection patterns in application logs or WAF logs.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(UNION.*SELECT.*FROM|OR.*1=1|DROP.*TABLE|INSERT.*INTO.*--|xp_cmdshell|EXEC.*sp_|INFORMATION_SCHEMA.*injection|SQLi.*payload.*detected)" },
+      { field: "message", operator: "regex", value: "(?i)(UNION.{0,10}SELECT|OR.{0,5}1=1|DROP.{0,10}TABLE|INSERT.*INTO.*--|xp_cmdshell|EXEC.*sp_|SQL.?Injection|SQLi.*payload|attack.*sql|sql.*attack|protection_name.*sql|sql.*prevention|SQL-Injection|web-application-attack.*sql)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "src_ip" },
     timeWindowMinutes: 10,
@@ -13867,7 +13867,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects failed administrative login attempts to network devices or firewalls (Fortinet, Cisco, Juniper, etc.) via SSH, console, or web.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*login.*fail|login.*failed.*ssh|authentication.*fail.*admin|admin.*auth.*fail|failed.*login.*from.*ssh|login.*fail.*from.*(?:ssh|console|web|telnet))" },
+      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:fail|denied)|login.*(?:failed|denied).*(?:ssh|admin)|authentication.*fail.*admin|admin.*auth.*fail|failed.*login.*from.*ssh|login.*fail.*from.*(?:ssh|console|web|telnet)|incorrect.*(?:username|password).*admin|Administrator.*login.*denied|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "sourceIp" },
     timeWindowMinutes: 5,
@@ -13882,7 +13882,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects failed administrative login to a firewall or security appliance, which may indicate credential attack against critical infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(admin.*login.*fail|login.*fail.*admin|firewall.*auth.*fail|security.*device.*login.*fail|failed.*to.*auth.*admin|admin.*credential.*fail)" },
+      { field: "message", operator: "regex", value: "(?i)(admin.*login.*(?:fail|denied)|login.*(?:failed|denied).*admin|firewall.*auth.*fail|security.*device.*login.*fail|failed.*to.*auth.*admin|admin.*credential.*fail|login.*denied.*incorrect|Administrator.*login.*denied|incorrect.*username.*or.*password|auth_failure.*user=admin|Authentication.*failed.*Invalid)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -23332,7 +23332,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects EternalBlue SMB exploitation (used by WannaCry, NotPetya) against unpatched systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EternalBlue.*exploit|MS17-010.*SMB.*exploit|SMB.*exploit.*wannacry|CVE-2017-0144.*SMB|EternalBlue.*SMBv1.*exploit|MS17.*010.*exploit.*detect)" },
+      { field: "message", operator: "regex", value: "(?i)(EternalBlue|exploit.*EternalBlue|MS17-010.*SMB|CVE-2017-0144.*SMB|ET.*EternalBlue|EternalBlue.*SMBv1|MS17.*010.*exploit)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

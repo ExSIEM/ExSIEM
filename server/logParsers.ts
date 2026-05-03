@@ -808,7 +808,7 @@ function parseFortinet(line: string): NormalizedLog | null {
 
 function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // XML format from ePO syslog: <EPOEvent ...> or contains McAfee/Trellix identifiers
-  const isMcAfee = /McAfee|Trellix|EPOEvent|ePO|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
+  const isMcAfee = /McAfee|Trellix|EPOEvent|\bePO\b|ENS |Endpoint Security|VirusScan|MVISION|ThreatEvent|SoftwareMonitor/i.test(line);
   if (!isMcAfee) return null;
 
   // Extract fields from XML-style or KV-style McAfee logs
@@ -4545,19 +4545,22 @@ function parseDuoText(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 function parsePaloAltoAuth(line: string): NormalizedLog | null {
   if (!line.includes(",AUTH,") && !line.includes(",USERID,")) return null;
-  if (!/PANOS|PAN-OS/i.test(line) && !/\d+,\d+,\w+,(?:AUTH|USERID),/i.test(line)) return null;
+  if (!/PANOS|PAN-OS|vsys\d+/i.test(line) && !/\d+,\d{4}[\/-]\d{2}[\/-]\d{2}.*?,\w+,(?:AUTH|USERID),/i.test(line)) return null;
   const fields = parseCsvLine(line);
   if (fields.length < 10) return null;
-  const user = fields[5] || fields[6] || "";
-  const srcIp = fields[3] || "";
-  const result = fields[8] || fields[9] || "";
-  const isFailure = /fail|denied/i.test(result);
+  // PAN-OS AUTH CSV (with syslog prefix offset by 1):
+  // [0]=ts+version, [1]=receive_time, [2]=serial, [3]=AUTH, [7]=src_ip, [9]=user, [11]=description, [12]=result
+  const user = fields[9] || fields[5] || fields[6] || "";
+  const srcIp = fields[7] || fields[3] || "";
+  const desc = fields[11] || "";
+  const result = fields[12] || fields[8] || "";
+  const isFailure = /fail|denied/i.test(result) || /fail|denied|invalid/i.test(desc);
   return {
     timestamp: fields[1] ? new Date(fields[1]) : new Date(),
     source: "paloalto",
     level: isFailure ? "warn" : "info",
     category: "authentication",
-    message: `${isFailure ? "auth_failure" : "auth_success"} user=${user} src=${srcIp}`,
+    message: `${isFailure ? "auth_failure" : "auth_success"} user=${user} src=${srcIp}${desc ? ` desc="${desc}"` : ""}`,
     sourceIp: srcIp || undefined,
     user: user,
     action: isFailure ? "deny" : "allow",
@@ -31335,7 +31338,7 @@ function parseBackupExecJson(obj: any): NormalizedLog | null {
 //   { "user": "jdoe@corp.com", "device_name": "LAPTOP01", "profile": "Corporate",
 //     "event": "BACKUP_FAILED", "data_loss": true, "quota_exceeded": false, "cloud_path": "/backup" }
 function parseDruvaInSyncJson(obj: any): NormalizedLog | null {
-  if (!obj?.event?.startsWith("BACKUP") && !obj?.druva_event) return null;
+  if (!(typeof obj?.event === "string" && obj.event.startsWith("BACKUP")) && !obj?.druva_event) return null;
   if (!obj?.device_name && !obj?.user) return null;
   const isAlert = /fail|error|loss|exceeded/i.test(obj.event || "");
   return {
@@ -48184,7 +48187,7 @@ function parseTrendMicroSyslog(line: string): NormalizedLog | null {
 // ESET endpoint security syslog (text)
 //   ESET: Threat detected: ... / User: ... / Object: ...
 function parseESETSyslog(line: string): NormalizedLog | null {
-  if (!/\beset\b|ESET\b|nod32|ESET Endpoint/i.test(line)) return null;
+  if (!/\beset\b|nod32/i.test(line)) return null;
   const threat = line.match(/Threat detected:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bthreat[=:]\s*([^\s,]+)/i)?.[1];
   const object = line.match(/Object:\s*([^,\n]+)/)?.[1]?.trim() || line.match(/\bfile[=:]\s*([^\s,]+)/i)?.[1];
   const user = line.match(/User:\s*([^\s,\n]+)/)?.[1] || line.match(/\buser[=:]\s*([^\s,]+)/i)?.[1];
@@ -48283,7 +48286,9 @@ function parseSophosXG(line: string): NormalizedLog | null {
   const src = line.match(/\bsrc_ip=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bsrcip=([0-9a-fA-F.:]+)/)?.[1];
   const dst = line.match(/\bdst_ip=([0-9a-fA-F.:]+)/)?.[1] || line.match(/\bdstip=([0-9a-fA-F.:]+)/)?.[1];
   const user = line.match(/\buser(?:name)?="?([^"\s]+)"?/i)?.[1];
-  const msg = line.match(/\bmessage="([^"]+)"/)?.[1] || `${logType || "event"} ${action || ""}`;
+  const sigMsg = line.match(/\bsignature_msg="([^"]+)"/)?.[1];
+  const msg = line.match(/\bmessage="([^"]+)"/)?.[1]
+    || (sigMsg ? `${logType || "event"} ${action || ""}: ${sigMsg}` : `${logType || "event"} ${action || ""}`);
   const isDeny = /deny|drop|block/i.test(action || "");
   return {
     timestamp: ts ? new Date(`${ts[1]}T${ts[2]}`) : new Date(),
@@ -48297,6 +48302,36 @@ function parseSophosXG(line: string): NormalizedLog | null {
     action: isDeny ? "deny" : "allow",
     rawLine: line,
     parserUsed: "sophos-xg",
+  };
+}
+
+// Sophos UTM / SG syslog (id="0001" severity="warn" sys="SecureWeb" sub="http" ...)
+function parseSophosUTM(line: string): NormalizedLog | null {
+  if (!/sophos.utm|sophos-utm/i.test(line) && !/\bid="0001"\b|\bsys="Secure/i.test(line)) return null;
+  if (!/sys=|sub=|srcip=|dstip=/i.test(line)) return null;
+  const sys = line.match(/\bsys="([^"]+)"/)?.[1] || line.match(/\bsys=(\S+)/)?.[1];
+  const sub = line.match(/\bsub="([^"]+)"/)?.[1] || line.match(/\bsub=(\S+)/)?.[1];
+  const src = line.match(/\bsrcip="?([0-9a-fA-F.:]+)"?/)?.[1];
+  const dst = line.match(/\bdstip="?([0-9a-fA-F.:]+)"?/)?.[1];
+  const req = line.match(/\brequest="([^"]+)"/)?.[1];
+  const reason = line.match(/\breason="([^"]+)"/)?.[1];
+  const cat = line.match(/\bcategoryname="([^"]+)"/)?.[1];
+  const sev = line.match(/\bseverity="?(\w+)"?/)?.[1];
+  const isDeny = /block|deny|drop|403/i.test(reason || "");
+  const msg = req
+    ? `[Sophos UTM] ${sys || ""}/${sub || ""} request="${req}"${reason ? ` reason="${reason}"` : ""}${cat ? ` category=${cat}` : ""}`
+    : `[Sophos UTM] ${sys || ""}/${sub || ""} src=${src || ""} dst=${dst || ""}${reason ? ` reason="${reason}"` : ""}`;
+  return {
+    timestamp: new Date(),
+    source: "sophos-utm",
+    level: /warn|error|critical/i.test(sev || "") ? "warn" : "info",
+    category: /web|http/i.test(sub || "") ? "web_filtering" : "firewall",
+    message: msg.substring(0, 300),
+    sourceIp: src,
+    destinationIp: dst,
+    action: isDeny ? "deny" : "allow",
+    rawLine: line,
+    parserUsed: "sophos-utm",
   };
 }
 
@@ -86900,7 +86935,7 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   }
 
   // 9b. McAfee / Trellix (ePO, ENS, EDR, DLP, NSM — XML/text syslog)
-  if (/McAfee|Trellix|EPOEvent|ePO|ENS\s|VirusScan|MVISION|ThreatEvent/i.test(trimmed)) {
+  if (/McAfee|Trellix|EPOEvent|\bePO\b|ENS\s|VirusScan|MVISION|ThreatEvent/i.test(trimmed)) {
     const parsed = parseMcAfeeTrellix(trimmed);
     if (parsed) return parsed;
   }
@@ -87038,7 +87073,7 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   }
 
   // 32. Cisco Meraki
-  if (/\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|type=\w+.*src=/.test(trimmed) && /Meraki/i.test(trimmed)) {
+  if (/\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && /meraki/i.test(trimmed)) {
     const parsed = parseMeraki(trimmed);
     if (parsed) return parsed;
   }
@@ -87805,6 +87840,12 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
+  // 159b. Sophos UTM / SG syslog (id="0001" sys="SecureWeb" ...)
+  if ((/sophos.utm|sophos-utm/i.test(trimmed) || /\bid="0001"\b/.test(trimmed)) && /sys=|sub=|srcip=/i.test(trimmed)) {
+    const parsed = parseSophosUTM(trimmed);
+    if (parsed) return parsed;
+  }
+
   // 160. Check Point syslog (native, non-CEF)
   if (/action="(?:Accept|Drop|Reject|Block)"|SmartCenter|fw_mgmt/i.test(trimmed) &&
       !(/CEF:|LEEF:/i.test(trimmed))) {
@@ -87873,7 +87914,7 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
   }
 
   // 171. ESET Endpoint Security syslog
-  if (/\beset\b|ESET\b|nod32/i.test(trimmed)) {
+  if (/\beset\b|nod32/i.test(trimmed)) {
     const parsed = parseESETSyslog(trimmed);
     if (parsed) return parsed;
   }
