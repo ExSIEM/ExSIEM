@@ -576,16 +576,28 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
     ?? extractIPs(line)[0];
   const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
 
+  // Process execution fields (EventID 4688 and similar)
+  const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const cmdLine = line.match(/\bCommandLine[=:\s]+(.+?)(?:\s+(?:SubjectUserName|ParentProcess|TokenElevationType|MandatoryLabel)=|$)/i)?.[1]?.trim();
+  const parentProcess = line.match(/\b(?:ParentProcessName|ParentProcessId)[=:\s]+([^\s,;<>]+)/i)?.[1];
+
   const evt = WIN_EVENT_MAP[eid] ?? { level: "info" as const, category: "windows", desc: "" };
   const description = evt.desc || msgField || `Windows Event ${eid}`;
   const subject = user ? `${description} — user=${user}` : description;
+
+  // Append process execution context to message when available
+  const processParts: string[] = [];
+  if (newProcess) processParts.push(`process=${newProcess}`);
+  if (cmdLine) processParts.push(`cmdline=${cmdLine}`);
+  if (parentProcess) processParts.push(`parent=${parentProcess}`);
+  const processContext = processParts.length > 0 ? ` | ${processParts.join(" ")}` : "";
 
   return {
     timestamp: time ? new Date(time) : new Date(),
     source: computer || "windows",
     level: evt.level,
     category: evt.category,
-    message: `[EventID ${eid}] ${subject}`,
+    message: `[EventID ${eid}] ${subject}${processContext}`,
     sourceIp: srcIp,
     user,
     hostname: computer,
@@ -763,13 +775,18 @@ function parseFortinet(line: string): NormalizedLog | null {
   // Severity: Fortinet uses level field or priority
   const level = normalizeLevel(fields.level || fields.severity || fields.pri || "notice");
 
+  // Fortinet's msg= field may be unquoted and contain spaces; re-extract it greedily from the raw line
+  const fullMsg = line.match(/\bmsg=(?:"([^"]+)"|(.+?)(?=\s+\w+=|$))/)?.[1]
+    ?? line.match(/\bmsg=(?:"([^"]+)"|(.+?)(?=\s+\w+=|$))/)?.[2]
+    ?? fields.msg;
+
   return {
     timestamp: fields.date && fields.time ? new Date(`${fields.date} ${fields.time}`) :
                fields.eventtime ? new Date(parseInt(fields.eventtime) / 1000000) : new Date(),
     source: product,
     level,
     category,
-    message: fields.msg || fields.action || `${type}/${subtype}: ${fields.attack || fields.virus || fields.threatname || ""}` || line,
+    message: fullMsg || fields.action || `${type}/${subtype}: ${fields.attack || fields.virus || fields.threatname || ""}` || line,
     sourceIp: fields.srcip || fields.src || fields.remip || fields.client_ip,
     destinationIp: fields.dstip || fields.dst,
     port: fields.dstport ? parseInt(fields.dstport) : undefined,
@@ -963,16 +980,25 @@ function parseZeek(line: string): NormalizedLog | null {
   const ts = parseFloat(fields[0]);
   if (isNaN(ts)) return null;
 
+  const srcIp = fields[2];
+  const srcPort = fields[3];
+  const dstIp = fields[4];
+  const dstPort = fields[5];
+  const proto = fields[6];
+  const duration = fields[8] ? parseFloat(fields[8]) : undefined;
+  const origBytes = fields[9] ? parseInt(fields[9]) : undefined;
+  const zeekMsg = `zeek conn: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${proto}${duration !== undefined ? ` duration=${duration}s` : ""}${origBytes !== undefined ? ` bytes=${origBytes}` : ""}`;
+
   return {
     timestamp: new Date(ts * 1000),
     source: "zeek",
     level: "info",
     category: fields.length > 20 ? "connection" : "network",
-    message: line,
-    sourceIp: fields[2],
-    destinationIp: fields[4],
-    port: parseInt(fields[5]) || undefined,
-    protocol: fields[6],
+    message: zeekMsg,
+    sourceIp: srcIp,
+    destinationIp: dstIp,
+    port: parseInt(dstPort) || undefined,
+    protocol: proto,
     rawLine: line,
     parserUsed: "zeek",
   };
