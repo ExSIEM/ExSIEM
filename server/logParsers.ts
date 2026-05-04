@@ -86862,6 +86862,7 @@ export function setCustomParserHook(
 }
 
 export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
+  // @ts-ignore TS2563: file intentionally contains 4000+ parsers; module size exceeds TS control-flow limit
   const trimmed = line.trim();
   if (!trimmed) {
     return { timestamp: new Date(), source: "unknown", level: "info", category: "unknown", message: "", rawLine: line };
