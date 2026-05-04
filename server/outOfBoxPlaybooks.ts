@@ -6,9 +6,6 @@
  * investigation, remediation, and notification phases.
  */
 
-import { db } from "./db";
-import { createChildLogger } from "./logger";
-const pbLog = createChildLogger("playbooks");
 import { soarPlaybooks, soarPlaybookSteps, tenants } from "@shared/schema";
 import { eq, sql } from "drizzle-orm";
 
@@ -3743,6 +3740,9 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
 // ── Seed function ─────────────────────────────────────────────────────────────
 
 export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped: number }> {
+  const { db } = await import("./db");
+  const { createChildLogger } = await import("./logger");
+  const pbLog = createChildLogger("playbooks");
   let seeded = 0;
   let skipped = 0;
 

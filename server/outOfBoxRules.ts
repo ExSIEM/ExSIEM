@@ -15,9 +15,6 @@
  *   - Credential dumping indicators
  */
 
-import { db } from "./db";
-import { createChildLogger } from "./logger";
-const rulesLog = createChildLogger("rules");
 import { correlationRules, tenants } from "@shared/schema";
 import { eq, sql } from "drizzle-orm";
 
@@ -28057,6 +28054,9 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
 // ── Seed function (runs on first startup) ────────────────────────────────────
 
 export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: number }> {
+  const { db } = await import("./db");
+  const { createChildLogger } = await import("./logger");
+  const rulesLog = createChildLogger("rules");
   let seeded = 0;
   let skipped = 0;
 
