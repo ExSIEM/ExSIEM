@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -106,6 +106,15 @@ export function DashboardCreationModal({
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  // Track the regenerate timeout so it can be cleared if the modal unmounts
+  const regenerateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (regenerateTimerRef.current !== null) {
+        clearTimeout(regenerateTimerRef.current);
+      }
+    };
+  }, []);
 
   // Example prompts for AI Create
   const examplePrompts = [
@@ -271,7 +280,11 @@ export function DashboardCreationModal({
   const handleRegenerateAi = () => {
     const currentData = aiForm.getValues();
     setAiState({ status: 'idle', progress: 0, message: '' });
-    setTimeout(() => {
+    if (regenerateTimerRef.current !== null) {
+      clearTimeout(regenerateTimerRef.current);
+    }
+    regenerateTimerRef.current = setTimeout(() => {
+      regenerateTimerRef.current = null;
       aiGenerateDashboard.mutate(currentData);
     }, 100);
   };

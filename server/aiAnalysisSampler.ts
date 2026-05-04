@@ -91,8 +91,9 @@ function simpleHash(s: string): string {
   return (h >>> 0).toString(16);
 }
 
-// Clean up dedup entries older than TTL every 10 seconds
-setInterval(() => {
+// Clean up dedup entries older than TTL every 10 seconds.
+// Handle is exported so callers (e.g. test teardown) can clear it.
+export const _dedupCleanupTimer = setInterval(() => {
   const cutoff = Date.now() - DEDUP_TTL_MS;
   for (const [k, v] of dedupWindow) {
     if (v.firstSeen < cutoff) dedupWindow.delete(k);

@@ -15,7 +15,7 @@ import {
   uebaUserProfiles, uebaAnomalies, uebaRiskRules,
   credentialMonitoringDomains, credentialBreaches, alerts,
 } from "@shared/schema";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, sql, inArray } from "drizzle-orm";
 import { executePlaybook } from "../soarEngine";
 import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
@@ -32,11 +32,23 @@ router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (re
       .where(eq(soarPlaybooks.tenantId, tenantId))
       .orderBy(desc(soarPlaybooks.updatedAt));
 
-    // Include step count for each playbook
-    const withSteps = await Promise.all(playbooks.map(async (p: any) => {
-      const [stepCount] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(soarPlaybookSteps).where(eq(soarPlaybookSteps.playbookId, p.id));
-      return { ...p, stepCount: stepCount?.count || 0 };
+    // Include step count for each playbook using a single aggregation query
+    // instead of N individual queries (one per playbook).
+    const playbookIds = playbooks.map((p: any) => p.id);
+    const stepCounts = playbookIds.length > 0
+      ? await db.select({
+          playbookId: soarPlaybookSteps.playbookId,
+          count: sql<number>`count(*)::int`,
+        })
+          .from(soarPlaybookSteps)
+          .where(inArray(soarPlaybookSteps.playbookId, playbookIds))
+          .groupBy(soarPlaybookSteps.playbookId)
+      : [];
+
+    const stepCountMap = new Map(stepCounts.map((r: any) => [r.playbookId, r.count]));
+    const withSteps = playbooks.map((p: any) => ({
+      ...p,
+      stepCount: stepCountMap.get(p.id) || 0,
     }));
 
     res.json(withSteps);

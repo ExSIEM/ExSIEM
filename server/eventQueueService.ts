@@ -103,15 +103,16 @@ export class EventQueueService {
   // Processors
   private processors: Map<string, ProcessorCallback> = new Map();
   private processingIntervals: Map<EventPriority, NodeJS.Timeout> = new Map();
-  
+  private metricsInterval: NodeJS.Timeout | null = null;
+
   private constructor() {
     this.queues.set('critical', []);
     this.queues.set('high', []);
     this.queues.set('medium', []);
     this.queues.set('low', []);
-    
-    // Start metrics collector
-    setInterval(() => this.updateMetrics(), 1000);
+
+    // Start metrics collector — handle stored so it is cleared on shutdown
+    this.metricsInterval = setInterval(() => this.updateMetrics(), 1000);
   }
   
   static getInstance(): EventQueueService {
@@ -229,6 +230,10 @@ export class EventQueueService {
       clearInterval(interval);
     }
     this.processingIntervals.clear();
+    if (this.metricsInterval !== null) {
+      clearInterval(this.metricsInterval);
+      this.metricsInterval = null;
+    }
     queueLog.info('[EventQueue] Processing stopped');
   }
   

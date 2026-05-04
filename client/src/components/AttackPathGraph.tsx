@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import {
   ReactFlow,
   Node,
@@ -143,37 +143,53 @@ export default function AttackPathGraph({ nodes: pathNodes, edges: pathEdges, on
     [pathNodes]
   );
 
-  const flowEdges: Edge[] = useMemo(() => 
-    pathEdges.map((edge) => ({
-      id: edge.id,
-      source: edge.sourceNodeId,
-      target: edge.targetNodeId,
-      label: edge.edgeLabel || edge.technique,
-      type: 'smoothstep',
-      animated: edge.confidence > 70,
-      style: { 
-        stroke: edge.confidence > 70 ? '#ef4444' : edge.confidence > 40 ? '#f59e0b' : '#3b82f6',
-        strokeWidth: 2,
-      },
-      labelStyle: { 
-        fill: '#6b7280', 
-        fontWeight: 500, 
-        fontSize: 11 
-      },
-      labelBgStyle: { 
-        fill: 'white', 
-        fillOpacity: 0.9 
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: edge.confidence > 70 ? '#ef4444' : edge.confidence > 40 ? '#f59e0b' : '#3b82f6',
-      },
-    })),
+  const flowEdges: Edge[] = useMemo(() =>
+    pathEdges.map((edge) => {
+      // The DB stores confidence as a 0-1 float; normalise to 0-100 for
+      // threshold comparisons so the colour/animation logic is readable.
+      const confidencePct = (edge.confidence ?? 0) * 100;
+      return {
+        id: edge.id,
+        source: edge.sourceNodeId,
+        target: edge.targetNodeId,
+        label: edge.edgeLabel || edge.technique,
+        type: 'smoothstep',
+        animated: confidencePct > 70,
+        style: {
+          stroke: confidencePct > 70 ? '#ef4444' : confidencePct > 40 ? '#f59e0b' : '#3b82f6',
+          strokeWidth: 2,
+        },
+        labelStyle: {
+          fill: '#6b7280',
+          fontWeight: 500,
+          fontSize: 11,
+        },
+        labelBgStyle: {
+          fill: 'white',
+          fillOpacity: 0.9,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: confidencePct > 70 ? '#ef4444' : confidencePct > 40 ? '#f59e0b' : '#3b82f6',
+        },
+      };
+    }),
     [pathEdges]
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(flowNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(flowEdges);
+
+  // Sync ReactFlow internal state when the parent passes new nodes/edges props.
+  // useNodesState/useEdgesState only read the initializer once, so without this
+  // effect the graph stays permanently stale after the first render.
+  useEffect(() => {
+    setNodes(flowNodes);
+  }, [flowNodes, setNodes]);
+
+  useEffect(() => {
+    setEdges(flowEdges);
+  }, [flowEdges, setEdges]);
 
   const handleNodeClick = useCallback((_: any, node: Node) => {
     if (onNodeClick) {

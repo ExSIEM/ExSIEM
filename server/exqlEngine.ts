@@ -262,8 +262,8 @@ function parseExQL(rawQuery: string): ParsedQuery {
         pipes.push({ type: "sort", args: { field, direction } });
         break;
       }
-      case "head": pipes.push({ type: "head", args: { n: parseInt(parts[1]) || 10 } }); break;
-      case "tail": pipes.push({ type: "tail", args: { n: parseInt(parts[1]) || 10 } }); break;
+      case "head": pipes.push({ type: "head", args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
+      case "tail": pipes.push({ type: "tail", args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
       case "timeline": pipes.push({ type: "timeline", args: {} }); break;
       case "enrich": pipes.push({ type: "enrich", args: {} }); break;
       case "dedup": pipes.push({ type: "dedup", args: { field: normalizeField(parts[1] || "message") } }); break;

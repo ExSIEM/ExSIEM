@@ -206,8 +206,9 @@ function setupPrimaryMetrics(): void {
     }
   });
 
-  // Periodically log aggregated stats when EPS > 0
-  setInterval(() => {
+  // Periodically log aggregated stats when EPS > 0.
+  // Handle stored so it can be cleared on graceful shutdown.
+  const _statsTimer = setInterval(() => {
     const stats = Array.from(workerStats.values());
     if (stats.length === 0) return;
     const totalEps = stats.reduce((s, w) => s + w.eps, 0);
@@ -219,6 +220,8 @@ function setupPrimaryMetrics(): void {
       );
     }
   }, 10_000);
+  // Unref so this timer does not prevent Node from exiting during tests.
+  _statsTimer.unref();
 }
 
 /**
