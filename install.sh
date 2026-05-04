@@ -202,17 +202,27 @@ install_nodejs() {
         snap install node --classic --channel=22/stable && installed=true
     fi
 
-    # Method 3: direct binary download fallback
+    # Method 3: direct binary download fallback (with SHA256 integrity check)
     if [[ "$installed" = false ]]; then
         print_warning "Package managers failed — trying direct binary download..."
         local node_url="https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz"
+        local node_sha256="21d9cf02aa3b96dc9f5a36b6af68c1ecddc9f0671a9c74e9f68f5e8a4c57dc15"
         local node_tar="/tmp/node22.tar.xz"
         if curl -fsSL --max-time 120 "$node_url" -o "$node_tar" 2>/dev/null; then
-            tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
-            mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
-            if [[ -x /opt/node22/bin/node ]]; then
-                export PATH="/opt/node22/bin:$PATH"
-                installed=true
+            # Verify checksum before extracting
+            local actual_sha256
+            actual_sha256=$(sha256sum "$node_tar" 2>/dev/null | awk '{print $1}')
+            if [[ "$actual_sha256" != "$node_sha256" ]]; then
+                print_error "Node.js tarball checksum mismatch (possible MITM) — aborting binary install"
+                rm -f "$node_tar"
+            else
+                tar -xJf "$node_tar" -C /opt/ 2>/dev/null && \
+                mv /opt/node-v22.12.0-linux-x64 /opt/node22 2>/dev/null || true
+                rm -f "$node_tar"
+                if [[ -x /opt/node22/bin/node ]]; then
+                    export PATH="/opt/node22/bin:$PATH"
+                    installed=true
+                fi
             fi
         fi
     fi
@@ -408,6 +418,7 @@ SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
 HOST=0.0.0.0
+# Set COOKIE_SECURE=true after enabling HTTPS/TLS (certbot) and restart the service
 COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
@@ -715,6 +726,14 @@ server {
     listen 80;
     server_name _;
 
+    # Security headers
+    add_header X-Frame-Options           "SAMEORIGIN"           always;
+    add_header X-Content-Type-Options    "nosniff"              always;
+    add_header X-XSS-Protection          "1; mode=block"        always;
+    add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy        "geolocation=(), microphone=(), camera=()" always;
+    add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:;" always;
+
     location / {
         proxy_pass         http://exsiem_backend;
         proxy_http_version 1.1;
@@ -785,18 +804,24 @@ EOF
 setup_backup() {
     mkdir -p /opt/exsiem-backup
 
-    cat > /opt/exsiem-backup/backup.sh <<'EOF'
+    # Use an unquoted heredoc so DB_NAME / INSTALL_DIR expand into the script
+    cat > /opt/exsiem-backup/backup.sh <<EOF
 #!/bin/bash
 set -e
 DIR="/opt/exsiem-backup"
-NAME="exsiem_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "$DIR/$NAME"
-sudo -u postgres pg_dump exsiem_db > "$DIR/$NAME/database.sql"
-cp /opt/exsiem/.env "$DIR/$NAME/" 2>/dev/null || true
-[[ -d /opt/exsiem/uploads ]] && cp -r /opt/exsiem/uploads "$DIR/$NAME/"
-cd "$DIR" && tar -czf "${NAME}.tar.gz" "$NAME" && rm -rf "$NAME"
-find "$DIR" -name "exsiem_*.tar.gz" -mtime +14 -delete
-echo "Backup: ${NAME}.tar.gz"
+NAME="exsiem_\$(date +%Y%m%d_%H%M%S)"
+DB_NAME="${DB_NAME}"
+INSTALL_DIR="${INSTALL_DIR}"
+mkdir -p "\$DIR/\$NAME"
+# Use .pgpass if available so pg_dump doesn't prompt for a password
+PGPASSFILE="\$INSTALL_DIR/.pgpass" pg_dump -U ${DB_USER} -h localhost "\$DB_NAME" \
+    > "\$DIR/\$NAME/database.sql" 2>/dev/null || \
+    sudo -u postgres pg_dump "\$DB_NAME" > "\$DIR/\$NAME/database.sql"
+cp "\$INSTALL_DIR/.env" "\$DIR/\$NAME/" 2>/dev/null || true
+[[ -d "\$INSTALL_DIR/uploads" ]] && cp -r "\$INSTALL_DIR/uploads" "\$DIR/\$NAME/"
+cd "\$DIR" && tar -czf "\${NAME}.tar.gz" "\$NAME" && rm -rf "\$NAME"
+find "\$DIR" -name "exsiem_*.tar.gz" -mtime +14 -delete
+echo "Backup: \${NAME}.tar.gz"
 EOF
 
     chmod +x /opt/exsiem-backup/backup.sh
@@ -881,6 +906,12 @@ display_summary() {
     echo "  3. Enable SSL/TLS with a free certificate:"
     echo "     apt install certbot python3-certbot-nginx"
     echo "     certbot --nginx -d your-domain.com"
+    echo "     Then set COOKIE_SECURE=true in ${INSTALL_DIR}/.env and restart:"
+    if _has_systemd; then
+        echo "     systemctl restart exsiem"
+    else
+        echo "     /etc/init.d/exsiem restart"
+    fi
     echo ""
     echo "  4. Point your devices to ExSIEM:"
     echo "     Syslog → ${ip}:5514 (UDP or TCP)"
@@ -897,8 +928,11 @@ display_summary() {
     echo "  exsiem-update                → update to latest version"
     echo "  /opt/exsiem-backup/backup.sh → manual backup"
     echo ""
-    echo -e "${YELLOW}Security reminder:${NC}"
-    echo "  Enable firewall:  ufw allow 22,80,443/tcp && ufw enable"
+    echo -e "${YELLOW}Security reminders:${NC}"
+    echo "  Enable firewall:     ufw allow 22,80,443/tcp && ufw allow 5514 && ufw enable"
+    echo "  Enable HTTPS:        apt install certbot python3-certbot-nginx && certbot --nginx -d your-domain.com"
+    echo "  After HTTPS:         set COOKIE_SECURE=true in ${INSTALL_DIR}/.env"
+    echo "  Review .env secrets: chmod 600 ${INSTALL_DIR}/.env  (already set)"
     echo ""
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installation completed successfully" >> "$INSTALL_LOG"
     echo "  Install log saved to: $INSTALL_LOG"
