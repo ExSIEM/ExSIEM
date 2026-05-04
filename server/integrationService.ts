@@ -486,6 +486,9 @@ export async function sendServiceNowNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
+    if (!isAllowedWebhookUrl(config.instanceUrl)) {
+      return { success: false, provider: 'servicenow', error: 'Instance URL is not allowed (must be a public HTTPS URL)' };
+    }
     const impactMap: Record<string, number> = {
       critical: 1,
       high: 2,
@@ -531,6 +534,9 @@ export async function sendJiraNotification(
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
+    if (!isAllowedWebhookUrl(config.instanceUrl)) {
+      return { success: false, provider: 'jira', error: 'Instance URL is not allowed (must be a public HTTPS URL)' };
+    }
     const priorityMap: Record<string, string> = {
       critical: 'Highest',
       high: 'High',
@@ -600,6 +606,9 @@ export async function sendNtfyNotification(
 ): Promise<IntegrationResult> {
   try {
     const serverUrl = config.serverUrl || 'https://ntfy.sh';
+    if (!isAllowedWebhookUrl(`${serverUrl}/${config.topic || ''}`)) {
+      return { success: false, provider: 'ntfy', error: 'Server URL is not allowed (must be a public HTTPS URL)' };
+    }
     const emoji = severityEmoji[payload.severity] || '';
     
     const priorityMap: Record<string, number> = {

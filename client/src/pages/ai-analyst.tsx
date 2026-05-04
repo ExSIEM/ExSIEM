@@ -127,7 +127,7 @@ export default function AIAnalystPage() {
         }
         if (action.data?.anomalies?.length > 0) {
           for (const a of action.data.anomalies.slice(0, 3)) {
-            findings.push(`  BLADE: ${a.severity.toUpperCase()} ${a.tactic} — ${a.description}`);
+            findings.push(`  BLADE: ${(a.severity || 'unknown').toUpperCase()} ${a.tactic || ''} — ${a.description || ''}`);
           }
         }
         if (action.data?.iocMatches > 0) findings.push(`  🚨 ${action.data.iocMatches} threat indicator matches`);

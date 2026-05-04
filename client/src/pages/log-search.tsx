@@ -757,7 +757,7 @@ export default function LogSearchPage() {
                       <div className="flex items-start justify-between mb-2">
                         <div className="flex items-center gap-3">
                           <Badge variant="outline" className={getLogLevelColor(log.level)}>
-                            {log.level.toUpperCase()}
+                            {(log.level || 'info').toUpperCase()}
                           </Badge>
                           <Badge variant="secondary">{log.category}</Badge>
                           {log.offenseId && (
@@ -916,7 +916,7 @@ export default function LogSearchPage() {
                   <div>
                     <label className="text-sm font-medium">Level</label>
                     <Badge variant="outline" className={getLogLevelColor(selectedLog.level)}>
-                      {selectedLog.level.toUpperCase()}
+                      {(selectedLog.level || 'info').toUpperCase()}
                     </Badge>
                   </div>
                   <div>
@@ -1055,16 +1055,16 @@ export default function LogSearchPage() {
                       variant={selectedOffense.status === "open" ? "destructive" : 
                               selectedOffense.status === "resolved" ? "default" : "secondary"}
                     >
-                      {selectedOffense.status.toUpperCase()}
+                      {(selectedOffense.status || 'unknown').toUpperCase()}
                     </Badge>
                   </div>
                   <div>
                     <label className="text-sm font-medium">Severity</label>
-                    <Badge 
-                      variant="outline" 
+                    <Badge
+                      variant="outline"
                       className={getThreatLevelColor(selectedOffense.severity)}
                     >
-                      {selectedOffense.severity.toUpperCase()}
+                      {(selectedOffense.severity || 'unknown').toUpperCase()}
                     </Badge>
                   </div>
                   <div>

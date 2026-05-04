@@ -533,9 +533,9 @@ export default function LogManagementPage() {
                             </Button>
                             
                             <Badge className={getLogLevelColor(log.level)}>
-                              {log.level.toUpperCase()}
+                              {(log.level || 'info').toUpperCase()}
                             </Badge>
-                            
+
                             <span className="text-sm text-gray-500 font-mono whitespace-nowrap">
                               {formatTimestamp(log.timestamp)}
                             </span>
@@ -689,7 +689,7 @@ export default function LogManagementPage() {
                   <div>
                     <label className="text-sm font-semibold">Level</label>
                     <Badge className={getLogLevelColor(selectedLog.level)}>
-                      {selectedLog.level.toUpperCase()}
+                      {(selectedLog.level || 'info').toUpperCase()}
                     </Badge>
                   </div>
                 </div>

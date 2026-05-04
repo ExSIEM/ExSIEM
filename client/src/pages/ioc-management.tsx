@@ -633,10 +633,10 @@ export default function IOCManagement() {
                           <div className="flex items-center space-x-2 mb-2">
                             <Badge variant="outline">{ioc.type}</Badge>
                             <Badge className={getThreatLevelColor(ioc.threatLevel)}>
-                              {ioc.threatLevel.toUpperCase()}
+                              {(ioc.threatLevel || 'unknown').toUpperCase()}
                             </Badge>
                             <Badge className={getTLPColor(ioc.tlp)}>
-                              TLP:{ioc.tlp.toUpperCase()}
+                              TLP:{(ioc.tlp || 'white').toUpperCase()}
                             </Badge>
                             {!ioc.isActive && (
                               <Badge variant="secondary">INACTIVE</Badge>

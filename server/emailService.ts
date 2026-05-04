@@ -3,6 +3,17 @@ import { createChildLogger } from "./logger";
 const emailLog = createChildLogger("email");
 import type { AiInsight, Tenant } from '@shared/schema';
 
+// Escape HTML special characters to prevent XSS in email templates
+function escapeHtml(str: string | null | undefined): string {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;');
+}
+
 if (!process.env.SENDGRID_API_KEY) {
   emailLog.info("SENDGRID_API_KEY not set — email notifications disabled (set to enable).");
 }
@@ -67,7 +78,7 @@ export async function sendThreatAlertEmail(
         <div class="container">
           <div class="header">
             <h1>🛡️ ExSIEM</h1>
-            <h2>Security Threat Alert - ${tenant.name}</h2>
+            <h2>Security Threat Alert - ${escapeHtml(tenant.name)}</h2>
           </div>
           
           <div class="content">
@@ -97,16 +108,16 @@ export async function sendThreatAlertEmail(
 
             <h3>Recent Security Insights</h3>
             ${insights.slice(0, 10).map(insight => `
-              <div class="severity-${insight.severity}">
-                <div class="insight-title">${insight.title}</div>
-                <div class="insight-desc">${insight.description}</div>
+              <div class="severity-${escapeHtml(insight.severity)}">
+                <div class="insight-title">${escapeHtml(insight.title)}</div>
+                <div class="insight-desc">${escapeHtml(insight.description)}</div>
                 <div class="insight-meta">
-                  Severity: ${insight.severity.toUpperCase()} | 
-                  Confidence: ${insight.confidence}% | 
-                  Threat Score: ${insight.threatScore || 'N/A'} | 
+                  Severity: ${escapeHtml(insight.severity?.toUpperCase())} |
+                  Confidence: ${escapeHtml(String(insight.confidence))}% |
+                  Threat Score: ${escapeHtml(insight.threatScore || 'N/A')} |
                   IOCs: ${insight.iocCount || 0} |
-                  Model: ${insight.aiModel}
-                  ${insight.mispTags && insight.mispTags.length > 0 ? ` | MISP: ${insight.mispTags.join(', ')}` : ''}
+                  Model: ${escapeHtml(insight.aiModel)}
+                  ${insight.mispTags && insight.mispTags.length > 0 ? ` | MISP: ${insight.mispTags.map(t => escapeHtml(t)).join(', ')}` : ''}
                 </div>
               </div>
             `).join('')}
@@ -125,7 +136,7 @@ export async function sendThreatAlertEmail(
           
           <div class="footer">
             <p>ExSIEM - Automated Threat Detection Platform</p>
-            <p style="font-size: 12px;">Alert threshold: ${tenant.alertThreshold.toUpperCase()} | Generated: ${new Date().toLocaleString()}</p>
+            <p style="font-size: 12px;">Alert threshold: ${escapeHtml(tenant.alertThreshold?.toUpperCase())} | Generated: ${new Date().toLocaleString()}</p>
           </div>
         </div>
       </body>
@@ -212,7 +223,7 @@ export async function sendWeeklyThreatReport(
         <div class="container">
           <div class="header">
             <h1>📊 ExSIEM</h1>
-            <h2>Weekly Threat Report - ${tenant.name}</h2>
+            <h2>Weekly Threat Report - ${escapeHtml(tenant.name)}</h2>
           </div>
           
           <div class="content">
@@ -238,7 +249,7 @@ export async function sendWeeklyThreatReport(
 
             <h3>Top Threat Categories</h3>
             <ul>
-              ${weeklyStats.topThreatCategories.map(category => `<li>${category}</li>`).join('')}
+              ${weeklyStats.topThreatCategories.map(category => `<li>${escapeHtml(category)}</li>`).join('')}
             </ul>
 
             <h3>Security Recommendations</h3>

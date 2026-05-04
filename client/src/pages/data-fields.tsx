@@ -557,7 +557,7 @@ export default function DataFields() {
                             </Badge>
                             {field.schemaStandard !== 'custom' && (
                               <Badge variant="outline" className="text-xs border-slate-600 text-slate-400">
-                                {field.schemaStandard.toUpperCase()}
+                                {(field.schemaStandard || 'custom').toUpperCase()}
                               </Badge>
                             )}
                             {field.format && (

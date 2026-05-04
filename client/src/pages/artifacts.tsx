@@ -158,9 +158,9 @@ export default function ArtifactsPage() {
 
   const filteredArtifacts = artifacts.filter((artifact: OffenseArtifact) => {
     const matchesSearch = 
-      artifact.value.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (artifact.value || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       artifact.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      artifact.source.toLowerCase().includes(searchQuery.toLowerCase());
+      (artifact.source || '').toLowerCase().includes(searchQuery.toLowerCase());
     
     const matchesType = filterType === "all" || artifact.artifactType === filterType;
     const matchesMalicious = filterMalicious === "all" || 
@@ -178,7 +178,7 @@ export default function ArtifactsPage() {
   
   const filteredClosedOffenses = closedOffenses.filter((offense: Offense) => {
     const matchesSearch = 
-      offense.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (offense.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       offense.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       offense.category?.toLowerCase().includes(searchQuery.toLowerCase());
     

@@ -186,7 +186,7 @@ export default function ThreatIntelHub() {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-medium">{feed.name}</span>
-                        <Badge className={`text-[10px] ${typeColors[feed.type] || typeColors.csv}`}>{feed.type.toUpperCase()}</Badge>
+                        <Badge className={`text-[10px] ${typeColors[feed.type] || typeColors.csv}`}>{(feed.type || 'csv').toUpperCase()}</Badge>
                         {!feed.isEnabled && <Badge variant="outline" className="text-[10px]">Disabled</Badge>}
                       </div>
                       <p className="text-xs text-muted-foreground font-mono mt-0.5">{feed.url}</p>

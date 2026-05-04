@@ -272,6 +272,15 @@ async function testAiModel(model: any) {
         modelInfo: testResult.modelInfo
       };
     } else if (model.modelType === "custom_api" && model.endpoint) {
+      // SSRF guard: reject private/loopback addresses before making the request
+      if (!isAllowedFetchUrl(model.endpoint)) {
+        return {
+          success: false,
+          message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)",
+          responseTime: Date.now() - startTime,
+          error: "SSRF protection: private or loopback endpoints are not permitted",
+        };
+      }
       // Use the model name directly - form now properly sets the provider model ID
       const modelName = model.name;
       const isOpenAI = model.endpoint?.includes('openai.com');
@@ -3670,6 +3679,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           try {
             const webhookUrl = config.webhookUrl || config.url || (channel as any).webhookUrl;
             if (webhookUrl) {
+              // SSRF guard: reject private/loopback addresses
+              if (!isAllowedFetchUrl(webhookUrl)) {
+                result = { success: false, message: "Webhook URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" };
+                break;
+              }
               const resp = await fetch(webhookUrl, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -5751,12 +5765,17 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       // Test the connection to the provider with real API calls
       let testResult = { success: false, message: "" };
-      
+
       switch (provider) {
         case "okta": {
           // Real Okta test — hit the /.well-known/openid-configuration endpoint
           try {
             const oktaUrl = domain.startsWith("http") ? domain : `https://${domain}`;
+            // SSRF guard: reject private/loopback addresses
+            if (!isAllowedFetchUrl(oktaUrl)) {
+              testResult = { success: false, message: "Domain is not allowed (must be a public HTTPS URL, not a private address)" };
+              break;
+            }
             const resp = await fetch(`${oktaUrl}/.well-known/openid-configuration`, {
               signal: AbortSignal.timeout(10000),
             });
@@ -5779,6 +5798,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           // Real Duo test — hit the Duo Auth API /check endpoint
           try {
             const duoHost = domain.startsWith("http") ? domain : `https://${domain}`;
+            // SSRF guard: reject private/loopback addresses
+            if (!isAllowedFetchUrl(duoHost)) {
+              testResult = { success: false, message: "Domain is not allowed (must be a public HTTPS URL, not a private address)" };
+              break;
+            }
             const resp = await fetch(`${duoHost}/auth/v2/check`, {
               method: "POST",
               headers: { "Content-Type": "application/x-www-form-urlencoded" },

@@ -602,7 +602,7 @@ export default function TenantsPage() {
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-gray-600 dark:text-gray-400">Severity Level</span>
                   <Badge className={getSeverityColor(tenant.alertThreshold)}>
-                    {tenant.alertThreshold.toUpperCase()}
+                    {(tenant.alertThreshold || 'medium').toUpperCase()}
                   </Badge>
                 </div>
                 <div className="flex items-center justify-between text-sm mt-2">

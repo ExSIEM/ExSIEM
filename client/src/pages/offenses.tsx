@@ -973,9 +973,9 @@ export default function OffensesPage() {
     // Only show active offenses (open or investigating)
     if (!activeStatuses.includes(offense.status)) return false;
     
-    const matchesSearch = offense.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         offense.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         offense.category.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesSearch = (offense.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         (offense.description || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         (offense.category || '').toLowerCase().includes(searchQuery.toLowerCase());
     const matchesStatus = statusFilter === "all" || offense.status === statusFilter;
     const matchesSeverity = severityFilter === "all" || offense.severity === severityFilter;
     
@@ -983,7 +983,7 @@ export default function OffensesPage() {
   }) : [];
 
   const getSeverityColor = (severity: string) => {
-    switch (severity.toLowerCase()) {
+    switch ((severity || 'unknown').toLowerCase()) {
       case "critical": return "text-red-600 bg-red-50 border-red-200";
       case "high": return "text-orange-600 bg-orange-50 border-orange-200";
       case "medium": return "text-yellow-600 bg-yellow-50 border-yellow-200";
@@ -993,7 +993,7 @@ export default function OffensesPage() {
   };
 
   const getStatusColor = (status: string) => {
-    switch (status.toLowerCase()) {
+    switch ((status || 'unknown').toLowerCase()) {
       case "open": return "text-red-600 bg-red-50";
       case "investigating": return "text-blue-600 bg-blue-50";
       case "resolved": return "text-green-600 bg-green-50";
@@ -1237,13 +1237,13 @@ export default function OffensesPage() {
                           variant="outline" 
                           className={getSeverityColor(offense.severity)}
                         >
-                          {offense.severity.toUpperCase()}
+                          {(offense.severity || 'unknown').toUpperCase()}
                         </Badge>
-                        <Badge 
+                        <Badge
                           variant="outline"
                           className={getStatusColor(offense.status)}
                         >
-                          {offense.status.replace("_", " ").toUpperCase()}
+                          {(offense.status || 'unknown').replace("_", " ").toUpperCase()}
                         </Badge>
                       </div>
                       
@@ -1473,9 +1473,9 @@ export default function OffensesPage() {
                         <label className="text-sm font-medium">Status</label>
                         <div className="flex items-center gap-2">
                           <Badge className={getStatusColor(selectedOffense.status)}>
-                            {selectedOffense.status.replace("_", " ").toUpperCase()}
+                            {(selectedOffense.status || 'unknown').replace("_", " ").toUpperCase()}
                           </Badge>
-                          <Select 
+                          <Select
                             value={selectedOffense.status}
                             onValueChange={(value) => handleStatusChange(selectedOffense.id, value)}
                             disabled={updateOffenseMutation.isPending}
@@ -1498,9 +1498,9 @@ export default function OffensesPage() {
                         <label className="text-sm font-medium">Severity</label>
                         <div className="flex items-center gap-2">
                           <Badge className={getSeverityColor(selectedOffense.severity)}>
-                            {selectedOffense.severity.toUpperCase()}
+                            {(selectedOffense.severity || 'unknown').toUpperCase()}
                           </Badge>
-                          <Select 
+                          <Select
                             value={selectedOffense.severity}
                             onValueChange={(value) => handleSeverityChange(selectedOffense.id, value)}
                             disabled={updateOffenseMutation.isPending}
@@ -1667,7 +1667,7 @@ export default function OffensesPage() {
                       <div key={log.id} className="border rounded-lg p-4">
                         <div className="flex items-start justify-between mb-2">
                           <div className="flex items-center gap-3">
-                            <Badge variant="outline">{log.level.toUpperCase()}</Badge>
+                            <Badge variant="outline">{(log.level || 'info').toUpperCase()}</Badge>
                             <Badge variant="secondary">{log.category}</Badge>
                             <span className="text-sm text-muted-foreground">
                               {formatTimestamp(log.timestamp)}
@@ -1713,7 +1713,7 @@ export default function OffensesPage() {
                               <div className="flex items-center gap-2">
                                 <div className={`w-3 h-3 rounded-full ${getPriorityColor(note.priority)}`}></div>
                                 <Badge className={getNoteTypeColor(note.noteType)} data-testid={`badge-note-type-${note.noteType}`}>
-                                  {note.noteType.replace("_", " ").toUpperCase()}
+                                  {(note.noteType || 'note').replace("_", " ").toUpperCase()}
                                 </Badge>
                               </div>
                               <span className="text-sm text-muted-foreground">

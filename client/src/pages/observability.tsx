@@ -238,7 +238,7 @@ export default function ObservabilityPage() {
                       alert.severity === 'critical' ? 'border-red-400 text-red-700 dark:text-red-300' :
                       alert.severity === 'warning' ? 'border-yellow-400 text-yellow-700 dark:text-yellow-300' :
                       'border-blue-400 text-blue-700 dark:text-blue-300'
-                    }`}>{alert.severity.toUpperCase()}</Badge>
+                    }`}>{(alert.severity || 'info').toUpperCase()}</Badge>
                   </div>
                   <p className="text-sm text-muted-foreground mt-1">{alert.message}</p>
                   {alert.action && (

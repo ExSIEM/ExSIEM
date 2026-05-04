@@ -284,13 +284,13 @@ export default function AgentsPage() {
                     <div>
                       <CardTitle className="text-lg">{agent.name}</CardTitle>
                       <CardDescription>
-                        {agent.type.charAt(0).toUpperCase() + agent.type.slice(1)} Agent
+                        {((agent.type || 'unknown').charAt(0).toUpperCase() + (agent.type || 'unknown').slice(1))} Agent
                       </CardDescription>
                     </div>
                   </div>
                   <div className="flex items-center space-x-2">
                     <Badge className={getStatusColor(agent.status)}>
-                      {agent.status.toUpperCase()}
+                      {(agent.status || 'unknown').toUpperCase()}
                     </Badge>
                     {agent.lastSeen && (
                       <Badge variant="outline" className="flex items-center">

@@ -348,7 +348,7 @@ export default function NetworkHierarchy() {
                   <div className="flex items-center space-x-2 mt-1">
                     <Badge variant="outline">{segment.cidr}</Badge>
                     <Badge className={getSecurityZoneColor(segment.securityZone)}>
-                      {segment.securityZone.toUpperCase()}
+                      {(segment.securityZone || 'unknown').toUpperCase()}
                     </Badge>
                     {segment.vlanId && (
                       <Badge variant="secondary">VLAN {segment.vlanId}</Badge>

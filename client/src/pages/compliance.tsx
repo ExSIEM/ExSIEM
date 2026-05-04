@@ -295,7 +295,7 @@ export default function Compliance() {
                     data-testid={`framework-card-${framework.id}`}
                   >
                     <CardContent className="pt-4">
-                      <Badge className={frameworkColors[framework.id] || 'bg-gray-500'}>{framework.id.toUpperCase().replace('_', '-')}</Badge>
+                      <Badge className={frameworkColors[framework.id] || 'bg-gray-500'}>{(framework.id || 'unknown').toUpperCase().replace('_', '-')}</Badge>
                       <h4 className="font-medium mt-2">{framework.name}</h4>
                       <p className="text-xs text-gray-500 mt-1 mb-1">{framework.description}</p>
                       <p className="text-xs text-gray-500 mb-3">{framework.totalControls} controls · v{framework.version}</p>

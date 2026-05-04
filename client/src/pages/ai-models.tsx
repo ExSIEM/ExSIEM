@@ -760,7 +760,7 @@ export default function AiModelsPage() {
                       <div>
                         <p className="text-muted-foreground">Status</p>
                         <p className={`font-medium ${getStatusColor(status.status)}`}>
-                          {status.status.charAt(0).toUpperCase() + status.status.slice(1)}
+                          {((status.status || 'unknown').charAt(0).toUpperCase() + (status.status || 'unknown').slice(1))}
                         </p>
                       </div>
                       <div>
