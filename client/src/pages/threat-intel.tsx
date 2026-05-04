@@ -72,6 +72,7 @@ export default function ThreatIntelHub() {
       queryClient.invalidateQueries({ queryKey: ["/api/threat-intel/feeds"] });
       toast({ title: "Feed removed" });
     },
+    onError: (err: any) => toast({ title: "Error", description: err.message || "Failed to remove feed", variant: "destructive" }),
   });
 
   const activeFeeds = feeds.filter(f => f.isEnabled);

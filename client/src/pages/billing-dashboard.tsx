@@ -399,7 +399,7 @@ export default function BillingDashboard() {
               <Card className="bg-gray-900 border-gray-800">
                 <CardContent className="p-4 text-center">
                   <HardDrive className="h-8 w-8 mx-auto text-purple-400 mb-2" />
-                  <p className="text-2xl font-bold text-white">{usageMetrics?.storageUsedGb} GB</p>
+                  <p className="text-2xl font-bold text-white">{usageMetrics?.storageUsedGb ?? 0} GB</p>
                   <p className="text-xs text-gray-400">Storage Used</p>
                 </CardContent>
               </Card>
@@ -413,7 +413,7 @@ export default function BillingDashboard() {
               <Card className="bg-gray-900 border-gray-800">
                 <CardContent className="p-4 text-center">
                   <Users className="h-8 w-8 mx-auto text-green-400 mb-2" />
-                  <p className="text-2xl font-bold text-white">{usageMetrics?.activeUsers}</p>
+                  <p className="text-2xl font-bold text-white">{usageMetrics?.activeUsers ?? 0}</p>
                   <p className="text-xs text-gray-400">Active Users</p>
                 </CardContent>
               </Card>
@@ -427,7 +427,7 @@ export default function BillingDashboard() {
               <Card className="bg-gray-900 border-gray-800">
                 <CardContent className="p-4 text-center">
                   <FileText className="h-8 w-8 mx-auto text-pink-400 mb-2" />
-                  <p className="text-2xl font-bold text-white">{usageMetrics?.reportsGenerated}</p>
+                  <p className="text-2xl font-bold text-white">{usageMetrics?.reportsGenerated ?? 0}</p>
                   <p className="text-xs text-gray-400">Reports Generated</p>
                 </CardContent>
               </Card>

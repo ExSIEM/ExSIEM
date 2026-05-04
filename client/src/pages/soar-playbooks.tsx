@@ -174,10 +174,13 @@ export default function SoarPlaybooksPage() {
   });
 
   const toggleMutation = useMutation({
-    mutationFn: async ({ id, isEnabled }: { id: string; isEnabled: boolean }) => 
+    mutationFn: async ({ id, isEnabled }: { id: string; isEnabled: boolean }) =>
       apiJson(`/api/soar/playbooks/${id}`, "PATCH", { isEnabled }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message || "Failed to toggle playbook", variant: "destructive" });
     },
   });
 
@@ -186,6 +189,9 @@ export default function SoarPlaybooksPage() {
     onSuccess: () => {
       toast({ title: "Playbook Deleted" });
       queryClient.invalidateQueries({ queryKey: ["/api/soar/playbooks"] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message || "Failed to delete playbook", variant: "destructive" });
     },
   });
 

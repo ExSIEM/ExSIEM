@@ -209,6 +209,13 @@ export default function AiModelsPage() {
         description: "Model status updated",
       });
     },
+    onError: (error: any) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to update model status",
+        variant: "destructive",
+      });
+    },
   });
 
   const updateModelMutation = useMutation({

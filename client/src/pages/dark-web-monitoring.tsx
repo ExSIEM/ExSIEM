@@ -116,13 +116,19 @@ export default function DarkWebMonitoringPage() {
       toast({ title: "Domain Removed" });
       queryClient.invalidateQueries({ queryKey: ["/api/credential-monitoring/domains"] });
     },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message || "Failed to remove domain", variant: "destructive" });
+    },
   });
 
   const updateBreachMutation = useMutation({
-    mutationFn: async ({ id, status }: { id: string; status: string }) => 
+    mutationFn: async ({ id, status }: { id: string; status: string }) =>
       apiJson(`/api/credential-breaches/${id}`, "PATCH", { status }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/credential-breaches"] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message || "Failed to update breach status", variant: "destructive" });
     },
   });
 
