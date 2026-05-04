@@ -781,8 +781,8 @@ export default function OffensesPage() {
         });
         
         if (!response.ok) {
-          const errorData = await response.json();
-          throw new Error(errorData.message || 'Upload failed');
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error((errorData as any).message || 'Upload failed');
         }
       }
       
@@ -841,8 +841,8 @@ export default function OffensesPage() {
         credentials: 'include'
       });
       if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.message || 'Failed to generate AI summary');
+        const error = await response.json().catch(() => ({}));
+        throw new Error((error as any).message || 'Failed to generate AI summary');
       }
       return response.json();
     },

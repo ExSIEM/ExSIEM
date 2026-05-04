@@ -91,6 +91,7 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
   const lastMatch = query.match(/\blast\s+(\d+)\s*(h|hr|hour|hours|d|day|days|m|min|minute|minutes|w|week|weeks)\b/i);
   if (lastMatch) {
     const n = parseInt(lastMatch[1]);
+    if (n <= 0 || n > 10000) throw new Error(`Invalid time range value: ${n}. Must be between 1 and 10000.`);
     const unit = lastMatch[2].charAt(0).toLowerCase();
     const ms = unit === "h" ? n * 3600000 : unit === "d" ? n * 86400000 : unit === "w" ? n * 604800000 : n * 60000;
     start = new Date(Date.now() - ms);
@@ -358,6 +359,9 @@ const FIELD_TO_DB_COL: Record<string, string> = {
 };
 
 function safeField(field: string, fallback = "timestamp"): string {
+  if (!ALLOWED_EXQL_FIELDS.has(field)) {
+    log.warn(`ExQL: unknown field '${field}', falling back to '${fallback}'`);
+  }
   return ALLOWED_EXQL_FIELDS.has(field) ? field : fallback;
 }
 
@@ -518,6 +522,24 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             else if (f.field === "source") conditions.push(ilike(offenses.source, `%${escapeLike(f.value)}%`));
             else if (f.field === "category") conditions.push(ilike(offenses.category, `%${escapeLike(f.value)}%`));
             else if (f.field === "title") conditions.push(ilike(offenses.title, `%${escapeLike(f.value)}%`));
+            else if (f.field === "message") conditions.push(or(
+              ilike(offenses.title,       `%${escapeLike(f.value)}%`),
+              ilike(offenses.description, `%${escapeLike(f.value)}%`)
+            ));
+            else if (f.field === "riskScore" || f.field === "assignedTo") {
+              if (f.field === "assignedTo") {
+                conditions.push(ilike(offenses.assignedTo, `%${escapeLike(f.value)}%`));
+              } else {
+                const val = parseInt(f.value);
+                if (!isNaN(val)) {
+                  if (f.operator === ">")  conditions.push(sql`${offenses.riskScore} > ${val}`);
+                  else if (f.operator === "<")  conditions.push(sql`${offenses.riskScore} < ${val}`);
+                  else if (f.operator === ">=") conditions.push(sql`${offenses.riskScore} >= ${val}`);
+                  else if (f.operator === "<=") conditions.push(sql`${offenses.riskScore} <= ${val}`);
+                  else conditions.push(eq(offenses.riskScore, val));
+                }
+              }
+            }
           }
         }
         const where = and(...conditions);
@@ -584,6 +606,18 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             if (f.field === "value" || f.field === "message") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
             else if (f.field === "type") conditions.push(eq(iocEntries.type, f.value as any));
             else if (f.field === "severity" || f.field === "threatLevel") conditions.push(eq(iocEntries.threatLevel, f.value as any));
+            else if (f.field === "source") conditions.push(ilike(iocEntries.source, `%${escapeLike(f.value)}%`));
+            else if (f.field === "isActive") conditions.push(eq(iocEntries.isActive, f.value === "true" || f.value === "1"));
+            else if (f.field === "confidence") {
+              const val = parseInt(f.value);
+              if (!isNaN(val)) {
+                if (f.operator === ">") conditions.push(sql`${iocEntries.confidence} > ${val}`);
+                else if (f.operator === "<") conditions.push(sql`${iocEntries.confidence} < ${val}`);
+                else if (f.operator === ">=") conditions.push(sql`${iocEntries.confidence} >= ${val}`);
+                else if (f.operator === "<=") conditions.push(sql`${iocEntries.confidence} <= ${val}`);
+                else conditions.push(eq(iocEntries.confidence, val));
+              }
+            }
           }
         }
         const countPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top");
@@ -625,9 +659,9 @@ function buildCondition(table: any, filter: Filter): any {
     case "contains": return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
     case "regex": {
-      // Validate regex to prevent injection — only allow safe regex chars
-      const safeRegex = filter.value.replace(/[;'"\\]/g, "");
-      return sql`${col} ~* ${safeRegex}`;
+      // Validate the regex is syntactically valid before sending to Postgres
+      try { new RegExp(filter.value); } catch { return sql`1=0`; }
+      return sql`${col} ~* ${filter.value}`;
     }
     case "in": {
       // value may be "a|b|c" (OR keyword search) or "a,b,c" (in-list)
