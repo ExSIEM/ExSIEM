@@ -440,6 +440,514 @@ const TEST_CASES: { label: string; line: string; expectRules: string[] }[] = [
       "WMI Event Subscription Persistence",
     ],
   },
+
+  // ── Batch 81: Active Directory Advanced Attacks ───────────────────────────────
+
+  // DCSync via secretsdump
+  {
+    label: "DCSync attack via secretsdump",
+    line: `EventID=4662 Computer=DC01 TimeCreated=2025-05-03T16:00:00Z SubjectUserName=attacker ObjectName=CN=Domain,DC=corp,DC=local OperationType=Object Access Message=DCSync drsuapi GetNCChanges DS-Replication-Get-Changes replication privilege abuse GetChangesAll`,
+    expectRules: [
+      "DCSync Attack Detected",
+    ],
+  },
+
+  // Kerberoasting TGS RC4 request (EventID 4769)
+  {
+    label: "Kerberoasting – 4769 RC4 TGS request",
+    line: `EventID=4769 Computer=DC01 TimeCreated=2025-05-03T16:30:00Z TargetUserName=svc-sql TicketEncryptionType=0x17 ServiceName=MSSQLSvc kerberoast TGS RC4 encryption SPN ticket request`,
+    expectRules: [
+      "Kerberoasting Attack Detected",
+    ],
+  },
+
+  // Golden Ticket – unusual TGT lifetime
+  {
+    label: "Golden Ticket – forged TGT (mimikatz)",
+    line: `mimikatz kerberos golden ticket forge TGT krbtgt hash abuse kerberos ticket 10000 hours mimikatz.exe kerberos::golden`,
+    expectRules: [
+      "Golden Ticket Attack Detected",
+    ],
+  },
+
+  // AS-REP Roasting
+  {
+    label: "AS-REP Roasting – GetNPUsers",
+    line: `EventID=4768 Computer=DC01 TimeCreated=2025-05-03T17:00:00Z TargetUserName=jdoe TicketEncryptionType=0x17 FailureCode=0x0 Message=GetNPUsers asrep roast PreAuthNotRequired preauthentication not required rubeus asreproast`,
+    expectRules: [
+      "AS-REP Roasting Attack",
+    ],
+  },
+
+  // ── Batch 82: Container/Docker Security ──────────────────────────────────────
+
+  // Docker socket mount
+  {
+    label: "Docker socket bind-mount abuse",
+    line: `docker run --rm -v /var/run/docker.sock:/var/run/docker.sock alpine sh -c "docker ps"  container docker socket mount escape`,
+    expectRules: [
+      "Docker Socket Abuse Detected",
+    ],
+  },
+
+  // Privileged container
+  {
+    label: "Kubernetes privileged pod deployment",
+    line: JSON.stringify({
+      kind: "Event",
+      apiVersion: "v1",
+      reason: "Created",
+      message: "Created container: securityContext privileged true pod privileged allowPrivilegeEscalation true hostPID true hostNetwork true",
+      involvedObject: { kind: "Pod", name: "priv-pod-abc", namespace: "default" },
+    }),
+    expectRules: [
+      "Privileged Container Created",
+    ],
+  },
+
+  // ── Batch 83: AWS Advanced Threats ───────────────────────────────────────────
+
+  // CloudTrail disabled
+  {
+    label: "AWS CloudTrail – StopLogging",
+    line: JSON.stringify({
+      eventVersion: "1.08",
+      userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789:user/attacker" },
+      eventName: "StopLogging",
+      sourceIPAddress: "203.0.113.55",
+      eventTime: "2025-05-03T18:00:00Z",
+      requestParameters: { name: "MyTrail" },
+    }),
+    expectRules: [
+      "AWS CloudTrail Disabled",
+    ],
+  },
+
+  // AWS IAM admin policy attached
+  {
+    label: "AWS IAM – AdministratorAccess policy attached",
+    line: JSON.stringify({
+      eventVersion: "1.08",
+      userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789:user/attacker" },
+      eventName: "AttachUserPolicy",
+      requestParameters: { policyArn: "arn:aws:iam::aws:policy/AdministratorAccess", userName: "backdoor" },
+      sourceIPAddress: "203.0.113.55",
+      eventTime: "2025-05-03T18:30:00Z",
+    }),
+    expectRules: [
+      "AWS IAM Admin Policy Attached",
+    ],
+  },
+
+  // S3 bucket made public
+  {
+    label: "AWS S3 – PutBucketAcl public-read",
+    line: JSON.stringify({
+      eventVersion: "1.08",
+      userIdentity: { type: "IAMUser", arn: "arn:aws:iam::123456789:user/dev" },
+      eventName: "PutBucketAcl",
+      requestParameters: { "x-amz-acl": "public-read-write", bucketName: "sensitive-data-bucket" },
+      sourceIPAddress: "10.0.0.5",
+      eventTime: "2025-05-03T19:00:00Z",
+    }),
+    expectRules: [
+      "AWS S3 Bucket Made Public",
+    ],
+  },
+
+  // ── Batch 84: Azure / M365 Threats ───────────────────────────────────────────
+
+  // M365 email forwarding rule
+  {
+    label: "M365 – inbox forwarding rule to external domain",
+    line: JSON.stringify({
+      CreationTime: "2025-05-03T10:00:00",
+      Operation: "New-InboxRule",
+      UserId: "victim@corp.com",
+      ClientIP: "203.0.113.45",
+      Parameters: [
+        { Name: "ForwardTo", Value: "attacker@gmail.com" },
+        { Name: "Name", Value: "Hidden Rule" },
+      ],
+      ResultStatus: "True",
+      RecordType: 1,
+    }),
+    expectRules: [
+      "Microsoft 365 Mailbox Export Rule Created",
+    ],
+  },
+
+  // MFA bypass via legacy auth (IMAP success)
+  {
+    label: "M365 – IMAP legacy auth MFA bypass",
+    line: JSON.stringify({
+      CreationTime: "2025-05-03T11:00:00",
+      Operation: "UserLoggedIn",
+      UserId: "victim@corp.com",
+      ClientIP: "203.0.113.10",
+      ClientInfoString: "Client=OtherClients",
+      AuthenticationDetails: [{ AuthenticationMethod: "Password", Succeeded: "True" }],
+      message: "IMAP auth success office365 legacy auth success mfa bypass legacy",
+    }),
+    expectRules: [
+      "Microsoft 365 MFA Bypass Detected",
+    ],
+  },
+
+  // ── Batch 85: GCP Advanced Threats ───────────────────────────────────────────
+
+  // GCP IAM policy widened to allUsers
+  {
+    label: "GCP IAM – setIamPolicy allUsers owner binding",
+    line: JSON.stringify({
+      protoPayload: {
+        "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+        serviceName: "cloudresourcemanager.googleapis.com",
+        methodName: "SetIamPolicy",
+        request: {
+          policy: { bindings: [{ role: "roles/owner", members: ["allUsers"] }] },
+        },
+        resourceName: "projects/my-project",
+        authenticationInfo: { principalEmail: "attacker@evil.com" },
+      },
+      resource: { type: "project" },
+      timestamp: "2025-05-03T10:00:00Z",
+      message: "setIamPolicy allUsers roles/owner added gcp iam admin grant",
+    }),
+    expectRules: [
+      "GCP IAM Policy Widened",
+    ],
+  },
+
+  // GCP logging sink deleted
+  {
+    label: "GCP Audit – logging sink deleted",
+    line: JSON.stringify({
+      protoPayload: {
+        "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+        serviceName: "logging.googleapis.com",
+        methodName: "google.logging.v2.ConfigServiceV2.DeleteSink",
+        resourceName: "projects/my-project/sinks/all-logs",
+        authenticationInfo: { principalEmail: "attacker@evil.com" },
+      },
+      resource: { type: "logging_sink" },
+      timestamp: "2025-05-03T10:00:00Z",
+      message: "DeleteSink logging gcp logging disable",
+    }),
+    expectRules: [
+      "GCP Logging Sink Deleted",
+    ],
+  },
+
+  // ── Batch 86: Ransomware Advanced ────────────────────────────────────────────
+
+  // Shadow copy deletion
+  {
+    label: "Ransomware – vssadmin delete shadows",
+    line: `EventID=4688 Computer=CORP-PC01 TimeCreated=2025-05-03T20:00:00Z NewProcessName=C:\\Windows\\System32\\vssadmin.exe CommandLine=vssadmin delete shadows /all /quiet && bcdedit /set {default} recoveryenabled no`,
+    expectRules: [
+      "Ransomware Shadow Copy Deletion",
+    ],
+  },
+
+  // Ransom note file created
+  {
+    label: "Ransomware – ransom note file event",
+    line: `EventID=11 Computer=FILESVR01 TimeCreated=2025-05-03T20:05:00Z TargetFilename=C:\\Users\\Public\\README_decrypt.txt Message=File created: README decrypt DECRYPT INSTRUCTION HOW RECOVER FILE ransom note recover files bitcoin`,
+    expectRules: [
+      "Ransomware Ransom Note Created",
+    ],
+  },
+
+  // LockBit / ALPHV extension
+  {
+    label: "Ransomware – .lockbit file extension mass change",
+    line: `endpoint detection: mass file encrypt rapid bulk file rename ransomware extension .lockbit extension files renamed .encrypted .hive encrypt file extension change bulk`,
+    expectRules: [
+      "Ransomware File Extension Mass Change",
+    ],
+  },
+
+  // ── Batch 87: DNS Advanced Threats ───────────────────────────────────────────
+
+  // DNS tunneling via dnscat
+  {
+    label: "DNS tunneling – dnscat2 C2",
+    line: `<14>May  3 10:00:00 dns01 named[1234]: client 192.168.1.50#54321: query: c2.dnscat dns tunnel c2 dns exfil covert channel long subdomain query TXT record base64 large`,
+    expectRules: [
+      "DNS Tunneling Detected",
+    ],
+  },
+
+  // DNS zone transfer
+  {
+    label: "DNS – unauthorized AXFR zone transfer",
+    line: `May  3 10:00:00 ns1 named[5678]: client 203.0.113.45#54321: AXFR request zone transfer denied unauthorized dig axfr dns zone transfer external refused`,
+    expectRules: [
+      "DNS Zone Transfer Unauthorized",
+    ],
+  },
+
+  // ── Batch 88: VPN / Remote Access ────────────────────────────────────────────
+
+  // VPN credential stuffing
+  {
+    label: "Fortinet SSL-VPN – credential stuffing",
+    line: `date=2025-05-03 time=10:00:00 devname=FG01 type=event subtype=vpn msg=ssl vpn password spray anyconnect auth failure bulk vpn multiple auth fail vpn many users fail remote access spray credential stuffing`,
+    expectRules: [
+      "VPN Credential Stuffing Attack",
+    ],
+  },
+
+  // ── Batch 89: Web Application Advanced ───────────────────────────────────────
+
+  // SSRF against IMDS
+  {
+    label: "Web app – SSRF to AWS metadata (169.254.169.254)",
+    line: `192.168.1.10 - - [03/May/2025:10:00:00 +0000] "GET /proxy?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/ HTTP/1.1" 200 4523 "-" "curl/7.68"`,
+    expectRules: [
+      "Server-Side Request Forgery (SSRF)",
+    ],
+  },
+
+  // XXE injection
+  {
+    label: "Web app – XXE injection in XML upload",
+    line: `192.168.1.10 - - [03/May/2025:11:00:00 +0000] "POST /api/xml HTTP/1.1" 200 1234 "-" "python-requests/2.28" body=<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><foo>&xxe;</foo> xxe inject xml external entity`,
+    expectRules: [
+      "XML External Entity (XXE) Injection",
+    ],
+  },
+
+  // SSTI
+  {
+    label: "Web app – server-side template injection (SSTI)",
+    line: `192.168.1.200 - - [03/May/2025:12:00:00 +0000] "GET /greet?name={{7*7}} HTTP/1.1" 200 500 ssti detect template inject jinja2 inject template rce detect server side template`,
+    expectRules: [
+      "Template Injection (SSTI) Detected",
+    ],
+  },
+
+  // ── Batch 90: Malware Families ────────────────────────────────────────────────
+
+  // Metasploit meterpreter
+  {
+    label: "Endpoint – Metasploit meterpreter reverse TCP",
+    line: `EventID=4688 Computer=TARGET01 TimeCreated=2025-05-03T13:00:00Z NewProcessName=C:\\Windows\\Temp\\shell.exe CommandLine=shell.exe reverse_tcp meterpreter msf payload metasploit msfconsole msfvenom Metasploit lhost`,
+    expectRules: [
+      "Metasploit Framework Activity",
+    ],
+  },
+
+  // Cobalt Strike – Brute Ratel
+  {
+    label: "Endpoint – Brute Ratel C4 badger implant",
+    line: `process=badger.exe cmdline=brute ratel c4 BRC4 badger implant brc4 payload badger c2 bruteratel beacon brc4 stager brute.ratel artifact`,
+    expectRules: [
+      "Brute Ratel C4 Activity",
+    ],
+  },
+
+  // Empire PowerSploit
+  {
+    label: "PowerShell – Empire / PowerSploit post-exploitation",
+    line: `EventID=4688 Computer=PC77 TimeCreated=2025-05-03T14:00:00Z NewProcessName=powershell.exe CommandLine=powershell.exe -NoP -NonI Invoke-Mimikatz Invoke-Empire powershell empire PowerSploit Invoke-TokenManipulation PowerView Invoke-UserHunter`,
+    expectRules: [
+      "Empire/PowerSploit Post-Exploitation",
+    ],
+  },
+
+  // Sliver C2
+  {
+    label: "Endpoint – Sliver C2 implant session",
+    line: `process=sliver.exe msg=sliver c2 sliver implant sliver beacon sliver session bishopfox sliver sliver mtls sliver pivot`,
+    expectRules: [
+      "Sliver C2 Framework Activity",
+    ],
+  },
+
+  // ── Batch 91: Physical Security ───────────────────────────────────────────────
+
+  // USB HID attack
+  {
+    label: "Endpoint – USB Rubber Ducky HID injection",
+    line: `DeviceClass=HIDKeyboard Event=NewDevice rubber ducky bash bunny usb hid attack keystroke injector hak5 device malicious hid usb keyboard inject automated keystroke HID device sudden input`,
+    expectRules: [
+      "USB HID Attack (Rubber Ducky)",
+    ],
+  },
+
+  // ── Batch 92: Application Layer Attacks ──────────────────────────────────────
+
+  // Deserialization RCE
+  {
+    label: "Java – ysoserial deserialization RCE",
+    line: `192.168.1.50 - - [03/May/2025:10:00:00 +0000] "POST /api/deserialize HTTP/1.1" 500 234 java deserializ exploit ysoserial CommonsCollections payload deserializ rce deserializ remote code`,
+    expectRules: [
+      "Deserialization Attack Detected",
+    ],
+  },
+
+  // ── Batch 93: Wireless/RF Threats ─────────────────────────────────────────────
+
+  // Evil twin AP
+  {
+    label: "WIPS – evil twin rogue AP detected",
+    line: `<14>May  3 10:00:00 wips01 wips[123]: rogue ap detect evil twin rogue access point unauthorized ap same ssid wips rogue ap airbase ng wireless impersonation wifi deauth attack fake ssid detect rogue bssid`,
+    expectRules: [
+      "Evil Twin Wi-Fi Attack",
+    ],
+  },
+
+  // WPA handshake capture
+  {
+    label: "WIPS – WPA2 handshake capture attempt",
+    line: `wpa handshake capture pmkid attack 4-way handshake sniff airodump capture hcxdumptool wpa crack detect wpa2 deauth handshake hashcat wpa crack wpa pmkid exfil`,
+    expectRules: [
+      "WPA2/WPA3 Handshake Capture",
+    ],
+  },
+
+  // ── Batch 94: Anti-Forensics ─────────────────────────────────────────────────
+
+  // File system wiping
+  {
+    label: "Endpoint – BleachBit anti-forensic file wiping",
+    line: `EventID=4688 Computer=PC01 NewProcessName=C:\\Program Files\\BleachBit\\bleachbit.exe CommandLine=bleachbit --clean secure delete shred file wipe disk forensic anti forensic cipher wipe free eraser tool forensic overwrite free space`,
+    expectRules: [
+      "File System Anti-Forensics",
+    ],
+  },
+
+  // Windows event log tampering
+  {
+    label: "Windows – wevtutil clear event logs",
+    line: `EventID=4688 Computer=SRV01 TimeCreated=2025-05-03T21:00:00Z NewProcessName=C:\\Windows\\System32\\wevtutil.exe CommandLine=wevtutil.exe cl Security && wevtutil cl System && wevtutil cl Application wevtutil clear Clear-EventLog event log wipe`,
+    expectRules: [
+      "Event Log Tampering Detected",
+    ],
+  },
+
+  // ── Batch 95: Critical Infrastructure ────────────────────────────────────────
+
+  // Power grid attack
+  {
+    label: "ICS/SCADA – power grid attack (Industroyer)",
+    line: `ICS alert: power grid attack SCADA grid compromise industroyer crashoverride ics electric grid cyber RTU substation attack DNP3 attack power EMS energy management compromise blackenergy`,
+    expectRules: [
+      "Power Grid Attack Pattern",
+    ],
+  },
+
+  // ── Batch 96: Financial Sector ────────────────────────────────────────────────
+
+  // SWIFT fraud
+  {
+    label: "Financial – SWIFT unauthorized transfer message",
+    line: `ALERT: SWIFT fraud SWIFT unauthorized transfer evtdiag swift swift message tamper MT103 fraudulent swift message inject alliance access breach SWIFT Bangladesh hack`,
+    expectRules: [
+      "SWIFT Financial Fraud",
+    ],
+  },
+
+  // BEC wire transfer
+  {
+    label: "Email – BEC fraudulent wire transfer request",
+    line: `Subject: URGENT wire transfer fraud wire transfer from CEO bec wire transfer account change wire request vendor payment redirect cfo impersonat wire urgent wire transfer ceo payment reroute detect`,
+    expectRules: [
+      "Fraudulent Wire Transfer",
+    ],
+  },
+
+  // ── Batch 97: Healthcare ──────────────────────────────────────────────────────
+
+  // PHI exfiltration
+  {
+    label: "Healthcare – bulk PHI data exfiltration",
+    line: `alert: phi exfil ehr bulk export hipaa data breach patient record mass access medical record exfil EHR unauthorized dump EPIC bulk export unauthorized Cerner mass data access patient data extract large`,
+    expectRules: [
+      "Healthcare PHI Data Exfiltration",
+    ],
+  },
+
+  // Hospital ransomware
+  {
+    label: "Healthcare – hospital ransomware (Ryuk/Hive)",
+    line: `endpoint detection: hospital ransomware healthcare encrypt attack EHR ransomware ryuk hospital hive healthcare clinical system encrypt patient care ransomware health system ransom BlackCat hospital`,
+    expectRules: [
+      "Ransomware Targeting Hospital",
+    ],
+  },
+
+  // ── Batch 98: Telecom ─────────────────────────────────────────────────────────
+
+  // SIM swap
+  {
+    label: "Telecom – SIM swap fraud detected",
+    line: `ALERT: sim swap attack sim hijack simjacking number port fraud SIM transfer unauthorized mobile number port suspicious carrier fraud sim sim change unusual subscriber identity swap`,
+    expectRules: [
+      "SIM Swapping Attack",
+    ],
+  },
+
+  // VoIP toll fraud
+  {
+    label: "VoIP – PBX toll fraud attack",
+    line: `<14>May  3 10:00:00 pbx01 asterisk[1234]: voip toll fraud pbx hack sip brute force voip unauthorized call international call anomaly sip trunk abuse asterisk hack detect pbx toll bypass sip registration flood`,
+    expectRules: [
+      "VoIP Toll Fraud Detected",
+    ],
+  },
+
+  // ── Batch 99: Nation-State APTs ───────────────────────────────────────────────
+
+  // Midnight Blizzard / NOBELIUM
+  {
+    label: "APT – Midnight Blizzard / NOBELIUM SUNBURST",
+    line: `threat intel: midnight blizzard NOBELIUM APT29 cloud tactic SUNBURST solarwinds SUNSPOT build midnight blizzard oauth teardrop malware RAINDROP loader APT29 credential spray`,
+    expectRules: [
+      "Midnight Blizzard (Russian APT) Tactics",
+    ],
+  },
+
+  // Scattered Spider
+  {
+    label: "APT – Scattered Spider UNC3944 MFA fatigue",
+    line: `incident: scattered spider UNC3944 sim swap social engineer mfa fatigue attack okta cross tenant impersonat help desk vishing identity provider pivot oktapus scattered spider TTP`,
+    expectRules: [
+      "Scattered Spider / UNC3944 Tactics",
+    ],
+  },
+
+  // Volt Typhoon
+  {
+    label: "APT – Volt Typhoon living-off-the-land",
+    line: `EventID=4688 Computer=INFRA01 NewProcessName=C:\\Windows\\System32\\netsh.exe CommandLine=netsh portproxy add v4tov4 volt typhoon VANGUARD PANDA living off land critical infra ntdsutil snapshot dc`,
+    expectRules: [
+      "Volt Typhoon (Chinese APT) Tactics",
+    ],
+  },
+
+  // ── Batch 100: SIEM Evasion ───────────────────────────────────────────────────
+
+  // Security agent uninstall
+  {
+    label: "Endpoint – EDR / CrowdStrike agent tamper",
+    line: `EventID=7036 Computer=PC01 ServiceName=CSFalconService Message=security agent uninstall AV uninstall detect EDR tamper detect crowdstrike stop service sentinel agent remove defender disable tamper carbon black uninstall antivirus disable detect`,
+    expectRules: [
+      "Security Agent Uninstall Detected",
+    ],
+  },
+
+  // IOC masking
+  {
+    label: "Malware – IOC hash spoofing / AV bypass",
+    line: `alert: ioc mask indicator hide hash spoof malware hash change binary pad evade pe section rename evade signature evade detect av bypass hash ioc strip detect artifact scrub detect`,
+    expectRules: [
+      "Indicator of Compromise Masking",
+    ],
+  },
+
 ];
 
 // ── Run tests ─────────────────────────────────────────────────────────────────
