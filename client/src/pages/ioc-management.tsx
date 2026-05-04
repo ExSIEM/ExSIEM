@@ -129,7 +129,8 @@ export default function IOCManagement() {
     isActive: ioc.isActive !== false,
     tlp: ioc.tlp || 'green' as const,
     detectionCount: ioc.detectionCount || 0,
-    falsePositiveCount: ioc.falsePositiveCount || 0
+    falsePositiveCount: ioc.falsePositiveCount || 0,
+    tags: Array.isArray(ioc.tags) ? ioc.tags : [],
   })) : [];
 
   // Fetch MISP configurations from API

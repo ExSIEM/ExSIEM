@@ -239,8 +239,8 @@ export default function LogSearchPage() {
     } as any);
   };
 
-  const getThreatLevelColor = (level: string) => {
-    switch (level.toLowerCase()) {
+  const getThreatLevelColor = (level: string | null | undefined) => {
+    switch ((level ?? '').toLowerCase()) {
       case "critical": return "text-red-600 bg-red-50";
       case "high": return "text-orange-600 bg-orange-50";
       case "medium": return "text-yellow-600 bg-yellow-50";
@@ -249,8 +249,8 @@ export default function LogSearchPage() {
     }
   };
 
-  const getLogLevelColor = (level: string) => {
-    switch (level.toLowerCase()) {
+  const getLogLevelColor = (level: string | null | undefined) => {
+    switch ((level ?? '').toLowerCase()) {
       case "error": return "text-red-600";
       case "warn": return "text-yellow-600";
       case "info": return "text-blue-600";
