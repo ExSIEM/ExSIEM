@@ -127,12 +127,22 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
 function parseExQL(rawQuery: string): ParsedQuery {
   const { start, end, cleaned } = parseTimeRange(rawQuery);
 
-  // Split on pipes
-  const segments = cleaned.split("|").map(s => s.trim()).filter(Boolean);
-  if (segments.length === 0) throw new Error("Empty query");
+  // Normalize: if time-range stripping left a leading "|" (e.g. "last 1h | top 5 source"
+  // becomes "| top 5 source"), strip that leading pipe so the remainder parses as pipes.
+  const normalised = cleaned.startsWith("|") ? cleaned.slice(1).trim() : cleaned;
 
-  const baseSegment = segments[0];
-  const pipeSegments = segments.slice(1);
+  // Split on pipes
+  const segments = normalised.split("|").map(s => s.trim()).filter(Boolean);
+  // If only a time range was supplied (e.g. "last 1h") the base segment is empty —
+  // treat as "return all logs in that time range" rather than an error.
+  if (segments.length === 0) {
+    return { source: "logs", filters: [], pipes: [], timeRange: (start || end) ? { start, end } : undefined, limit: 1000 };
+  }
+
+  // If the original cleaned string started with "|" (time-range-only prefix), the first
+  // segment is a pipe command, not a base filter.
+  const baseSegment = cleaned.startsWith("|") ? "" : segments[0];
+  const pipeSegments = cleaned.startsWith("|") ? segments : segments.slice(1);
 
   // Determine source table
   let source: ParsedQuery["source"] = "logs";
@@ -325,10 +335,35 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
   "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
   "username", "severity", "hostname", "status",
+  // offense fields
+  "title", "riskScore", "assignedTo",
+  // IOC / alert fields
+  "type", "threatLevel", "value", "confidence", "isActive",
 ]);
+
+// Map JS camelCase field names → actual PostgreSQL column names (snake_case)
+const FIELD_TO_DB_COL: Record<string, string> = {
+  sourceIp:           "source_ip",
+  destinationIp:      "destination_ip",
+  threatScore:        "threat_score",
+  aiPriorityScore:    "ai_priority_score",
+  isSecurityRelevant: "is_security_relevant",
+  storageTier:        "storage_tier",
+  tenantId:           "tenant_id",
+  createdAt:          "created_at",
+  riskScore:          "risk_score",
+  assignedTo:         "assigned_to",
+  threatLevel:        "threat_level",
+  isActive:           "is_active",
+};
 
 function safeField(field: string, fallback = "timestamp"): string {
   return ALLOWED_EXQL_FIELDS.has(field) ? field : fallback;
+}
+
+// Returns the actual DB column name for use in raw SQL (sql.raw)
+function dbColName(field: string): string {
+  return FIELD_TO_DB_COL[field] ?? field;
 }
 
 // ── Query Executor ───────────────────────────────────────────────────────────
@@ -466,12 +501,43 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         for (const f of parsed.filters) {
           if (f.field === "severity") conditions.push(eq(offenses.severity, f.value as any));
           else if (f.field === "status") conditions.push(eq(offenses.status, f.value as any));
-          else if (f.field === "message") conditions.push(ilike(offenses.description, `%${escapeLike(f.value)}%`));
+          else if (f.field === "source") conditions.push(ilike(offenses.source, `%${escapeLike(f.value)}%`));
+          else if (f.field === "category") conditions.push(ilike(offenses.category, `%${escapeLike(f.value)}%`));
+          else if (f.field === "title") conditions.push(ilike(offenses.title, `%${escapeLike(f.value)}%`));
+          else if (f.field === "message") conditions.push(or(
+            ilike(offenses.title,       `%${escapeLike(f.value)}%`),
+            ilike(offenses.description, `%${escapeLike(f.value)}%`)
+          ));
+        }
+        // Pipe WHERE filters
+        for (const p of parsed.pipes) {
+          if (p.type === "where") {
+            const f = p.args as Filter;
+            if (f.field === "severity") conditions.push(eq(offenses.severity, f.value as any));
+            else if (f.field === "status") conditions.push(eq(offenses.status, f.value as any));
+            else if (f.field === "source") conditions.push(ilike(offenses.source, `%${escapeLike(f.value)}%`));
+            else if (f.field === "category") conditions.push(ilike(offenses.category, `%${escapeLike(f.value)}%`));
+            else if (f.field === "title") conditions.push(ilike(offenses.title, `%${escapeLike(f.value)}%`));
+          }
         }
         const where = and(...conditions);
+        const countPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "stats");
+        if (countPipe) {
+          return await executeAggregation(query, tenantId, offenses, where, countPipe, t0);
+        }
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(offenses).where(where);
         totalCount = cnt?.count || 0;
-        rows = await db.select().from(offenses).where(where).orderBy(desc(offenses.createdAt)).limit(200);
+        const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
+        const OFFENSE_SORT_COLS: Record<string, any> = {
+          severity: offenses.severity, status: offenses.status, source: offenses.source,
+          category: offenses.category, title: offenses.title,
+          riskScore: offenses.riskScore, createdAt: offenses.createdAt,
+        };
+        const sortColRef = (sortPipe?.args.field && OFFENSE_SORT_COLS[sortPipe.args.field]) || offenses.createdAt;
+        const orderCol = sortPipe?.type === "timeline" ? desc(offenses.createdAt) :
+          sortPipe?.args.direction === "asc" ? asc(sortColRef) : desc(sortColRef);
+        const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
+        rows = await db.select().from(offenses).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
         break;
       }
 
@@ -507,10 +573,26 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
       case "iocs": {
         const conditions: any[] = [eq(iocEntries.tenantId, tenantId)];
         for (const f of parsed.filters) {
-          if (f.field === "message") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
+          if (f.field === "message" || f.field === "value") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
+          else if (f.field === "type") conditions.push(eq(iocEntries.type, f.value as any));
+          else if (f.field === "severity" || f.field === "threatLevel") conditions.push(eq(iocEntries.threatLevel, f.value as any));
+          else if (f.field === "source") conditions.push(ilike(iocEntries.source, `%${escapeLike(f.value)}%`));
         }
-        rows = await db.select().from(iocEntries).where(and(...conditions)).limit(200);
-        totalCount = rows.length;
+        for (const p of parsed.pipes) {
+          if (p.type === "where") {
+            const f = p.args as Filter;
+            if (f.field === "value" || f.field === "message") conditions.push(ilike(iocEntries.value, `%${escapeLike(f.value)}%`));
+            else if (f.field === "type") conditions.push(eq(iocEntries.type, f.value as any));
+            else if (f.field === "severity" || f.field === "threatLevel") conditions.push(eq(iocEntries.threatLevel, f.value as any));
+          }
+        }
+        const countPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top");
+        if (countPipe) {
+          return await executeAggregation(query, tenantId, iocEntries, and(...conditions), countPipe, t0);
+        }
+        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(iocEntries).where(and(...conditions));
+        totalCount = cnt?.count || 0;
+        rows = await db.select().from(iocEntries).where(and(...conditions)).orderBy(desc(iocEntries.createdAt)).limit(200);
         break;
       }
     }
@@ -570,26 +652,29 @@ function buildAlertCondition(filter: Filter): any {
 
 async function executeAggregation(query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number): Promise<ExQLResult> {
   const groupField = safeField(pipe.args.field || "source", "source");
+  // Map JS camelCase to DB snake_case for raw SQL expressions
+  const groupDbCol = dbColName(groupField);
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
   const aggField = pipe.args.fnField ? safeField(pipe.args.fnField, groupField) : groupField;
+  const aggDbCol = dbColName(aggField);
   const limit = pipe.args.n || 50;
 
   // Build the aggregate expression based on the function
   let aggExpr: any;
   let aggLabel: string;
   switch (aggFn) {
-    case "avg":   aggExpr = sql<number>`avg("${sql.raw(aggField)}")::numeric(10,2)`;  aggLabel = `avg_${aggField}`; break;
-    case "sum":   aggExpr = sql<number>`sum("${sql.raw(aggField)}")::bigint`;          aggLabel = `sum_${aggField}`; break;
-    case "min":   aggExpr = sql<number>`min("${sql.raw(aggField)}")`;                  aggLabel = `min_${aggField}`; break;
-    case "max":   aggExpr = sql<number>`max("${sql.raw(aggField)}")`;                  aggLabel = `max_${aggField}`; break;
-    case "distinct": aggExpr = sql<number>`count(distinct "${sql.raw(aggField)}")::int`; aggLabel = `distinct_${aggField}`; break;
+    case "avg":   aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`;  aggLabel = `avg_${aggField}`; break;
+    case "sum":   aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}")::bigint`;          aggLabel = `sum_${aggField}`; break;
+    case "min":   aggExpr = sql<number>`min("${sql.raw(aggDbCol)}")`;                  aggLabel = `min_${aggField}`; break;
+    case "max":   aggExpr = sql<number>`max("${sql.raw(aggDbCol)}")`;                  aggLabel = `max_${aggField}`; break;
+    case "distinct": aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`; aggLabel = `distinct_${aggField}`; break;
     default:      aggExpr = sql<number>`count(*)::int`;                                aggLabel = "count";
   }
 
   const results = await db.select({
-    key: sql.raw(`"${groupField}"`),
+    key: sql.raw(`"${groupDbCol}"`),
     value: aggExpr,
-  }).from(table).where(where).groupBy(sql.raw(`"${groupField}"`)).orderBy(desc(aggExpr)).limit(limit);
+  }).from(table).where(where).groupBy(sql.raw(`"${groupDbCol}"`)).orderBy(desc(aggExpr)).limit(limit);
 
   const values: Record<string, number> = {};
   for (const r of results) {
