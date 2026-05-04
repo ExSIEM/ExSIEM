@@ -98,25 +98,29 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
     cleaned = cleaned.replace(lastMatch[0], "").trim();
   }
 
-  // "after YYYY-MM-DD"
-  const afterMatch = query.match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:T[\d:]+)?)/i);
+  // "after YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
+  const afterMatch = query.match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (afterMatch) {
-    start = new Date(afterMatch[1]);
+    const d = new Date(afterMatch[1].replace(" ", "T"));
+    if (!isNaN(d.getTime())) { start = d; }
     cleaned = cleaned.replace(afterMatch[0], "").trim();
   }
 
-  // "before YYYY-MM-DD"
-  const beforeMatch = query.match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:T[\d:]+)?)/i);
+  // "before YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
+  const beforeMatch = query.match(/\bbefore\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (beforeMatch) {
-    end = new Date(beforeMatch[1]);
+    const d = new Date(beforeMatch[1].replace(" ", "T"));
+    if (!isNaN(d.getTime())) { end = d; }
     cleaned = cleaned.replace(beforeMatch[0], "").trim();
   }
 
-  // "between X and Y"
-  const betweenMatch = query.match(/\bbetween\s+(\d{4}-\d{2}-\d{2})\s+and\s+(\d{4}-\d{2}-\d{2})/i);
+  // "between YYYY-MM-DD[T...] and YYYY-MM-DD[T...]"
+  const betweenMatch = query.match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (betweenMatch) {
-    start = new Date(betweenMatch[1]);
-    end = new Date(betweenMatch[2]);
+    const ds = new Date(betweenMatch[1].replace(" ", "T"));
+    const de = new Date(betweenMatch[2].replace(" ", "T"));
+    if (!isNaN(ds.getTime())) start = ds;
+    if (!isNaN(de.getTime())) end = de;
     cleaned = cleaned.replace(betweenMatch[0], "").trim();
   }
 

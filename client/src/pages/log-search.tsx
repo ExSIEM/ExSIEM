@@ -99,6 +99,8 @@ const querySuggestions = [
 export default function LogSearchPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [timeRange, setTimeRange] = useState("24h");
+  const [customStartDate, setCustomStartDate] = useState("");
+  const [customEndDate, setCustomEndDate] = useState("");
   const [logLevel, setLogLevel] = useState("all");
   const [tenantFilter, setTenantFilter] = useState("current");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -128,10 +130,10 @@ export default function LogSearchPage() {
   };
 
   const saveSearch = (name: string) => {
-    const newSaved = [...savedSearches, { 
-      name, 
-      query: searchQuery, 
-      filters: { timeRange, logLevel, categoryFilter, sourceFilter }
+    const newSaved = [...savedSearches, {
+      name,
+      query: searchQuery,
+      filters: { timeRange, customStartDate, customEndDate, logLevel, categoryFilter, sourceFilter }
     }];
     setSavedSearches(newSaved);
     localStorage.setItem('savedSearches', JSON.stringify(newSaved));
@@ -141,6 +143,8 @@ export default function LogSearchPage() {
   const loadSavedSearch = (saved: { name: string; query: string; filters: any }) => {
     setSearchQuery(saved.query);
     setTimeRange(saved.filters.timeRange || "24h");
+    setCustomStartDate(saved.filters.customStartDate || "");
+    setCustomEndDate(saved.filters.customEndDate || "");
     setLogLevel(saved.filters.logLevel || "all");
     setCategoryFilter(saved.filters.categoryFilter || "all");
     setSourceFilter(saved.filters.sourceFilter || "all");
@@ -158,6 +162,8 @@ export default function LogSearchPage() {
     mutationFn: async (searchData: {
       query: string;
       timeRange: string;
+      startDate?: string;
+      endDate?: string;
       logLevel: string;
       tenantId?: string;
     }) => {
@@ -224,6 +230,8 @@ export default function LogSearchPage() {
     searchMutation.mutate({
       query: searchQuery,
       timeRange,
+      startDate: timeRange === "custom" && customStartDate ? customStartDate : undefined,
+      endDate:   timeRange === "custom" && customEndDate   ? customEndDate   : undefined,
       logLevel: logLevel === "all" ? "" : logLevel,
       tenantId: tenantFilter === "current" ? undefined : tenantFilter,
       category: categoryFilter === "all" ? undefined : categoryFilter,
@@ -474,6 +482,28 @@ export default function LogSearchPage() {
                     <SelectItem value="custom">Custom Range</SelectItem>
                   </SelectContent>
                 </Select>
+                {timeRange === "custom" && (
+                  <div className="flex flex-col gap-1 mt-1">
+                    <div className="flex items-center gap-1">
+                      <label className="text-xs text-muted-foreground w-8">From</label>
+                      <input
+                        type="datetime-local"
+                        className="flex-1 text-xs border rounded px-2 py-1 bg-background"
+                        value={customStartDate}
+                        onChange={e => setCustomStartDate(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <label className="text-xs text-muted-foreground w-8">To</label>
+                      <input
+                        type="datetime-local"
+                        className="flex-1 text-xs border rounded px-2 py-1 bg-background"
+                        value={customEndDate}
+                        onChange={e => setCustomEndDate(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">

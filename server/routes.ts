@@ -420,6 +420,8 @@ async function testAiModel(model: any) {
 // Works with or without LLM configured
 async function performAiLogSearch(query: string, filters: {
   timeRange?: string;
+  startDate?: string;
+  endDate?: string;
   logLevel?: string;
   tenantId?: string;
 }) {
@@ -524,11 +526,16 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
       break;
     }
   }
-  if (!timeAdded && filters.timeRange) {
-    parts.push(`last ${filters.timeRange}`);
-  }
-  if (!timeAdded && parts.every((p: any) => !p.startsWith("last "))) {
-    parts.push("last 24h"); // Default to last 24h
+  if (!timeAdded) {
+    if (filters.startDate || filters.endDate) {
+      // Custom date range from UI date pickers
+      if (filters.startDate) parts.push(`after ${filters.startDate}`);
+      if (filters.endDate)   parts.push(`before ${filters.endDate}`);
+    } else if (filters.timeRange && filters.timeRange !== "custom") {
+      parts.push(`last ${filters.timeRange}`);
+    } else {
+      parts.push("last 24h"); // Default
+    }
   }
 
   // Detect aggregation intent
@@ -3510,8 +3517,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // AI Log Search endpoint (rate limited and tenant isolated)
   app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const { query, timeRange, logLevel, tenantId } = req.body;
-      
+      const { query, timeRange, startDate, endDate, logLevel, tenantId } = req.body;
+
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
       }
@@ -3520,14 +3527,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Security audit for AI search
-      auditLog(SecurityEvents.AI_SEARCH_QUERY, { 
+      auditLog(SecurityEvents.AI_SEARCH_QUERY, {
         query: query.substring(0, 100), // Only log first 100 chars for privacy
-        tenantId: (req as any).tenantId 
+        tenantId: (req as any).tenantId
       }, req);
 
       // AI-powered log search with tenant isolation
       const searchResult = await performAiLogSearch(query, {
         timeRange,
+        startDate: typeof startDate === "string" ? startDate : undefined,
+        endDate:   typeof endDate   === "string" ? endDate   : undefined,
         logLevel,
         tenantId: (req as any).tenantId, // Use enforced tenant ID
       });
