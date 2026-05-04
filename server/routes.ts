@@ -2956,6 +2956,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
+      // SSRF guard: reject private/loopback endpoints before storing
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      }
       routeLog.info("Creating AI model with data:", JSON.stringify(req.body, null, 2));
       const modelData = insertAiModelSchema.parse({
         ...req.body,
@@ -2980,6 +2984,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Model not found" });
       }
       
+      // SSRF guard: reject private/loopback endpoints before storing
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      }
       // Whitelist mutable fields — prevent tenantId/id/createdAt injection
       const {
         name, displayName, modelType, endpoint, apiKey, headers, maxTokens, temperature,

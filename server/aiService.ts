@@ -227,6 +227,21 @@ export async function callAIForAnalysis(
         ? baseUrl
         : `${baseUrl}/chat/completions`;
 
+      // SSRF guard: for custom_api type with a non-local endpoint, validate it is allowed
+      if (modelType === "custom_api" && model.endpoint) {
+        try {
+          const u = new URL(endpoint);
+          const h = u.hostname.toLowerCase();
+          const privateRanges = [/^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^169\.254\./, /^127\./, /^0\.0\.0\.0$/];
+          if (privateRanges.some(p => p.test(h))) {
+            throw new Error(`custom_api endpoint resolves to a private address: ${h}`);
+          }
+        } catch (urlErr: any) {
+          aiLog.warn("SSRF guard blocked custom_api endpoint", { endpoint, error: urlErr.message });
+          return { success: false, threats: [], error: `Endpoint not allowed: ${urlErr.message}` };
+        }
+      }
+
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         ...(model.headers ?? {}),

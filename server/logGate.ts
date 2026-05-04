@@ -323,6 +323,18 @@ Logs:
 ${rawLogs.map((r, i) => `${i}: ${r.substring(0, 300)}`).join('\n')}`;
 
   const base   = (model.endpoint ?? 'https://api.openai.com').replace(/\/v1\/?$/, '');
+  // SSRF guard: skip AI classification if the model endpoint is a private/loopback address
+  try {
+    const endpointUrl = new URL(`${base}/v1/chat/completions`);
+    const h = endpointUrl.hostname.toLowerCase();
+    const privateRanges = [/^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^169\.254\./, /^127\./, /^0\.0\.0\.0$/, /^::1$/, /^localhost$/i];
+    if (privateRanges.some(p => p.test(h))) {
+      glog.warn('AI gate: skipping classify — endpoint resolves to private address', { base });
+      return rawLogs.map(() => ({ keep: true, reason: 'ssrf-blocked' }));
+    }
+  } catch {
+    return rawLogs.map(() => ({ keep: true, reason: 'invalid-endpoint' }));
+  }
   const apiKey = model.apiKey ?? process.env.OPENAI_API_KEY ?? process.env.ANTHROPIC_API_KEY ?? '';
 
   const resp = await fetch(`${base}/v1/chat/completions`, {
