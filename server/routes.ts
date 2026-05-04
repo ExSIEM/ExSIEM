@@ -1391,11 +1391,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Whitelist mutable fields — prevent id/createdAt injection
       const { name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold } = req.body;
       const updateData: Record<string, any> = {};
-      if (name                 !== undefined) updateData.name                 = name;
-      if (contactEmail         !== undefined) updateData.contactEmail         = contactEmail;
+      if (name !== undefined) {
+        if (typeof name !== "string" || name.length > 200) return res.status(400).json({ message: "name must be a string ≤200 chars" });
+        updateData.name = name;
+      }
+      if (contactEmail !== undefined) {
+        if (typeof contactEmail !== "string" || contactEmail.length > 254) return res.status(400).json({ message: "contactEmail must be a string ≤254 chars" });
+        const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailRe.test(contactEmail)) return res.status(400).json({ message: "contactEmail must be a valid email address" });
+        updateData.contactEmail = contactEmail;
+      }
       if (alertThreshold       !== undefined) updateData.alertThreshold       = alertThreshold;
       if (emailEnabled         !== undefined) updateData.emailEnabled         = emailEnabled;
-      if (autoOffenseThreshold !== undefined) updateData.autoOffenseThreshold = autoOffenseThreshold;
+      if (autoOffenseThreshold !== undefined) {
+        const thresh = parseFloat(autoOffenseThreshold);
+        if (isNaN(thresh) || thresh < 0 || thresh > 10) return res.status(400).json({ message: "autoOffenseThreshold must be a number between 0 and 10" });
+        updateData.autoOffenseThreshold = thresh;
+      }
       const tenant = await storage.updateTenant(id, updateData);
       res.json(tenant);
     } catch (error: any) {
@@ -1855,7 +1867,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const tenantId = (req as any).tenantId;
       const { timeWindow } = req.query;
-      const timeWindowMs = timeWindow ? parseInt(timeWindow as string) * 60 * 1000 : 24 * 60 * 60 * 1000; // Default 24 hours
+      const rawTimeWindow = timeWindow ? parseInt(timeWindow as string) : NaN;
+      // Clamp timeWindow to 1–10080 minutes (1 minute to 7 days); default 1440 minutes (24h)
+      const timeWindowMin = (!isNaN(rawTimeWindow) && rawTimeWindow > 0) ? Math.min(rawTimeWindow, 10080) : 1440;
+      const timeWindowMs = timeWindowMin * 60 * 1000;
       
       const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
       const alerts = dashboardMetrics.alerts;
@@ -1962,10 +1977,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Query real logs from database with pagination
+      const parsedPage = parseInt(page as string);
+      const parsedLimit = parseInt(limit as string);
       const result = await storage.getSecurityLogsPaginated({
         tenantId,
-        page: parseInt(page as string) || 1,
-        limit: Math.min(parseInt(limit as string) || 50, 500),
+        page: (!isNaN(parsedPage) && parsedPage > 0) ? Math.min(parsedPage, 100000) : 1,
+        limit: Math.min(!isNaN(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50, 500),
         level: level as string,
         search: search as string,
         startDate: queryStartDate,
@@ -5318,6 +5335,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const userId = (req as any).user.claims.sub;
       const mispService = new MispService(config);
       
+      // Validate attributeIds array size to prevent excessive processing
+      if (attributeIds && (!Array.isArray(attributeIds) || attributeIds.length > 10000)) {
+        return res.status(400).json({ message: "attributeIds must be an array with at most 10000 entries" });
+      }
+
       // Get all attributes for the event or specific ones
       let attributes;
       if (eventId) {
@@ -9164,11 +9186,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     return alertIds.length;
   }
 
+  const BULK_ALERT_MAX = 500; // prevent excessively large IN clauses
+
   app.post("/api/alerts/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const { alertIds } = req.body;
       if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateAlerts(alertIds, "acknowledged", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
@@ -9182,6 +9207,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const { alertIds } = req.body;
       if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateAlerts(alertIds, "closed", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {
@@ -9195,6 +9221,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const { alertIds } = req.body;
       if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
       const updated = await bulkUpdateAlerts(alertIds, "escalated", tenantId);
       res.json({ success: true, updated });
     } catch (error: any) {

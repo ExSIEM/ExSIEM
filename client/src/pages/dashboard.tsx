@@ -758,7 +758,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
                     <p><strong>Event ID:</strong> {threat.mispEvent.id}</p>
                     <p><strong>Threat Level:</strong> {threat.mispEvent.threat_level}</p>
                     <div className="flex flex-wrap gap-1 mt-2">
-                      {threat.mispEvent.tags.map((tag, index) => (
+                      {(threat.mispEvent.tags ?? []).map((tag, index) => (
                         <Badge key={index} variant="outline" className="text-xs">
                           {tag}
                         </Badge>

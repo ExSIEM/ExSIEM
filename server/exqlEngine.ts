@@ -379,7 +379,7 @@ function dbColName(field: string): string {
 export async function executeExQL(query: string, tenantId: string): Promise<ExQLResult> {
   const t0 = Date.now();
 
-  if (!query || query.length > 4000) {
+  if (!query || query.trim().length === 0 || query.length > 4000) {
     return { success: false, query, rows: [], totalCount: 0, executionMs: 0, columns: [], error: "Query too long or empty" };
   }
 

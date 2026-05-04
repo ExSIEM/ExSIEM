@@ -70,8 +70,8 @@ async function startServer(): Promise<void> {
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
-    errorLog(err instanceof Error ? err : new Error(message), {
+    const rawMessage = err.message || "Internal Server Error";
+    errorLog(err instanceof Error ? err : new Error(rawMessage), {
       event: 'express_error',
       path: req.path,
       method: req.method,
@@ -84,7 +84,12 @@ async function startServer(): Promise<void> {
       })(),
     }, (req as any).user, req);
     if (!res.headersSent) {
-      res.status(status).json({ message });
+      // In production, suppress internal error details to prevent information leakage
+      // (DB error messages, stack traces, schema information).
+      // Only expose the message for client errors (4xx) or when it's explicitly safe.
+      const isClientError = status >= 400 && status < 500;
+      const safeMessage = isClientError ? rawMessage : "Internal Server Error";
+      res.status(status).json({ message: safeMessage });
     }
   });
 

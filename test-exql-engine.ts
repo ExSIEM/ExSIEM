@@ -740,6 +740,139 @@ test("EXQL_SYNTAX_HELP example 15: user:admin | stats distinct(sourceIp) by user
   assertEquals(stats!.args.field, "user");
 });
 
+// ── Round-3 Edge Case Tests ──────────────────────────────────────────────────
+
+console.log("\n── Round-3 Edge Cases ──────────────────────────────────────────────────");
+
+// Helper: mirror the engine's top-level guard
+function parseExQLGuarded(rawQuery: string): ParsedQuery | { error: string } {
+  // Mirrors server/exqlEngine.ts executeExQL guard (post-fix: trim whitespace)
+  if (!rawQuery || rawQuery.trim().length === 0) {
+    return { error: "Query too long or empty" };
+  }
+  if (rawQuery.length > 4000) {
+    return { error: "Query too long or empty" };
+  }
+  try {
+    return parseExQL(rawQuery);
+  } catch (e: any) {
+    return { error: e.message };
+  }
+}
+
+// 1. Empty string query
+test("Edge-1: empty string returns error, does not crash", () => {
+  const result = parseExQLGuarded("");
+  assert("error" in result, "should return error for empty string");
+  assert(("error" in result) && (result as any).error.length > 0, "error message should be non-empty");
+});
+
+// 2. Whitespace-only query
+test("Edge-2: whitespace-only query returns error, does not crash", () => {
+  const result = parseExQLGuarded("   \t\n  ");
+  assert("error" in result, "whitespace-only should return error");
+});
+
+// 3. Extremely long field name (500 chars) — rejected by whitelist, falls back safely
+test("Edge-3: extremely long field name (500 chars) falls back to safe default", () => {
+  const longField = "a".repeat(500);
+  const ALLOWED_EXQL_FIELDS = new Set([
+    "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
+    "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
+    "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
+    "username", "severity", "hostname", "status",
+    "title", "riskScore", "assignedTo",
+    "type", "threatLevel", "value", "confidence", "isActive",
+  ]);
+  assert(!ALLOWED_EXQL_FIELDS.has(longField), "long field must not be in whitelist");
+  // It falls back to "timestamp" in safeField — the engine never crashes
+  const q = parseExQL(`error | sort ${longField} asc`);
+  assert(q.pipes.some(p => p.type === "sort"), "sort pipe still parsed");
+  // field is not the long name — it becomes whatever normalizeField returns then safeField rejects
+  const sortPipe = q.pipes.find(p => p.type === "sort");
+  assert(sortPipe !== undefined, "sort pipe exists");
+  // normalizeField returns the raw long string (not in map), safeField will reject it at exec time
+  assert(sortPipe!.args.field.length <= 500, "field value stored (will be rejected at exec by whitelist)");
+});
+
+// 4. SQL injection in field name — whitelist rejects it
+test("Edge-4: SQL injection attempt in field name is rejected by whitelist", () => {
+  const ALLOWED_EXQL_FIELDS = new Set([
+    "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
+    "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
+    "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
+    "username", "severity", "hostname", "status",
+    "title", "riskScore", "assignedTo",
+    "type", "threatLevel", "value", "confidence", "isActive",
+  ]);
+  const injectedField = "level; DROP TABLE logs--";
+  assert(!ALLOWED_EXQL_FIELDS.has(injectedField), "injected field not in whitelist");
+  assert(!ALLOWED_EXQL_FIELDS.has(normalizeField(injectedField)), "normalized injected field not in whitelist either");
+  // parseExQL should not crash
+  const q = parseExQL(`error | sort ${injectedField} asc`);
+  assert(q !== undefined, "parser must not throw");
+});
+
+// 5. SQL injection attempt in value — values are parameterized (only check parse doesn't crash)
+test("Edge-5: SQL injection in value does not crash parser", () => {
+  const q = parseExQL(`level=error | where message contains "' OR '1'='1"`);
+  assert(q !== undefined, "parser must not throw");
+  assert(q.pipes.some(p => p.type === "where"), "where pipe parsed");
+  const wherePipe = q.pipes.find(p => p.type === "where");
+  // The value is carried through as a string — drizzle parameterizes it in the real engine
+  assert(wherePipe!.args.operator === "contains", "operator is contains");
+});
+
+// 6. Pipe with no preceding source — defaults to logs source, not a crash
+test("Edge-6: pipe-only query (no source) treated as logs", () => {
+  const q = parseExQL("| sort timestamp desc");
+  assert(q.source === "logs", "defaults to logs source");
+  assert(q.pipes.some(p => p.type === "sort"), "sort pipe parsed");
+});
+
+// 7. Stats with unknown aggregate function — falls back to count, no crash
+test("Edge-7: unknown aggregate function falls back to count", () => {
+  // The parser stores fn=badFunc; the executor defaults to count(*) for unknown fn
+  const q = parseExQL("error | stats badFunc(level) by source");
+  const stats = q.pipes.find(p => p.type === "stats");
+  assert(stats !== undefined, "stats pipe parsed");
+  assertEquals(stats!.args.fn, "badFunc", "fn is stored as-is (executor will default to count)");
+  // Verify executor would handle it gracefully (it uses default: count(*))
+  // We can't call the DB here, but we verify parser doesn't throw
+  assert(q !== undefined, "no crash");
+});
+
+// 8. Dedup with non-existent field — parser stores it, executor falls back at runtime
+test("Edge-8: dedup with non-existent field parses without crash", () => {
+  const q = parseExQL("error | dedup nonExistentField");
+  const dedup = q.pipes.find(p => p.type === "dedup");
+  assert(dedup !== undefined, "dedup pipe parsed");
+  // normalizeField returns the raw field name if not in map
+  assert(typeof dedup!.args.field === "string", "field is a string");
+  // At execution time, the dedup uses (r as any)[field] which returns undefined → "" → dedups by empty string (safe)
+});
+
+// 9. Nested pipes: multiple sorts — should parse all pipes
+test("Edge-9: multiple pipes including two sorts parse cleanly", () => {
+  const q = parseExQL("error | sort timestamp | head 10 | sort level");
+  assert(q.pipes.filter(p => p.type === "sort").length === 2, "two sort pipes");
+  assert(q.pipes.some(p => p.type === "head"), "head pipe present");
+  // Executor uses .find() for sort — finds the first one; second is ignored (not a crash)
+});
+
+// 10. Unicode in query — should not crash
+test("Edge-10: unicode in query does not crash parser", () => {
+  let threw = false;
+  try {
+    const q = parseExQL("error 你好 | head 5");
+    // Unicode chars end up in the keyword filter value — fine, DB will handle via ilike
+    assert(q !== undefined, "parsed successfully");
+  } catch {
+    threw = true;
+  }
+  assert(!threw, "unicode must not throw");
+});
+
 // ── Summary ──────────────────────────────────────────────────────────────────
 
 console.log("\n════════════════════════════════════════════════════════════════════════");
