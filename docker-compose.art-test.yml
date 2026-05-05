@@ -1,0 +1,80 @@
+# ExSIEM Atomic Red Team Integration Test
+# Brings up ExSIEM + PostgreSQL (no ClickHouse/Redpanda/Ollama)
+# then runs real Linux ART atomics and queries fired alerts.
+#
+# Usage:
+#   docker compose -f docker-compose.art-test.yml up --build --abort-on-container-exit
+#   docker compose -f docker-compose.art-test.yml down -v
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: art-db
+    environment:
+      POSTGRES_DB: exsiem_db
+      POSTGRES_USER: exsiem
+      POSTGRES_PASSWORD: arttest123
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U exsiem -d exsiem_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    networks:
+      - artnet
+
+  exsiem:
+    build: .
+    container_name: art-exsiem
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://exsiem:arttest123@db:5432/exsiem_db
+      SESSION_SECRET: art-test-session-secret-64chars-padding-xxxxxxxxxxxxxxxxxxxxxxxxx
+      FIELD_ENCRYPTION_KEY: art-test-fek-32charsxxxxxxxxxxxx
+      PORT: "5000"
+      HOST: "0.0.0.0"
+      CLUSTER_WORKERS: "1"
+      # Disable heavy optional services — rule correlation runs in-process
+      CLICKHOUSE_URL: ""
+      KAFKA_BROKERS: ""
+      OLLAMA_BASE_URL: ""
+      SYSLOG_PORT: "5514"
+    ports:
+      - "15000:5000"
+      - "15514:5514/udp"
+      - "15514:5514/tcp"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:5000/api/health"]
+      interval: 10s
+      timeout: 8s
+      retries: 15
+      start_period: 120s
+    networks:
+      - artnet
+
+  art-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.art-runner
+    container_name: art-runner
+    environment:
+      EXSIEM_HOST: exsiem
+      EXSIEM_SYSLOG_PORT: "5514"
+      DB_HOST: db
+      DB_USER: exsiem
+      DB_PASS: arttest123
+      DB_NAME: exsiem_db
+    depends_on:
+      exsiem:
+        condition: service_healthy
+    volumes:
+      - ./art-results:/results
+    networks:
+      - artnet
+
+networks:
+  artnet:
+    driver: bridge
