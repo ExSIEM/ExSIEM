@@ -1108,9 +1108,21 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
       
       const alertAge = (now.getTime() - new Date(alert.createdAt!).getTime()) / 1000 / 60; // in minutes
       
+      // Resolve severity-specific SLA thresholds from the DB schema column names
+      const sev = (alert.severity ?? 'medium') as string;
+      const ackThreshold: number =
+        sev === 'critical' ? (slaConfig.criticalResponseMinutes ?? 15) :
+        sev === 'high'     ? (slaConfig.highResponseMinutes     ?? 60) :
+        sev === 'medium'   ? (slaConfig.mediumResponseMinutes   ?? 240) :
+                             (slaConfig.lowResponseMinutes      ?? 1440);
+      const resolveThreshold: number =
+        sev === 'critical' ? (slaConfig.criticalResolutionMinutes ?? 60) :
+        sev === 'high'     ? (slaConfig.highResolutionMinutes     ?? 240) :
+        sev === 'medium'   ? (slaConfig.mediumResolutionMinutes   ?? 1440) :
+                             (slaConfig.lowResolutionMinutes      ?? 4320);
+
       // Check acknowledge SLA
       if (alert.status === 'new' && !alert.acknowledgedAt) {
-        const ackThreshold = slaConfig.acknowledgeTime;
         if (alertAge > ackThreshold) {
           breaches.push({
             alertId: alert.id,
@@ -1135,9 +1147,8 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
           });
         }
       }
-      
+
       // Check resolve SLA
-      const resolveThreshold = slaConfig.resolveTime;
       if (alertAge > resolveThreshold && !alert.resolvedAt) {
         breaches.push({
           alertId: alert.id,
@@ -1235,8 +1246,19 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
         totalResolveTime += resolveTime;
         
         if (slaConfig) {
-          if (ackTime <= slaConfig.acknowledgeTime) ackCompliant++;
-          if (resolveTime <= slaConfig.resolveTime) resolveCompliant++;
+          const sev2 = (alert.severity ?? 'medium') as string;
+          const ackT: number =
+            sev2 === 'critical' ? (slaConfig.criticalResponseMinutes ?? 15) :
+            sev2 === 'high'     ? (slaConfig.highResponseMinutes     ?? 60) :
+            sev2 === 'medium'   ? (slaConfig.mediumResponseMinutes   ?? 240) :
+                                  (slaConfig.lowResponseMinutes      ?? 1440);
+          const resT: number =
+            sev2 === 'critical' ? (slaConfig.criticalResolutionMinutes ?? 60) :
+            sev2 === 'high'     ? (slaConfig.highResolutionMinutes     ?? 240) :
+            sev2 === 'medium'   ? (slaConfig.mediumResolutionMinutes   ?? 1440) :
+                                  (slaConfig.lowResolutionMinutes      ?? 4320);
+          if (ackTime > 0 && ackTime <= ackT) ackCompliant++;
+          if (resolveTime > 0 && resolveTime <= resT) resolveCompliant++;
         }
       }
       
@@ -1303,7 +1325,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
 // AI-powered correlation rule generation
 router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId || (req as any).tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }

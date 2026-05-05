@@ -122,25 +122,26 @@ async function startServer(): Promise<void> {
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();
 
-    // Seed out-of-box correlation rules for all tenants (first run only)
-    seedOutOfBoxRules().then(({ seeded, skipped }) => {
-      if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
-      if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
-    }).catch((err: any) => startLog.error("[Seed] Rule seeding error:", { error: err?.message }));
+    // Seed out-of-box correlation rules for all tenants (first run only).
+    // Guard with workerId so only worker 1 (or single-process) seeds — not all workers.
+    if (workerId() <= 1) {
+      seedOutOfBoxRules().then(({ seeded, skipped }) => {
+        if (seeded > 0) log(`Seeded ${seeded} out-of-box correlation rules`);
+        if (skipped > 0) log(`Skipped ${skipped} rules (already exist)`);
+      }).catch((err: any) => startLog.error("[Seed] Rule seeding error:", { error: err?.message }));
 
-    seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {
-      if (seeded > 0) log(`Seeded ${seeded} out-of-box SOAR playbooks`);
-      if (skipped > 0) log(`Skipped ${skipped} playbooks (already exist)`);
-    }).catch((err: any) => startLog.error("[Seed] Playbook seeding error:", { error: err?.message }));
+      seedOutOfBoxPlaybooks().then(({ seeded, skipped }) => {
+        if (seeded > 0) log(`Seeded ${seeded} out-of-box SOAR playbooks`);
+        if (skipped > 0) log(`Skipped ${skipped} playbooks (already exist)`);
+      }).catch((err: any) => startLog.error("[Seed] Playbook seeding error:", { error: err?.message }));
 
-    // Apply database performance optimizations (indexes, vacuum tuning)
-    optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
+      // Apply database performance optimizations once on startup
+      optimizeDatabase().catch((err: any) => startLog.error("[DB-Optimize] Error:", { error: err?.message }));
+      optimizeBrinIndexes().catch((err: any) => startLog.error("[DB-Optimize] BRIN error:", { error: err?.message }));
 
-    // Apply BRIN time-range indexes (much smaller than BTree for timestamp columns)
-    optimizeBrinIndexes().catch((err: any) => startLog.error("[DB-Optimize] BRIN error:", { error: err?.message }));
-
-    // Start daily partition manager (creates child tables for next 7 days, repeats nightly)
-    startPartitionScheduler();
+      // Start daily partition manager (only one scheduler needed across all workers)
+      startPartitionScheduler();
+    }
 
     // Detect hardware (cached) then auto-discover all local AI servers
     // (Ollama, LM Studio, Jan, vLLM, llama.cpp, GPT4All, text-gen-webui)

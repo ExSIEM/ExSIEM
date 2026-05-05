@@ -70,14 +70,17 @@ interface StepResult {
 // execution context. Non-string values pass through unchanged.
 function resolveVars(value: any, context: Record<string, any>): any {
   if (typeof value === "string") {
-    return value.replace(/\{\{([^}]+)\}\}/g, (_, path) => {
+    return value.replace(/\{\{([^}]+)\}\}/g, (match, path) => {
       const parts = path.trim().split(".");
       let cur: any = context;
       for (const part of parts) {
-        if (cur == null) return "";
+        if (cur == null || typeof cur !== "object") {
+          // Keep the original {{placeholder}} so callers can detect unresolved vars
+          return match;
+        }
         cur = cur[part];
       }
-      return cur != null ? String(cur) : "";
+      return cur != null ? String(cur) : match;
     });
   }
   if (Array.isArray(value)) return value.map(v => resolveVars(v, context));
@@ -291,7 +294,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           });
           output = { scriptName, exitCode: 0, stdout: stdout.substring(0, 4096), stderr: stderr.substring(0, 1024) };
         } catch (scriptErr: any) {
-          throw new Error(`Script "${scriptName}" failed: ${scriptErr.message}`);
+          // Don't expose the scripts directory path in error messages
+          const msg = scriptErr.code === "ENOENT"
+            ? `Script "${scriptName}" not found`
+            : `Script "${scriptName}" failed: ${scriptErr.code ?? "error"}`;
+          throw new Error(msg);
         }
         break;
       }
@@ -453,7 +460,7 @@ export async function executePlaybook(
   // Load playbook
   const [playbook] = await db.select().from(soarPlaybooks).where(eq(soarPlaybooks.id, playbookId));
   if (!playbook) throw new Error("Playbook not found");
-  if (!playbook.isEnabled) throw new Error("Playbook is disabled");
+  if (playbook.isEnabled === false) throw new Error("Playbook is disabled");
 
   // Load steps in order
   const steps = await db.select().from(soarPlaybookSteps)
