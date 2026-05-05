@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import { 
+import {
   Plus,
   Search,
   GitBranch,
@@ -33,17 +33,20 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Check
+  Check,
+  FlaskConical,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { RuleTesterDialog } from "@/components/RuleTesterDialog";
 
 interface CorrelationRule {
   id: string;
   name: string;
   description: string;
   ruleLogic: any;
+  conditions?: any[];
   severity: string;
   category: string;
   mitreAttackIds: string[];
@@ -163,6 +166,7 @@ export default function CorrelationRules() {
   const [logicMode, setLogicMode] = useState<'visual' | 'custom'>('visual');
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [copiedExample, setCopiedExample] = useState<string | null>(null);
+  const [testRule, setTestRule] = useState<CorrelationRule | null>(null);
   const [formData, setFormData] = useState({
     name: "",
     description: "",
@@ -190,9 +194,12 @@ export default function CorrelationRules() {
 
   const createMutation = useMutation({
     mutationFn: async (data: any) => {
+      const mitreIds = data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean);
       return apiJson('/api/siem/correlation-rules', 'POST', {
         ...data,
-        mitreAttackIds: data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean)
+        mitreAttackIds: mitreIds,
+        // Send conditions at top level so backend stores them correctly
+        conditions: data.ruleLogic?.conditions ?? [],
       });
     },
     onSuccess: () => {
@@ -212,7 +219,8 @@ export default function CorrelationRules() {
         ...data,
         mitreAttackIds: typeof data.mitreAttackIds === 'string'
           ? data.mitreAttackIds.split(',').map((s: string) => s.trim()).filter(Boolean)
-          : data.mitreAttackIds
+          : data.mitreAttackIds,
+        conditions: data.ruleLogic?.conditions ?? [],
       });
     },
     onSuccess: () => {
@@ -480,9 +488,24 @@ export default function CorrelationRules() {
                           <Button
                             size="sm"
                             variant="ghost"
+                            className="text-blue-500 hover:text-blue-700"
+                            onClick={() => setTestRule(rule)}
+                            data-testid={`btn-test-${rule.id}`}
+                            title="Test this rule"
+                          >
+                            <FlaskConical className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
                             onClick={() => {
                               setSelectedRule(rule);
                               const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 300, threshold: 1, customExpression: "" };
+                              // Prefer top-level conditions over ruleLogic.conditions
+                              const existingConditions =
+                                (rule.conditions?.length ? rule.conditions : null) ??
+                                (ruleLogicData.conditions?.length ? ruleLogicData.conditions : null) ??
+                                [{ field: "message", operator: "contains", value: "" }];
                               setFormData({
                                 name: rule.name,
                                 description: rule.description || "",
@@ -491,11 +514,11 @@ export default function CorrelationRules() {
                                 mitreAttackIds: rule.mitreAttackIds?.join(', ') || "",
                                 ruleLogic: {
                                   ...ruleLogicData,
+                                  conditions: existingConditions,
                                   customExpression: ruleLogicData.customExpression || ""
                                 },
                                 isEnabled: rule.isEnabled
                               });
-                              // Set logic mode based on whether rule has custom expression
                               if (ruleLogicData.customExpression) {
                                 setLogicMode('custom');
                               } else {
@@ -622,32 +645,135 @@ export default function CorrelationRules() {
               </div>
 
               {logicMode === 'visual' ? (
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <Label htmlFor="timeWindow">Time Window (seconds)</Label>
-                    <Input
-                      id="timeWindow"
-                      type="number"
-                      value={formData.ruleLogic.timeWindow}
-                      onChange={(e) => setFormData({ 
-                        ...formData, 
-                        ruleLogic: { ...formData.ruleLogic, timeWindow: parseInt(e.target.value) || 300 }
-                      })}
-                      data-testid="input-time-window"
-                    />
+                <div className="space-y-4">
+                  {/* Condition builder */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-sm font-medium">Conditions <span className="text-gray-400 font-normal">(all must match)</span></Label>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setFormData({
+                          ...formData,
+                          ruleLogic: {
+                            ...formData.ruleLogic,
+                            conditions: [
+                              ...formData.ruleLogic.conditions,
+                              { field: "message", operator: "contains", value: "" }
+                            ]
+                          }
+                        })}
+                        data-testid="btn-add-condition"
+                      >
+                        <Plus className="h-3 w-3 mr-1" />
+                        Add Condition
+                      </Button>
+                    </div>
+                    {formData.ruleLogic.conditions.map((cond: any, idx: number) => (
+                      <div key={idx} className="flex items-center gap-2" data-testid={`condition-row-${idx}`}>
+                        <Select
+                          value={cond.field ?? "message"}
+                          onValueChange={(v) => {
+                            const updated = formData.ruleLogic.conditions.map((c: any, i: number) =>
+                              i === idx ? { ...c, field: v } : c
+                            );
+                            setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
+                          }}
+                        >
+                          <SelectTrigger className="w-36 text-xs" data-testid={`select-field-${idx}`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="message">message</SelectItem>
+                            <SelectItem value="source">source</SelectItem>
+                            <SelectItem value="level">level</SelectItem>
+                            <SelectItem value="category">category</SelectItem>
+                            <SelectItem value="sourceIp">sourceIp</SelectItem>
+                            <SelectItem value="user">user</SelectItem>
+                            <SelectItem value="hostname">hostname</SelectItem>
+                            <SelectItem value="event_type">event_type</SelectItem>
+                            <SelectItem value="process_name">process_name</SelectItem>
+                            <SelectItem value="parent_process">parent_process</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Select
+                          value={cond.operator ?? "contains"}
+                          onValueChange={(v) => {
+                            const updated = formData.ruleLogic.conditions.map((c: any, i: number) =>
+                              i === idx ? { ...c, operator: v } : c
+                            );
+                            setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
+                          }}
+                        >
+                          <SelectTrigger className="w-36 text-xs" data-testid={`select-operator-${idx}`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="contains">contains</SelectItem>
+                            <SelectItem value="not_contains">not contains</SelectItem>
+                            <SelectItem value="equals">equals</SelectItem>
+                            <SelectItem value="regex">regex</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Input
+                          className="flex-1 text-xs font-mono"
+                          placeholder={cond.operator === "regex" ? "(?i)failed\\s+login" : "value to match"}
+                          value={cond.value ?? ""}
+                          onChange={(e) => {
+                            const updated = formData.ruleLogic.conditions.map((c: any, i: number) =>
+                              i === idx ? { ...c, value: e.target.value } : c
+                            );
+                            setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
+                          }}
+                          data-testid={`input-condition-value-${idx}`}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="text-red-400 hover:text-red-600 shrink-0"
+                          disabled={formData.ruleLogic.conditions.length <= 1}
+                          onClick={() => {
+                            const updated = formData.ruleLogic.conditions.filter((_: any, i: number) => i !== idx);
+                            setFormData({ ...formData, ruleLogic: { ...formData.ruleLogic, conditions: updated } });
+                          }}
+                          data-testid={`btn-remove-condition-${idx}`}
+                        >
+                          <XCircle className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    ))}
                   </div>
-                  <div>
-                    <Label htmlFor="threshold">Threshold</Label>
-                    <Input
-                      id="threshold"
-                      type="number"
-                      value={formData.ruleLogic.threshold}
-                      onChange={(e) => setFormData({ 
-                        ...formData, 
-                        ruleLogic: { ...formData.ruleLogic, threshold: parseInt(e.target.value) || 1 }
-                      })}
-                      data-testid="input-threshold"
-                    />
+
+                  {/* Threshold / time window */}
+                  <div className="grid grid-cols-2 gap-4 pt-2 border-t">
+                    <div>
+                      <Label htmlFor="timeWindow">Time Window (seconds)</Label>
+                      <Input
+                        id="timeWindow"
+                        type="number"
+                        value={formData.ruleLogic.timeWindow}
+                        onChange={(e) => setFormData({
+                          ...formData,
+                          ruleLogic: { ...formData.ruleLogic, timeWindow: parseInt(e.target.value) || 300 }
+                        })}
+                        data-testid="input-time-window"
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="threshold">Threshold (event count)</Label>
+                      <Input
+                        id="threshold"
+                        type="number"
+                        value={formData.ruleLogic.threshold}
+                        onChange={(e) => setFormData({
+                          ...formData,
+                          ruleLogic: { ...formData.ruleLogic, threshold: parseInt(e.target.value) || 1 }
+                        })}
+                        data-testid="input-threshold"
+                      />
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -903,6 +1029,13 @@ export default function CorrelationRules() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Rule Tester */}
+      <RuleTesterDialog
+        rule={testRule}
+        open={!!testRule}
+        onClose={() => setTestRule(null)}
+      />
     </div>
   );
 }

@@ -1,0 +1,22 @@
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y \
+    curl wget netcat-openbsd nmap \
+    python3 python3-pip \
+    openssh-client git socat jq \
+    iproute2 net-tools procps \
+    postgresql-client \
+    cron sudo \
+    tcpdump \
+    whois dnsutils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip3 install --no-cache-dir psycopg2-binary pyyaml requests
+
+WORKDIR /art-runner
+COPY art-runner/ /art-runner/
+RUN chmod +x /art-runner/*.sh
+
+ENTRYPOINT ["/art-runner/run.sh"]
