@@ -180,39 +180,57 @@ class BatchLogWriter {
 
       // Source health tracking: update lastEventAt + eventsReceived for the sources
       // that contributed logs in this batch. Non-blocking, best-effort.
+      //
+      // We group by (tenantId, sourceAgentType) because log.source is the originating
+      // hostname (e.g. "web-server-01"), not the configured source name. We then map
+      // sourceAgentType → the matching sourceType enum values on log_ingestion_sources.
       try {
         const { db } = await import("./db");
         const { logIngestionSources } = await import("@shared/schema");
-        const { eq, and, sql } = await import("drizzle-orm");
+        const { eq, and, sql, inArray } = await import("drizzle-orm");
 
-        // Group by (tenantId, source name)
-        const sourceCounts = new Map<string, { tenantId: string; source: string; count: number }>();
+        // Map sourceAgentType values to log_ingestion_sources.source_type enum values
+        const AGENT_TO_SOURCE_TYPES: Record<string, string[]> = {
+          syslog:  ["syslog_udp", "syslog_tcp", "syslog_tls"],
+          webhook: ["webhook"],
+          agent:   ["agent"],
+          kafka:   ["kafka"],
+          beats:   ["beats"],
+          file:    ["file_watch"],
+        };
+
+        // Group by (tenantId, sourceAgentType)
+        const agentCounts = new Map<string, { tenantId: string; agentType: string; count: number }>();
         for (const log of batch) {
-          const src = (log as any).source;
+          const agentType = (log as any).sourceAgentType ?? "unknown";
           const tid = (log as any).tenantId;
-          if (!src || !tid) continue;
-          const key = `${tid}::${src}`;
-          const existing = sourceCounts.get(key);
+          if (!tid) continue;
+          const key = `${tid}::${agentType}`;
+          const existing = agentCounts.get(key);
           if (existing) existing.count++;
-          else sourceCounts.set(key, { tenantId: tid, source: src, count: 1 });
+          else agentCounts.set(key, { tenantId: tid, agentType, count: 1 });
         }
 
         // Run all source-health updates in parallel — avoids N sequential round-trips
         await Promise.all(
-          Array.from(sourceCounts.values()).map(({ tenantId, source, count }) =>
-            db.update(logIngestionSources)
-              .set({
-                lastEventAt: new Date(),
-                eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
-                status: "active",
-                errorMessage: null,
-                updatedAt: new Date(),
-              })
-              .where(and(
-                eq(logIngestionSources.tenantId, tenantId),
-                eq(logIngestionSources.name, source),
-              ))
-          )
+          Array.from(agentCounts.values()).flatMap(({ tenantId, agentType, count }) => {
+            const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
+            if (!sourceTypes?.length) return [];
+            return [
+              db.update(logIngestionSources)
+                .set({
+                  lastEventAt: new Date(),
+                  eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
+                  status: "active",
+                  errorMessage: null,
+                  updatedAt: new Date(),
+                })
+                .where(and(
+                  eq(logIngestionSources.tenantId, tenantId),
+                  inArray(logIngestionSources.sourceType as any, sourceTypes),
+                )),
+            ];
+          })
         );
       } catch (healthErr: any) {
         // Don't fail the flush if health tracking errors

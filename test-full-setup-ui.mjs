@@ -133,9 +133,12 @@ async function main() {
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(2000);
 
-  // Check if our playbook is visible
-  const pbVisible = await page.locator('text=Critical Incident').isVisible({ timeout: 3000 }).catch(() => false);
-  console.log(`  SOAR playbook "Critical Incident": ${pbVisible ? '✓ visible' : '✗ not found'}`);
+  // Check via API since the paginated list may not render all playbooks on screen
+  const pbResp = await ctx.request.get(`${BASE}/api/soar/playbooks`);
+  const pbList = await pbResp.json().catch(() => []);
+  const critPb = Array.isArray(pbList) && pbList.find(p => p.name && p.name.includes('Critical Incident'));
+  const pbVisible = !!critPb;
+  console.log(`  SOAR playbook "Critical Incident": ${pbVisible ? `✓ found (id=${critPb.id})` : '✗ not found in API'}`);
 
   if (pbVisible) {
     // Try to execute the playbook
