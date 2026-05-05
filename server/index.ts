@@ -57,9 +57,15 @@ async function startServer(): Promise<void> {
   enforceStartupSecurity();
 
   const app = express();
-  app.use(express.json({ limit: "10mb" }));        // 10mb max JSON body (was 50mb)
+  app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ extended: false, limit: "10mb" }));
-  app.use(express.text({ type: ["text/plain", "text/syslog", "application/syslog"], limit: "10mb" }));
+  // Accept plain text, syslog, and NDJSON as raw text so the ingest endpoint
+  // can split NDJSON on newlines without the JSON parser eating only line 1.
+  app.use(express.text({
+    type: ["text/plain", "text/syslog", "application/syslog",
+           "application/x-ndjson", "application/nd-json", "application/ndjson"],
+    limit: "10mb",
+  }));
 
   app.use(requestContext);
   app.use(auditMiddleware);

@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { createChildLogger } from "../logger";
+import { batchLogWriter } from "../batchLogWriter";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter } from "../security";
@@ -219,15 +220,23 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
     
-    const webhookToken = validation.data.sourceType === 'webhook' 
-      ? randomBytes(32).toString('hex') 
+    // Generate a token for any push-type source (webhook, cloud_api, agent, beats, kafka)
+    const PUSH_TYPES = ['webhook', 'cloud_api', 'agent', 'beats', 'kafka'];
+    const webhookToken = PUSH_TYPES.includes(validation.data.sourceType)
+      ? randomBytes(32).toString('hex')
       : undefined;
-    
+
+    // Push-type sources are immediately active once enabled; syslog/file need config
+    const ACTIVE_ON_CREATE = ['webhook', 'cloud_api', 'agent', 'beats', 'kafka'];
+    const initialStatus = (validation.data.isEnabled && ACTIVE_ON_CREATE.includes(validation.data.sourceType))
+      ? 'active'
+      : 'configuring';
+
     const [source] = await db.insert(logIngestionSources).values({
       ...validation.data,
       tenantId,
       webhookToken,
-      status: 'configuring'
+      status: initialStatus,
     }).returning();
     
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
@@ -329,64 +338,185 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
       return res.status(401).json({ error: "Authentication failed" });
     }
     
-    if (!source.isEnabled || source.status !== 'active') {
-      return res.status(503).json({ error: "Service unavailable" });
+    if (!source.isEnabled) {
+      return res.status(503).json({ error: "Log source is disabled" });
     }
-    
-    // Validate payload
+
+    // Validate payload — accept array or single object
     const rawLogs = Array.isArray(req.body) ? req.body : [req.body];
     const validatedLogs: any[] = [];
-    
+
     for (const log of rawLogs) {
       const validation = webhookLogSchema.safeParse(log);
       if (validation.success) {
         validatedLogs.push(validation.data);
       }
     }
-    
+
     if (validatedLogs.length === 0) {
       return res.status(400).json({ error: "No valid log entries provided" });
     }
-    
-    let processedCount = 0;
+
     const batchId = `batch-${Date.now()}-${randomBytes(4).toString('hex')}`;
-    
-    for (const log of validatedLogs) {
-      try {
-        await db.insert(securityLogs).values({
-          tenantId: source.tenantId,
-          message: log.message || JSON.stringify(log),
-          level: log.level || 'info',
-          source: log.source,
-          metadata: log.metadata,
-          sourceAgentType: 'webhook',
-          sourceAgentId: sourceId,
-          ingestBatchId: batchId
-        });
-        processedCount++;
-      } catch (e) {
-        siemLog.error("Error ingesting log", { error: (e as any)?.message });
-      }
+    const now = new Date();
+
+    // Enqueue all logs into the batch writer (non-blocking, high-throughput)
+    const entries = validatedLogs.map((log: any) => ({
+      tenantId: source.tenantId,
+      message:       log.message ?? JSON.stringify(log),
+      level:         (log.level ?? 'info') as any,
+      source:        log.source ?? source.name,
+      category:      log.category ?? 'ingested',
+      timestamp:     log.timestamp ? new Date(log.timestamp) : now,
+      sourceIp:      log.sourceIp ?? log.source_ip ?? undefined,
+      metadata:      log.metadata,
+      sourceAgentType: source.sourceType,  // e.g. "webhook", "cloud_api", "agent"
+      sourceAgentId: sourceId,
+      ingestBatchId: batchId,
+    }));
+
+    const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
+
+    // Immediately update health counters (batchLogWriter also updates on flush
+    // via sourceType match, but we update here too for instant UI feedback)
+    if (accepted > 0) {
+      await db.update(logIngestionSources)
+        .set({
+          lastEventAt: now,
+          eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
+          status: 'active',
+          updatedAt: now,
+        })
+        .where(eq(logIngestionSources.id, sourceId));
     }
-    
-    await db.update(logIngestionSources)
-      .set({
-        lastEventAt: new Date(),
-        eventsReceived: sql`${logIngestionSources.eventsReceived} + ${processedCount}`,
-        updatedAt: new Date()
-      })
-      .where(eq(logIngestionSources.id, sourceId));
-    
+
     auditLog('webhook', SecurityEvents.DATA_EXPORT, {
       action: 'log_ingestion',
       sourceId,
       tenantId: source.tenantId,
-      processedCount
+      accepted,
+      dropped,
     });
-    
-    res.json({ processed: processedCount, total: rawLogs.length, batchId });
+
+    res.json({ processed: accepted, dropped, total: rawLogs.length, batchId });
   } catch (error: any) {
     siemLog.error("Webhook ingestion error:", { error: error?.message });
+    res.status(500).json({ error: "Ingestion failed" });
+  }
+});
+
+// General API ingest endpoint — works for webhook, cloud_api, agent, beats, kafka sources.
+// Authenticates with the same token stored in log_ingestion_sources.webhook_token.
+// Accepts: JSON array, NDJSON (one object per line), or plain syslog text.
+//
+// POST /api/siem/log-sources/:id/ingest
+// Headers:
+//   x-api-key: <token>          — preferred
+//   Authorization: Bearer <token>  — also accepted
+//   Content-Type: application/json | application/x-ndjson | text/plain
+router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Response) => {
+  try {
+    const sourceId = req.params.id;
+    const token =
+      req.headers['x-api-key'] ||
+      req.headers['x-webhook-token'] ||
+      (req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.substring(7)
+        : undefined);
+
+    if (!token) {
+      return res.status(401).json({ error: "Authentication required: provide x-api-key or Authorization: Bearer <token>" });
+    }
+
+    const [source] = await db.select().from(logIngestionSources)
+      .where(and(
+        eq(logIngestionSources.id, sourceId),
+        eq(logIngestionSources.webhookToken, token as string),
+      ));
+
+    if (!source) {
+      return res.status(401).json({ error: "Invalid source ID or token" });
+    }
+    if (!source.isEnabled) {
+      return res.status(503).json({ error: "Log source is disabled" });
+    }
+
+    const batchId = `batch-${Date.now()}-${randomBytes(4).toString('hex')}`;
+    const now = new Date();
+    const ct = req.headers['content-type'] ?? '';
+    let rawItems: any[] = [];
+
+    if (ct.includes('application/json') || ct.includes('application/x-ndjson') || ct.includes('application/nd-json')) {
+      const body = req.body;
+      if (ct.includes('ndjson') || ct.includes('nd-json')) {
+        // NDJSON: one JSON object per line. Express may have already parsed the
+        // first line as JSON — reconstruct the raw text by re-serialising it
+        // and then split on newlines to capture all lines.
+        let rawText: string;
+        if (typeof body === 'string') {
+          rawText = body;
+        } else if ((req as any).rawBody) {
+          rawText = (req as any).rawBody.toString();
+        } else {
+          // Fall back: treat the parsed object as one entry
+          rawText = JSON.stringify(body);
+        }
+        rawItems = rawText.split(/\r?\n/).filter((l: string) => l.trim()).map((l: string) => {
+          try { return JSON.parse(l); } catch { return { message: l }; }
+        });
+      } else {
+        rawItems = Array.isArray(body) ? body : [body];
+      }
+    } else {
+      // Plain text / syslog lines
+      const text = typeof req.body === 'string' ? req.body : (req.body?.toString?.() ?? '');
+      rawItems = text.split(/\r?\n/)
+        .filter((l: string) => l.trim())
+        .map((l: string) => ({ message: l }));
+    }
+
+    if (rawItems.length === 0) {
+      return res.status(400).json({ error: "No log entries found in payload" });
+    }
+
+    const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
+      const s = (v ?? '').toLowerCase();
+      if (['emergency','alert','critical','error','fatal','severe'].includes(s)) return 'error';
+      if (['warn','warning','notice'].includes(s)) return 'warn';
+      if (['debug','trace','verbose'].includes(s)) return 'debug';
+      return 'info';
+    };
+
+    const entries = rawItems.map((item: any) => ({
+      tenantId:      source.tenantId,
+      message:       item.message ?? item.msg ?? item.log?.message ?? JSON.stringify(item),
+      level:         normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? 'info') as any,
+      source:        item.source ?? item.host?.name ?? item.hostname ?? source.name,
+      category:      item.category ?? item.type ?? item.log?.logger ?? 'ingested',
+      timestamp:     item.timestamp ? new Date(item.timestamp) : (item['@timestamp'] ? new Date(item['@timestamp']) : now),
+      sourceIp:      item.sourceIp ?? item.source_ip ?? item.host?.ip ?? undefined,
+      metadata:      typeof item === 'object' ? item : undefined,
+      sourceAgentType: source.sourceType,
+      sourceAgentId: sourceId,
+      ingestBatchId: batchId,
+    }));
+
+    const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
+
+    if (accepted > 0) {
+      await db.update(logIngestionSources)
+        .set({
+          lastEventAt: now,
+          eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
+          status: 'active',
+          updatedAt: now,
+        })
+        .where(eq(logIngestionSources.id, sourceId));
+    }
+
+    res.json({ processed: accepted, dropped, total: rawItems.length, batchId });
+  } catch (error: any) {
+    siemLog.error("API ingest error:", { error: error?.message });
     res.status(500).json({ error: "Ingestion failed" });
   }
 });
