@@ -174,7 +174,7 @@ export default function CorrelationRules() {
     category: "threat_detection",
     mitreAttackIds: "",
     ruleLogic: {
-      conditions: [{ field: "", operator: "equals", value: "" }],
+      conditions: [{ field: "message", operator: "contains", value: "" }],
       timeWindow: 300,
       threshold: 1,
       customExpression: ""
@@ -288,7 +288,7 @@ export default function CorrelationRules() {
         category: aiGeneratedRule.category || "threat_detection",
         mitreAttackIds: (aiGeneratedRule.mitreAttackIds || []).join(', '),
         ruleLogic: {
-          conditions: aiGeneratedRule.conditions || [{ field: "", operator: "equals", value: "" }],
+          conditions: aiGeneratedRule.conditions || [{ field: "message", operator: "contains", value: "" }],
           timeWindow: aiGeneratedRule.timeWindow || 300,
           threshold: aiGeneratedRule.threshold || 1,
           customExpression: aiGeneratedRule.customExpression || ""
@@ -317,7 +317,7 @@ export default function CorrelationRules() {
       category: "threat_detection",
       mitreAttackIds: "",
       ruleLogic: {
-        conditions: [{ field: "", operator: "equals", value: "" }],
+        conditions: [{ field: "message", operator: "contains", value: "" }],
         timeWindow: 300,
         threshold: 1,
         customExpression: ""
