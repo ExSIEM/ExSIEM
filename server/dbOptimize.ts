@@ -22,7 +22,12 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_category ON security_logs (category)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_level_ts ON security_logs (tenant_id, level, timestamp DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_message_trgm ON security_logs USING gin (message gin_trgm_ops)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_user_trgm ON security_logs USING gin (\"user\" gin_trgm_ops) WHERE \"user\" IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_category_trgm ON security_logs USING gin (category gin_trgm_ops)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_errors_only ON security_logs (tenant_id, timestamp DESC) WHERE level IN ('error', 'warn')`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_user_ts ON security_logs (tenant_id, \"user\", timestamp DESC) WHERE \"user\" IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_tenant_srcip_ts ON security_logs (tenant_id, source_ip, timestamp DESC) WHERE source_ip IS NOT NULL`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_security_logs_threat_score ON security_logs (tenant_id, threat_score DESC) WHERE threat_score IS NOT NULL`,
 
   // IOC entries
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ioc_entries_tenant ON ioc_entries (tenant_id)`,

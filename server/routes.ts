@@ -1201,7 +1201,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const logs = await storage.getSecurityLogs(tenantId);
+      const limit = Math.min(parseInt(req.query.limit as string) || 500, 2000);
+      const logs = await storage.getSecurityLogs(tenantId, limit);
       res.json(logs);
     } catch (error: any) {
       routeLog.error("Error fetching security logs:", { error: error?.message });
@@ -1953,7 +1954,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         startDate,
         endDate,
         limit = 50,
-        page = 1
+        page = 1,
+        user: userFilter,
+        sourceIp,
+        storageTier,
       } = req.query;
 
       // Calculate date range based on timeRange parameter
@@ -1988,7 +1992,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         search: search as string,
         startDate: queryStartDate,
         endDate: queryEndDate,
-        component: component as string
+        component: component as string,
+        userFilter: userFilter as string | undefined,
+        sourceIp: sourceIp as string | undefined,
+        storageTier: storageTier as string | undefined,
       });
 
       // Transform logs to match expected format
@@ -7148,11 +7155,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/dashboard-data/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
-      const { limit = 100 } = req.query;
-      
-      const logs = await storage.getSecurityLogs(tenantId);
-      const recentLogs = logs.slice(0, Math.min(parseInt(limit as string) || 100, 1000));
-      
+      const parsedLimit = Math.min(parseInt(req.query.limit as string) || 100, 1000);
+      const recentLogs = await storage.getSecurityLogs(tenantId, parsedLimit);
       res.json(recentLogs);
     } catch (error: any) {
       routeLog.error("Error fetching security logs for dashboard:", { error: error?.message });

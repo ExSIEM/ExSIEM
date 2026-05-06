@@ -1164,13 +1164,16 @@ export class DatabaseStorage implements IStorage {
     startDate?: Date;
     endDate?: Date;
     component?: string;
+    userFilter?: string;
+    sourceIp?: string;
+    storageTier?: string;
   }): Promise<{ logs: SecurityLog[]; total: number; page: number; totalPages: number }> {
     const page = options.page || 1;
     const limit = Math.min(options.limit || 50, 500);
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [];
-    
+
     if (options.tenantId) {
       conditions.push(eq(securityLogs.tenantId, options.tenantId));
     }
@@ -1180,7 +1183,11 @@ export class DatabaseStorage implements IStorage {
     if (options.search) {
       const s = '%' + escapeLike(options.search) + '%';
       conditions.push(
-        sql`(${securityLogs.message} ILIKE ${s} OR ${securityLogs.category} ILIKE ${s} OR ${securityLogs.source} ILIKE ${s})`
+        sql`(${securityLogs.message} ILIKE ${s}
+          OR ${securityLogs.category} ILIKE ${s}
+          OR ${securityLogs.source} ILIKE ${s}
+          OR ${securityLogs.user} ILIKE ${s}
+          OR ${securityLogs.sourceIp} ILIKE ${s})`
       );
     }
     if (options.startDate) {
@@ -1191,6 +1198,15 @@ export class DatabaseStorage implements IStorage {
     }
     if (options.component) {
       conditions.push(ilike(securityLogs.source, `%${escapeLike(options.component)}%`));
+    }
+    if (options.userFilter) {
+      conditions.push(ilike(securityLogs.user, `%${escapeLike(options.userFilter)}%`));
+    }
+    if (options.sourceIp) {
+      conditions.push(eq(securityLogs.sourceIp, options.sourceIp));
+    }
+    if (options.storageTier) {
+      conditions.push(eq(securityLogs.storageTier, options.storageTier as any));
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
