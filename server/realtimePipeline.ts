@@ -491,6 +491,7 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
       status: "open",
       source: "correlation_engine",
       category: alert.category || "other",
+      logCount: 1,
       lastUpdated: new Date(),
     } as any).returning();
 
