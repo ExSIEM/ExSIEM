@@ -521,6 +521,94 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
   }
 });
 
+// ===== CORRELATION RULE TESTER =====
+// POST /api/siem/correlation-rules/:id/test
+// Tests a rule against a provided sample log event in-process (no DB write).
+router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const ruleId = req.params.id;
+
+    const [rule] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId)));
+
+    if (!rule) return res.status(404).json({ error: "Rule not found" });
+
+    const sampleLog = req.body?.log ?? req.body;
+    if (!sampleLog || typeof sampleLog !== "object") {
+      return res.status(400).json({ error: "Provide a sample log event as { log: { message, level, source, ... } }" });
+    }
+
+    // Compile the rule's conditions the same way realtimePipeline does
+    const conditions: any[] = (rule.conditions as any[]) || [];
+    const ruleLogic: any = (rule.ruleLogic as any) || {};
+
+    function safeRegex(pattern: string): RegExp | undefined {
+      if (!pattern || pattern.length > 2000) return undefined;
+      const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
+      try { return new RegExp(cleaned, "i"); } catch { return undefined; }
+    }
+
+    const compiled = conditions.map((c: any) => ({
+      field: c.field || "message",
+      operator: c.operator || "contains",
+      value: c.value || "",
+      regex: c.operator === "regex" || c.operator === "not_regex" ? safeRegex(c.value) : undefined,
+    }));
+
+    // Evaluate each condition
+    const results = compiled.map((cond: any) => {
+      const raw = (sampleLog as any)[cond.field];
+      const fieldValue = String(raw ?? sampleLog.message ?? "");
+      const lower = fieldValue.toLowerCase();
+      const condLower = cond.value.toLowerCase();
+      let matched = false;
+      switch (cond.operator) {
+        case "contains":     matched = lower.includes(condLower); break;
+        case "not_contains": matched = !lower.includes(condLower); break;
+        case "equals":       matched = fieldValue === cond.value; break;
+        case "not_equals":   matched = fieldValue !== cond.value; break;
+        case "starts_with":  matched = lower.startsWith(condLower); break;
+        case "ends_with":    matched = lower.endsWith(condLower); break;
+        case "regex":        matched = cond.regex?.test(fieldValue) ?? false; break;
+        case "not_regex":    matched = !(cond.regex?.test(fieldValue) ?? false); break;
+        case "gt":           matched = Number(fieldValue) > Number(cond.value); break;
+        case "lt":           matched = Number(fieldValue) < Number(cond.value); break;
+        case "gte":          matched = Number(fieldValue) >= Number(cond.value); break;
+        case "lte":          matched = Number(fieldValue) <= Number(cond.value); break;
+        case "in":           matched = cond.value.split(",").map((v: string) => v.trim().toLowerCase()).includes(lower); break;
+        case "not_in":       matched = !cond.value.split(",").map((v: string) => v.trim().toLowerCase()).includes(lower); break;
+        case "exists":       matched = raw !== undefined && raw !== null && raw !== ""; break;
+        case "not_exists":   matched = raw === undefined || raw === null || raw === ""; break;
+        default:             matched = lower.includes(condLower);
+      }
+      return { field: cond.field, operator: cond.operator, value: cond.value, fieldValue, matched };
+    });
+
+    const allMatch = results.every((r: any) => r.matched);
+    const threshold = ruleLogic.threshold || 1;
+
+    res.json({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      severity: rule.outputSeverity,
+      isEnabled: rule.isEnabled,
+      match: allMatch,
+      wouldFire: allMatch && threshold <= 1,
+      threshold,
+      timeWindowMinutes: rule.timeWindowMinutes,
+      groupBy: ruleLogic.groupBy || null,
+      conditions: results,
+      note: threshold > 1
+        ? `Rule requires ${threshold} matches within ${rule.timeWindowMinutes} min window — single-event test shows condition match only`
+        : undefined,
+    });
+  } catch (error: any) {
+    siemLog.error("Rule tester error:", { error: error?.message });
+    res.status(500).json({ error: "Rule test failed" });
+  }
+});
+
 // ===== LOG SEARCH & RETRIEVAL =====
 
 router.get("/logs", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
