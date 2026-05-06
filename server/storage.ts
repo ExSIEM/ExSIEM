@@ -1120,11 +1120,14 @@ export class DatabaseStorage implements IStorage {
       return []; // Callers don't use the return value
     }
     
-    // Large batch — chunk to avoid parameter limit overflow
-    for (let i = 0; i < logs.length; i += CHUNK_SIZE) {
-      const chunk = logs.slice(i, i + CHUNK_SIZE);
-      await db.insert(securityLogs).values(chunk);
-    }
+    // Large batch — wrap all chunks in a transaction so partial failures
+    // don't leave the batch half-committed.
+    await db.transaction(async (tx: typeof db) => {
+      for (let i = 0; i < logs.length; i += CHUNK_SIZE) {
+        const chunk = logs.slice(i, i + CHUNK_SIZE);
+        await tx.insert(securityLogs).values(chunk);
+      }
+    });
     return []; // Callers don't use the return value
   }
 
@@ -2281,7 +2284,22 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createEntityProfile(profile: InsertEntityProfile): Promise<EntityProfile> {
-    const [result] = await db.insert(entityProfiles).values(profile).returning();
+    // ON CONFLICT on the unique (tenantId, entityType, normalizedValue) index —
+    // prevents duplicate rows when two workers process the same entity simultaneously.
+    const [result] = await db.insert(entityProfiles).values(profile)
+      .onConflictDoUpdate({
+        target: [entityProfiles.tenantId, entityProfiles.entityType, entityProfiles.normalizedValue],
+        set: {
+          riskScore: profile.riskScore,
+          riskLevel: profile.riskLevel,
+          confidence: profile.confidence,
+          totalSightings: profile.totalSightings,
+          sourceSummary: profile.sourceSummary,
+          lastSeen: profile.lastSeen ?? new Date(),
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
     return result;
   }
 

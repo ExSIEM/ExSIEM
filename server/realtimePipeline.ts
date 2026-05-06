@@ -40,13 +40,22 @@ function isAllowedWebhookTarget(raw: string): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  const h = url.hostname.toLowerCase();
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  const h = url.hostname.toLowerCase().replace(/^\[|\]$/g, ''); // strip IPv6 brackets
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0') return false;
   const privateRanges = [
-    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^0\.0\.0\.0$/,
+    /^10\.\d+\.\d+\.\d+$/,
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,   // link-local
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // RFC6598 carrier-grade NAT
+    /^::1$|^fe[89ab][0-9a-f]:/i,  // IPv6 loopback + link-local
+    /^fc[0-9a-f]{2}:/i,           // IPv6 ULA fc00::/7
+    /^fd[0-9a-f]{2}:/i,           // IPv6 ULA fd00::/8
+    /^::ffff:/i,                   // IPv6-mapped IPv4 — must check inner address separately
   ];
   if (privateRanges.some(p => p.test(h))) return false;
+  // Decimal/hex/octal notation for 127.0.0.1 (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+  if (/^\d+$/.test(h) || /^0x[\da-f]+$/i.test(h)) return false;
   return true;
 }
 
@@ -769,6 +778,7 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
 
     const payload = {
       title: `ExSIEM Alert: ${alert.title}`,
+      message: alert.description || alert.title || "Security alert triggered",
       description: alert.description || "",
       severity: alert.severity || "medium",
       category: alert.category || "other",

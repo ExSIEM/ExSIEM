@@ -9028,7 +9028,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
         try {
           const key = await (storage as any).getApiKeyByHash?.(hash);
-          if (key) tenantId = key.tenantId;
+          if (key && key.isActive !== false) {
+            const expired = key.expiresAt && new Date(key.expiresAt) < new Date();
+            if (!expired) tenantId = key.tenantId;
+          }
         } catch { /* ignore */ }
       }
 

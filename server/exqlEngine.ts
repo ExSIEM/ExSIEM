@@ -246,7 +246,7 @@ function parseExQL(rawQuery: string): ParsedQuery {
         break;
       }
       case "top": {
-        const n = parseInt(parts[1]) || 10;
+        const n = Math.min(Math.max(1, parseInt(parts[1]) || 10), 1000);
         const field = normalizeField(parts[2] || "source");
         pipes.push({ type: "top", args: { n, field } });
         break;
@@ -695,7 +695,7 @@ async function executeAggregation(query: string, tenantId: string, table: any, w
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
   const aggField = pipe.args.fnField ? safeField(pipe.args.fnField, groupField) : groupField;
   const aggDbCol = dbColName(aggField);
-  const limit = pipe.args.n || 50;
+  const limit = Math.min(Math.max(1, pipe.args.n || 50), 1000);
 
   // Build the aggregate expression based on the function
   let aggExpr: any;

@@ -166,6 +166,7 @@ export async function sendSlackNotification(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(slackPayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -208,6 +209,7 @@ export async function sendDiscordNotification(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(discordPayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -256,6 +258,7 @@ export async function sendTeamsNotification(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(teamsPayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -293,6 +296,7 @@ ${escapeMarkdown(payload.message)}
         parse_mode: 'MarkdownV2',
         disable_web_page_preview: false,
       }),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -340,6 +344,7 @@ export async function sendMattermostNotification(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(mattermostPayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -376,6 +381,7 @@ export async function sendCustomWebhook(
         event_type: 'security_alert',
         ...payload,
       }),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -422,6 +428,7 @@ export async function sendPagerDutyNotification(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(pagerDutyPayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -468,6 +475,7 @@ export async function sendOpsGenieNotification(
         'Authorization': `GenieKey ${apiKey}`,
       },
       body: JSON.stringify(opsGeniePayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -517,6 +525,7 @@ export async function sendServiceNowNotification(
         'Accept': 'application/json',
       },
       body: JSON.stringify(incidentPayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -587,6 +596,7 @@ export async function sendJiraNotification(
         'Accept': 'application/json',
       },
       body: JSON.stringify(issuePayload),
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {
@@ -628,6 +638,7 @@ export async function sendNtfyNotification(
         ...(payload.link ? { 'Click': payload.link } : {}),
       },
       body: payload.message,
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!response.ok) {

@@ -60,9 +60,16 @@ const CRITICAL_INDEXES = [
   // alert rows when multiple cluster workers fire for the same rule+IP in the same 5-min window
   `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_fingerprint_uniq ON alerts (fingerprint) WHERE fingerprint IS NOT NULL`,
 
-  // Network assets
+  // Network assets — unique per (tenant, ip) prevents duplicate discovery records
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_network_assets_tenant ON network_assets (tenant_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_network_assets_ip ON network_assets (ip_address)`,
+  `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_network_assets_tenant_ip ON network_assets (tenant_id, ip_address) WHERE tenant_id IS NOT NULL AND ip_address IS NOT NULL`,
+
+  // Entity profiles — unique lookup by (tenant, type, value) for O(1) lookup and race-safe upsert
+  `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_profiles_tenant_type_value ON entity_profiles (tenant_id, entity_type, normalized_value)`,
+
+  // Credential breaches — unique per (domain, source, email_hash) to prevent duplicate breach records
+  `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_cred_breaches_dedup ON credential_breaches (domain_id, breach_source, email_hash) WHERE email_hash IS NOT NULL`,
 
   // Login events (UEBA reads these every 5 min)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_login_events_tenant_created ON login_events (tenant_id, created_at DESC)`,

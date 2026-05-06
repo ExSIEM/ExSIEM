@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, jsonb, integer, serial, decimal, boolean, real, index } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, integer, serial, decimal, boolean, real, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -1011,6 +1011,7 @@ export const networkAssets = pgTable("network_assets", {
 }, (table) => [
   index("idx_network_assets_tenant").on(table.tenantId),
   index("idx_network_assets_ip").on(table.ipAddress),
+  uniqueIndex("idx_network_assets_tenant_ip").on(table.tenantId, table.ipAddress),
 ]);
 
 // Network hierarchy and topology
@@ -2675,8 +2676,7 @@ export const credentialBreaches = pgTable("credential_breaches", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   tenantId: varchar("tenant_id").references(() => tenants.id),
   domainId: varchar("domain_id").references(() => credentialMonitoringDomains.id, { onDelete: "cascade" }),
-  email: text("email").notNull(),
-  emailHash: text("email_hash"), // Hashed email for deduplication
+  emailHash: text("email_hash"), // SHA-256 of email — plaintext email is never stored
   breachSource: text("breach_source").notNull(), // Name of the breach/data dump
   breachDate: timestamp("breach_date"),
   discoveredAt: timestamp("discovered_at").defaultNow(),
@@ -2694,7 +2694,7 @@ export const credentialBreaches = pgTable("credential_breaches", {
 }, (table) => [
   index("idx_cred_breaches_domain").on(table.domainId),
   index("idx_cred_breaches_tenant").on(table.tenantId, table.status),
-  index("idx_cred_breaches_dedup").on(table.domainId, table.breachSource, table.emailHash),
+  uniqueIndex("idx_cred_breaches_dedup").on(table.domainId, table.breachSource, table.emailHash),
 ]);
 
 export const darkWebMentions = pgTable("dark_web_mentions", {
@@ -3055,6 +3055,7 @@ export const entityProfiles = pgTable("entity_profiles", {
   index("idx_entity_profiles_type").on(table.entityType),
   index("idx_entity_profiles_value").on(table.normalizedValue),
   index("idx_entity_profiles_risk").on(table.tenantId, table.riskLevel),
+  uniqueIndex("idx_entity_profiles_tenant_type_value").on(table.tenantId, table.entityType, table.normalizedValue),
 ]);
 
 export const entitySightings = pgTable("entity_sightings", {

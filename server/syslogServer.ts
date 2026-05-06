@@ -31,6 +31,13 @@ import { gateLog } from "./logGate";
 
 const SYSLOG_PORT = parseInt(process.env.SYSLOG_PORT ?? "5514", 10);
 
+// Visibility counters for dropped messages — readable via getSyslogStats()
+export const syslogDropStats = {
+  oversizedMessages: 0,   // messages exceeding MAX_MSG_BYTES
+  tenantLookupFailed: 0,  // messages dropped because tenant couldn't be resolved
+  batchWriterDropped: 0,  // messages dropped by batchLogWriter back-pressure
+};
+
 interface ParsedSyslog {
   priority: number;
   facility: number;
@@ -150,7 +157,7 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
 
   const doEnqueue = (tenantId: string, gate: Awaited<ReturnType<typeof gateLog>>) => {
     if (gate.action === 'drop') return;
-    batchLogWriter.enqueue({
+    const accepted = batchLogWriter.enqueue({
       tenantId,
       source:          parsed.hostname,
       level:           gate.level,
@@ -172,6 +179,7 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
         gateReason: gate.reason,
       },
     } as any);
+    if (!accepted) syslogDropStats.batchWriterDropped++;
   };
 
   if (cachedTenantId) {
@@ -190,10 +198,10 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
     });
   }
   tenantResolutionPromise.then(tenantId => {
-    if (!tenantId) return;
+    if (!tenantId) { syslogDropStats.tenantLookupFailed++; return; }
     return gateLog(parsed.raw, parsed.hostname, level, category)
       .then(gate => doEnqueue(tenantId, gate));
-  }).catch(() => {});
+  }).catch(() => { syslogDropStats.tenantLookupFailed++; });
 }
 
 // ── UDP / TCP handlers ───────────────────────────────────────────────────────
@@ -206,8 +214,10 @@ function handleRawMessage(data: Buffer, sourceIp: string): void {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
-    // Silently drop oversized messages to prevent DoS via huge payloads
-    if (line.length > MAX_MSG_BYTES) continue;
+    if (line.length > MAX_MSG_BYTES) {
+      syslogDropStats.oversizedMessages++;
+      continue;
+    }
     const parsed = parseSyslogMessage(line);
     if (parsed) enqueueSyslogEntry(parsed, sourceIp);
   }
@@ -252,7 +262,7 @@ export function startSyslogServer(): void {
       buf = lines.pop() ?? "";
       for (const line of lines) {
         if (!line.trim()) continue;
-        if (line.length > MAX_MSG_BYTES) continue;
+        if (line.length > MAX_MSG_BYTES) { syslogDropStats.oversizedMessages++; continue; }
         const parsed = parseSyslogMessage(line);
         if (parsed) enqueueSyslogEntry(parsed, clientIp);
       }

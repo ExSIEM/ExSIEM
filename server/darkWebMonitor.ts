@@ -16,6 +16,12 @@ import { credentialMonitoringDomains, credentialBreaches, tenants } from "@share
 import { eq, and, sql, lte } from "drizzle-orm";
 import { createHash } from "crypto";
 
+// ── Circuit Breaker (shared state for HIBP) ──────────────────────────────────
+let hibpConsecutiveFailures = 0;
+let hibpCircuitOpenUntil = 0;
+const HIBP_FAILURE_THRESHOLD = 5;
+const HIBP_CIRCUIT_OPEN_MS = 30 * 60 * 1000;
+
 // ── Breach Check Providers ───────────────────────────────────────────────────
 
 interface BreachResult {
@@ -49,15 +55,31 @@ async function checkHIBP(domain: string): Promise<BreachResult[]> {
       }
     );
 
-    if (response.status === 404) return []; // No breaches found
+    if (response.status === 404) {
+      hibpConsecutiveFailures = 0; // successful (empty) response resets counter
+      return []; // No breaches found
+    }
     if (response.status === 429) {
-      dwlog.warn(" HIBP rate limited, will retry next cycle");
+      hibpConsecutiveFailures++;
+      if (hibpConsecutiveFailures >= HIBP_FAILURE_THRESHOLD) {
+        hibpCircuitOpenUntil = Date.now() + HIBP_CIRCUIT_OPEN_MS;
+        dwlog.error(`HIBP circuit opened after ${hibpConsecutiveFailures} failures — pausing for 30 min`);
+      } else {
+        dwlog.warn(" HIBP rate limited, will retry next cycle");
+      }
       return [];
     }
     if (!response.ok) {
-      dwlog.warn(`HIBP returned ${response.status} for ${domain}`);
+      hibpConsecutiveFailures++;
+      if (hibpConsecutiveFailures >= HIBP_FAILURE_THRESHOLD) {
+        hibpCircuitOpenUntil = Date.now() + HIBP_CIRCUIT_OPEN_MS;
+        dwlog.error(`HIBP circuit opened after ${hibpConsecutiveFailures} failures — pausing for 30 min`);
+      } else {
+        dwlog.warn(`HIBP returned ${response.status} for ${domain}`);
+      }
       return [];
     }
+    hibpConsecutiveFailures = 0; // reset on success
 
     const breaches = await response.json() as any[];
 
@@ -138,31 +160,19 @@ async function scanDomain(domainRecord: any): Promise<number> {
     ...(await checkPublicBreachDatabases(domain)),
   ];
 
-  // Deduplicate by breach source name
+  // Deduplicate in-memory by (breachSource, email) before hitting the DB
   const seen = new Set<string>();
   for (const breach of allBreaches) {
-    const key = `${breach.breachSource}:${breach.email}`;
+    const emailHash = createHash("sha256").update(breach.email.toLowerCase()).digest("hex");
+    const key = `${breach.breachSource}:${emailHash}`;
     if (seen.has(key)) continue;
     seen.add(key);
 
-    // Check if we already have this breach recorded
-    const emailHash = createHash("sha256").update(breach.email.toLowerCase()).digest("hex");
-    const [existing] = await db.select({ id: credentialBreaches.id })
-      .from(credentialBreaches)
-      .where(and(
-        eq(credentialBreaches.domainId, domainRecord.id),
-        eq(credentialBreaches.breachSource, breach.breachSource),
-        eq(credentialBreaches.emailHash, emailHash),
-      ))
-      .limit(1);
-
-    if (existing) continue; // Already recorded
-
-    // New breach — save it
-    await db.insert(credentialBreaches).values({
+    // Atomic upsert — ON CONFLICT prevents duplicate rows even under concurrent workers.
+    // We never store the raw email address; only the SHA-256 hash is persisted.
+    const result = await db.insert(credentialBreaches).values({
       tenantId: domainRecord.tenantId,
       domainId: domainRecord.id,
-      email: breach.email,
       emailHash,
       breachSource: breach.breachSource,
       breachDate: breach.breachDate,
@@ -170,8 +180,9 @@ async function scanDomain(domainRecord: any): Promise<number> {
       passwordIncluded: breach.passwordIncluded,
       severity: breach.severity,
       status: "new",
-    });
-    newBreachCount++;
+    } as any).onConflictDoNothing().returning({ id: credentialBreaches.id });
+
+    if (result.length > 0) newBreachCount++;
   }
 
   // Update domain record
@@ -194,6 +205,11 @@ export function startDarkWebMonitor(): void {
   const SCAN_INTERVAL = 15 * 60 * 1000; // Check every 15 minutes for domains due for scan
 
   async function cycle() {
+    // Respect the circuit breaker — don't hammer a down service
+    if (Date.now() < hibpCircuitOpenUntil) {
+      dwlog.warn(`HIBP circuit open — skipping scan cycle (reopens at ${new Date(hibpCircuitOpenUntil).toISOString()})`);
+      return;
+    }
     try {
       // Find domains that are due for their next check
       const dueDomains = await db.select().from(credentialMonitoringDomains)
