@@ -133,6 +133,7 @@ interface ParsedLogSource {
 export default function LogSources() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [newSourceToken, setNewSourceToken] = useState<{ name: string; token: string; id: string } | null>(null);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [selectedSource, setSelectedSource] = useState<LogSource | null>(null);
   const [parsedSources, setParsedSources] = useState<ParsedLogSource[]>([]);
@@ -156,11 +157,15 @@ export default function LogSources() {
     mutationFn: async (data: any) => {
       return apiJson('/api/siem/log-sources', 'POST', data);
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/log-sources'] });
-      toast({ title: "Source created", description: "Log source has been created." });
       setIsCreateOpen(false);
       resetForm();
+      if (data?.webhookToken) {
+        setNewSourceToken({ name: data.name, token: data.webhookToken, id: data.id });
+      } else {
+        toast({ title: "Source created", description: "Log source has been created." });
+      }
     },
     onError: () => {
       toast({ title: "Error", description: "Failed to create log source.", variant: "destructive" });
@@ -864,6 +869,57 @@ export default function LogSources() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Token reveal dialog — shown once after a push-type source is created */}
+      <Dialog open={!!newSourceToken} onOpenChange={() => setNewSourceToken(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Log Source Created — Save Your API Token</DialogTitle>
+            <DialogDescription>
+              This token is shown once. Copy it now and store it securely. Use it as the{" "}
+              <code className="text-xs bg-muted px-1 rounded">x-api-key</code> header when posting
+              logs to this source.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label className="text-xs text-muted-foreground">Source name</Label>
+              <p className="font-medium">{newSourceToken?.name}</p>
+            </div>
+            <div>
+              <Label className="text-xs text-muted-foreground">Ingest endpoint</Label>
+              <code className="block text-xs bg-muted p-2 rounded break-all">
+                POST {window.location.origin}/api/siem/log-sources/{newSourceToken?.id}/ingest
+              </code>
+            </div>
+            <div>
+              <Label className="text-xs text-muted-foreground">API token (copy now — not shown again)</Label>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 text-xs bg-muted p-2 rounded break-all select-all font-mono">
+                  {newSourceToken?.token}
+                </code>
+                <Button
+                  size="icon"
+                  variant="outline"
+                  className="shrink-0"
+                  onClick={() => {
+                    if (newSourceToken?.token) {
+                      navigator.clipboard.writeText(newSourceToken.token);
+                      toast({ title: "Copied", description: "API token copied to clipboard." });
+                    }
+                  }}
+                >
+                  <Copy className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={() => setNewSourceToken(null)}>I've saved the token</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       </div>
     </div>
   );

@@ -64,6 +64,7 @@ interface CompiledRule {
   }[];
   timeWindowMs: number;
   threshold: number;
+  groupByField: string | null;
   enabled: boolean;
 }
 
@@ -123,6 +124,7 @@ async function refreshCorrelationRules(): Promise<void> {
         })),
         timeWindowMs: (rule.timeWindowMinutes || 5) * 60 * 1000,
         threshold: ruleLogic.threshold || 1,
+        groupByField: ruleLogic.groupBy || null,
         enabled: true,
       };
     });
@@ -153,38 +155,68 @@ function safeRegex(pattern: string): RegExp | undefined {
 const ruleCounters = new Map<string, { windowStart: number }>();
 
 // DB-backed threshold check — atomic across all cluster workers.
-// Uses UPDATE...WHERE with a subquery count so only one worker fires per window.
+// Supports optional groupBy: counts matching events only from the same source/host
+// as the triggering log, so "5 failed logins from same host" works correctly.
 async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
   const tenantId = log.tenantId || "";
   const windowStart = new Date(Date.now() - rule.timeWindowMs);
 
-  // Build count subquery from the first condition (regex preferred, falls back to LIKE).
+  // Build the base pattern clause from the first condition
   const firstCond = rule.conditions[0];
-  const countSubquery = firstCond?.regex
-    ? sql`(SELECT COUNT(*) FROM security_logs
-            WHERE tenant_id = ${tenantId}
-              AND timestamp >= ${windowStart}
-              AND message ~* ${firstCond.regex.source})`
-    : sql`(SELECT COUNT(*) FROM security_logs
-            WHERE tenant_id = ${tenantId}
-              AND timestamp >= ${windowStart}
-              AND LOWER(message) LIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'})`;
+  const patternClause = firstCond?.regex
+    ? sql`AND message ~* ${firstCond.regex.source}`
+    : sql`AND LOWER(message) LIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'}`;
 
-  // Atomically claim the fire slot:
-  //   • last_triggered must be NULL or older than the window start (prevents re-firing)
-  //   • DB count of matching logs must reach the threshold
-  // Only the first worker to win the UPDATE fires the alert; others skip.
-  const result = await db.execute(sql`
-    UPDATE correlation_rules
-       SET last_triggered = NOW(),
-           trigger_count  = COALESCE(trigger_count, 0) + 1
-     WHERE id = ${rule.id}
-       AND (last_triggered IS NULL OR last_triggered < ${windowStart})
-       AND ${countSubquery} >= ${rule.threshold}
-    RETURNING id
-  `);
+  // If groupBy is set, restrict the count to events from the same source/host value
+  let groupByClause = sql``;
+  if (rule.groupByField) {
+    const groupVal = String((log as any)[rule.groupByField] ?? "");
+    if (groupVal) {
+      // Map camelCase field names to DB column names
+      const colMap: Record<string, string> = {
+        source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
+        user: "user_field", category: "category", level: "level",
+      };
+      const col = colMap[rule.groupByField] || rule.groupByField;
+      groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
+    }
+  }
 
-  const fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
+  const countSubquery = sql`(
+    SELECT COUNT(*) FROM security_logs
+     WHERE tenant_id = ${tenantId}
+       AND timestamp >= ${windowStart}
+       ${patternClause}
+       ${groupByClause}
+  )`;
+
+  // Use a transaction with SELECT FOR UPDATE to serialize concurrent workers on
+  // the same rule row, preventing MVCC snapshot races where multiple workers
+  // all see last_triggered IS NULL before any commit fires the update.
+  let fired = false;
+  await db.transaction(async (tx) => {
+    // Lock the rule row — other workers block here until this tx commits
+    const lockResult = await tx.execute(sql`
+      SELECT id FROM correlation_rules
+       WHERE id = ${rule.id}
+         AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+       FOR UPDATE SKIP LOCKED
+    `);
+    if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
+
+    // Now count with READ COMMITTED snapshot (safe — we hold the row lock)
+    const result = await tx.execute(sql`
+      UPDATE correlation_rules
+         SET last_triggered = NOW(),
+             trigger_count  = COALESCE(trigger_count, 0) + 1
+       WHERE id = ${rule.id}
+         AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+         AND ${countSubquery} >= ${rule.threshold}
+      RETURNING id
+    `);
+    fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
+  });
+
   if (fired) {
     pipelineStats.alertsCreated++;
     await createAlertFromRule(rule, log);
@@ -192,15 +224,29 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
 }
 
 function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0]): boolean {
-  const fieldValue = String((log as any)[cond.field] ?? log.message ?? "");
+  // Resolve the field value; fall back to message so "message"-field rules always have data
+  const raw = (log as any)[cond.field];
+  const fieldValue = String(raw ?? log.message ?? "");
+  const lower = fieldValue.toLowerCase();
+  const condLower = cond.value.toLowerCase();
   switch (cond.operator) {
-    case "contains":    return fieldValue.toLowerCase().includes(cond.value.toLowerCase());
-    case "equals":      return fieldValue === cond.value;
-    case "not_contains": return !fieldValue.toLowerCase().includes(cond.value.toLowerCase());
-    case "regex":       return cond.regex?.test(fieldValue) ?? false;
-    case "gt":          return Number(fieldValue) > Number(cond.value);
-    case "lt":          return Number(fieldValue) < Number(cond.value);
-    default:            return fieldValue.toLowerCase().includes(cond.value.toLowerCase());
+    case "contains":      return lower.includes(condLower);
+    case "not_contains":  return !lower.includes(condLower);
+    case "equals":        return fieldValue === cond.value;
+    case "not_equals":    return fieldValue !== cond.value;
+    case "starts_with":   return lower.startsWith(condLower);
+    case "ends_with":     return lower.endsWith(condLower);
+    case "regex":         return cond.regex?.test(fieldValue) ?? false;
+    case "not_regex":     return !(cond.regex?.test(fieldValue) ?? false);
+    case "gt":            return Number(fieldValue) > Number(cond.value);
+    case "lt":            return Number(fieldValue) < Number(cond.value);
+    case "gte":           return Number(fieldValue) >= Number(cond.value);
+    case "lte":           return Number(fieldValue) <= Number(cond.value);
+    case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
+    case "not_in":        return !cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
+    case "exists":        return raw !== undefined && raw !== null && raw !== "";
+    case "not_exists":    return raw === undefined || raw === null || raw === "";
+    default:              return lower.includes(condLower);
   }
 }
 
@@ -328,22 +374,11 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
 
         pipelineStats.correlationMatches++;
 
-        if (rule.threshold <= 1) {
-          // Pattern-match: fire immediately, update stats inline.
-          db.execute(
-            sql`UPDATE correlation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered = NOW() WHERE id = ${rule.id}`
-          ).catch((_err: any) => plog.debug("Rule stat update failed", { ruleId: rule.id }));
-          pipelineStats.alertsCreated++;
-          createAlertFromRule(rule, log).catch((err: any) =>
-            plog.error(" Alert creation failed:", err.message)
-          );
-        } else {
-          // Threshold rule: DB-backed count aggregates across all cluster workers.
-          // fireIfThresholdMet handles the UPDATE atomically — no duplicate fires.
-          fireIfThresholdMet(rule, log).catch((err: any) =>
-            plog.error(" Threshold check failed:", err.message)
-          );
-        }
+        // All rules use fireIfThresholdMet — it serializes via FOR UPDATE SKIP LOCKED
+        // so only one cluster worker fires per time-window, preventing duplicate alerts.
+        fireIfThresholdMet(rule, log).catch((err: any) =>
+          plog.error(" Threshold check failed:", err.message)
+        );
       }
     }
   }
@@ -423,8 +458,16 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       plog.warn("WebSocket alert broadcast failed", { error: err.message });
     }
 
-    // Check SOAR playbook triggers for this alert
-    checkPlaybookTriggers("alert", alert, tenantId).catch(err => plog.warn("SOAR trigger failed", { error: (err as any)?.message }));
+    // Check SOAR playbook triggers — enrich alert with trigger log fields for variable resolution
+    const soarContext = {
+      ...alert,
+      sourceIp: triggerLog.sourceIp || triggerLog.source,
+      hostname: triggerLog.source,
+      user: triggerLog.userField,
+      source_ip: triggerLog.sourceIp || triggerLog.source,
+      network_destination: triggerLog.destinationIp,
+    };
+    checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn("SOAR trigger failed", { error: (err as any)?.message }));
 
     // Dispatch notifications for this alert
     dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn("Notification dispatch failed", { error: (err as any)?.message }));
@@ -448,6 +491,7 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
       status: "open",
       source: "correlation_engine",
       category: alert.category || "other",
+      logCount: 1,
       lastUpdated: new Date(),
     } as any).returning();
 

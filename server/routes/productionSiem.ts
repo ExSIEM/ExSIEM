@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { createChildLogger } from "../logger";
+import { batchLogWriter } from "../batchLogWriter";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter } from "../security";
@@ -219,15 +220,23 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
     
-    const webhookToken = validation.data.sourceType === 'webhook' 
-      ? randomBytes(32).toString('hex') 
+    // Generate a token for any push-type source (webhook, cloud_api, agent, beats, kafka)
+    const PUSH_TYPES = ['webhook', 'cloud_api', 'agent', 'beats', 'kafka'];
+    const webhookToken = PUSH_TYPES.includes(validation.data.sourceType)
+      ? randomBytes(32).toString('hex')
       : undefined;
-    
+
+    // Push-type sources are immediately active once enabled; syslog/file need config
+    const ACTIVE_ON_CREATE = ['webhook', 'cloud_api', 'agent', 'beats', 'kafka'];
+    const initialStatus = (validation.data.isEnabled && ACTIVE_ON_CREATE.includes(validation.data.sourceType))
+      ? 'active'
+      : 'configuring';
+
     const [source] = await db.insert(logIngestionSources).values({
       ...validation.data,
       tenantId,
       webhookToken,
-      status: 'configuring'
+      status: initialStatus,
     }).returning();
     
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
@@ -329,65 +338,274 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
       return res.status(401).json({ error: "Authentication failed" });
     }
     
-    if (!source.isEnabled || source.status !== 'active') {
-      return res.status(503).json({ error: "Service unavailable" });
+    if (!source.isEnabled) {
+      return res.status(503).json({ error: "Log source is disabled" });
     }
-    
-    // Validate payload
+
+    // Validate payload — accept array or single object
     const rawLogs = Array.isArray(req.body) ? req.body : [req.body];
     const validatedLogs: any[] = [];
-    
+
     for (const log of rawLogs) {
       const validation = webhookLogSchema.safeParse(log);
       if (validation.success) {
         validatedLogs.push(validation.data);
       }
     }
-    
+
     if (validatedLogs.length === 0) {
       return res.status(400).json({ error: "No valid log entries provided" });
     }
-    
-    let processedCount = 0;
+
     const batchId = `batch-${Date.now()}-${randomBytes(4).toString('hex')}`;
-    
-    for (const log of validatedLogs) {
-      try {
-        await db.insert(securityLogs).values({
-          tenantId: source.tenantId,
-          message: log.message || JSON.stringify(log),
-          level: log.level || 'info',
-          source: log.source,
-          metadata: log.metadata,
-          sourceAgentType: 'webhook',
-          sourceAgentId: sourceId,
-          ingestBatchId: batchId
-        });
-        processedCount++;
-      } catch (e) {
-        siemLog.error("Error ingesting log", { error: (e as any)?.message });
-      }
+    const now = new Date();
+
+    // Enqueue all logs into the batch writer (non-blocking, high-throughput)
+    const entries = validatedLogs.map((log: any) => ({
+      tenantId: source.tenantId,
+      message:       log.message ?? JSON.stringify(log),
+      level:         (log.level ?? 'info') as any,
+      source:        log.source ?? source.name,
+      category:      log.category ?? 'ingested',
+      timestamp:     log.timestamp ? new Date(log.timestamp) : now,
+      sourceIp:      log.sourceIp ?? log.source_ip ?? undefined,
+      metadata:      log.metadata,
+      sourceAgentType: source.sourceType,  // e.g. "webhook", "cloud_api", "agent"
+      sourceAgentId: sourceId,
+      ingestBatchId: batchId,
+    }));
+
+    const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
+
+    // Immediately update health counters (batchLogWriter also updates on flush
+    // via sourceType match, but we update here too for instant UI feedback)
+    if (accepted > 0) {
+      await db.update(logIngestionSources)
+        .set({
+          lastEventAt: now,
+          eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
+          status: 'active',
+          updatedAt: now,
+        })
+        .where(eq(logIngestionSources.id, sourceId));
     }
-    
-    await db.update(logIngestionSources)
-      .set({
-        lastEventAt: new Date(),
-        eventsReceived: sql`${logIngestionSources.eventsReceived} + ${processedCount}`,
-        updatedAt: new Date()
-      })
-      .where(eq(logIngestionSources.id, sourceId));
-    
+
     auditLog('webhook', SecurityEvents.DATA_EXPORT, {
       action: 'log_ingestion',
       sourceId,
       tenantId: source.tenantId,
-      processedCount
+      accepted,
+      dropped,
     });
-    
-    res.json({ processed: processedCount, total: rawLogs.length, batchId });
+
+    res.json({ processed: accepted, dropped, total: rawLogs.length, batchId });
   } catch (error: any) {
     siemLog.error("Webhook ingestion error:", { error: error?.message });
     res.status(500).json({ error: "Ingestion failed" });
+  }
+});
+
+// General API ingest endpoint — works for webhook, cloud_api, agent, beats, kafka sources.
+// Authenticates with the same token stored in log_ingestion_sources.webhook_token.
+// Accepts: JSON array, NDJSON (one object per line), or plain syslog text.
+//
+// POST /api/siem/log-sources/:id/ingest
+// Headers:
+//   x-api-key: <token>          — preferred
+//   Authorization: Bearer <token>  — also accepted
+//   Content-Type: application/json | application/x-ndjson | text/plain
+router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Response) => {
+  try {
+    const sourceId = req.params.id;
+    const token =
+      req.headers['x-api-key'] ||
+      req.headers['x-webhook-token'] ||
+      (req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.substring(7)
+        : undefined);
+
+    if (!token) {
+      return res.status(401).json({ error: "Authentication required: provide x-api-key or Authorization: Bearer <token>" });
+    }
+
+    const [source] = await db.select().from(logIngestionSources)
+      .where(and(
+        eq(logIngestionSources.id, sourceId),
+        eq(logIngestionSources.webhookToken, token as string),
+      ));
+
+    if (!source) {
+      return res.status(401).json({ error: "Invalid source ID or token" });
+    }
+    if (!source.isEnabled) {
+      return res.status(503).json({ error: "Log source is disabled" });
+    }
+
+    const batchId = `batch-${Date.now()}-${randomBytes(4).toString('hex')}`;
+    const now = new Date();
+    const ct = req.headers['content-type'] ?? '';
+    let rawItems: any[] = [];
+
+    if (ct.includes('application/json') || ct.includes('application/x-ndjson') || ct.includes('application/nd-json')) {
+      const body = req.body;
+      if (ct.includes('ndjson') || ct.includes('nd-json')) {
+        // NDJSON: one JSON object per line. Express may have already parsed the
+        // first line as JSON — reconstruct the raw text by re-serialising it
+        // and then split on newlines to capture all lines.
+        let rawText: string;
+        if (typeof body === 'string') {
+          rawText = body;
+        } else if ((req as any).rawBody) {
+          rawText = (req as any).rawBody.toString();
+        } else {
+          // Fall back: treat the parsed object as one entry
+          rawText = JSON.stringify(body);
+        }
+        rawItems = rawText.split(/\r?\n/).filter((l: string) => l.trim()).map((l: string) => {
+          try { return JSON.parse(l); } catch { return { message: l }; }
+        });
+      } else {
+        rawItems = Array.isArray(body) ? body : [body];
+      }
+    } else {
+      // Plain text / syslog lines
+      const text = typeof req.body === 'string' ? req.body : (req.body?.toString?.() ?? '');
+      rawItems = text.split(/\r?\n/)
+        .filter((l: string) => l.trim())
+        .map((l: string) => ({ message: l }));
+    }
+
+    if (rawItems.length === 0) {
+      return res.status(400).json({ error: "No log entries found in payload" });
+    }
+
+    const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
+      const s = (v ?? '').toLowerCase();
+      if (['emergency','alert','critical','error','fatal','severe'].includes(s)) return 'error';
+      if (['warn','warning','notice'].includes(s)) return 'warn';
+      if (['debug','trace','verbose'].includes(s)) return 'debug';
+      return 'info';
+    };
+
+    const entries = rawItems.map((item: any) => ({
+      tenantId:      source.tenantId,
+      message:       item.message ?? item.msg ?? item.log?.message ?? JSON.stringify(item),
+      level:         normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? 'info') as any,
+      source:        item.source ?? item.host?.name ?? item.hostname ?? source.name,
+      category:      item.category ?? item.type ?? item.log?.logger ?? 'ingested',
+      timestamp:     item.timestamp ? new Date(item.timestamp) : (item['@timestamp'] ? new Date(item['@timestamp']) : now),
+      sourceIp:      item.sourceIp ?? item.source_ip ?? item.host?.ip ?? undefined,
+      metadata:      typeof item === 'object' ? item : undefined,
+      sourceAgentType: source.sourceType,
+      sourceAgentId: sourceId,
+      ingestBatchId: batchId,
+    }));
+
+    const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
+
+    if (accepted > 0) {
+      await db.update(logIngestionSources)
+        .set({
+          lastEventAt: now,
+          eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
+          status: 'active',
+          updatedAt: now,
+        })
+        .where(eq(logIngestionSources.id, sourceId));
+    }
+
+    res.json({ processed: accepted, dropped, total: rawItems.length, batchId });
+  } catch (error: any) {
+    siemLog.error("API ingest error:", { error: error?.message });
+    res.status(500).json({ error: "Ingestion failed" });
+  }
+});
+
+// ===== CORRELATION RULE TESTER =====
+// POST /api/siem/correlation-rules/:id/test
+// Tests a rule against a provided sample log event in-process (no DB write).
+router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const ruleId = req.params.id;
+
+    const [rule] = await db.select().from(correlationRules)
+      .where(and(eq(correlationRules.id, ruleId), eq(correlationRules.tenantId, tenantId)));
+
+    if (!rule) return res.status(404).json({ error: "Rule not found" });
+
+    const sampleLog = req.body?.log ?? req.body;
+    if (!sampleLog || typeof sampleLog !== "object") {
+      return res.status(400).json({ error: "Provide a sample log event as { log: { message, level, source, ... } }" });
+    }
+
+    // Compile the rule's conditions the same way realtimePipeline does
+    const conditions: any[] = (rule.conditions as any[]) || [];
+    const ruleLogic: any = (rule.ruleLogic as any) || {};
+
+    function safeRegex(pattern: string): RegExp | undefined {
+      if (!pattern || pattern.length > 2000) return undefined;
+      const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
+      try { return new RegExp(cleaned, "i"); } catch { return undefined; }
+    }
+
+    const compiled = conditions.map((c: any) => ({
+      field: c.field || "message",
+      operator: c.operator || "contains",
+      value: c.value || "",
+      regex: c.operator === "regex" || c.operator === "not_regex" ? safeRegex(c.value) : undefined,
+    }));
+
+    // Evaluate each condition
+    const results = compiled.map((cond: any) => {
+      const raw = (sampleLog as any)[cond.field];
+      const fieldValue = String(raw ?? sampleLog.message ?? "");
+      const lower = fieldValue.toLowerCase();
+      const condLower = cond.value.toLowerCase();
+      let matched = false;
+      switch (cond.operator) {
+        case "contains":     matched = lower.includes(condLower); break;
+        case "not_contains": matched = !lower.includes(condLower); break;
+        case "equals":       matched = fieldValue === cond.value; break;
+        case "not_equals":   matched = fieldValue !== cond.value; break;
+        case "starts_with":  matched = lower.startsWith(condLower); break;
+        case "ends_with":    matched = lower.endsWith(condLower); break;
+        case "regex":        matched = cond.regex?.test(fieldValue) ?? false; break;
+        case "not_regex":    matched = !(cond.regex?.test(fieldValue) ?? false); break;
+        case "gt":           matched = Number(fieldValue) > Number(cond.value); break;
+        case "lt":           matched = Number(fieldValue) < Number(cond.value); break;
+        case "gte":          matched = Number(fieldValue) >= Number(cond.value); break;
+        case "lte":          matched = Number(fieldValue) <= Number(cond.value); break;
+        case "in":           matched = cond.value.split(",").map((v: string) => v.trim().toLowerCase()).includes(lower); break;
+        case "not_in":       matched = !cond.value.split(",").map((v: string) => v.trim().toLowerCase()).includes(lower); break;
+        case "exists":       matched = raw !== undefined && raw !== null && raw !== ""; break;
+        case "not_exists":   matched = raw === undefined || raw === null || raw === ""; break;
+        default:             matched = lower.includes(condLower);
+      }
+      return { field: cond.field, operator: cond.operator, value: cond.value, fieldValue, matched };
+    });
+
+    const allMatch = results.every((r: any) => r.matched);
+    const threshold = ruleLogic.threshold || 1;
+
+    res.json({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      severity: rule.outputSeverity,
+      isEnabled: rule.isEnabled,
+      match: allMatch,
+      wouldFire: allMatch && threshold <= 1,
+      threshold,
+      timeWindowMinutes: rule.timeWindowMinutes,
+      groupBy: ruleLogic.groupBy || null,
+      conditions: results,
+      note: threshold > 1
+        ? `Rule requires ${threshold} matches within ${rule.timeWindowMinutes} min window — single-event test shows condition match only`
+        : undefined,
+    });
+  } catch (error: any) {
+    siemLog.error("Rule tester error:", { error: error?.message });
+    res.status(500).json({ error: "Rule test failed" });
   }
 });
 
@@ -978,9 +1196,21 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
       
       const alertAge = (now.getTime() - new Date(alert.createdAt!).getTime()) / 1000 / 60; // in minutes
       
+      // Resolve severity-specific SLA thresholds from the DB schema column names
+      const sev = (alert.severity ?? 'medium') as string;
+      const ackThreshold: number =
+        sev === 'critical' ? (slaConfig.criticalResponseMinutes ?? 15) :
+        sev === 'high'     ? (slaConfig.highResponseMinutes     ?? 60) :
+        sev === 'medium'   ? (slaConfig.mediumResponseMinutes   ?? 240) :
+                             (slaConfig.lowResponseMinutes      ?? 1440);
+      const resolveThreshold: number =
+        sev === 'critical' ? (slaConfig.criticalResolutionMinutes ?? 60) :
+        sev === 'high'     ? (slaConfig.highResolutionMinutes     ?? 240) :
+        sev === 'medium'   ? (slaConfig.mediumResolutionMinutes   ?? 1440) :
+                             (slaConfig.lowResolutionMinutes      ?? 4320);
+
       // Check acknowledge SLA
       if (alert.status === 'new' && !alert.acknowledgedAt) {
-        const ackThreshold = slaConfig.acknowledgeTime;
         if (alertAge > ackThreshold) {
           breaches.push({
             alertId: alert.id,
@@ -1005,9 +1235,8 @@ router.get("/alerts/sla/breaches", isAuthenticated, enforceTenantIsolation, asyn
           });
         }
       }
-      
+
       // Check resolve SLA
-      const resolveThreshold = slaConfig.resolveTime;
       if (alertAge > resolveThreshold && !alert.resolvedAt) {
         breaches.push({
           alertId: alert.id,
@@ -1105,8 +1334,19 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
         totalResolveTime += resolveTime;
         
         if (slaConfig) {
-          if (ackTime <= slaConfig.acknowledgeTime) ackCompliant++;
-          if (resolveTime <= slaConfig.resolveTime) resolveCompliant++;
+          const sev2 = (alert.severity ?? 'medium') as string;
+          const ackT: number =
+            sev2 === 'critical' ? (slaConfig.criticalResponseMinutes ?? 15) :
+            sev2 === 'high'     ? (slaConfig.highResponseMinutes     ?? 60) :
+            sev2 === 'medium'   ? (slaConfig.mediumResponseMinutes   ?? 240) :
+                                  (slaConfig.lowResponseMinutes      ?? 1440);
+          const resT: number =
+            sev2 === 'critical' ? (slaConfig.criticalResolutionMinutes ?? 60) :
+            sev2 === 'high'     ? (slaConfig.highResolutionMinutes     ?? 240) :
+            sev2 === 'medium'   ? (slaConfig.mediumResolutionMinutes   ?? 1440) :
+                                  (slaConfig.lowResolutionMinutes      ?? 4320);
+          if (ackTime > 0 && ackTime <= ackT) ackCompliant++;
+          if (resolveTime > 0 && resolveTime <= resT) resolveCompliant++;
         }
       }
       
@@ -1173,7 +1413,7 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
 // AI-powered correlation rule generation
 router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId || (req as any).tenantId;
+    const tenantId = (req as any).tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }

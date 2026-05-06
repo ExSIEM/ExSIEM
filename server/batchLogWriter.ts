@@ -189,14 +189,22 @@ class BatchLogWriter {
         const { logIngestionSources } = await import("@shared/schema");
         const { eq, and, sql, inArray } = await import("drizzle-orm");
 
-        // Map sourceAgentType values to log_ingestion_sources.source_type enum values
+        // Map sourceAgentType values to log_ingestion_sources.source_type enum values.
+        // Keys cover both the "logical" agent type names set by syslogServer/routes
+        // and the source_type values themselves (set by the API ingest endpoint).
         const AGENT_TO_SOURCE_TYPES: Record<string, string[]> = {
-          syslog:  ["syslog_udp", "syslog_tcp", "syslog_tls"],
-          webhook: ["webhook"],
-          agent:   ["agent"],
-          kafka:   ["kafka"],
-          beats:   ["beats"],
-          file:    ["file_watch"],
+          // Logical names from syslogServer.ts
+          syslog:      ["syslog_udp", "syslog_tcp", "syslog_tls"],
+          // Source type names used by API ingest (/log-sources/:id/ingest)
+          webhook:     ["webhook"],
+          cloud_api:   ["cloud_api"],
+          agent:       ["agent"],
+          kafka:       ["kafka"],
+          beats:       ["beats"],
+          file_watch:  ["file_watch"],
+          file:        ["file_watch"],
+          // /api/logs/ingest uses "direct_api" — update all push-type sources
+          direct_api:  ["webhook", "cloud_api", "agent"],
         };
 
         // Group by (tenantId, sourceAgentType)
