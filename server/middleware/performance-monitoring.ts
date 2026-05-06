@@ -791,6 +791,54 @@ export function initSystemMetricsPersistence(deps: {
     }
   }
 
+  async function persistAiModelHealth() {
+    try {
+      const { aiLoadBalancer } = await import('../aiLoadBalancer');
+      const modelHealth = aiLoadBalancer.getModelHealth();
+      if (!modelHealth || modelHealth.length === 0) return;
+
+      for (const health of modelHealth) {
+        const modelId = (health as any).modelId;
+        if (!modelId) continue;
+        const successCount = (health as any).successCount ?? 0;
+        const errorCount = (health as any).errorCount ?? 0;
+        const total = successCount + errorCount;
+        const uptime = total > 0 ? (successCount / total) * 100 : 100;
+
+        const row = {
+          modelId,
+          status: (health as any).isHealthy && !(health as any).circuitOpen
+            ? 'active'
+            : (health as any).circuitOpen ? 'error' : 'inactive',
+          lastHealthCheck: new Date(),
+          responseTime: Math.round((health as any).avgLatency ?? 0),
+          errorCount,
+          successCount,
+          lastError: (health as any).lastError ?? null,
+          uptime: Number(uptime.toFixed(2)),
+          processingRate: (health as any).requestCount ?? 0,
+        };
+
+        // Upsert: update if exists, insert if new
+        const existing = await db
+          .select({ id: schema.aiModelStatus.id })
+          .from(schema.aiModelStatus)
+          .where(sql`model_id = ${modelId}`)
+          .limit(1);
+
+        if (existing.length > 0) {
+          await db.update(schema.aiModelStatus)
+            .set({ ...row, updatedAt: new Date() } as any)
+            .where(sql`model_id = ${modelId}`);
+        } else {
+          await db.insert(schema.aiModelStatus).values(row as any);
+        }
+      }
+    } catch (err: any) {
+      perfLog.warn('AI model health persistence failed', { error: err?.message });
+    }
+  }
+
   // Persist critical/high performance alerts to the SIEM alerts table
   PerformanceMonitor.onAlert(async (alert) => {
     if (alert.severity !== 'critical' && alert.severity !== 'high') return;
@@ -809,8 +857,8 @@ export function initSystemMetricsPersistence(deps: {
   });
 
   // Run once shortly after startup, then every 5 minutes
-  setTimeout(persistSystemMetrics, 15_000);
-  setInterval(persistSystemMetrics, 5 * 60 * 1000);
+  setTimeout(() => { persistSystemMetrics(); persistAiModelHealth(); }, 15_000);
+  setInterval(() => { persistSystemMetrics(); persistAiModelHealth(); }, 5 * 60 * 1000);
 }
 
 export default PerformanceMonitor;

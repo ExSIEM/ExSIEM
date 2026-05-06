@@ -52,6 +52,7 @@ import { seedDemoData } from './demoSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
+import { aiLoadBalancer } from './aiLoadBalancer';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -5090,12 +5091,222 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const days = parseInt(req.query.days as string) || 30;
-      
+
       const cacheStats = await aiCacheService.getCacheStats(tenantId, days);
       res.json(cacheStats);
     } catch (error: any) {
       routeLog.error("Error fetching AI cache stats:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch cache statistics" });
+    }
+  });
+
+  // ── Comprehensive AI usage statistics ──────────────────────────────────────
+  app.get("/api/ai/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const days = Math.min(parseInt(req.query.days as string) || 30, 90);
+
+      // ── 1. Live load-balancer stats (in-memory, resets on restart) ────────
+      const lbStats = aiLoadBalancer.getStats();
+      const modelHealth = aiLoadBalancer.getModelHealth();
+      const budgets = aiLoadBalancer.getAllBudgets();
+      const tenantBudget = budgets.find((b: any) => b.tenantId === tenantId);
+
+      const errorRate = lbStats.totalRequests > 0
+        ? lbStats.failedRequests / lbStats.totalRequests
+        : 0;
+
+      // ── 2. AI model config for this tenant ────────────────────────────────
+      const models = await storage.getAiModels(tenantId);
+      const modelMap = new Map(models.map((m: any) => [m.id, m]));
+
+      // ── 3. Historical model health from DB ────────────────────────────────
+      const dbModelStatus = await storage.getAiModelStatuses();
+      const tenantModelIds = new Set(models.map((m: any) => m.id));
+      const tenantDbStatus = dbModelStatus.filter((s: any) => tenantModelIds.has(s.modelId));
+
+      // ── 4. Cache stats (DB-backed) ────────────────────────────────────────
+      const cacheStats = await aiCacheService.getCacheStats(tenantId, days);
+
+      // ── 5. Inference jobs from DB ─────────────────────────────────────────
+      const { db: dbConn } = await import('./db');
+      const { inferenceJobs, aiQueryCache } = await import('@shared/schema');
+      const { sql: sqlExpr, and: andOp, eq: eqOp, gte: gteOp } = await import('drizzle-orm');
+
+      const since = new Date(Date.now() - days * 86400_000);
+
+      // Per-model token aggregates
+      const jobAggRows = await dbConn.execute(sqlExpr`
+        SELECT
+          model_id,
+          COUNT(*)                             AS request_count,
+          SUM(actual_tokens)                   AS total_tokens,
+          AVG(processing_time_ms)              AS avg_latency_ms,
+          SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS error_count,
+          SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS success_count
+        FROM inference_jobs
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+        GROUP BY model_id
+      `);
+
+      // Daily timeline (token + request aggregates)
+      const timelineRows = await dbConn.execute(sqlExpr`
+        SELECT
+          DATE_TRUNC('day', created_at)        AS day,
+          COUNT(*)                             AS requests,
+          SUM(actual_tokens)                   AS tokens,
+          SUM(actual_tokens * COALESCE(
+            (SELECT cost_per_token FROM ai_models WHERE id = model_id LIMIT 1), 0
+          ))                                   AS cost_usd
+        FROM inference_jobs
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+        GROUP BY day
+        ORDER BY day DESC
+        LIMIT 30
+      `);
+
+      // Top operation types
+      const operationRows = await dbConn.execute(sqlExpr`
+        SELECT
+          job_type                             AS operation,
+          COUNT(*)                             AS request_count,
+          SUM(actual_tokens)                   AS total_tokens,
+          AVG(processing_time_ms)              AS avg_latency_ms
+        FROM inference_jobs
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+        GROUP BY job_type
+        ORDER BY total_tokens DESC NULLS LAST
+        LIMIT 10
+      `);
+
+      // Cache cost savings from DB
+      const cacheSavingsRow = await dbConn.execute(sqlExpr`
+        SELECT
+          COUNT(*)                             AS total_entries,
+          SUM(hit_count)                       AS total_hits,
+          SUM(estimated_cost * GREATEST(hit_count - 1, 0)) AS savings_usd,
+          SUM(token_count * GREATEST(hit_count - 1, 0))    AS tokens_saved
+        FROM ai_query_cache
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+      `);
+      const cs = (cacheSavingsRow as any).rows?.[0] ?? (cacheSavingsRow as any)[0] ?? {};
+
+      // ── 6. Build per-model breakdown (merge DB + in-memory) ──────────────
+      const jobByModel = new Map<string, any>();
+      const jobRows = (jobAggRows as any).rows ?? (jobAggRows as any) ?? [];
+      for (const row of jobRows) {
+        jobByModel.set(String(row.model_id), row);
+      }
+
+      const byModel = models.map((m: any) => {
+        const dbJob = jobByModel.get(m.id);
+        const lbHealth = modelHealth.find((h: any) => h.modelId === m.id || h.modelName === m.name);
+        const dbStatus = tenantDbStatus.find((s: any) => s.modelId === m.id);
+
+        const requests = Number(dbJob?.request_count ?? lbHealth?.requestCount ?? 0);
+        const tokens = Number(dbJob?.total_tokens ?? 0);
+        const costUsd = tokens * (m.costPerToken || 0);
+        const errorCount = Number(dbJob?.error_count ?? lbHealth?.errorCount ?? dbStatus?.errorCount ?? 0);
+        const successCount = Number(dbJob?.success_count ?? lbHealth?.successCount ?? dbStatus?.successCount ?? 0);
+
+        return {
+          modelId: m.id,
+          modelName: m.displayName || m.name,
+          modelType: m.modelType,
+          isEnabled: m.isEnabled,
+          costPerToken: m.costPerToken || 0,
+          requests,
+          tokens,
+          estimatedCostUsd: Number(costUsd.toFixed(6)),
+          avgLatencyMs: Number(dbJob?.avg_latency_ms ?? lbHealth?.avgLatency ?? dbStatus?.responseTime ?? 0),
+          errorCount,
+          successCount,
+          errorRate: (requests > 0) ? errorCount / requests : 0,
+          uptime: dbStatus?.uptime ?? lbHealth?.uptime ?? null,
+          status: dbStatus?.status ?? (lbHealth?.isHealthy ? 'active' : 'inactive'),
+          circuitOpen: lbHealth?.circuitOpen ?? false,
+          lastHealthCheck: dbStatus?.lastHealthCheck ?? lbHealth?.lastCheck ?? null,
+        };
+      });
+
+      // Total aggregated cost across all models
+      const totalTokensDb = byModel.reduce((s, m) => s + m.tokens, 0);
+      const totalCostDb = byModel.reduce((s, m) => s + m.estimatedCostUsd, 0);
+
+      res.json({
+        // Live in-memory load-balancer snapshot
+        live: {
+          totalRequests: lbStats.totalRequests,
+          successfulRequests: lbStats.successfulRequests,
+          failedRequests: lbStats.failedRequests,
+          errorRate: Number(errorRate.toFixed(4)),
+          totalTokens: lbStats.totalTokens,
+          avgLatencyMs: Math.round(lbStats.avgLatency),
+          queueDepth: lbStats.queueDepth,
+          activeModels: lbStats.activeModels,
+          healthyModels: lbStats.healthyModels,
+          circuitBreakersOpen: lbStats.circuitBreakersOpen,
+        },
+
+        // Tenant budget / quota status
+        budget: tenantBudget ? {
+          tenantId: tenantBudget.tenantId,
+          tokenLimit: tenantBudget.tokenLimit,
+          tokensUsed: tenantBudget.tokensUsed,
+          costUsed: Number(tenantBudget.costUsed.toFixed(4)),
+          utilizationPct: tenantBudget.tokenLimit > 0
+            ? Number(((tenantBudget.tokensUsed / tenantBudget.tokenLimit) * 100).toFixed(2))
+            : 0,
+        } : null,
+
+        // Historical aggregate (from inference_jobs DB table)
+        historical: {
+          periodDays: days,
+          totalRequests: byModel.reduce((s, m) => s + m.requests, 0),
+          totalTokens: totalTokensDb,
+          estimatedCostUsd: Number(totalCostDb.toFixed(4)),
+        },
+
+        // Per-model breakdown
+        byModel,
+
+        // Daily token/cost timeline
+        timeline: ((timelineRows as any).rows ?? (timelineRows as any) ?? []).map((row: any) => ({
+          date: new Date(row.day).toISOString().split('T')[0],
+          requests: Number(row.requests ?? 0),
+          tokens: Number(row.tokens ?? 0),
+          estimatedCostUsd: Number(Number(row.cost_usd ?? 0).toFixed(6)),
+        })),
+
+        // Top operations by token consumption
+        byOperation: ((operationRows as any).rows ?? (operationRows as any) ?? []).map((row: any) => ({
+          operation: row.operation,
+          requests: Number(row.request_count ?? 0),
+          tokens: Number(row.total_tokens ?? 0),
+          avgLatencyMs: Math.round(Number(row.avg_latency_ms ?? 0)),
+        })),
+
+        // Query cache effectiveness
+        cache: {
+          totalEntries: Number(cs.total_entries ?? 0),
+          totalHits: Number(cs.total_hits ?? 0),
+          hitRate: cacheStats.hitRate,
+          estimatedSavingsUsd: Number(Number(cs.savings_usd ?? cacheStats.estimatedSavings).toFixed(4)),
+          tokensSaved: Number(cs.tokens_saved ?? 0),
+          topQueries: cacheStats.topQueries,
+        },
+
+        // Configured models summary
+        modelsConfigured: models.length,
+        modelsEnabled: models.filter((m: any) => m.isEnabled).length,
+      });
+    } catch (error: any) {
+      routeLog.error("Error fetching AI stats:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch AI statistics" });
     }
   });
 

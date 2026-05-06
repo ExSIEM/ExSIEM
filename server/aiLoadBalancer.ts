@@ -15,6 +15,8 @@ import { createChildLogger } from "./logger";
 const lbLog = createChildLogger("lb");
 import type { AiModel } from '@shared/schema';
 import { aiResourceManager } from './aiResourceManager';
+import { db } from './db';
+import { inferenceJobs } from '@shared/schema';
 
 interface ModelHealth {
   modelId: string;
@@ -314,7 +316,17 @@ export class AILoadBalancer {
       // Track token usage
       const tokensUsed = result.tokensUsed || this.estimateTokens(request.messages);
       this.trackTokenUsage(request.tenantId, tokensUsed, model.costPerToken || 0);
-      
+
+      // Persist to inference_jobs for historical reporting (fire-and-forget)
+      db.insert(inferenceJobs).values({
+        modelId: model.id,
+        jobType: request.taskType || 'inference',
+        status: 'completed',
+        actualTokens: tokensUsed,
+        processingTimeMs: latency,
+        tenantId: request.tenantId,
+      } as any).catch(() => { /* non-critical */ });
+
       this.stats.successfulRequests++;
       this.stats.totalTokens += tokensUsed;
       
@@ -326,16 +338,30 @@ export class AILoadBalancer {
       
     } catch (error: any) {
       this.stats.failedRequests++;
-      
+
+      // Record failed job for historical reporting
+      const selectedModel = await this.selectModel(request.tenantId, request.taskType, {}).catch(() => null);
+      if (selectedModel) {
+        db.insert(inferenceJobs).values({
+          modelId: selectedModel.id,
+          jobType: request.taskType || 'inference',
+          status: 'failed',
+          actualTokens: 0,
+          processingTimeMs: Date.now() - startTime,
+          errorMessage: error?.message?.slice(0, 500) ?? 'Unknown error',
+          tenantId: request.tenantId,
+        } as any).catch(() => { /* non-critical */ });
+      }
+
       // Record failure for circuit breaker
       if (request.options?.preferredModel) {
         this.recordFailure(request.options.preferredModel);
       }
-      
+
       request.reject(error);
     }
   }
-  
+
   /**
    * Call the model API (placeholder - actual implementation in aiModelProvider)
    */
