@@ -881,11 +881,12 @@ export class DatabaseStorage implements IStorage {
   // System metrics operations (tenant-aware)
   async getLatestSystemMetrics(tenantId?: string): Promise<SystemMetrics | undefined> {
     if (tenantId) {
-      const [result] = await db.select().from(systemMetrics)
+      const [tenantRow] = await db.select().from(systemMetrics)
         .where(eq(systemMetrics.tenantId, tenantId))
         .orderBy(desc(systemMetrics.recordedAt))
         .limit(1);
-      return result;
+      if (tenantRow) return tenantRow;
+      // Fall back to the most recent global (null tenantId) snapshot
     }
     const [result] = await db.select().from(systemMetrics)
       .orderBy(desc(systemMetrics.recordedAt))

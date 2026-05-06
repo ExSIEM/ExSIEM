@@ -60,7 +60,17 @@ export class LogManager {
   private environment: string;
 
   constructor() {
-    this.logsDir = path.join(process.cwd(), 'logs');
+    // Match the directory chosen by server/logger.ts: /var/log/exsiem when writable, else ./logs
+    const VAR_LOG = '/var/log/exsiem';
+    const LOCAL_LOG = path.join(process.cwd(), 'logs');
+    try {
+      const testFile = path.join(VAR_LOG, '.lm-write-test');
+      require('fs').writeFileSync(testFile, '');
+      require('fs').unlinkSync(testFile);
+      this.logsDir = VAR_LOG;
+    } catch {
+      this.logsDir = LOCAL_LOG;
+    }
     this.environment = process.env.NODE_ENV || 'development';
     this.config = this.getRetentionConfig();
   }
@@ -77,7 +87,7 @@ export class LogManager {
 
     for (const logType of logTypes) {
       try {
-        const pattern = `${logType}-*.log*`;
+        const pattern = `${this.logTypeToPrefix(logType)}*.log*`;
         const files = await this.getLogFiles(pattern);
         
         if (files.length === 0) {
@@ -133,8 +143,9 @@ export class LogManager {
 
       const { stdout: dfOutput } = await execAsync(`df -B1 ${this.logsDir}`);
       const lines = dfOutput.trim().split('\n');
-      const [, , totalStr, usedStr, availableStr] = lines[1].split(/\s+/);
-      
+      // df -B1 columns: Filesystem, 1B-blocks, Used, Available, Use%, Mounted
+      const [, totalStr, , availableStr] = lines[1].split(/\s+/);
+
       const total = parseInt(totalStr);
       const available = parseInt(availableStr);
       const percentage = Math.round((usedBytes / total) * 100);
@@ -164,7 +175,7 @@ export class LogManager {
       const cutoffDate = new Date(Date.now() - retentionDays);
 
       try {
-        const pattern = `${type}-*.log*`;
+        const pattern = `${this.logTypeToPrefix(type)}*.log*`;
         const files = await this.getLogFiles(pattern);
 
         for (const file of files) {
@@ -210,7 +221,7 @@ export class LogManager {
       const criticalLogTypes = ['audit', 'security'];
       
       for (const logType of criticalLogTypes) {
-        const pattern = `${logType}-*.log.gz`;
+        const pattern = `${this.logTypeToPrefix(logType)}*.log.gz`;
         const files = await this.getLogFiles(pattern);
 
         for (const file of files) {
@@ -262,7 +273,7 @@ export class LogManager {
 
     for (const type of logTypes) {
       try {
-        const pattern = `${type}-*.log*`;
+        const pattern = `${this.logTypeToPrefix(type)}*.log*`;
         const files = await this.getLogFiles(pattern);
 
         for (const file of files) {
@@ -350,10 +361,24 @@ export class LogManager {
   }
 
   // Get list of log files matching pattern
+  // Map logical log-type names to the actual filename prefix used by winston
+  private logTypeToPrefix(logType: string): string {
+    const map: Record<string, string> = {
+      application: 'ExSIEM-',
+      error:       'ExSIEM-error-',
+      audit:       'ExSIEM-audit-',
+      security:    'ExSIEM-security-',
+      performance: 'ExSIEM-performance-',
+    };
+    return map[logType] ?? `${logType}-`;
+  }
+
   private async getLogFiles(pattern: string): Promise<string[]> {
     try {
       const files = await fs.readdir(this.logsDir);
-      const regex = new RegExp(pattern.replace('*', '.*'));
+      // pattern is e.g. "ExSIEM-*.log*" — convert glob wildcards to regex
+      const regexStr = pattern.replace(/\./g, '\\.').replace(/\*/g, '.*');
+      const regex = new RegExp(`^${regexStr}$`);
       return files.filter(file => regex.test(file)).sort();
     } catch (error) {
       logger.warn(`Failed to read log directory for pattern ${pattern}`, { error: error instanceof Error ? error.message : String(error) });

@@ -711,24 +711,106 @@ export class PerformanceMonitor {
 }
 
 // Performance monitoring initialization
-export function initializePerformanceMonitoring() {
-  // Start system metrics collection
+export function initializePerformanceMonitoring(workerId?: number) {
+  // Collect in-memory metrics every minute (all workers)
   setInterval(() => {
     PerformanceMonitor.collectSystemMetrics();
-  }, 60000); // Every minute
+  }, 60000);
 
   // Start performance regression detection
   setInterval(() => {
     PerformanceMonitor.detectPerformanceRegressions();
-  }, 300000); // Every 5 minutes
+  }, 300000);
 
-  // Set up alert handling
+  // Alert handler — log warning (DB persistence is handled by initSystemMetricsPersistence in index.ts)
   PerformanceMonitor.onAlert((alert) => {
     perfLog.warn(`Performance Alert [${alert.severity}]: ${alert.message}`);
-    
-    // In production, this could send alerts to external monitoring systems
-    // like PagerDuty, Slack, or email notifications
   });
+}
+
+/**
+ * Called from index.ts on leader worker only (worker 1 or non-cluster).
+ * Persists system metrics aggregates and performance alerts to the DB.
+ * Receives db/storage/schema as arguments to avoid dynamic-import issues in the bundle.
+ */
+export function initSystemMetricsPersistence(deps: {
+  db: any;
+  storage: any;
+  schema: any;
+  sql: any;
+}) {
+  const { db, storage, schema, sql } = deps;
+
+  async function persistSystemMetrics() {
+    try {
+      const allTenants = await db.select({ id: schema.tenants.id }).from(schema.tenants);
+
+      for (const tenant of allTenants) {
+        const rows = await db.execute(sql`
+          SELECT
+            COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed')) AS open_alerts,
+            COUNT(*) FILTER (WHERE severity = 'critical' AND status NOT IN ('resolved','closed')) AS critical_alerts,
+            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours') AS logs_24h
+          FROM alerts
+          WHERE tenant_id = ${tenant.id}
+        `);
+        const r = (rows?.rows?.[0] ?? rows?.[0] ?? {}) as any;
+        await storage.updateSystemMetrics({
+          tenantId: tenant.id,
+          threatsDetected: Number(r.open_alerts ?? 0),
+          logsProcessed: Number(r.logs_24h ?? 0),
+          securityInsights: 0,
+          criticalAlerts: Number(r.critical_alerts ?? 0),
+          averageThreatScore: '0',
+        });
+      }
+
+      // System health snapshots (global)
+      const sys = PerformanceMonitor.collectSystemMetrics();
+      const components = [
+        {
+          component: 'api_server' as const,
+          cpuPercent: sys.cpu.usage * 100,
+          memoryPercent: sys.memory.usagePercentage * 100,
+          status: (sys.cpu.usage > 0.9 || sys.memory.usagePercentage > 0.9 ? 'degraded' : 'healthy') as 'healthy' | 'degraded',
+          statusMessage: `CPU ${(sys.cpu.usage * 100).toFixed(1)}% | Mem ${(sys.memory.usagePercentage * 100).toFixed(1)}%`,
+        },
+        {
+          component: 'database' as const,
+          cpuPercent: 0,
+          memoryPercent: 0,
+          status: 'healthy' as const,
+          statusMessage: 'Connected',
+        },
+      ];
+      for (const comp of components) {
+        await db.insert(schema.systemHealthMetrics).values(comp);
+      }
+    } catch (err: any) {
+      perfLog.warn('System metrics persistence failed', { error: err?.message });
+    }
+  }
+
+  // Persist critical/high performance alerts to the SIEM alerts table
+  PerformanceMonitor.onAlert(async (alert) => {
+    if (alert.severity !== 'critical' && alert.severity !== 'high') return;
+    try {
+      await db.insert(schema.alerts).values({
+        title: `System Performance: ${alert.message}`,
+        description: `Component: ${alert.component ?? 'system'}. Threshold: ${alert.threshold}, Current: ${alert.currentValue?.toFixed?.(2) ?? alert.currentValue}. Detected at ${alert.timestamp}.`,
+        severity: alert.severity,
+        category: 'other',
+        status: 'new',
+        sourceLogIds: [],
+      });
+    } catch (err: any) {
+      perfLog.warn('Failed to persist performance alert to DB', { error: err?.message });
+    }
+  });
+
+  // Run once shortly after startup, then every 5 minutes
+  setTimeout(persistSystemMetrics, 15_000);
+  setInterval(persistSystemMetrics, 5 * 60 * 1000);
 }
 
 export default PerformanceMonitor;

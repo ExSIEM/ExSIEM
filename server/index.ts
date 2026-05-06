@@ -5,7 +5,7 @@ import { startCluster, workerId, reportWorkerStats } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
-import { PerformanceMonitor, initializePerformanceMonitoring } from "./middleware/performance-monitoring";
+import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
 import { getSessionStore } from "./auth";
@@ -28,6 +28,10 @@ import { startCustomParserRefresh, tryCustomParsers, isBuiltInOverridden } from 
 import { setCustomParserHook } from "./logParsers";
 import { startCausalityEngine } from "./causalityEngine";
 import { startThreatIntelHub } from "./threatIntelHub";
+import { db } from "./db";
+import { storage } from "./storage";
+import * as schema from "../shared/schema";
+import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
@@ -114,7 +118,12 @@ async function startServer(): Promise<void> {
     const label = wid ? `Worker ${wid}` : "Server";
     log(`${label} serving on port ${port}`);
 
-    initializePerformanceMonitoring();
+    initializePerformanceMonitoring(workerId());
+
+    // Persist system metrics + performance alerts to DB (leader worker only)
+    if (workerId() <= 1) {
+      initSystemMetricsPersistence({ db, storage, schema, sql });
+    }
 
     // Start batch log writer — must start before syslog server
     batchLogWriter.start();

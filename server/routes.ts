@@ -6969,15 +6969,23 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       }
 
       const tenantId = req.tenantId;
-      const systemSec = await storage.getSystemSecurity(tenantId);
-      
-      // Don't expose sensitive fields like emergency codes
-      if (systemSec) {
-        const { emergencyUnlockCode, ...securityInfo } = systemSec;
-        res.json(securityInfo);
-      } else {
-        res.json({});
+      let systemSec = await storage.getSystemSecurity(tenantId);
+
+      // Auto-create a default record if none exists yet
+      if (!systemSec) {
+        systemSec = await storage.createSystemSecurity({
+          tenantId,
+          isLocked: false,
+          allowSelfDeletion: false,
+          maintenanceMode: false,
+          maintenanceMessage: null,
+          allowedOperations: ["health_check", "login"],
+        } as any);
       }
+
+      // Don't expose sensitive fields like emergency codes
+      const { emergencyUnlockCode, ...securityInfo } = systemSec;
+      res.json(securityInfo);
     } catch (error: any) {
       routeLog.error("Error fetching system security:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch system security configuration" });
