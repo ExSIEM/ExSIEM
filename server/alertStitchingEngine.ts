@@ -211,18 +211,20 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
       }
 
       if (matchedOffenseId) {
-        // Stitch into existing offense — use atomic SQL to avoid lost-update race
-        // when multiple workers process alerts concurrently.
-        await db.update(alerts).set({
-          offenseId: matchedOffenseId,
-        }).where(eq(alerts.id, alert.id));
+        // Wrap both writes in a transaction so a mid-flight crash can't leave
+        // an alert linked but the offense log_count un-incremented.
+        await db.transaction(async (tx) => {
+          await tx.update(alerts).set({
+            offenseId: matchedOffenseId,
+          }).where(eq(alerts.id, alert.id));
 
-        await db.execute(sql`
-          UPDATE offenses SET
-            log_count = COALESCE(log_count, 0) + 1,
-            last_updated = NOW()
-          WHERE id = ${matchedOffenseId}
-        `);
+          await tx.execute(sql`
+            UPDATE offenses SET
+              log_count = COALESCE(log_count, 0) + 1,
+              last_updated = NOW()
+            WHERE id = ${matchedOffenseId}
+          `);
+        });
 
         // Extract and add any new IOCs as artifacts (ignore conflicts — idempotent)
         const iocs = extractIOCs(alert.description || "");

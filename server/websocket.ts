@@ -235,13 +235,26 @@ class WebSocketManager {
     }
   }
 
+  private readonly MAX_CONNECTIONS_PER_TENANT = 50;
+
   private addClient(ws: WebSocketClient) {
     const tenantId = ws.tenantId || "default";
-    
+
     if (!this.clients.has(tenantId)) {
       this.clients.set(tenantId, new Set());
     }
-    this.clients.get(tenantId)!.add(ws);
+
+    const tenantClients = this.clients.get(tenantId)!;
+    if (tenantClients.size >= this.MAX_CONNECTIONS_PER_TENANT) {
+      // Evict the oldest connection (first inserted in the Set) to stay within limit
+      const oldest = tenantClients.values().next().value as WebSocketClient | undefined;
+      if (oldest) {
+        tenantClients.delete(oldest);
+        oldest.terminate();
+      }
+    }
+
+    tenantClients.add(ws);
   }
 
   private subscribeToChannel(ws: WebSocketClient, tenantScopedChannel: string) {

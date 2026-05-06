@@ -56,6 +56,9 @@ const CRITICAL_INDEXES = [
   // Alerts
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_created_at ON alerts (created_at DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_dashboard ON alerts (tenant_id, status, severity, created_at DESC)`,
+  // Deduplication: unique partial index on fingerprint (non-NULL only) prevents duplicate
+  // alert rows when multiple cluster workers fire for the same rule+IP in the same 5-min window
+  `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_fingerprint_uniq ON alerts (fingerprint) WHERE fingerprint IS NOT NULL`,
 
   // Network assets
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_network_assets_tenant ON network_assets (tenant_id)`,

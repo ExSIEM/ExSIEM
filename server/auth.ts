@@ -113,12 +113,13 @@ const getOidcConfig = memoize(
   { maxAge: 3600 * 1000 }
 );
 
-const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
+const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week in ms
 const pgStore = connectPg(session);
 const globalSessionStore = new pgStore({
   conString: process.env.DATABASE_URL,
   createTableIfMissing: true,
-  ttl: sessionTtl,
+  ttl: sessionTtl / 1000,        // connect-pg-simple expects seconds
+  pruneSessionInterval: 3600,    // prune expired rows every hour (seconds)
   tableName: "sessions",
 });
 
@@ -137,6 +138,7 @@ export function getSession() {
     store: globalSessionStore,
     resave: false,
     saveUninitialized: false,
+    rolling: true,               // refresh TTL on every active request
     cookie: {
       httpOnly: true,
       secure: cookieSecure,

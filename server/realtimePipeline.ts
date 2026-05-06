@@ -25,6 +25,7 @@ import { aiAnalysisSampler } from "./aiAnalysisSampler";
 import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from "./aiService";
 import { COMPREHENSIVE_THREAT_PROMPT, matchMitrePatterns, extractIOCs } from "./mitreAttackLibrary";
 import { storage } from "./storage";
+import { createHash } from "crypto";
 import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
@@ -429,25 +430,63 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
 
 // ── Alert creation from correlation rule match ───────────────────────────────
 
+/**
+ * Compute a deduplication fingerprint for an alert.
+ * Same rule + same source IP + same 5-minute window = same fingerprint.
+ * Used with a UNIQUE index to deduplicate across cluster workers.
+ */
+function alertFingerprint(rule: CompiledRule, log: BatchLogEntry): string {
+  const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
+  const key = `${rule.tenantId}:${rule.id}:${log.sourceIp ?? ""}:${bucket}`;
+  return createHash("sha256").update(key).digest("hex").slice(0, 32);
+}
+
 async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry): Promise<void> {
   const tenantId = triggerLog.tenantId || rule.tenantId;
   if (!tenantId) return;
 
   try {
-    const [alert] = await db.insert(alerts).values({
-      tenantId,
-      alertNumber: nextAlertNumber(tenantId),
-      title: `Correlation: ${rule.name}`,
-      description: `Rule "${rule.name}" triggered by log from ${triggerLog.source || "unknown"} (${triggerLog.sourceIp || "N/A"}): ${(triggerLog.message || "").substring(0, 500)}`,
-      severity: rule.severity as any || "medium",
-      category: "other" as any,
-      status: "new",
-      correlationRuleId: rule.id,
-      sourceLogIds: triggerLog.id ? [triggerLog.id as string] : [],
-      threatScore: rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0,
-    } as any).returning();
+    const fingerprint = alertFingerprint(rule, triggerLog);
 
-    if (!alert) return; // insert may return nothing on conflict
+    // INSERT … ON CONFLICT: if another worker already inserted this alert in the same
+    // 5-minute window, just increment the duplicate_count and return — no new alert row.
+    const result = await db.execute(sql`
+      INSERT INTO alerts (
+        tenant_id, alert_number, title, description,
+        severity, category, status,
+        correlation_rule_id, source_log_ids, threat_score,
+        fingerprint, duplicate_count
+      ) VALUES (
+        ${tenantId},
+        ${nextAlertNumber(tenantId)},
+        ${"Correlation: " + rule.name},
+        ${"Rule \"" + rule.name + "\" triggered by log from " +
+           (triggerLog.source || "unknown") + " (" +
+           (triggerLog.sourceIp || "N/A") + "): " +
+           (triggerLog.message || "").substring(0, 500)},
+        ${rule.severity || "medium"},
+        ${"other"},
+        ${"new"},
+        ${rule.id},
+        ${sql`ARRAY[${triggerLog.id ? triggerLog.id : sql`NULL`}]::text[]`},
+        ${rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0},
+        ${fingerprint},
+        1
+      )
+      ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
+      DO UPDATE SET
+        duplicate_count = alerts.duplicate_count + 1,
+        updated_at = NOW()
+      RETURNING id, duplicate_count
+    `);
+
+    const rows = (result as any).rows ?? (result as any) ?? [];
+    // If duplicate_count > 1 this was a dedup hit — don't create offense/SOAR/notifications
+    if (!rows[0] || rows[0].duplicate_count > 1) return;
+
+    // Fetch the full alert row for downstream use
+    const [alert] = await db.select().from(alerts).where(eq(alerts.id, rows[0].id)).limit(1);
+    if (!alert) return;
 
     pipelineStats.alertsCreated++;
 
@@ -483,6 +522,29 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
 
 async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry): Promise<void> {
   try {
+    // Dedup: if there's already an open/investigating offense from the same correlation
+    // rule in the last 24 h, link this alert to it instead of creating a new offense.
+    if (alert.correlationRuleId) {
+      const existing = await db.execute(sql`
+        SELECT o.id FROM offenses o
+        JOIN alerts a ON a.offense_id = o.id
+        WHERE o.tenant_id     = ${tenantId}
+          AND a.correlation_rule_id = ${alert.correlationRuleId}
+          AND o.status IN ('open', 'investigating')
+          AND o.last_updated  >= NOW() - INTERVAL '24 hours'
+        LIMIT 1
+      `);
+      const existingRows = (existing as any).rows ?? (existing as any) ?? [];
+      if (existingRows.length > 0) {
+        const existingId = existingRows[0].id;
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
+          await tx.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${existingId}`);
+        });
+        return;
+      }
+    }
+
     const [offense] = await db.insert(offenses).values({
       tenantId,
       title: `Auto: ${alert.title}`,
@@ -495,7 +557,12 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
       lastUpdated: new Date(),
     } as any).returning();
 
-    if (!offense) return; // onConflictDoNothing or DB issue — no row returned
+    if (!offense) return;
+
+    // Link this alert to the new offense atomically
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`UPDATE alerts SET offense_id = ${offense.id} WHERE id = ${alert.id}`);
+    });
 
     pipelineStats.offensesCreated++;
 

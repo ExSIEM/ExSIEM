@@ -4903,7 +4903,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (title       !== undefined) updateData.title       = title;
       if (description !== undefined) updateData.description = description;
       if (severity    !== undefined) updateData.severity    = severity;
-      if (status      !== undefined) updateData.status      = status;
+      if (status !== undefined) {
+        const validStatuses = ["open", "investigating", "resolved", "closed", "false_positive"];
+        if (!validStatuses.includes(status)) {
+          return res.status(400).json({ message: `Invalid status. Must be one of: ${validStatuses.join(", ")}` });
+        }
+        // Enforce forward-only state transitions (closed/false_positive are terminal)
+        const terminalStatuses = ["closed", "false_positive"];
+        if (terminalStatuses.includes(existingOffense.status) && existingOffense.status !== status) {
+          return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be transitioned` });
+        }
+        updateData.status = status;
+        if (status === "resolved" || status === "closed") updateData.resolvedAt = new Date();
+      }
       if (category    !== undefined) updateData.category    = category;
       if (source      !== undefined) updateData.source      = source;
       if (assignedTo  !== undefined) updateData.assignedTo  = assignedTo;

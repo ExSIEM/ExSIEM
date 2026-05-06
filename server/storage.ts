@@ -1270,16 +1270,17 @@ export class DatabaseStorage implements IStorage {
   }
 
   async linkLogToOffense(logId: string, offenseId: string): Promise<void> {
-    await db.insert(logOffenseMapping).values({
-      logId,
-      offenseId,
-      relevance: "related",
-      confidence: 75
+    await db.transaction(async (tx) => {
+      await tx.insert(logOffenseMapping).values({
+        logId,
+        offenseId,
+        relevance: "related",
+        confidence: 75
+      }).onConflictDoNothing();
+      await tx.execute(
+        sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${offenseId}`
+      );
     });
-    // Increment the offense's log count
-    await db.execute(
-      sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${offenseId}`
-    );
   }
 
   async getLogsByOffense(offenseId: string): Promise<SecurityLog[]> {

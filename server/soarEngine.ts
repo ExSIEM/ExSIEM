@@ -650,6 +650,21 @@ export async function checkPlaybookTriggers(
         if (Date.now() - playbook.lastExecutedAt.getTime() < cooldownMs) continue;
       }
 
+      // Dedup guard: skip if this playbook already fired for this entity in the last 5 minutes.
+      // Prevents two cluster workers from both executing the same playbook for the same alert.
+      if (entity.id) {
+        const recentExec = await db.execute(sql`
+          SELECT id FROM soar_playbook_executions
+          WHERE playbook_id        = ${playbook.id}
+            AND trigger_entity_id  = ${entity.id}
+            AND trigger_entity_type = ${entityType}
+            AND created_at         >= NOW() - INTERVAL '5 minutes'
+          LIMIT 1
+        `);
+        const recentRows = (recentExec as any).rows ?? (recentExec as any) ?? [];
+        if (recentRows.length > 0) continue;
+      }
+
       // Execute playbook asynchronously
       executePlaybook(
         playbook.id,
@@ -662,5 +677,27 @@ export async function checkPlaybookTriggers(
     }
   } catch (err: any) {
     slog.error(" checkPlaybookTriggers error:", err.message);
+  }
+}
+
+/**
+ * Called once on leader-worker startup.
+ * Marks any execution that was left in 'running' state (e.g. from a previous crash)
+ * as 'failed' so they don't appear stuck in the UI forever.
+ */
+export async function cleanupOrphanedExecutions(): Promise<void> {
+  try {
+    const result = await db.execute(sql`
+      UPDATE soar_playbook_executions
+         SET status        = 'failed',
+             error_message = 'Execution orphaned — process restarted before completion',
+             completed_at  = NOW()
+       WHERE status     = 'running'
+         AND started_at <= NOW() - INTERVAL '6 hours'
+    `);
+    const fixed = (result as any).rowCount ?? 0;
+    if (fixed > 0) slog.warn(`Cleaned up ${fixed} orphaned SOAR execution(s)`);
+  } catch (err: any) {
+    slog.warn("Orphaned SOAR execution cleanup failed", { error: err?.message });
   }
 }

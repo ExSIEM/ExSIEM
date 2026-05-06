@@ -19,6 +19,7 @@ import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
 import { startRetentionEnforcement } from "./retentionEngine";
+import { cleanupOrphanedExecutions } from "./soarEngine";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startArtifactLifecycle } from "./artifactLifecycle";
@@ -193,6 +194,9 @@ async function startServer(): Promise<void> {
 
       // Start dark web / credential monitoring (15-minute scan cycle)
       startDarkWebMonitor();
+
+      // Clean up any SOAR executions orphaned by a previous crash (leader worker only)
+      cleanupOrphanedExecutions().catch(() => {});
 
       // Start retention enforcement (hourly — deletes expired data per policy)
       startRetentionEnforcement();
