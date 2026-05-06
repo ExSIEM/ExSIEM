@@ -612,11 +612,37 @@ export async function checkPlaybookTriggers(
 
     for (const playbook of playbooks) {
       const conditions = (playbook.triggerConditions || {}) as any;
+      const severityRank: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 };
 
-      // Check severity match
+      // Exact severity match (legacy field)
       if (conditions.severity && entity.severity !== conditions.severity) continue;
-      // Check category match
+      // Minimum severity threshold
+      if (conditions.minSeverity) {
+        const required = severityRank[conditions.minSeverity] ?? 0;
+        const actual = severityRank[entity.severity] ?? 0;
+        if (actual < required) continue;
+      }
+      // Allowed severity list
+      if (conditions.alertSeverities?.length &&
+          !conditions.alertSeverities.includes(entity.severity)) continue;
+      // Exact category match (legacy field)
       if (conditions.category && entity.category !== conditions.category) continue;
+      // Single alertCategory
+      if (conditions.alertCategory &&
+          entity.category?.toLowerCase() !== conditions.alertCategory.toLowerCase()) continue;
+      // alertCategories list
+      if (conditions.alertCategories?.length &&
+          !conditions.alertCategories.some((c: string) =>
+            entity.category?.toLowerCase() === c.toLowerCase())) continue;
+      // Alert title substring or exact match
+      if (conditions.alertTitle &&
+          !entity.title?.toLowerCase().includes(conditions.alertTitle.toLowerCase())) continue;
+      // ruleNames list — match against correlationRuleId or title
+      if (conditions.ruleNames?.length) {
+        const titleMatch = conditions.ruleNames.some((n: string) =>
+          entity.title?.toLowerCase().includes(n.toLowerCase()));
+        if (!titleMatch) continue;
+      }
 
       // Check cooldown
       if (playbook.lastExecutedAt && playbook.cooldownMinutes) {
