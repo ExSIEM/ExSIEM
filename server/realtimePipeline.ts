@@ -190,17 +190,33 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
        ${groupByClause}
   )`;
 
-  const result = await db.execute(sql`
-    UPDATE correlation_rules
-       SET last_triggered = NOW(),
-           trigger_count  = COALESCE(trigger_count, 0) + 1
-     WHERE id = ${rule.id}
-       AND (last_triggered IS NULL OR last_triggered < ${windowStart})
-       AND ${countSubquery} >= ${rule.threshold}
-    RETURNING id
-  `);
+  // Use a transaction with SELECT FOR UPDATE to serialize concurrent workers on
+  // the same rule row, preventing MVCC snapshot races where multiple workers
+  // all see last_triggered IS NULL before any commit fires the update.
+  let fired = false;
+  await db.transaction(async (tx) => {
+    // Lock the rule row — other workers block here until this tx commits
+    const lockResult = await tx.execute(sql`
+      SELECT id FROM correlation_rules
+       WHERE id = ${rule.id}
+         AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+       FOR UPDATE SKIP LOCKED
+    `);
+    if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
 
-  const fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
+    // Now count with READ COMMITTED snapshot (safe — we hold the row lock)
+    const result = await tx.execute(sql`
+      UPDATE correlation_rules
+         SET last_triggered = NOW(),
+             trigger_count  = COALESCE(trigger_count, 0) + 1
+       WHERE id = ${rule.id}
+         AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+         AND ${countSubquery} >= ${rule.threshold}
+      RETURNING id
+    `);
+    fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
+  });
+
   if (fired) {
     pipelineStats.alertsCreated++;
     await createAlertFromRule(rule, log);
@@ -358,22 +374,11 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
 
         pipelineStats.correlationMatches++;
 
-        if (rule.threshold <= 1) {
-          // Pattern-match: fire immediately, update stats inline.
-          db.execute(
-            sql`UPDATE correlation_rules SET trigger_count = COALESCE(trigger_count, 0) + 1, last_triggered = NOW() WHERE id = ${rule.id}`
-          ).catch((_err: any) => plog.debug("Rule stat update failed", { ruleId: rule.id }));
-          pipelineStats.alertsCreated++;
-          createAlertFromRule(rule, log).catch((err: any) =>
-            plog.error(" Alert creation failed:", err.message)
-          );
-        } else {
-          // Threshold rule: DB-backed count aggregates across all cluster workers.
-          // fireIfThresholdMet handles the UPDATE atomically — no duplicate fires.
-          fireIfThresholdMet(rule, log).catch((err: any) =>
-            plog.error(" Threshold check failed:", err.message)
-          );
-        }
+        // All rules use fireIfThresholdMet — it serializes via FOR UPDATE SKIP LOCKED
+        // so only one cluster worker fires per time-window, preventing duplicate alerts.
+        fireIfThresholdMet(rule, log).catch((err: any) =>
+          plog.error(" Threshold check failed:", err.message)
+        );
       }
     }
   }
@@ -453,8 +458,16 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       plog.warn("WebSocket alert broadcast failed", { error: err.message });
     }
 
-    // Check SOAR playbook triggers for this alert
-    checkPlaybookTriggers("alert", alert, tenantId).catch(err => plog.warn("SOAR trigger failed", { error: (err as any)?.message }));
+    // Check SOAR playbook triggers — enrich alert with trigger log fields for variable resolution
+    const soarContext = {
+      ...alert,
+      sourceIp: triggerLog.sourceIp || triggerLog.source,
+      hostname: triggerLog.source,
+      user: triggerLog.userField,
+      source_ip: triggerLog.sourceIp || triggerLog.source,
+      network_destination: triggerLog.destinationIp,
+    };
+    checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn("SOAR trigger failed", { error: (err as any)?.message }));
 
     // Dispatch notifications for this alert
     dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn("Notification dispatch failed", { error: (err as any)?.message }));

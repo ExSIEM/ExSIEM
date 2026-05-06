@@ -108,8 +108,10 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
 
     switch (step.actionType) {
       case "block_ip": {
-        const ip = config.ip || context.sourceIp || context.triggerData?.sourceIp;
-        if (!ip) throw new Error("No IP address specified for block");
+        // Resolve from context if config.ip still contains an unresolved {{placeholder}}
+        const rawIp = config.ip && !String(config.ip).startsWith("{{") ? config.ip : null;
+        const ip = rawIp || context.sourceIp || context.triggerData?.sourceIp;
+        if (!ip || String(ip).startsWith("{{")) throw new Error("No IP address specified for block");
         // Record the block action — in production this would call firewall API
         output = {
           action: "ip_blocked",
@@ -133,7 +135,9 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       case "isolate_host": {
-        const host = config.hostname || config.ip || context.triggerData?.hostname;
+        const rawHost = config.hostname && !String(config.hostname).startsWith("{{") ? config.hostname
+          : config.ip && !String(config.ip).startsWith("{{") ? config.ip : null;
+        const host = rawHost || context.triggerData?.hostname;
         output = {
           action: "host_isolation_requested",
           host,
