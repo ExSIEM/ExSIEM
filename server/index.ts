@@ -47,6 +47,12 @@ import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
 import { registerBreachCalculatorRoutes } from "./breachCalculator";
 import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
 import { registerCommunityRoutes, startCommunitySyncCycle } from "./communityThreatNetwork";
+import { registerMitreCoverageRoutes } from "./mitreCoverageRoutes";
+import { registerExecutiveRiskRoutes } from "./executiveRiskRoutes";
+import { startSupplyChainMonitor } from "./supplyChainMonitor";
+import { registerSupplyChainRoutes } from "./supplyChainRoutes";
+import { startZeroTrustScheduler } from "./zeroTrustEngine";
+import { registerZeroTrustRoutes } from "./zeroTrustRoutes";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -102,6 +108,10 @@ async function startServer(): Promise<void> {
   registerBreachCalculatorRoutes(app);
   registerSOCGamificationRoutes(app);
   registerCommunityRoutes(app);
+  registerMitreCoverageRoutes(app);
+  registerExecutiveRiskRoutes(app);
+  registerSupplyChainRoutes(app);
+  registerZeroTrustRoutes(app);
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
@@ -245,6 +255,12 @@ async function startServer(): Promise<void> {
 
       // Start community threat intel sync (30-minute cycle — syncs IOCs with community network)
       startCommunitySyncCycle();
+
+      // Start supply chain risk monitor (15-minute scan cycle)
+      startSupplyChainMonitor();
+
+      // Start Zero Trust posture scheduler (weekly assessment cycle)
+      startZeroTrustScheduler();
     }
 
     // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)

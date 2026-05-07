@@ -1,0 +1,137 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { registerZeroTrustRoutes } from "./zeroTrustRoutes";
+// registerZeroTrustRoutes(app);
+
+import type { Express, Request, Response } from "express";
+import { isAuthenticated } from "./auth";
+import {
+  assessZeroTrust,
+  getLatestAssessment,
+  getAllAssessments,
+  type AssessmentResult,
+  type Gap,
+  type Improvement,
+} from "./zeroTrustEngine";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("zero-trust-routes");
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function getTenantId(req: Request): string {
+  const user = (req as any).user as { tenantId?: string; id?: string } | undefined;
+  return user?.tenantId ?? user?.id ?? "default";
+}
+
+// ── Route Registration ────────────────────────────────────────────────────────
+
+export function registerZeroTrustRoutes(app: Express): void {
+
+  /**
+   * GET /api/zero-trust/assessment
+   * Get the latest assessment. If none exists, auto-runs one.
+   */
+  app.get("/api/zero-trust/assessment", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const tenantId = getTenantId(req);
+
+      let assessment = await getLatestAssessment(tenantId);
+
+      // Auto-run if no assessment exists yet
+      if (!assessment) {
+        log.info("No prior assessment — running initial Zero Trust assessment", { tenantId });
+        assessment = await assessZeroTrust(tenantId);
+      }
+
+      res.json(assessment);
+    } catch (err: any) {
+      log.error("GET /api/zero-trust/assessment error:", { error: err?.message });
+      res.status(500).json({ message: "Failed to get assessment" });
+    }
+  });
+
+  /**
+   * POST /api/zero-trust/assess
+   * Trigger a fresh assessment.
+   */
+  app.post("/api/zero-trust/assess", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const tenantId = getTenantId(req);
+      log.info("Manual Zero Trust assessment triggered", { tenantId });
+
+      const assessment = await assessZeroTrust(tenantId);
+      res.json(assessment);
+    } catch (err: any) {
+      log.error("POST /api/zero-trust/assess error:", { error: err?.message });
+      res.status(500).json({ message: "Assessment failed: " + err?.message });
+    }
+  });
+
+  /**
+   * GET /api/zero-trust/history
+   * All historical assessments for the tenant (up to 52 weeks).
+   */
+  app.get("/api/zero-trust/history", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const tenantId = getTenantId(req);
+      const history = await getAllAssessments(tenantId);
+      res.json(history);
+    } catch (err: any) {
+      log.error("GET /api/zero-trust/history error:", { error: err?.message });
+      res.status(500).json({ message: "Failed to fetch assessment history" });
+    }
+  });
+
+  /**
+   * GET /api/zero-trust/gaps
+   * Returns just the gaps array from the latest assessment, sorted by impact.
+   * Useful for the Gaps & Recommendations panel.
+   */
+  app.get("/api/zero-trust/gaps", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const tenantId = getTenantId(req);
+      const assessment = await getLatestAssessment(tenantId);
+
+      if (!assessment) {
+        return res.json([]);
+      }
+
+      const impactOrder: Record<string, number> = { high: 0, medium: 1, low: 2 };
+      const sorted = [...(assessment.gaps as Gap[])].sort(
+        (a, b) => (impactOrder[a.impact] ?? 2) - (impactOrder[b.impact] ?? 2)
+      );
+
+      res.json(sorted);
+    } catch (err: any) {
+      log.error("GET /api/zero-trust/gaps error:", { error: err?.message });
+      res.status(500).json({ message: "Failed to fetch gaps" });
+    }
+  });
+
+  /**
+   * GET /api/zero-trust/roadmap
+   * Returns improvement actions sorted by estimated score gain (descending).
+   * This is the improvement roadmap.
+   */
+  app.get("/api/zero-trust/roadmap", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const tenantId = getTenantId(req);
+      const assessment = await getLatestAssessment(tenantId);
+
+      if (!assessment) {
+        return res.json([]);
+      }
+
+      const sorted = [...(assessment.improvements as Improvement[])].sort(
+        (a, b) => b.estimatedScoreGain - a.estimatedScoreGain
+      );
+
+      res.json(sorted);
+    } catch (err: any) {
+      log.error("GET /api/zero-trust/roadmap error:", { error: err?.message });
+      res.status(500).json({ message: "Failed to fetch roadmap" });
+    }
+  });
+
+  log.info("Zero Trust routes registered");
+}

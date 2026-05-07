@@ -1,0 +1,670 @@
+// INTEGRATION: import { registerMitreCoverageRoutes } from "./mitreCoverageRoutes"; registerMitreCoverageRoutes(app);
+// ADD ROUTE: app.get("/api/mitre-coverage", ...) etc
+
+import { sql, eq, gte, and, inArray } from "drizzle-orm";
+import { db } from "./db";
+import { alerts, correlationRules } from "@shared/schema";
+import { isAuthenticated } from "./auth";
+import type { Express, Request, Response } from "express";
+
+// ─── MITRE ATT&CK Framework Inline (all 14 tactics + ~200 techniques) ────────
+
+interface MitreTechnique {
+  id: string;
+  name: string;
+}
+
+interface MitreTactic {
+  id: string;
+  name: string;
+  techniques: MitreTechnique[];
+}
+
+const MITRE_FRAMEWORK: MitreTactic[] = [
+  {
+    id: "TA0001",
+    name: "Initial Access",
+    techniques: [
+      { id: "T1566",     name: "Phishing" },
+      { id: "T1566.001", name: "Spearphishing Attachment" },
+      { id: "T1566.002", name: "Spearphishing Link" },
+      { id: "T1566.003", name: "Spearphishing via Service" },
+      { id: "T1190",     name: "Exploit Public-Facing App" },
+      { id: "T1133",     name: "External Remote Services" },
+      { id: "T1200",     name: "Hardware Additions" },
+      { id: "T1091",     name: "Replication Through Removable Media" },
+      { id: "T1195",     name: "Supply Chain Compromise" },
+      { id: "T1195.001", name: "Compromise Software Dependencies" },
+      { id: "T1195.002", name: "Compromise Software Supply Chain" },
+      { id: "T1195.003", name: "Compromise Hardware Supply Chain" },
+      { id: "T1199",     name: "Trusted Relationship" },
+      { id: "T1078",     name: "Valid Accounts" },
+      { id: "T1078.001", name: "Default Accounts" },
+      { id: "T1078.002", name: "Domain Accounts" },
+      { id: "T1078.003", name: "Local Accounts" },
+      { id: "T1078.004", name: "Cloud Accounts" },
+    ],
+  },
+  {
+    id: "TA0002",
+    name: "Execution",
+    techniques: [
+      { id: "T1059",     name: "Command and Scripting Interpreter" },
+      { id: "T1059.001", name: "PowerShell" },
+      { id: "T1059.002", name: "AppleScript" },
+      { id: "T1059.003", name: "Windows Command Shell" },
+      { id: "T1059.004", name: "Unix Shell" },
+      { id: "T1059.005", name: "Visual Basic" },
+      { id: "T1059.006", name: "Python" },
+      { id: "T1059.007", name: "JavaScript" },
+      { id: "T1059.008", name: "Network Device CLI" },
+      { id: "T1203",     name: "Exploitation for Client Execution" },
+      { id: "T1559",     name: "Inter-Process Communication" },
+      { id: "T1106",     name: "Native API" },
+      { id: "T1053",     name: "Scheduled Task/Job" },
+      { id: "T1053.002", name: "At" },
+      { id: "T1053.005", name: "Scheduled Task" },
+      { id: "T1053.006", name: "Systemd Timers" },
+      { id: "T1129",     name: "Shared Modules" },
+      { id: "T1072",     name: "Software Deployment Tools" },
+      { id: "T1569",     name: "System Services" },
+      { id: "T1204",     name: "User Execution" },
+      { id: "T1047",     name: "Windows Management Instrumentation" },
+    ],
+  },
+  {
+    id: "TA0003",
+    name: "Persistence",
+    techniques: [
+      { id: "T1098",     name: "Account Manipulation" },
+      { id: "T1098.001", name: "Additional Cloud Credentials" },
+      { id: "T1098.002", name: "Additional Email Delegate Permissions" },
+      { id: "T1197",     name: "BITS Jobs" },
+      { id: "T1547",     name: "Boot or Logon Autostart Execution" },
+      { id: "T1547.001", name: "Registry Run Keys / Startup Folder" },
+      { id: "T1547.004", name: "Winlogon Helper DLL" },
+      { id: "T1037",     name: "Boot or Logon Initialization Scripts" },
+      { id: "T1176",     name: "Browser Extensions" },
+      { id: "T1554",     name: "Compromise Client Software Binary" },
+      { id: "T1136",     name: "Create Account" },
+      { id: "T1136.001", name: "Local Account" },
+      { id: "T1136.002", name: "Domain Account" },
+      { id: "T1136.003", name: "Cloud Account" },
+      { id: "T1543",     name: "Create or Modify System Process" },
+      { id: "T1546",     name: "Event Triggered Execution" },
+      { id: "T1133",     name: "External Remote Services" },
+      { id: "T1574",     name: "Hijack Execution Flow" },
+      { id: "T1525",     name: "Implant Internal Image" },
+      { id: "T1556",     name: "Modify Authentication Process" },
+      { id: "T1137",     name: "Office Application Startup" },
+      { id: "T1505",     name: "Server Software Component" },
+      { id: "T1078",     name: "Valid Accounts" },
+    ],
+  },
+  {
+    id: "TA0004",
+    name: "Privilege Escalation",
+    techniques: [
+      { id: "T1548",     name: "Abuse Elevation Control Mechanism" },
+      { id: "T1548.001", name: "Setuid and Setgid" },
+      { id: "T1548.002", name: "Bypass User Account Control" },
+      { id: "T1548.003", name: "Sudo and Sudo Caching" },
+      { id: "T1134",     name: "Access Token Manipulation" },
+      { id: "T1134.001", name: "Token Impersonation/Theft" },
+      { id: "T1134.002", name: "Create Process with Token" },
+      { id: "T1547",     name: "Boot or Logon Autostart Execution" },
+      { id: "T1037",     name: "Boot or Logon Initialization Scripts" },
+      { id: "T1543",     name: "Create or Modify System Process" },
+      { id: "T1484",     name: "Domain Policy Modification" },
+      { id: "T1611",     name: "Escape to Host" },
+      { id: "T1546",     name: "Event Triggered Execution" },
+      { id: "T1068",     name: "Exploitation for Privilege Escalation" },
+      { id: "T1574",     name: "Hijack Execution Flow" },
+      { id: "T1055",     name: "Process Injection" },
+      { id: "T1055.001", name: "Dynamic-link Library Injection" },
+      { id: "T1055.002", name: "Portable Executable Injection" },
+      { id: "T1053",     name: "Scheduled Task/Job" },
+      { id: "T1078",     name: "Valid Accounts" },
+    ],
+  },
+  {
+    id: "TA0005",
+    name: "Defense Evasion",
+    techniques: [
+      { id: "T1548",     name: "Abuse Elevation Control Mechanism" },
+      { id: "T1134",     name: "Access Token Manipulation" },
+      { id: "T1197",     name: "BITS Jobs" },
+      { id: "T1622",     name: "Debugger Evasion" },
+      { id: "T1140",     name: "Deobfuscate/Decode Files or Info" },
+      { id: "T1610",     name: "Deploy Container" },
+      { id: "T1006",     name: "Direct Volume Access" },
+      { id: "T1484",     name: "Domain Policy Modification" },
+      { id: "T1480",     name: "Execution Guardrails" },
+      { id: "T1211",     name: "Exploitation for Defense Evasion" },
+      { id: "T1222",     name: "File and Directory Permissions Modification" },
+      { id: "T1564",     name: "Hide Artifacts" },
+      { id: "T1574",     name: "Hijack Execution Flow" },
+      { id: "T1562",     name: "Impair Defenses" },
+      { id: "T1562.001", name: "Disable or Modify Tools" },
+      { id: "T1562.002", name: "Disable Windows Event Logging" },
+      { id: "T1562.004", name: "Disable or Modify System Firewall" },
+      { id: "T1070",     name: "Indicator Removal" },
+      { id: "T1070.001", name: "Clear Windows Event Logs" },
+      { id: "T1070.004", name: "File Deletion" },
+      { id: "T1202",     name: "Indirect Command Execution" },
+      { id: "T1036",     name: "Masquerading" },
+      { id: "T1556",     name: "Modify Authentication Process" },
+      { id: "T1112",     name: "Modify Registry" },
+      { id: "T1027",     name: "Obfuscated Files or Information" },
+      { id: "T1542",     name: "Pre-OS Boot" },
+      { id: "T1055",     name: "Process Injection" },
+      { id: "T1207",     name: "Rogue Domain Controller" },
+      { id: "T1014",     name: "Rootkit" },
+      { id: "T1218",     name: "System Binary Proxy Execution" },
+      { id: "T1553",     name: "Subvert Trust Controls" },
+      { id: "T1078",     name: "Valid Accounts" },
+      { id: "T1497",     name: "Virtualization/Sandbox Evasion" },
+    ],
+  },
+  {
+    id: "TA0006",
+    name: "Credential Access",
+    techniques: [
+      { id: "T1110",     name: "Brute Force" },
+      { id: "T1110.001", name: "Password Guessing" },
+      { id: "T1110.002", name: "Password Cracking" },
+      { id: "T1110.003", name: "Password Spraying" },
+      { id: "T1110.004", name: "Credential Stuffing" },
+      { id: "T1555",     name: "Credentials from Password Stores" },
+      { id: "T1212",     name: "Exploitation for Credential Access" },
+      { id: "T1187",     name: "Forced Authentication" },
+      { id: "T1606",     name: "Forge Web Credentials" },
+      { id: "T1056",     name: "Input Capture" },
+      { id: "T1056.001", name: "Keylogging" },
+      { id: "T1556",     name: "Modify Authentication Process" },
+      { id: "T1111",     name: "Multi-Factor Authentication Interception" },
+      { id: "T1621",     name: "Multi-Factor Authentication Request Generation" },
+      { id: "T1040",     name: "Network Sniffing" },
+      { id: "T1003",     name: "OS Credential Dumping" },
+      { id: "T1003.001", name: "LSASS Memory" },
+      { id: "T1003.002", name: "Security Account Manager" },
+      { id: "T1003.003", name: "NTDS" },
+      { id: "T1003.006", name: "DCSync" },
+      { id: "T1528",     name: "Steal Application Access Token" },
+      { id: "T1558",     name: "Steal or Forge Kerberos Tickets" },
+      { id: "T1558.001", name: "Golden Ticket" },
+      { id: "T1558.003", name: "Kerberoasting" },
+      { id: "T1539",     name: "Steal Web Session Cookie" },
+    ],
+  },
+  {
+    id: "TA0007",
+    name: "Discovery",
+    techniques: [
+      { id: "T1087",     name: "Account Discovery" },
+      { id: "T1087.001", name: "Local Account" },
+      { id: "T1087.002", name: "Domain Account" },
+      { id: "T1010",     name: "Application Window Discovery" },
+      { id: "T1217",     name: "Browser Bookmark Discovery" },
+      { id: "T1580",     name: "Cloud Infrastructure Discovery" },
+      { id: "T1538",     name: "Cloud Service Dashboard" },
+      { id: "T1526",     name: "Cloud Service Discovery" },
+      { id: "T1613",     name: "Container and Resource Discovery" },
+      { id: "T1622",     name: "Debugger Evasion" },
+      { id: "T1652",     name: "Device Driver Discovery" },
+      { id: "T1482",     name: "Domain Trust Discovery" },
+      { id: "T1083",     name: "File and Directory Discovery" },
+      { id: "T1615",     name: "Group Policy Discovery" },
+      { id: "T1654",     name: "Log Enumeration" },
+      { id: "T1046",     name: "Network Service Discovery" },
+      { id: "T1135",     name: "Network Share Discovery" },
+      { id: "T1040",     name: "Network Sniffing" },
+      { id: "T1201",     name: "Password Policy Discovery" },
+      { id: "T1120",     name: "Peripheral Device Discovery" },
+      { id: "T1069",     name: "Permission Groups Discovery" },
+      { id: "T1057",     name: "Process Discovery" },
+      { id: "T1012",     name: "Query Registry" },
+      { id: "T1018",     name: "Remote System Discovery" },
+      { id: "T1518",     name: "Software Discovery" },
+      { id: "T1082",     name: "System Information Discovery" },
+      { id: "T1614",     name: "System Location Discovery" },
+      { id: "T1016",     name: "System Network Configuration Discovery" },
+      { id: "T1049",     name: "System Network Connections Discovery" },
+      { id: "T1033",     name: "System Owner/User Discovery" },
+      { id: "T1007",     name: "System Service Discovery" },
+      { id: "T1124",     name: "System Time Discovery" },
+      { id: "T1497",     name: "Virtualization/Sandbox Evasion" },
+    ],
+  },
+  {
+    id: "TA0008",
+    name: "Lateral Movement",
+    techniques: [
+      { id: "T1210",     name: "Exploitation of Remote Services" },
+      { id: "T1534",     name: "Internal Spearphishing" },
+      { id: "T1570",     name: "Lateral Tool Transfer" },
+      { id: "T1563",     name: "Remote Service Session Hijacking" },
+      { id: "T1563.001", name: "SSH Hijacking" },
+      { id: "T1563.002", name: "RDP Hijacking" },
+      { id: "T1021",     name: "Remote Services" },
+      { id: "T1021.001", name: "Remote Desktop Protocol" },
+      { id: "T1021.002", name: "SMB/Windows Admin Shares" },
+      { id: "T1021.004", name: "SSH" },
+      { id: "T1021.006", name: "Windows Remote Management" },
+      { id: "T1091",     name: "Replication Through Removable Media" },
+      { id: "T1072",     name: "Software Deployment Tools" },
+      { id: "T1080",     name: "Taint Shared Content" },
+      { id: "T1550",     name: "Use Alternate Authentication Material" },
+      { id: "T1550.001", name: "Application Access Token" },
+      { id: "T1550.002", name: "Pass the Hash" },
+      { id: "T1550.003", name: "Pass the Ticket" },
+    ],
+  },
+  {
+    id: "TA0009",
+    name: "Collection",
+    techniques: [
+      { id: "T1560",     name: "Archive Collected Data" },
+      { id: "T1123",     name: "Audio Capture" },
+      { id: "T1119",     name: "Automated Collection" },
+      { id: "T1115",     name: "Clipboard Data" },
+      { id: "T1530",     name: "Data from Cloud Storage" },
+      { id: "T1602",     name: "Data from Configuration Repository" },
+      { id: "T1213",     name: "Data from Information Repositories" },
+      { id: "T1213.001", name: "Confluence" },
+      { id: "T1213.002", name: "Sharepoint" },
+      { id: "T1005",     name: "Data from Local System" },
+      { id: "T1039",     name: "Data from Network Shared Drive" },
+      { id: "T1025",     name: "Data from Removable Media" },
+      { id: "T1074",     name: "Data Staged" },
+      { id: "T1114",     name: "Email Collection" },
+      { id: "T1056",     name: "Input Capture" },
+      { id: "T1185",     name: "Browser Session Hijacking" },
+      { id: "T1113",     name: "Screen Capture" },
+      { id: "T1125",     name: "Video Capture" },
+    ],
+  },
+  {
+    id: "TA0011",
+    name: "Command and Control",
+    techniques: [
+      { id: "T1071",     name: "Application Layer Protocol" },
+      { id: "T1071.001", name: "Web Protocols" },
+      { id: "T1071.002", name: "File Transfer Protocols" },
+      { id: "T1071.003", name: "Mail Protocols" },
+      { id: "T1071.004", name: "DNS" },
+      { id: "T1092",     name: "Communication Through Removable Media" },
+      { id: "T1132",     name: "Data Encoding" },
+      { id: "T1001",     name: "Data Obfuscation" },
+      { id: "T1568",     name: "Dynamic Resolution" },
+      { id: "T1573",     name: "Encrypted Channel" },
+      { id: "T1008",     name: "Fallback Channels" },
+      { id: "T1105",     name: "Ingress Tool Transfer" },
+      { id: "T1104",     name: "Multi-Stage Channels" },
+      { id: "T1095",     name: "Non-Application Layer Protocol" },
+      { id: "T1571",     name: "Non-Standard Port" },
+      { id: "T1572",     name: "Protocol Tunneling" },
+      { id: "T1090",     name: "Proxy" },
+      { id: "T1090.001", name: "Internal Proxy" },
+      { id: "T1090.002", name: "External Proxy" },
+      { id: "T1090.003", name: "Multi-hop Proxy" },
+      { id: "T1090.004", name: "Domain Fronting" },
+      { id: "T1219",     name: "Remote Access Software" },
+      { id: "T1205",     name: "Traffic Signaling" },
+      { id: "T1102",     name: "Web Service" },
+    ],
+  },
+  {
+    id: "TA0010",
+    name: "Exfiltration",
+    techniques: [
+      { id: "T1020",     name: "Automated Exfiltration" },
+      { id: "T1030",     name: "Data Transfer Size Limits" },
+      { id: "T1048",     name: "Exfiltration Over Alternative Protocol" },
+      { id: "T1048.001", name: "Exfil Over Symmetric Encrypted Non-C2" },
+      { id: "T1048.002", name: "Exfil Over Asymmetric Encrypted Non-C2" },
+      { id: "T1048.003", name: "Exfil Over Unencrypted Non-C2 Protocol" },
+      { id: "T1041",     name: "Exfiltration Over C2 Channel" },
+      { id: "T1011",     name: "Exfiltration Over Other Network Medium" },
+      { id: "T1052",     name: "Exfiltration Over Physical Medium" },
+      { id: "T1567",     name: "Exfiltration Over Web Service" },
+      { id: "T1567.001", name: "Exfil to Code Repository" },
+      { id: "T1567.002", name: "Exfil to Cloud Storage" },
+      { id: "T1029",     name: "Scheduled Transfer" },
+      { id: "T1537",     name: "Transfer Data to Cloud Account" },
+      { id: "T1022",     name: "Data Encrypted" },
+    ],
+  },
+  {
+    id: "TA0040",
+    name: "Impact",
+    techniques: [
+      { id: "T1531",     name: "Account Access Removal" },
+      { id: "T1485",     name: "Data Destruction" },
+      { id: "T1486",     name: "Data Encrypted for Impact" },
+      { id: "T1565",     name: "Data Manipulation" },
+      { id: "T1491",     name: "Defacement" },
+      { id: "T1561",     name: "Disk Wipe" },
+      { id: "T1499",     name: "Endpoint Denial of Service" },
+      { id: "T1657",     name: "Financial Theft" },
+      { id: "T1495",     name: "Firmware Corruption" },
+      { id: "T1490",     name: "Inhibit System Recovery" },
+      { id: "T1498",     name: "Network Denial of Service" },
+      { id: "T1496",     name: "Resource Hijacking" },
+      { id: "T1489",     name: "Service Stop" },
+      { id: "T1529",     name: "System Shutdown/Reboot" },
+      { id: "T1488",     name: "Disk Content Wipe" },
+      { id: "T1469",     name: "Adversary-in-the-Middle" },
+    ],
+  },
+  {
+    id: "TA0042",
+    name: "Resource Development",
+    techniques: [
+      { id: "T1583",     name: "Acquire Infrastructure" },
+      { id: "T1583.001", name: "Domains" },
+      { id: "T1583.002", name: "DNS Server" },
+      { id: "T1583.003", name: "Virtual Private Server" },
+      { id: "T1583.004", name: "Server" },
+      { id: "T1583.005", name: "Botnet" },
+      { id: "T1583.006", name: "Web Services" },
+      { id: "T1586",     name: "Compromise Accounts" },
+      { id: "T1584",     name: "Compromise Infrastructure" },
+      { id: "T1587",     name: "Develop Capabilities" },
+      { id: "T1585",     name: "Establish Accounts" },
+      { id: "T1588",     name: "Obtain Capabilities" },
+      { id: "T1588.001", name: "Malware" },
+      { id: "T1588.002", name: "Tool" },
+      { id: "T1588.003", name: "Code Signing Certificates" },
+      { id: "T1608",     name: "Stage Capabilities" },
+    ],
+  },
+  {
+    id: "TA0043",
+    name: "Reconnaissance",
+    techniques: [
+      { id: "T1595",     name: "Active Scanning" },
+      { id: "T1595.001", name: "Scanning IP Blocks" },
+      { id: "T1595.002", name: "Vulnerability Scanning" },
+      { id: "T1592",     name: "Gather Victim Host Info" },
+      { id: "T1589",     name: "Gather Victim Identity Info" },
+      { id: "T1590",     name: "Gather Victim Network Info" },
+      { id: "T1591",     name: "Gather Victim Org Info" },
+      { id: "T1598",     name: "Phishing for Information" },
+      { id: "T1597",     name: "Search Closed Sources" },
+      { id: "T1596",     name: "Search Open Technical Databases" },
+      { id: "T1593",     name: "Search Open Websites/Domains" },
+      { id: "T1594",     name: "Search Victim-Owned Websites" },
+      { id: "T1656",     name: "Impersonation" },
+      { id: "T1650",     name: "Acquire Access" },
+      { id: "T1651",     name: "Cloud Administration Command" },
+      { id: "T1653",     name: "Power Settings" },
+    ],
+  },
+];
+
+// CISA KEV priority list — most exploited techniques in the wild
+const CISA_KEV_PRIORITY: Record<string, number> = {
+  "T1190": 10, "T1133": 9,  "T1059.001": 9, "T1003.001": 9, "T1566.001": 9,
+  "T1078":  9, "T1055":  8, "T1059.003":  8, "T1486":      8, "T1110.003": 8,
+  "T1021.001": 8, "T1021.002": 8, "T1562.001": 7, "T1070.001": 7, "T1047": 7,
+  "T1059": 7, "T1003": 7, "T1558.003": 7, "T1550.002": 7, "T1218": 6,
+  "T1036": 6, "T1027": 6, "T1070.004": 6, "T1112": 6, "T1548.002": 6,
+  "T1210": 8, "T1068": 8, "T1499": 7, "T1496": 6,
+  "T1485": 7, "T1490": 7, "T1041": 6, "T1071.001": 6, "T1572": 6,
+};
+
+// ─── Coverage computation ─────────────────────────────────────────────────────
+
+interface TechniqueStats {
+  alertCount: number;
+  ruleCount: number;
+  lastDetected: string | null;
+}
+
+async function computeCoverage(tenantId: string): Promise<Map<string, TechniqueStats>> {
+  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const stats = new Map<string, TechniqueStats>();
+
+  // Initialise all techniques to zero
+  for (const tactic of MITRE_FRAMEWORK) {
+    for (const technique of tactic.techniques) {
+      if (!stats.has(technique.id)) {
+        stats.set(technique.id, { alertCount: 0, ruleCount: 0, lastDetected: null });
+      }
+    }
+  }
+
+  // ── Correlation rules coverage ────────────────────────────────────────────
+  try {
+    const rules = await db
+      .select({
+        mitreTechniqueIds: correlationRules.mitreTechniqueIds,
+        isEnabled: correlationRules.isEnabled,
+      })
+      .from(correlationRules)
+      .where(eq(correlationRules.tenantId, tenantId));
+
+    for (const rule of rules) {
+      if (!rule.isEnabled) continue;
+      const techIds: string[] = rule.mitreTechniqueIds ?? [];
+      for (const tid of techIds) {
+        const canonical = tid.trim().toUpperCase();
+        // Match T1234 or T1234.001 patterns — normalise
+        const key = canonical.replace(/^(T\d{4}(?:\.\d{3})?).*$/, "$1");
+        const existing = stats.get(key);
+        if (existing) {
+          existing.ruleCount += 1;
+        }
+      }
+    }
+  } catch (_e) {
+    // Table may not exist yet — gracefully skip
+  }
+
+  // ── Alerts coverage (last 30 days) ───────────────────────────────────────
+  try {
+    const recentAlerts = await db
+      .select({
+        mitreTechniqueIds: alerts.mitreTechniqueIds,
+        createdAt: alerts.createdAt,
+      })
+      .from(alerts)
+      .where(
+        and(
+          eq(alerts.tenantId, tenantId),
+          gte(alerts.createdAt, thirtyDaysAgo),
+        )
+      )
+      .limit(5000);
+
+    for (const alert of recentAlerts) {
+      const techIds: string[] = alert.mitreTechniqueIds ?? [];
+      for (const tid of techIds) {
+        const key = tid.trim().toUpperCase().replace(/^(T\d{4}(?:\.\d{3})?).*$/, "$1");
+        const existing = stats.get(key);
+        if (existing) {
+          existing.alertCount += 1;
+          const alertDate = alert.createdAt ? alert.createdAt.toISOString() : null;
+          if (!existing.lastDetected || (alertDate && alertDate > existing.lastDetected)) {
+            existing.lastDetected = alertDate;
+          }
+        }
+      }
+    }
+  } catch (_e) {
+    // gracefully skip
+  }
+
+  return stats;
+}
+
+// ─── Route registration ───────────────────────────────────────────────────────
+
+export function registerMitreCoverageRoutes(app: Express): void {
+
+  // GET /api/mitre-coverage
+  app.get("/api/mitre-coverage", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const user = (req as any).user;
+      const tenantId: string = user?.tenantId ?? "default";
+      const stats = await computeCoverage(tenantId);
+
+      let totalTechniques = 0;
+      let coveredTechniques = 0;
+      const criticalGaps: string[] = [];
+      const strongCoverage: string[] = [];
+
+      const tactics = MITRE_FRAMEWORK.map((tactic) => ({
+        id: tactic.id,
+        name: tactic.name,
+        techniques: tactic.techniques.map((technique) => {
+          const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
+          const covered = s.ruleCount > 0 || s.alertCount > 0;
+          totalTechniques++;
+          if (covered) coveredTechniques++;
+
+          // Identify critical gaps — high-KEV-priority uncovered
+          const kevPriority = CISA_KEV_PRIORITY[technique.id] ?? 0;
+          if (!covered && kevPriority >= 8) criticalGaps.push(`${technique.id} - ${technique.name}`);
+          if (s.alertCount >= 6) strongCoverage.push(`${technique.id} - ${technique.name}`);
+
+          return {
+            id: technique.id,
+            name: technique.name,
+            covered,
+            alertCount: s.alertCount,
+            ruleCount: s.ruleCount,
+            lastDetected: s.lastDetected,
+          };
+        }),
+      }));
+
+      const coveragePercent = totalTechniques > 0
+        ? Math.round((coveredTechniques / totalTechniques) * 100)
+        : 0;
+
+      res.json({
+        tactics,
+        summary: {
+          totalTechniques,
+          coveredTechniques,
+          coveragePercent,
+          criticalGaps: criticalGaps.slice(0, 20),
+          strongCoverage: strongCoverage.slice(0, 20),
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message ?? "Internal server error" });
+    }
+  });
+
+  // GET /api/mitre-coverage/gaps
+  app.get("/api/mitre-coverage/gaps", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const user = (req as any).user;
+      const tenantId: string = user?.tenantId ?? "default";
+      const stats = await computeCoverage(tenantId);
+
+      interface Gap {
+        id: string;
+        name: string;
+        tacticId: string;
+        tacticName: string;
+        kevPriority: number;
+        recommendedRuleType: string;
+      }
+
+      const gaps: Gap[] = [];
+      for (const tactic of MITRE_FRAMEWORK) {
+        for (const technique of tactic.techniques) {
+          const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
+          const covered = s.ruleCount > 0 || s.alertCount > 0;
+          if (!covered) {
+            const kevPriority = CISA_KEV_PRIORITY[technique.id] ?? 0;
+            const recommendedRuleType = getRecommendedRuleType(technique.id);
+            gaps.push({
+              id: technique.id,
+              name: technique.name,
+              tacticId: tactic.id,
+              tacticName: tactic.name,
+              kevPriority,
+              recommendedRuleType,
+            });
+          }
+        }
+      }
+
+      // Sort by KEV priority descending
+      gaps.sort((a, b) => b.kevPriority - a.kevPriority);
+
+      res.json({ gaps });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message ?? "Internal server error" });
+    }
+  });
+
+  // GET /api/mitre-coverage/export
+  app.get("/api/mitre-coverage/export", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const user = (req as any).user;
+      const tenantId: string = user?.tenantId ?? "default";
+      const stats = await computeCoverage(tenantId);
+
+      const rows: string[] = [
+        "Tactic ID,Tactic Name,Technique ID,Technique Name,Covered,Alert Count (30d),Rule Count,Last Detected,CISA KEV Priority",
+      ];
+
+      for (const tactic of MITRE_FRAMEWORK) {
+        for (const technique of tactic.techniques) {
+          const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
+          const covered = s.ruleCount > 0 || s.alertCount > 0;
+          const kev = CISA_KEV_PRIORITY[technique.id] ?? 0;
+          rows.push(
+            [
+              tactic.id,
+              `"${tactic.name}"`,
+              technique.id,
+              `"${technique.name}"`,
+              covered ? "Yes" : "No",
+              s.alertCount,
+              s.ruleCount,
+              s.lastDetected ?? "",
+              kev,
+            ].join(",")
+          );
+        }
+      }
+
+      const csv = rows.join("\n");
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", `attachment; filename="mitre-coverage-${new Date().toISOString().split("T")[0]}.csv"`);
+      res.send(csv);
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message ?? "Internal server error" });
+    }
+  });
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function getRecommendedRuleType(techniqueId: string): string {
+  const map: Record<string, string> = {
+    "T1059": "Threshold — command execution spikes",
+    "T1078": "Anomaly — impossible travel / off-hours login",
+    "T1003": "Pattern Match — LSASS access / mimikatz strings",
+    "T1110": "Threshold — failed auth count",
+    "T1021": "Sequence — lateral movement chain",
+    "T1190": "Pattern Match — exploit signatures",
+    "T1566": "Pattern Match — phishing indicators",
+    "T1486": "Pattern Match — ransom extension changes",
+    "T1041": "Threshold — high outbound volume",
+    "T1055": "Pattern Match — injection signatures",
+    "T1562": "Sequence — defence tool disabled then attack",
+    "T1070": "Pattern Match — log clearing events",
+  };
+
+  // Match on base technique ID (first 5 chars of T1xxx)
+  const base = techniqueId.substring(0, 5);
+  return map[base] ?? map[techniqueId] ?? "Pattern Match — behavioural rule";
+}

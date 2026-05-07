@@ -1,0 +1,731 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { startSupplyChainMonitor } from "./supplyChainMonitor";
+// import { registerSupplyChainRoutes } from "./supplyChainRoutes";
+// (in startServer, after registerCommunityRoutes):
+//   startSupplyChainMonitor();
+//   registerSupplyChainRoutes(app);
+
+/**
+ * ExSIEM Supply Chain Risk Monitor v1.0.0
+ *
+ * Detects supply chain compromise indicators in ingested log data.
+ * Runs a full scan every 15 minutes across security_logs for behavioral
+ * patterns that indicate package manager abuse, build tool compromise,
+ * CI/CD infiltration, typosquatting, and SolarWinds-style beaconing.
+ *
+ * Detection categories (MITRE ATT&CK aligned):
+ *   T1195 - Supply Chain Compromise
+ *   T1072 - Software Deployment Tools
+ *   T1553 - Subvert Trust Controls
+ *   T1546 - Event Triggered Execution
+ */
+
+import {
+  pgTable, text, varchar, timestamp, jsonb, index,
+} from "drizzle-orm/pg-core";
+import { sql, eq, and, desc, gte, or, ilike } from "drizzle-orm";
+import { randomUUID } from "crypto";
+import { db } from "./db";
+import { tenants, securityLogs, alerts } from "@shared/schema";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("supply-chain");
+
+// ── Schema (inline, auto-created) ─────────────────────────────────────────────
+
+export const supplyChainRisks = pgTable("supply_chain_risks", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  riskType: text("risk_type", {
+    enum: [
+      "malicious_package",
+      "compromised_dependency",
+      "build_tool_anomaly",
+      "ci_cd_compromise",
+      "update_mechanism_abuse",
+      "typosquat",
+      "dependency_confusion",
+    ],
+  }).notNull(),
+  severity: text("severity", {
+    enum: ["critical", "high", "medium", "low"],
+  }).notNull(),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  affectedComponent: text("affected_component").notNull(),
+  evidence: jsonb("evidence").notNull().default({}),
+  iocMatches: jsonb("ioc_matches").notNull().default([]),
+  status: text("status", {
+    enum: ["active", "investigating", "resolved", "false_positive"],
+  }).notNull().default("active"),
+  detectedAt: timestamp("detected_at").defaultNow(),
+  resolvedAt: timestamp("resolved_at"),
+  alertId: varchar("alert_id"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_supply_chain_risks_tenant").on(table.tenantId),
+  index("idx_supply_chain_risks_status").on(table.status),
+  index("idx_supply_chain_risks_severity").on(table.severity),
+  index("idx_supply_chain_risks_type").on(table.riskType),
+]);
+
+export type SupplyChainRisk = typeof supplyChainRisks.$inferSelect;
+
+export const supplyChainAllowlist = pgTable("supply_chain_allowlist", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  hostname: text("hostname").notNull(),
+  description: text("description"),
+  addedBy: varchar("added_by"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("idx_supply_chain_allowlist_tenant").on(table.tenantId),
+]);
+
+// ── DB Initialization ─────────────────────────────────────────────────────────
+
+async function ensureTablesExist(): Promise<void> {
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS supply_chain_risks (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
+        risk_type text NOT NULL,
+        severity text NOT NULL,
+        title text NOT NULL,
+        description text NOT NULL,
+        affected_component text NOT NULL,
+        evidence jsonb NOT NULL DEFAULT '{}',
+        ioc_matches jsonb NOT NULL DEFAULT '[]',
+        status text NOT NULL DEFAULT 'active',
+        detected_at timestamp DEFAULT now(),
+        resolved_at timestamp,
+        alert_id varchar,
+        created_at timestamp DEFAULT now(),
+        updated_at timestamp DEFAULT now()
+      )
+    `);
+
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS supply_chain_allowlist (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
+        hostname text NOT NULL,
+        description text,
+        added_by varchar,
+        created_at timestamp DEFAULT now()
+      )
+    `);
+
+    // Scan metadata table for tracking scan history
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS supply_chain_scans (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
+        scanned_at timestamp DEFAULT now(),
+        logs_analyzed integer NOT NULL DEFAULT 0,
+        risks_found integer NOT NULL DEFAULT 0,
+        scan_duration_ms integer NOT NULL DEFAULT 0
+      )
+    `);
+  } catch (err) {
+    log.error("Failed to ensure supply_chain tables:", { error: (err as any)?.message });
+  }
+}
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+/** Safe package registry hostnames — always allowed */
+const SAFE_REGISTRIES = new Set([
+  "registry.npmjs.org",
+  "pypi.org",
+  "rubygems.org",
+  "crates.io",
+  "nuget.org",
+  "pkg.go.dev",
+  "maven.org",
+  "repo.maven.apache.org",
+  "central.maven.org",
+  "plugins.gradle.org",
+  "jitpack.io",
+  "dl.google.com",
+  "storage.googleapis.com",
+  "github.com",
+  "raw.githubusercontent.com",
+  "api.github.com",
+  "gitlab.com",
+  "bitbucket.org",
+]);
+
+/** Popular packages — typosquats within edit distance ≤ 2 are flagged */
+const POPULAR_PACKAGES = [
+  "lodash", "express", "react", "react-dom", "vue", "angular",
+  "webpack", "babel", "eslint", "typescript", "axios", "moment",
+  "django", "flask", "requests", "numpy", "pandas", "tensorflow",
+  "pytorch", "scipy", "sqlalchemy", "fastapi", "pydantic",
+  "rails", "sinatra", "bundler", "devise", "nokogiri",
+  "tokio", "serde", "actix", "reqwest", "hyper",
+  "log4j", "spring", "jackson", "guava", "mockito",
+];
+
+/** CI/CD process indicators */
+const CICD_PROCESSES = [
+  "jenkins", "gitlab-runner", "github-actions", "circleci",
+  "teamcity", "bamboo", "drone", "travis", "buildkite",
+  "argo", "tekton", "spinnaker",
+];
+
+/** Package manager processes */
+const PKG_MANAGERS = ["npm", "pip", "pip3", "gem", "cargo", "nuget", "yarn", "pnpm", "poetry", "conda"];
+
+/** Shell indicators that package managers should NOT spawn in production */
+const SHELL_INDICATORS = ["/bin/bash", "/bin/sh", "/bin/zsh", "cmd.exe", "powershell.exe", "pwsh.exe"];
+
+/** CDN-like TLDs that SolarWinds-style beaconing uses */
+const BEACONING_TLD_PATTERNS = [
+  /cdn\d*\./,
+  /update\d*\./,
+  /sync\d*\./,
+  /telemetry\d*\./,
+  /metrics\d*\./,
+  /stat[s]?\d*\./,
+  /analytics\d*\./,
+];
+
+// ── Levenshtein Distance (for typosquat detection) ────────────────────────────
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, (_, i) =>
+    Array.from({ length: n + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0))
+  );
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      dp[i][j] = a[i - 1] === b[j - 1]
+        ? dp[i - 1][j - 1]
+        : 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
+    }
+  }
+  return dp[m][n];
+}
+
+function isTyposquat(packageName: string): { isTyposquat: boolean; target?: string; distance?: number } {
+  const clean = packageName.toLowerCase().replace(/[-_]/g, "");
+  for (const popular of POPULAR_PACKAGES) {
+    const cleanPopular = popular.replace(/[-_]/g, "");
+    if (clean === cleanPopular) return { isTyposquat: false }; // exact match = legitimate
+    const dist = levenshtein(clean, cleanPopular);
+    if (dist > 0 && dist <= 2) {
+      return { isTyposquat: true, target: popular, distance: dist };
+    }
+  }
+  return { isTyposquat: false };
+}
+
+// ── Detection Engine ──────────────────────────────────────────────────────────
+
+interface DetectedRisk {
+  riskType: SupplyChainRisk["riskType"];
+  severity: SupplyChainRisk["severity"];
+  title: string;
+  description: string;
+  affectedComponent: string;
+  evidence: Record<string, any>;
+  iocMatches: any[];
+  logIds: string[];
+}
+
+/**
+ * Analyze a batch of recent security logs for supply chain indicators.
+ */
+async function detectRisksInLogs(
+  tenantId: string,
+  windowMinutes: number,
+  customAllowlist: Set<string>
+): Promise<DetectedRisk[]> {
+  const detected: DetectedRisk[] = [];
+  const since = new Date(Date.now() - windowMinutes * 60 * 1000);
+
+  // Fetch recent logs — we look at message + source fields
+  const recentLogs = await db
+    .select({
+      id: securityLogs.id,
+      message: securityLogs.message,
+      source: securityLogs.source,
+      sourceIp: securityLogs.sourceIp,
+      category: securityLogs.category,
+      action: securityLogs.action,
+      rawPayload: securityLogs.rawPayload,
+      timestamp: securityLogs.timestamp,
+    })
+    .from(securityLogs)
+    .where(
+      and(
+        eq(securityLogs.tenantId, tenantId),
+        gte(securityLogs.timestamp, since)
+      )
+    )
+    .orderBy(desc(securityLogs.timestamp))
+    .limit(5000);
+
+  // ── Detection 1: Typosquat package names ────────────────────────────────────
+  const typosquatLogs: typeof recentLogs = [];
+  for (const logEntry of recentLogs) {
+    const text = logEntry.message.toLowerCase();
+    // Look for install commands
+    const installMatch = text.match(
+      /(?:npm install|pip install|gem install|cargo install|install-package|nuget install)\s+([\w@/.-]+)/i
+    );
+    if (!installMatch) continue;
+    const packageName = installMatch[1].replace(/^@[\w-]+\//, ""); // strip scope for check
+    const squat = isTyposquat(packageName);
+    if (squat.isTyposquat) {
+      typosquatLogs.push(logEntry);
+      detected.push({
+        riskType: "typosquat",
+        severity: "high",
+        title: `Potential typosquat package: "${installMatch[1]}"`,
+        description: `Package "${installMatch[1]}" is within edit distance ${squat.distance} of popular package "${squat.target}". This is a common supply chain attack vector.`,
+        affectedComponent: installMatch[1],
+        evidence: {
+          logIds: [logEntry.id],
+          matchedPackage: installMatch[1],
+          targetPackage: squat.target,
+          editDistance: squat.distance,
+          logSource: logEntry.source,
+          timestamp: logEntry.timestamp,
+        },
+        iocMatches: [{ type: "package_name", value: installMatch[1] }],
+        logIds: [logEntry.id],
+      });
+    }
+  }
+
+  // ── Detection 2: Package install from non-registry URLs ─────────────────────
+  const urlInstallPattern = /(?:npm install|pip install|yarn add|cargo install)\s+.*(?:http[s]?:\/\/)([\w.-]+)/i;
+  const nonRegistryInstalls: Array<{ logId: string; url: string; source: string }> = [];
+
+  for (const logEntry of recentLogs) {
+    const match = logEntry.message.match(urlInstallPattern);
+    if (!match) continue;
+    const hostname = match[1].toLowerCase();
+    if (!SAFE_REGISTRIES.has(hostname) && !customAllowlist.has(hostname)) {
+      nonRegistryInstalls.push({ logId: logEntry.id, url: match[0], source: logEntry.source });
+    }
+  }
+
+  if (nonRegistryInstalls.length > 0) {
+    const first = nonRegistryInstalls[0];
+    detected.push({
+      riskType: "malicious_package",
+      severity: "critical",
+      title: `Package installation from non-registry URL`,
+      description: `${nonRegistryInstalls.length} log event(s) show package installations from URLs not in the approved registry allowlist. This may indicate a compromised build environment or malicious package injection.`,
+      affectedComponent: first.source,
+      evidence: {
+        logIds: nonRegistryInstalls.map(n => n.logId),
+        count: nonRegistryInstalls.length,
+        examples: nonRegistryInstalls.slice(0, 5).map(n => n.url),
+      },
+      iocMatches: nonRegistryInstalls.slice(0, 10).map(n => ({ type: "url", value: n.url })),
+      logIds: nonRegistryInstalls.map(n => n.logId),
+    });
+  }
+
+  // ── Detection 3: CI/CD process making unexpected outbound connections ────────
+  const cicdAnomalies: Array<{ logId: string; process: string; destination: string }> = [];
+
+  for (const logEntry of recentLogs) {
+    const msg = logEntry.message.toLowerCase();
+    const isCicd = CICD_PROCESSES.some(p => msg.includes(p) || logEntry.source.toLowerCase().includes(p));
+    if (!isCicd) continue;
+
+    // Look for outbound connection patterns
+    const connMatch = logEntry.message.match(/connect(?:ion|ing|ed)?\s+(?:to\s+)?([\w.-]+(?:\.\w+)+)(?::(\d+))?/i)
+      || logEntry.message.match(/(?:GET|POST|PUT|HEAD)\s+https?:\/\/([\w.-]+)/i);
+    if (!connMatch) continue;
+
+    const destHostname = connMatch[1].toLowerCase();
+    if (!SAFE_REGISTRIES.has(destHostname) && !customAllowlist.has(destHostname)) {
+      cicdAnomalies.push({
+        logId: logEntry.id,
+        process: CICD_PROCESSES.find(p => msg.includes(p)) ?? "ci/cd",
+        destination: destHostname,
+      });
+    }
+  }
+
+  if (cicdAnomalies.length > 0) {
+    // Group by destination
+    const byDest = new Map<string, typeof cicdAnomalies>();
+    for (const a of cicdAnomalies) {
+      const existing = byDest.get(a.destination) ?? [];
+      existing.push(a);
+      byDest.set(a.destination, existing);
+    }
+
+    for (const [dest, events] of byDest.entries()) {
+      detected.push({
+        riskType: "ci_cd_compromise",
+        severity: "high",
+        title: `CI/CD process connecting to unexpected host: ${dest}`,
+        description: `${events[0].process} made ${events.length} connection(s) to "${dest}" which is not a known package registry or Git host. This pattern matches CI/CD supply chain compromise indicators.`,
+        affectedComponent: events[0].process,
+        evidence: {
+          logIds: events.map(e => e.logId),
+          destination: dest,
+          count: events.length,
+          process: events[0].process,
+        },
+        iocMatches: [{ type: "hostname", value: dest }],
+        logIds: events.map(e => e.logId),
+      });
+    }
+  }
+
+  // ── Detection 4: Package manager spawning shells ──────────────────────────────
+  const shellSpawnLogs: Array<{ logId: string; pkgMgr: string; shell: string }> = [];
+
+  for (const logEntry of recentLogs) {
+    const msg = logEntry.message;
+    const pkgMgr = PKG_MANAGERS.find(p => new RegExp(`\\b${p}\\b`, "i").test(msg));
+    if (!pkgMgr) continue;
+    const shell = SHELL_INDICATORS.find(s => msg.toLowerCase().includes(s.toLowerCase()));
+    if (!shell) continue;
+
+    // Heuristic: if it mentions "script" or "lifecycle", might be legitimate npm scripts
+    const likelyScript = /postinstall|preinstall|scripts\.|lifecycle/i.test(msg);
+    if (!likelyScript) {
+      shellSpawnLogs.push({ logId: logEntry.id, pkgMgr, shell });
+    }
+  }
+
+  if (shellSpawnLogs.length > 0) {
+    const first = shellSpawnLogs[0];
+    detected.push({
+      riskType: "malicious_package",
+      severity: "critical",
+      title: `Package manager spawning shell outside of lifecycle scripts`,
+      description: `${first.pkgMgr} spawned "${first.shell}" in ${shellSpawnLogs.length} log event(s) in a context not associated with package lifecycle scripts. Malicious npm/pip packages commonly use this technique to execute payload code at install time.`,
+      affectedComponent: first.pkgMgr,
+      evidence: {
+        logIds: shellSpawnLogs.map(s => s.logId),
+        packageManager: first.pkgMgr,
+        shellProcess: first.shell,
+        count: shellSpawnLogs.length,
+      },
+      iocMatches: shellSpawnLogs.slice(0, 5).map(s => ({
+        type: "process_spawn",
+        value: `${s.pkgMgr} → ${s.shell}`,
+      })),
+      logIds: shellSpawnLogs.map(s => s.logId),
+    });
+  }
+
+  // ── Detection 5: Dependency confusion (internal package fetched from public) ──
+  const depConfusionLogs: Array<{ logId: string; pkg: string }> = [];
+
+  for (const logEntry of recentLogs) {
+    const msg = logEntry.message;
+    // Look for patterns like internal package names (common patterns: org-, internal-, private-)
+    const internalPkgMatch = msg.match(
+      /(?:npm install|pip install|yarn add)\s+(@?(?:internal|private|corp|org|company|myco|acme|local)-[\w-]+)/i
+    );
+    if (!internalPkgMatch) continue;
+
+    // If fetching from a PUBLIC registry (not a private one) — dependency confusion
+    const isPublicFetch = SAFE_REGISTRIES.has("registry.npmjs.org") && msg.toLowerCase().includes("registry.npmjs.org");
+    if (isPublicFetch) {
+      depConfusionLogs.push({ logId: logEntry.id, pkg: internalPkgMatch[1] });
+    }
+  }
+
+  if (depConfusionLogs.length > 0) {
+    const first = depConfusionLogs[0];
+    detected.push({
+      riskType: "dependency_confusion",
+      severity: "critical",
+      title: `Dependency confusion: internal package "${first.pkg}" fetched from public registry`,
+      description: `Internal/private package naming convention detected being fetched from public npm registry. This is the exact attack vector used in dependency confusion attacks (Alex Birsan 2021). An attacker may have published a malicious package with the same name to the public registry.`,
+      affectedComponent: first.pkg,
+      evidence: {
+        logIds: depConfusionLogs.map(d => d.logId),
+        packages: depConfusionLogs.map(d => d.pkg),
+        count: depConfusionLogs.length,
+      },
+      iocMatches: depConfusionLogs.map(d => ({ type: "package_name", value: d.pkg })),
+      logIds: depConfusionLogs.map(d => d.logId),
+    });
+  }
+
+  // ── Detection 6: Update mechanism abuse ────────────────────────────────────────
+  const updateAbusePattern =
+    /(?:autoupdate|auto-update|updater|update\.exe|update-agent)\b.*?(?:downloading|fetching|GET|connect)\s+(?:https?:\/\/)?([\w.-]+(?:\.\w+)+)/i;
+  const updateAbuseLogs: Array<{ logId: string; hostname: string }> = [];
+
+  for (const logEntry of recentLogs) {
+    const match = logEntry.message.match(updateAbusePattern);
+    if (!match) continue;
+    const hostname = match[1].toLowerCase();
+    if (!SAFE_REGISTRIES.has(hostname) && !customAllowlist.has(hostname)) {
+      updateAbuseLogs.push({ logId: logEntry.id, hostname });
+    }
+  }
+
+  if (updateAbuseLogs.length > 0) {
+    const first = updateAbuseLogs[0];
+    detected.push({
+      riskType: "update_mechanism_abuse",
+      severity: "high",
+      title: `Auto-updater downloading from non-standard host: ${first.hostname}`,
+      description: `An auto-update or software update mechanism was observed downloading from "${first.hostname}" which is not in the approved sources allowlist. Attackers abuse legitimate update channels to deliver malicious payloads (T1195.002).`,
+      affectedComponent: "auto-updater",
+      evidence: {
+        logIds: updateAbuseLogs.map(u => u.logId),
+        hostnames: [...new Set(updateAbuseLogs.map(u => u.hostname))],
+        count: updateAbuseLogs.length,
+      },
+      iocMatches: updateAbuseLogs.slice(0, 5).map(u => ({ type: "hostname", value: u.hostname })),
+      logIds: updateAbuseLogs.map(u => u.logId),
+    });
+  }
+
+  // ── Detection 7: SolarWinds-style beaconing ────────────────────────────────────
+  // Legitimate-looking processes making periodic calls to CDN-like domains
+  const beaconCandidates = new Map<string, { count: number; logIds: string[]; process: string }>();
+  type BeaconEntry = { count: number; logIds: string[]; process: string };
+
+  for (const logEntry of recentLogs) {
+    const msg = logEntry.message;
+    const httpMatch = msg.match(/(?:GET|POST|PUT)\s+(?:https?:\/\/)?([\w.-]+(?:\.\w+)+)/i);
+    if (!httpMatch) continue;
+    const hostname = httpMatch[1].toLowerCase();
+
+    const isCdnLike = BEACONING_TLD_PATTERNS.some(p => p.test(hostname));
+    if (!isCdnLike) continue;
+    if (SAFE_REGISTRIES.has(hostname) || customAllowlist.has(hostname)) continue;
+
+    const key = hostname;
+    const existing: BeaconEntry = beaconCandidates.get(key) ?? { count: 0, logIds: [] as string[], process: logEntry.source };
+    existing.count++;
+    existing.logIds.push(logEntry.id);
+    beaconCandidates.set(key, existing);
+  }
+
+  for (const [hostname, data] of beaconCandidates.entries()) {
+    // SolarWinds-style: regular beaconing = many calls to same CDN-like host
+    if (data.count >= 5) {
+      detected.push({
+        riskType: "compromised_dependency",
+        severity: data.count >= 20 ? "critical" : "high",
+        title: `Suspicious beaconing pattern to CDN-like host: ${hostname}`,
+        description: `Process "${data.process}" made ${data.count} requests to "${hostname}" which matches SolarWinds-style beaconing patterns (CDN-like hostname, regular interval calls from what appears to be a legitimate process). This is characteristic of compromised software using update channels for C2.`,
+        affectedComponent: data.process,
+        evidence: {
+          logIds: data.logIds.slice(0, 20),
+          hostname,
+          callCount: data.count,
+          process: data.process,
+        },
+        iocMatches: [{ type: "c2_hostname", value: hostname }],
+        logIds: data.logIds,
+      });
+    }
+  }
+
+  return detected;
+}
+
+// ── Deduplication: skip if same risk exists and is still active ──────────────
+
+async function riskAlreadyExists(
+  tenantId: string,
+  riskType: string,
+  affectedComponent: string
+): Promise<boolean> {
+  const result = await db.execute(sql`
+    SELECT id FROM supply_chain_risks
+    WHERE tenant_id = ${tenantId}
+      AND risk_type = ${riskType}
+      AND affected_component = ${affectedComponent}
+      AND status IN ('active', 'investigating')
+      AND detected_at > NOW() - INTERVAL '24 hours'
+    LIMIT 1
+  `);
+  return (result.rows?.length ?? 0) > 0;
+}
+
+// ── Alert Creation ────────────────────────────────────────────────────────────
+
+async function createAlertForRisk(
+  tenantId: string,
+  risk: DetectedRisk
+): Promise<string | null> {
+  try {
+    const result = await db.execute(sql`
+      INSERT INTO alerts (id, tenant_id, title, description, severity, category, status, created_at, updated_at)
+      VALUES (
+        gen_random_uuid(),
+        ${tenantId},
+        ${"[Supply Chain] " + risk.title},
+        ${risk.description},
+        ${risk.severity},
+        'other',
+        'new',
+        NOW(),
+        NOW()
+      )
+      RETURNING id
+    `);
+    return (result.rows?.[0] as any)?.id ?? null;
+  } catch (err) {
+    log.warn("Failed to create alert for supply chain risk:", { error: (err as any)?.message });
+    return null;
+  }
+}
+
+// ── Main Scan Pass ────────────────────────────────────────────────────────────
+
+export async function scanForSupplyChainRisks(tenantId: string): Promise<{
+  risksFound: number;
+  logsAnalyzed: number;
+  durationMs: number;
+}> {
+  const start = Date.now();
+
+  // Load tenant's custom allowlist
+  const allowlistRows = await db.execute(sql`
+    SELECT hostname FROM supply_chain_allowlist WHERE tenant_id = ${tenantId}
+  `);
+  const customAllowlist = new Set<string>(
+    (allowlistRows.rows ?? []).map((r: any) => r.hostname as string)
+  );
+
+  // Detect risks in the last 20 minutes of logs
+  const newRisks = await detectRisksInLogs(tenantId, 20, customAllowlist);
+
+  let risksFound = 0;
+
+  for (const risk of newRisks) {
+    // Avoid duplicate active risks
+    const exists = await riskAlreadyExists(tenantId, risk.riskType, risk.affectedComponent);
+    if (exists) continue;
+
+    const alertId = await createAlertForRisk(tenantId, risk);
+    const riskId = randomUUID();
+
+    await db.execute(sql`
+      INSERT INTO supply_chain_risks (
+        id, tenant_id, risk_type, severity, title, description,
+        affected_component, evidence, ioc_matches, status,
+        detected_at, alert_id, created_at, updated_at
+      ) VALUES (
+        ${riskId}, ${tenantId}, ${risk.riskType}, ${risk.severity},
+        ${risk.title}, ${risk.description}, ${risk.affectedComponent},
+        ${JSON.stringify(risk.evidence)}::jsonb,
+        ${JSON.stringify(risk.iocMatches)}::jsonb,
+        'active', NOW(), ${alertId}, NOW(), NOW()
+      )
+    `);
+
+    risksFound++;
+    log.info(`Supply chain risk detected: ${risk.title}`, {
+      tenantId,
+      riskType: risk.riskType,
+      severity: risk.severity,
+      component: risk.affectedComponent,
+    });
+  }
+
+  const durationMs = Date.now() - start;
+
+  // Record scan metadata
+  await db.execute(sql`
+    INSERT INTO supply_chain_scans (id, tenant_id, scanned_at, logs_analyzed, risks_found, scan_duration_ms)
+    VALUES (gen_random_uuid(), ${tenantId}, NOW(), 5000, ${risksFound}, ${durationMs})
+  `).catch(() => {});
+
+  return { risksFound, logsAnalyzed: 5000, durationMs };
+}
+
+// ── Public Query API ──────────────────────────────────────────────────────────
+
+export async function getSupplyChainRisks(
+  tenantId: string,
+  filters?: {
+    status?: string;
+    severity?: string;
+    riskType?: string;
+    limit?: number;
+  }
+): Promise<SupplyChainRisk[]> {
+  const conditions: ReturnType<typeof sql>[] = [sql`tenant_id = ${tenantId}`];
+
+  if (filters?.status) conditions.push(sql`status = ${filters.status}`);
+  if (filters?.severity) conditions.push(sql`severity = ${filters.severity}`);
+  if (filters?.riskType) conditions.push(sql`risk_type = ${filters.riskType}`);
+
+  const limit = filters?.limit ?? 100;
+
+  const result = await db.execute(sql`
+    SELECT * FROM supply_chain_risks
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY
+      CASE severity
+        WHEN 'critical' THEN 1
+        WHEN 'high'     THEN 2
+        WHEN 'medium'   THEN 3
+        WHEN 'low'      THEN 4
+      END,
+      detected_at DESC
+    LIMIT ${limit}
+  `);
+
+  return (result.rows ?? []) as unknown as SupplyChainRisk[];
+}
+
+// ── Periodic Monitor ──────────────────────────────────────────────────────────
+
+let scanTimer: NodeJS.Timeout | null = null;
+const SCAN_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
+
+export function startSupplyChainMonitor(): void {
+  ensureTablesExist().then(() => {
+    async function cycle() {
+      try {
+        const allTenants = await db.select({ id: tenants.id }).from(tenants);
+        for (const tenant of allTenants) {
+          try {
+            const result = await scanForSupplyChainRisks(tenant.id);
+            if (result.risksFound > 0) {
+              log.warn(`Supply chain scan: ${result.risksFound} new risks found`, {
+                tenantId: tenant.id,
+                logsAnalyzed: result.logsAnalyzed,
+                durationMs: result.durationMs,
+              });
+            }
+          } catch (err: any) {
+            log.error(`Supply chain scan failed for tenant ${tenant.id}:`, { error: err?.message });
+          }
+        }
+      } catch (err: any) {
+        log.error("Supply chain monitor cycle error:", { error: err?.message });
+      }
+    }
+
+    // First scan after 90 seconds, then every 15 minutes
+    setTimeout(cycle, 90_000);
+    scanTimer = setInterval(cycle, SCAN_INTERVAL_MS);
+    scanTimer.unref();
+
+    log.info("Supply chain monitor started (15-minute scan cycle)");
+  }).catch((err: any) => {
+    log.error("Failed to initialize supply chain monitor:", { error: err?.message });
+  });
+}
+
+export function stopSupplyChainMonitor(): void {
+  if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+}

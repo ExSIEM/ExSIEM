@@ -63,6 +63,10 @@ import ThreatHunting from "@/pages/threat-hunting";
 import BreachCalculator from "@/pages/breach-calculator";
 import SOCMetrics from "@/pages/soc-metrics";
 import CommunityIntel from "@/pages/community-intel";
+import MitreCoverage from "@/pages/mitre-coverage";
+import ExecutiveDashboard from "@/pages/executive-dashboard";
+import SupplyChain from "@/pages/supply-chain";
+import ZeroTrust from "@/pages/zero-trust";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -170,6 +174,10 @@ function Router() {
       <Route path="/breach-calculator" component={BreachCalculator} />
       <Route path="/soc-metrics" component={SOCMetrics} />
       <Route path="/community-intel" component={CommunityIntel} />
+      <Route path="/mitre-coverage" component={MitreCoverage} />
+      <Route path="/executive-dashboard" component={ExecutiveDashboard} />
+      <Route path="/supply-chain" component={SupplyChain} />
+      <Route path="/zero-trust" component={ZeroTrust} />
       <Route component={NotFound} />
     </Switch>
     </WebSocketProvider>
