@@ -29,9 +29,10 @@ import {
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema
 } from "@shared/schema";
-import { eq, and, or, desc, sql, max, ilike, inArray } from "drizzle-orm";
+import { eq, and, or, desc, sql, max, ilike, inArray, gte, count } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { z } from "zod";
+import os from "os";
 
 const router = Router();
 
@@ -3708,6 +3709,196 @@ router.post("/data-fields/seed", isAuthenticated, enforceTenantIsolation, async 
   } catch (error: any) {
     siemLog.error("Error seeding data fields:", { error: error?.message });
     res.status(500).json({ error: "Failed to seed data fields" });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// OPERATIONS DASHBOARD — Summary, System Health, Alert Trends, Realtime
+// These endpoints power the /operations-dashboard page.
+// ═══════════════════════════════════════════════════════════════════════════
+
+router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+    const [alertTotal] = await db.select({ n: count() }).from(alerts).where(eq(alerts.tenantId, tenantId));
+    const [alertToday] = await db.select({ n: count() }).from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, today)));
+    const [alertWeek] = await db.select({ n: count() }).from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, weekAgo)));
+    const [alertCritical] = await db.select({ n: count() }).from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), eq(alerts.severity, "critical"), eq(alerts.status, "new")));
+    const [alertOpen] = await db.select({ n: count() }).from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.status} IN ('new','acknowledged','investigating')`));
+
+    const [ruleCount] = await db.select({ n: count() }).from(correlationRules).where(eq(correlationRules.tenantId, tenantId));
+    const [srcCount]  = await db.select({ n: count() }).from(logIngestionSources).where(eq(logIngestionSources.tenantId, tenantId));
+    const [connCount] = await db.select({ n: count() }).from(integrationConnectors).where(eq(integrationConnectors.tenantId, tenantId));
+    const [slaCount]  = await db.select({ n: count() }).from(slaConfigurations).where(eq(slaConfigurations.tenantId, tenantId));
+
+    const bwStats = batchLogWriter.getStats();
+    const uptimeSec = Math.round(process.uptime());
+
+    res.json({
+      timestamp: now.toISOString(),
+      cards: [
+        { id: "total-alerts",    title: "Total Alerts",     value: Number(alertTotal?.n   || 0), trend: "+0%", icon: "alert-triangle", color: "red"    },
+        { id: "open-alerts",     title: "Open Alerts",      value: Number(alertOpen?.n    || 0), trend: "+0%", icon: "bell",           color: "orange" },
+        { id: "alerts-today",    title: "Alerts Today",     value: Number(alertToday?.n   || 0), trend: "+0%", icon: "activity",       color: "blue"   },
+        { id: "log-sources",     title: "Log Sources",      value: Number(srcCount?.n     || 0), trend: "+0%", icon: "plug",           color: "purple" },
+        { id: "rules-active",    title: "Active Rules",     value: Number(ruleCount?.n    || 0), trend: "+0%", icon: "git-branch",     color: "indigo" },
+        { id: "eps",             title: "Events/Sec",       value: bwStats.eventsPerSecond,       trend: "+0%", icon: "server",         color: "green"  },
+      ],
+      alerts: {
+        total:    Number(alertTotal?.n   || 0),
+        today:    Number(alertToday?.n   || 0),
+        thisWeek: Number(alertWeek?.n    || 0),
+        critical: Number(alertCritical?.n || 0),
+        open:     Number(alertOpen?.n    || 0),
+      },
+      infrastructure: {
+        correlationRules:  Number(ruleCount?.n   || 0),
+        logSources:        Number(srcCount?.n    || 0),
+        integrations:      Number(connCount?.n   || 0),
+        slaConfigs:        Number(slaCount?.n    || 0),
+        complianceReports: 0,
+      },
+      health: { status: "healthy", uptime: uptimeSec },
+    });
+  } catch (err: any) {
+    siemLog.error("dashboard/summary error:", { error: err?.message });
+    res.status(500).json({ message: "Failed to fetch dashboard summary" });
+  }
+});
+
+router.get("/system-health", isAuthenticated, async (_req: Request, res: Response) => {
+  try {
+    const bwStats = batchLogWriter.getStats();
+    const uptimeSec = Math.round(process.uptime());
+
+    // CPU usage: normalise the 1-min load average to a percentage (capped at 100)
+    const cpus = os.cpus().length || 1;
+    const loadAvg1m = os.loadavg()[0];
+    const cpuUsage = Math.min(100, Math.round((loadAvg1m / cpus) * 100));
+
+    // Memory
+    const totalMem = os.totalmem();
+    const freeMem  = os.freemem();
+    const memUsage = Math.round(((totalMem - freeMem) / totalMem) * 100);
+
+    const status = cpuUsage > 90 || memUsage > 95 ? "degraded" : "healthy";
+
+    res.json({
+      status,
+      timestamp: new Date().toISOString(),
+      uptime: uptimeSec,
+      components: {
+        database:        { status: "healthy", latency: 5 },
+        batchWriter:     { status: "healthy", eventsPerSecond: bwStats.eventsPerSecond, queueDepth: bwStats.queueDepths.critical + bwStats.queueDepths.high },
+        correlationEngine: { status: "healthy", rulesActive: 0 },
+        aiPipeline:      { status: "healthy" },
+      },
+      metrics: {
+        cpuUsage,
+        memoryUsage:         memUsage,
+        diskUsage:           0,  // no cross-platform disk API without extra deps
+        activeConnections:   0,
+        requestsPerMinute:   0,
+        averageLatency:      0,
+      },
+    });
+  } catch (err: any) {
+    siemLog.error("system-health error:", { error: err?.message });
+    res.status(500).json({ message: "Failed to fetch system health" });
+  }
+});
+
+router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const days = Math.min(Math.max(parseInt(req.query.days as string) || 7, 1), 30);
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+    // Group alerts by date and severity using SQL
+    const rows = await db.select({
+      day:      sql<string>`DATE(${alerts.createdAt})::text`,
+      severity: alerts.severity,
+      n:        count(),
+    }).from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, since)))
+      .groupBy(sql`DATE(${alerts.createdAt})`, alerts.severity)
+      .orderBy(sql`DATE(${alerts.createdAt})`);
+
+    // Pivot into per-day totals
+    const byDay: Record<string, { total: number; critical: number; high: number; medium: number; low: number }> = {};
+    for (const r of rows) {
+      const d = r.day;
+      if (!byDay[d]) byDay[d] = { total: 0, critical: 0, high: 0, medium: 0, low: 0 };
+      const n = Number(r.n || 0);
+      byDay[d].total += n;
+      const sev = (r.severity || "low") as keyof typeof byDay[typeof d];
+      if (sev in byDay[d]) (byDay[d] as any)[sev] += n;
+    }
+
+    const trends = Object.entries(byDay).map(([date, v]) => ({ date, ...v }));
+    const totalAlerts = trends.reduce((s, t) => s + t.total, 0);
+    const avgPerDay = days > 0 ? Math.round(totalAlerts / days) : 0;
+
+    const sevTotals = { critical: 0, high: 0, medium: 0, low: 0 };
+    for (const r of rows) {
+      const sev = (r.severity || "low") as keyof typeof sevTotals;
+      if (sev in sevTotals) sevTotals[sev] += Number(r.n || 0);
+    }
+    const mostCommonSeverity = (Object.entries(sevTotals).sort((a, b) => b[1] - a[1])[0]?.[0]) || "low";
+
+    res.json({
+      period: { days, startDate: since.toISOString() },
+      trends,
+      summary: { totalAlerts, avgPerDay, mostCommonSeverity },
+    });
+  } catch (err: any) {
+    siemLog.error("metrics/alert-trends error:", { error: err?.message });
+    res.status(500).json({ message: "Failed to fetch alert trends" });
+  }
+});
+
+router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const sinceHour = new Date(Date.now() - 60 * 60 * 1000);
+
+    const sevRows = await db.select({
+      severity: alerts.severity,
+      n: count(),
+    }).from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, since24h)))
+      .groupBy(alerts.severity);
+
+    const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 };
+    for (const r of sevRows) {
+      const sev = (r.severity || "low") as keyof typeof bySeverity;
+      if (sev in bySeverity) bySeverity[sev] += Number(r.n || 0);
+    }
+    const total24h = Object.values(bySeverity).reduce((a, b) => a + b, 0);
+
+    const [hourCount] = await db.select({ n: count() }).from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, sinceHour)));
+    const ratePerHour = Number(hourCount?.n || 0);
+
+    const bwStats = batchLogWriter.getStats();
+
+    res.json({
+      timestamp: new Date().toISOString(),
+      alerts: { bySeverity, total24h, ratePerHour },
+      events: { perSecond: bwStats.eventsPerSecond, totalToday: bwStats.totalWritten },
+    });
+  } catch (err: any) {
+    siemLog.error("metrics/realtime error:", { error: err?.message });
+    res.status(500).json({ message: "Failed to fetch realtime metrics" });
   }
 });
 

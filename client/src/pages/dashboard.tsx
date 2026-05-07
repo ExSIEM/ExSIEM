@@ -101,6 +101,7 @@ interface DashboardStats {
   attackTypeDistribution: { [key: string]: number };
   attackPatterns: { [key: string]: number };
   recentOffenses: any[];
+  heatmapData?: { hour: number; day: string; value: number }[];
 }
 
 // Real-Time Threat Visualization Components
@@ -1121,8 +1122,8 @@ export default function Dashboard() {
             {/* Heatmap and Distribution */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
               <div className="lg:col-span-2">
-                <ThreatHeatmap 
-                  data={[]}
+                <ThreatHeatmap
+                  data={dashboardStats?.heatmapData ?? []}
                   title="Weekly Threat Activity Heatmap"
                 />
               </div>

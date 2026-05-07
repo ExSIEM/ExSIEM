@@ -1797,6 +1797,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
         attackTypeMap[category] = (attackTypeMap[category] || 0) + 1;
       });
       
+      // Heatmap: count security_logs by (day-of-week, hour) for the last 7 days
+      const heatmapSince = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      let heatmapData: { hour: number; day: string; value: number }[] = [];
+      try {
+        const heatRows = await db.execute(sql`
+          SELECT EXTRACT(DOW FROM timestamp)::int AS dow,
+                 EXTRACT(HOUR FROM timestamp)::int AS hr,
+                 COUNT(*)::int AS n
+          FROM security_logs
+          WHERE tenant_id = ${tenantId}
+            AND timestamp >= ${heatmapSince}
+          GROUP BY dow, hr
+        `) as any[];
+        const heatMap: Record<string, number> = {};
+        for (const r of heatRows) {
+          const key = `${DAY_NAMES[r.dow ?? 0]}-${r.hr}`;
+          heatMap[key] = r.n ?? 0;
+        }
+        for (const dow of [1, 2, 3, 4, 5, 6, 0]) { // Mon–Sun
+          for (let hr = 0; hr < 24; hr++) {
+            heatmapData.push({ day: DAY_NAMES[dow], hour: hr, value: heatMap[`${DAY_NAMES[dow]}-${hr}`] ?? 0 });
+          }
+        }
+      } catch {
+        heatmapData = [];
+      }
+
       res.json({
         threatEvents,
         severityDistribution,
@@ -1807,7 +1835,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         iocsCount: iocs.length,
         attackTypeDistribution: attackTypeMap,
         attackPatterns: attackTypeMap,
-        recentOffenses: offenses.slice(0, 10)
+        recentOffenses: offenses.slice(0, 10),
+        heatmapData,
       });
     } catch (error: any) {
       routeLog.error("Error fetching dashboard stats:", { error: error?.message });

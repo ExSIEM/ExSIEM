@@ -69,7 +69,7 @@ export default function SocDashboard() {
   });
 
   const { data: sourceHealth } = useQuery<any>({
-    queryKey: ['/api/log-sources/health'],
+    queryKey: ['/api/source-health'],
     refetchInterval: 60000, // Check every minute
   });
 

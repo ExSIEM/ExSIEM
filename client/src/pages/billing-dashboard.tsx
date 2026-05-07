@@ -126,26 +126,10 @@ export default function BillingDashboard() {
 
   const { data: invoices = [] } = useQuery<Invoice[]>({
     queryKey: ["/api/billing/invoices"],
-    queryFn: async () => {
-      return [
-        { id: "INV-2026-001", date: "2026-01-01", amount: 4450, status: "paid", description: "Monthly subscription - December 2025", period: "Dec 2025" },
-        { id: "INV-2025-012", date: "2025-12-01", amount: 4100, status: "paid", description: "Monthly subscription - November 2025", period: "Nov 2025" },
-        { id: "INV-2025-011", date: "2025-11-01", amount: 3750, status: "paid", description: "Monthly subscription - October 2025", period: "Oct 2025" },
-        { id: "INV-2025-010", date: "2025-10-01", amount: 3350, status: "paid", description: "Monthly subscription - September 2025", period: "Sep 2025" },
-      ];
-    }
   });
 
   const { data: tenantUsage = [] } = useQuery<TenantUsage[]>({
     queryKey: ["/api/billing/tenant-usage"],
-    queryFn: async () => {
-      return [
-        { tenantId: "1", tenantName: "Acme Corp", logsProcessed: 8500000, storageUsedGb: 28, aiQueries: 850, activeUsers: 18, monthlyCharge: 1650 },
-        { tenantId: "2", tenantName: "TechStart Inc", logsProcessed: 5200000, storageUsedGb: 18, aiQueries: 520, activeUsers: 12, monthlyCharge: 980 },
-        { tenantId: "3", tenantName: "SecureBank Ltd", logsProcessed: 12400000, storageUsedGb: 42, aiQueries: 1240, activeUsers: 25, monthlyCharge: 2420 },
-        { tenantId: "4", tenantName: "HealthCare Plus", logsProcessed: 6800000, storageUsedGb: 22, aiQueries: 680, activeUsers: 15, monthlyCharge: 1280 },
-      ];
-    }
   });
 
   const formatCurrency = (amount: number) => {
