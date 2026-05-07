@@ -53,6 +53,9 @@ import { startSupplyChainMonitor } from "./supplyChainMonitor";
 import { registerSupplyChainRoutes } from "./supplyChainRoutes";
 import { startZeroTrustScheduler } from "./zeroTrustEngine";
 import { registerZeroTrustRoutes } from "./zeroTrustRoutes";
+import { registerNodeRegistryRoutes, startNodeHealthMonitor } from "./nodeRegistry";
+import { initAILoadBalancer, registerAIPoolRoutes } from "./aiEndpointPool";
+import { startHeartbeatCycle } from "./ingestForwarder";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -112,6 +115,8 @@ async function startServer(): Promise<void> {
   registerExecutiveRiskRoutes(app);
   registerSupplyChainRoutes(app);
   registerZeroTrustRoutes(app);
+  registerNodeRegistryRoutes(app);
+  registerAIPoolRoutes(app);
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
@@ -261,7 +266,16 @@ async function startServer(): Promise<void> {
 
       // Start Zero Trust posture scheduler (weekly assessment cycle)
       startZeroTrustScheduler();
+
+      // Start cluster node health monitor (marks stale ingest nodes offline)
+      startNodeHealthMonitor();
+
+      // Initialize AI endpoint pool (multi-server load balancer)
+      initAILoadBalancer();
     }
+
+    // Start ingest-mode heartbeat + log forwarding (only runs when EXSIEM_MODE=ingest)
+    startHeartbeatCycle();
 
     // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)
     startNetflowCollector();

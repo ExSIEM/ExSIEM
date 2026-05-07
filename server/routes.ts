@@ -53,6 +53,7 @@ import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitori
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer } from './aiLoadBalancer';
+import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -9135,6 +9136,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             });
           }
         }
+      }
+
+      // In ingest-node mode, forward to manager instead of processing locally
+      if (shouldForwardLogs()) {
+        const result = await forwardLogsToManager(logs, tenantId as string);
+        return res.json({ accepted: result.forwarded, rejected: 0, batchId, total: logs.length, forwarded: true });
       }
 
       // Gate each log (noise filter → parser → security score → AI for unknowns).

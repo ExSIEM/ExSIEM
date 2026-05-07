@@ -1,7 +1,7 @@
 #!/bin/bash
 # ExSIEM Production Installer
 # Ubuntu 22.04 LTS / 24.04 LTS
-# Usage: sudo bash install.sh [--dir /custom/path] [--port 5000]
+# Usage: sudo bash install.sh [--dir /custom/path] [--port 5000] [--mode standalone|manager|ingest|database]
 #   Or set env vars before running:
 #     EXSIEM_INSTALL_DIR=/srv/exsiem sudo bash install.sh
 
@@ -27,29 +27,62 @@ GITHUB_REPO="https://github.com/Arkus626/ExSIEM-fixed.git"
 MIN_DISK_GB=10
 MIN_RAM_MB=2048
 
-# Parse CLI flags
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --dir)          INSTALL_DIR="$2";  shift 2 ;;
-        --port)         APP_PORT="$2";     shift 2 ;;
-        --db-name)      DB_NAME="$2";      shift 2 ;;
-        --db-user)      DB_USER="$2";      shift 2 ;;
-        --service-user) SERVICE_USER="$2"; shift 2 ;;
-        --help|-h)
-            echo "Usage: sudo bash install.sh [options]"
-            echo "  --dir <path>         Install directory (default: /opt/exsiem)"
-            echo "  --port <n>           App port        (default: 5000)"
-            echo "  --db-name <name>     Database name   (default: exsiem_db)"
-            echo "  --db-user <user>     DB user         (default: exsiem_user)"
-            echo "  --service-user <u>   System user     (default: exsiem)"
-            echo ""
-            echo "Env vars: EXSIEM_INSTALL_DIR, EXSIEM_PORT, EXSIEM_DB_NAME,"
-            echo "          EXSIEM_DB_USER, EXSIEM_SERVICE_USER"
-            exit 0
-            ;;
-        *) echo "Unknown option: $1. Use --help for usage."; exit 1 ;;
-    esac
-done
+# ── Deployment-mode globals (set by select_deployment_mode or CLI flags) ────────
+DEPLOY_MODE=""          # standalone | manager | ingest | database
+MANAGER_IP=""
+MANAGER_PORT="5000"
+NODE_NAME=""
+CLUSTER_KEY=""
+DB_LOCATION="1"         # 1 = local, 2 = remote
+DB_HOST_REMOTE=""
+DB_PORT_REMOTE="5432"
+AI_ENDPOINTS=""
+INGEST_NODE_IPS=""
+ALLOWED_DB_CLIENTS=""
+
+# ── Argument parser ────────────────────────────────────────────────────────────
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --dir)           INSTALL_DIR="$2";      shift 2 ;;
+            --port)          APP_PORT="$2";          shift 2 ;;
+            --db-name)       DB_NAME="$2";           shift 2 ;;
+            --db-user)       DB_USER="$2";           shift 2 ;;
+            --service-user)  SERVICE_USER="$2";      shift 2 ;;
+            --mode)          DEPLOY_MODE="$2";       shift 2 ;;
+            --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
+            --manager-port)  MANAGER_PORT="$2";      shift 2 ;;
+            --node-name)     NODE_NAME="$2";         shift 2 ;;
+            --cluster-key)   CLUSTER_KEY="$2";       shift 2 ;;
+            --db-host)       DB_HOST_REMOTE="$2";    shift 2 ;;
+            --ai-endpoints)  AI_ENDPOINTS="$2";      shift 2 ;;
+            --help|-h)
+                echo "Usage: sudo bash install.sh [options]"
+                echo ""
+                echo "General options:"
+                echo "  --dir <path>              Install directory     (default: /opt/exsiem)"
+                echo "  --port <n>                App port              (default: 5000)"
+                echo "  --db-name <name>          Database name         (default: exsiem_db)"
+                echo "  --db-user <user>          DB user               (default: exsiem_user)"
+                echo "  --service-user <u>        System user           (default: exsiem)"
+                echo ""
+                echo "Deployment mode options:"
+                echo "  --mode <mode>             standalone | manager | ingest | database"
+                echo "  --manager-ip <ip>         Manager Node IP (ingest/manager modes)"
+                echo "  --manager-port <port>     Manager port          (default: 5000)"
+                echo "  --node-name <name>        Ingest node name"
+                echo "  --cluster-key <key>       Cluster shared secret (ingest mode)"
+                echo "  --db-host <host>          Remote database host"
+                echo "  --ai-endpoints <urls>     Comma-separated AI endpoint URLs"
+                echo ""
+                echo "Env vars: EXSIEM_INSTALL_DIR, EXSIEM_PORT, EXSIEM_DB_NAME,"
+                echo "          EXSIEM_DB_USER, EXSIEM_SERVICE_USER"
+                exit 0
+                ;;
+            *) echo "Unknown option: $1. Use --help for usage."; exit 1 ;;
+        esac
+    done
+}
 
 # ── Installer Logging ──────────────────────────────────────────────────────────
 INSTALLER_LOG_DIR="/var/log/exsiem-installer"
@@ -145,6 +178,150 @@ preflight_checks() {
     fi
 
     print_success "Pre-flight passed"
+}
+
+# ── Deployment mode selection ──────────────────────────────────────────────────
+select_deployment_mode() {
+    # If --mode was already supplied via CLI, just validate and return.
+    if [[ -n "$DEPLOY_MODE" ]]; then
+        case "$DEPLOY_MODE" in
+            standalone|manager|ingest|database) ;;
+            *) print_error "Invalid --mode value: $DEPLOY_MODE  (standalone|manager|ingest|database)"; exit 1 ;;
+        esac
+        print_status "Deployment mode (CLI): $DEPLOY_MODE"
+        # For non-interactive ingest mode, validate required flags
+        if [[ "$DEPLOY_MODE" == "ingest" ]]; then
+            [[ -z "$MANAGER_IP" ]]  && { print_error "--manager-ip is required for ingest mode"; exit 1; }
+            [[ -z "$CLUSTER_KEY" ]] && { print_error "--cluster-key is required for ingest mode"; exit 1; }
+            [[ -z "$NODE_NAME" ]]   && NODE_NAME="ingest-$(hostname -s)"
+            [[ -z "$DB_HOST_REMOTE" ]] && DB_HOST_REMOTE="$MANAGER_IP"
+        fi
+        return 0
+    fi
+
+    echo ""
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${BOLD}  What type of deployment is this?${NC}"
+    echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+    echo "  1) Standalone     — All-in-one server (recommended for < 30k EPS)"
+    echo "  2) Manager Node   — Central control plane (multi-node cluster hub)"
+    echo "  3) Ingest Node    — Log collection only; forwards logs to Manager"
+    echo "  4) Database Node  — Dedicated PostgreSQL (high-performance, separate host)"
+    echo ""
+
+    local choice
+    read -rp "  Select [1]: " choice
+    choice="${choice:-1}"
+
+    case "$choice" in
+        1) DEPLOY_MODE="standalone" ;;
+        2) DEPLOY_MODE="manager"    ;;
+        3) DEPLOY_MODE="ingest"     ;;
+        4) DEPLOY_MODE="database"   ;;
+        *)
+            print_warning "Invalid choice '$choice', defaulting to standalone."
+            DEPLOY_MODE="standalone"
+            ;;
+    esac
+
+    echo ""
+    print_success "Deployment mode: $DEPLOY_MODE"
+
+    # ── Mode-specific prompts ────────────────────────────────────────────────
+    case "$DEPLOY_MODE" in
+
+        manager)
+            echo ""
+            echo -e "${BOLD}── Manager Node Configuration${NC}"
+            echo ""
+
+            # Auto-detect local IP
+            local detected_ip
+            detected_ip=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
+            [[ -z "$detected_ip" ]] && detected_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+            [[ -z "$detected_ip" ]] && detected_ip="<auto-detect failed>"
+
+            read -rp "  Enter the IP address other nodes should use to reach this Manager [${detected_ip}]: " MANAGER_IP
+            MANAGER_IP="${MANAGER_IP:-$detected_ip}"
+
+            echo ""
+            echo "  Database:"
+            echo "    1) Local PostgreSQL on this host"
+            echo "    2) Remote Database Node"
+            read -rp "  Select [1]: " DB_LOCATION
+            DB_LOCATION="${DB_LOCATION:-1}"
+
+            if [[ "$DB_LOCATION" == "2" ]]; then
+                read -rp "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
+                while [[ -z "$DB_HOST_REMOTE" ]]; do
+                    print_warning "Database host is required for remote database."
+                    read -rp "  Enter Database Node IP/hostname: " DB_HOST_REMOTE
+                done
+                read -rp "  Enter DB port [5432]: " DB_PORT_REMOTE
+                DB_PORT_REMOTE="${DB_PORT_REMOTE:-5432}"
+            fi
+
+            echo ""
+            echo "  AI Endpoints — comma-separated URLs"
+            echo "  (e.g. http://192.168.1.5:11434,http://192.168.1.6:11434)"
+            read -rp "  Press Enter to use the built-in mock AI server: " AI_ENDPOINTS
+
+            echo ""
+            read -rp "  List any Ingest Node IPs to pre-authorize (comma-separated, or Enter to skip): " INGEST_NODE_IPS
+            ;;
+
+        ingest)
+            echo ""
+            echo -e "${BOLD}── Ingest Node Configuration${NC}"
+            echo ""
+
+            while [[ -z "$MANAGER_IP" ]]; do
+                read -rp "  Enter Manager Node IP address: " MANAGER_IP
+                [[ -z "$MANAGER_IP" ]] && print_warning "Manager IP is required."
+            done
+
+            read -rp "  Enter Manager port [5000]: " MANAGER_PORT
+            MANAGER_PORT="${MANAGER_PORT:-5000}"
+
+            local default_node_name="ingest-$(hostname -s)"
+            read -rp "  Enter a name for this ingest node [${default_node_name}]: " NODE_NAME
+            NODE_NAME="${NODE_NAME:-$default_node_name}"
+
+            read -rp "  Enter Database IP/hostname (or Enter to use Manager IP [${MANAGER_IP}]): " DB_HOST_REMOTE
+            DB_HOST_REMOTE="${DB_HOST_REMOTE:-$MANAGER_IP}"
+
+            read -rp "  Enter Database port [5432]: " DB_PORT_REMOTE
+            DB_PORT_REMOTE="${DB_PORT_REMOTE:-5432}"
+
+            while [[ -z "$CLUSTER_KEY" ]]; do
+                read -rp "  Enter the CLUSTER_KEY from the Manager's .env file: " CLUSTER_KEY
+                [[ -z "$CLUSTER_KEY" ]] && print_warning "CLUSTER_KEY is required."
+            done
+            ;;
+
+        database)
+            echo ""
+            echo -e "${BOLD}── Database Node Configuration${NC}"
+            echo ""
+
+            read -rp "  Enter IP addresses of Manager and Ingest nodes that need DB access (comma-separated): " ALLOWED_DB_CLIENTS
+
+            local default_db_name="$DB_NAME"
+            read -rp "  Enter database name [${default_db_name}]: " db_name_input
+            [[ -n "$db_name_input" ]] && DB_NAME="$db_name_input"
+
+            local default_db_user="$DB_USER"
+            read -rp "  Enter database user [${default_db_user}]: " db_user_input
+            [[ -n "$db_user_input" ]] && DB_USER="$db_user_input"
+            ;;
+
+        standalone)
+            # No extra prompts needed for standalone
+            ;;
+    esac
+
+    echo ""
 }
 
 # ── System update ──────────────────────────────────────────────────────────────
@@ -254,6 +431,137 @@ install_postgresql() {
     svc_start postgresql
     svc_enable postgresql
     print_success "PostgreSQL $(psql --version | awk '{print $3}') running"
+}
+
+# ── Database Node: dedicated PostgreSQL setup ──────────────────────────────────
+setup_database_node() {
+    print_step "Database Node — PostgreSQL setup"
+
+    # Install PostgreSQL + contrib + TimescaleDB if available
+    apt-get install -y postgresql postgresql-contrib postgresql-client -qq
+
+    # Try to install TimescaleDB (non-fatal if unavailable)
+    local pg_ver
+    pg_ver=$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}')
+    pg_ver="${pg_ver:-16}"
+    if apt-cache show "timescaledb-2-postgresql-${pg_ver}" &>/dev/null 2>&1; then
+        apt-get install -y "timescaledb-2-postgresql-${pg_ver}" -qq && \
+            print_success "TimescaleDB installed for PostgreSQL ${pg_ver}" || \
+            print_warning "TimescaleDB install failed — continuing without it"
+    else
+        print_status "TimescaleDB package not available in apt — skipping"
+    fi
+
+    svc_start postgresql
+    svc_enable postgresql
+
+    # Generate a DB password
+    DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
+
+    # Terminate existing connections and clean up
+    sudo -u postgres psql -c \
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${DB_USER}';" \
+        2>/dev/null || true
+    sudo -u postgres psql -c "DROP DATABASE IF EXISTS ${DB_NAME};" 2>/dev/null || true
+    sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
+
+    # Create user + database
+    sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
+CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
+CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
+GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
+ALTER USER ${DB_USER} CREATEDB;
+SQL
+    sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+
+    # PostgreSQL 15+ schema grant
+    local pg_server_ver
+    pg_server_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
+    if [[ "${pg_server_ver:-0}" -ge 150000 ]]; then
+        sudo -u postgres psql -d "${DB_NAME}" \
+            -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null || true
+    fi
+
+    # ── pg_hba.conf — allow remote clients ──────────────────────────────────
+    local pg_hba
+    pg_hba=$(sudo -u postgres psql -tAc "SHOW hba_file;" 2>/dev/null || \
+             find /etc/postgresql -name pg_hba.conf 2>/dev/null | head -1)
+
+    if [[ -n "$ALLOWED_DB_CLIENTS" ]]; then
+        IFS=',' read -ra client_ips <<< "$ALLOWED_DB_CLIENTS"
+        for client_ip in "${client_ips[@]}"; do
+            client_ip="${client_ip// /}"   # trim whitespace
+            # Append /32 if no CIDR suffix
+            [[ "$client_ip" != */* ]] && client_ip="${client_ip}/32"
+            # Idempotent — only add if not already present
+            if ! grep -q "$client_ip" "$pg_hba" 2>/dev/null; then
+                echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
+                print_status "pg_hba: allowed ${client_ip}"
+            fi
+        done
+    fi
+
+    # ── postgresql.conf — performance tuning ────────────────────────────────
+    local pg_conf
+    pg_conf=$(sudo -u postgres psql -tAc "SHOW config_file;" 2>/dev/null || \
+              find /etc/postgresql -name postgresql.conf 2>/dev/null | head -1)
+
+    # Calculate memory-based settings
+    local total_ram_kb shared_buffers_kb effective_cache_kb
+    total_ram_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+    shared_buffers_kb=$(( total_ram_kb / 4 ))
+    effective_cache_kb=$(( total_ram_kb * 3 / 4 ))
+    local shared_buffers_mb effective_cache_mb
+    shared_buffers_mb=$(( shared_buffers_kb / 1024 ))
+    effective_cache_mb=$(( effective_cache_kb / 1024 ))
+
+    # Back up original config
+    cp "$pg_conf" "${pg_conf}.bak-$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
+
+    # Apply settings (append overrides — PostgreSQL uses last-wins for duplicates)
+    cat >> "$pg_conf" <<PGCONF
+
+# ── ExSIEM Database Node tuning (appended by installer) ──────────────────────
+listen_addresses = '*'
+max_connections = 400
+shared_buffers = ${shared_buffers_mb}MB
+effective_cache_size = ${effective_cache_mb}MB
+work_mem = 64MB
+maintenance_work_mem = 512MB
+checkpoint_completion_target = 0.9
+wal_buffers = 64MB
+synchronous_commit = off
+PGCONF
+
+    # Restart PostgreSQL to apply all changes
+    if _has_systemd; then
+        systemctl restart postgresql
+    else
+        service postgresql restart 2>/dev/null || \
+            pg_ctlcluster "${pg_ver}" main restart 2>/dev/null || true
+    fi
+
+    print_success "Database node configured"
+
+    # Detect local IP for connection string display
+    local local_ip
+    local_ip=$(ip route get 8.8.8.8 2>/dev/null | sed -n '/src/{s/.*src *\([^ ]*\).*/\1/p;q}')
+    [[ -z "$local_ip" ]] && local_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    [[ -z "$local_ip" ]] && local_ip="<this-host-ip>"
+
+    print_success "Connection string: postgresql://${DB_USER}:${DB_PASSWORD}@${local_ip}:5432/${DB_NAME}"
+
+    # Write a minimal .env so display_summary can read DB_PASSWORD
+    mkdir -p "$INSTALL_DIR" 2>/dev/null || true
+    cat > "$INSTALL_DIR/.env" <<EOF
+EXSIEM_MODE=database
+# No Node.js app — this is a pure DB node
+DB_NAME=${DB_NAME}
+DB_USER=${DB_USER}
+DB_PASSWORD=${DB_PASSWORD}
+DB_NODE_IP=${local_ip}
+EOF
+    chmod 600 "$INSTALL_DIR/.env" 2>/dev/null || true
 }
 
 # ── Nginx ──────────────────────────────────────────────────────────────────────
@@ -411,8 +719,13 @@ create_env_config() {
     # 12 pool connections per worker; minimum 40
     db_pool_max=$(( cpu_count * 12 > 40 ? cpu_count * 12 : 40 ))
 
-    cat > "$INSTALL_DIR/.env" <<EOF
+    case "$DEPLOY_MODE" in
+
+        # ── Standalone ──────────────────────────────────────────────────────
+        standalone|"")
+            cat > "$INSTALL_DIR/.env" <<EOF
 NODE_ENV=production
+EXSIEM_MODE=standalone
 DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
@@ -422,6 +735,10 @@ HOST=0.0.0.0
 COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+
+# ── Distributed cluster (unused in standalone) ────────────────────────────────
+# AI_ENDPOINTS=http://ai1:11434/v1,http://ai2:11434/v1
+# CLUSTER_KEY=   (unused in standalone)
 
 # ── AI (add at least one key or local server to enable AI analysis) ───────────
 # Cloud API keys (optional — one is enough):
@@ -452,10 +769,104 @@ DB_POOL_MAX=${db_pool_max}
 # AI_SAMPLE_RATE=0.05
 # OLLAMA_CLASSIFIER_MODEL=llama3.2:3b
 EOF
+            ;;
 
-    chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"
-    chmod 600 "$INSTALL_DIR/.env"
-    print_success "Config written to $INSTALL_DIR/.env (CLUSTER_WORKERS=auto, DB_POOL_MAX=${db_pool_max})"
+        # ── Manager ─────────────────────────────────────────────────────────
+        manager)
+            # Generate cluster key
+            CLUSTER_KEY=$(openssl rand -hex 32)
+
+            # Determine the actual DB host/port
+            local db_url
+            if [[ "$DB_LOCATION" == "2" && -n "$DB_HOST_REMOTE" ]]; then
+                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST_REMOTE}:${DB_PORT_REMOTE}/${DB_NAME}"
+            else
+                db_url="postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}"
+            fi
+
+            cat > "$INSTALL_DIR/.env" <<EOF
+NODE_ENV=production
+EXSIEM_MODE=manager
+MANAGER_IP=${MANAGER_IP}
+DATABASE_URL=${db_url}
+SESSION_SECRET=${session_secret}
+FIELD_ENCRYPTION_KEY=${field_enc_key}
+PORT=${APP_PORT}
+HOST=0.0.0.0
+COOKIE_SECURE=false
+CLUSTER_WORKERS=auto
+DB_POOL_MAX=${db_pool_max}
+CLUSTER_KEY=${CLUSTER_KEY}
+EOF
+
+            if [[ -n "$AI_ENDPOINTS" ]]; then
+                echo "AI_ENDPOINTS=${AI_ENDPOINTS}" >> "$INSTALL_DIR/.env"
+            else
+                echo "# AI_ENDPOINTS=http://ai1:11434/v1,http://ai2:11434/v1" >> "$INSTALL_DIR/.env"
+            fi
+
+            if [[ -n "$INGEST_NODE_IPS" ]]; then
+                echo "INGEST_NODE_IPS=${INGEST_NODE_IPS}" >> "$INSTALL_DIR/.env"
+            fi
+
+            cat >> "$INSTALL_DIR/.env" <<'EOF'
+
+# ── AI (add at least one key or local server to enable AI analysis) ───────────
+# ANTHROPIC_API_KEY=sk-ant-...
+# OPENAI_API_KEY=sk-...
+# OLLAMA_BASE_URL=http://localhost:11434
+
+# ── Notifications (optional) ──────────────────────────────────────────────────
+# SENDGRID_API_KEY=SG....
+# SLACK_BOT_TOKEN=xoxb-...
+EOF
+
+            # Print CLUSTER_KEY prominently — ingest nodes need it
+            echo ""
+            echo -e "${YELLOW}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+            echo -e "${YELLOW}${BOLD}  IMPORTANT — Save this CLUSTER_KEY for Ingest Nodes${NC}"
+            echo -e "${YELLOW}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+            echo ""
+            echo -e "  CLUSTER_KEY = ${BOLD}${CLUSTER_KEY}${NC}"
+            echo ""
+            echo -e "  You will need this when installing Ingest Nodes."
+            echo -e "${YELLOW}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+            echo ""
+            ;;
+
+        # ── Ingest ──────────────────────────────────────────────────────────
+        ingest)
+            local db_host="${DB_HOST_REMOTE:-$MANAGER_IP}"
+            local db_port="${DB_PORT_REMOTE:-5432}"
+
+            cat > "$INSTALL_DIR/.env" <<EOF
+NODE_ENV=production
+EXSIEM_MODE=ingest
+EXSIEM_MANAGER_URL=http://${MANAGER_IP}:${MANAGER_PORT}
+EXSIEM_NODE_NAME=${NODE_NAME}
+CLUSTER_KEY=${CLUSTER_KEY}
+DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/exsiem_db
+SESSION_SECRET=${session_secret}
+FIELD_ENCRYPTION_KEY=${field_enc_key}
+PORT=${APP_PORT}
+HOST=0.0.0.0
+COOKIE_SECURE=false
+CLUSTER_WORKERS=auto
+DB_POOL_MAX=${db_pool_max}
+EOF
+            ;;
+
+        # ── Database (no Node.js — handled separately by setup_database_node) ──
+        database)
+            # .env already written by setup_database_node(); nothing to do here
+            ;;
+    esac
+
+    if [[ "$DEPLOY_MODE" != "database" ]]; then
+        chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/.env"
+        chmod 600 "$INSTALL_DIR/.env"
+        print_success "Config written to $INSTALL_DIR/.env (mode=${DEPLOY_MODE:-standalone})"
+    fi
 }
 
 # ── Database schema ────────────────────────────────────────────────────────────
@@ -500,6 +911,12 @@ setup_mock_ai() {
     # Only install if no real AI key is configured
     if grep -qE '^(OPENAI_API_KEY|ANTHROPIC_API_KEY)=sk-' "$INSTALL_DIR/.env" 2>/dev/null; then
         print_status "Real AI API key detected — skipping mock AI server"
+        return 0
+    fi
+
+    # Skip mock AI if user provided explicit AI_ENDPOINTS
+    if [[ -n "$AI_ENDPOINTS" ]] || grep -qE '^AI_ENDPOINTS=' "$INSTALL_DIR/.env" 2>/dev/null; then
+        print_status "AI_ENDPOINTS configured — skipping mock AI server"
         return 0
     fi
 
@@ -572,6 +989,12 @@ EOF
 
 # ── Systemd service ────────────────────────────────────────────────────────────
 create_systemd_service() {
+    # Database nodes don't run a Node.js service
+    if [[ "$DEPLOY_MODE" == "database" ]]; then
+        print_status "Database mode — skipping ExSIEM Node.js service creation"
+        return 0
+    fi
+
     print_step "Systemd service"
 
     local node_bin
@@ -968,7 +1391,7 @@ else
 fi
 UPDATEEOF
 
-    # ── Rollback script ────────────────────────────────────────────────────────
+    # ── Rollback script ────────────────────────────────────────────────────
     cat > /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
 #!/bin/bash
 # ExSIEM Rollback — restores a previous version without touching DB data
@@ -1021,6 +1444,71 @@ display_summary() {
     [[ -z "$ip" ]] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     [[ -z "$ip" ]] && ip="your-server-ip"
 
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installation completed successfully" >> "$INSTALL_LOG"
+
+    # ── Database mode summary ────────────────────────────────────────────────
+    if [[ "$DEPLOY_MODE" == "database" ]]; then
+        local db_conn_str
+        db_conn_str="postgresql://${DB_USER}:${DB_PASSWORD}@${ip}:5432/${DB_NAME}"
+
+        echo ""
+        echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
+        echo -e "${GREEN}${BOLD}║      ExSIEM installed successfully!              ║${NC}"
+        echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
+        echo ""
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${BOLD}  Database Node Ready${NC}"
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
+        echo -e "  PostgreSQL    → running on port 5432"
+        echo -e "  Connection    → ${BOLD}${db_conn_str}${NC}"
+        echo -e "  Allowed from  → ${ALLOWED_DB_CLIENTS:-<all — restrict via pg_hba.conf>}"
+        echo ""
+        echo -e "  Add this DATABASE_URL to Manager and Ingest nodes' .env files."
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
+        echo "  Install log saved to: $INSTALL_LOG"
+        echo ""
+        return 0
+    fi
+
+    # ── Ingest mode summary ──────────────────────────────────────────────────
+    if [[ "$DEPLOY_MODE" == "ingest" ]]; then
+        echo ""
+        echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════════════╗${NC}"
+        echo -e "${GREEN}${BOLD}║      ExSIEM installed successfully!              ║${NC}"
+        echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════════════╝${NC}"
+        echo ""
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${BOLD}  Ingest Node Ready${NC}"
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
+        echo -e "  Node Name    → ${BOLD}${NODE_NAME}${NC}"
+        echo -e "  Manager      → http://${MANAGER_IP}:${MANAGER_PORT}"
+        echo -e "  Syslog       → UDP/TCP ${ip}:5514"
+        echo -e "  HTTP Ingest  → http://${ip}:${APP_PORT}/api/logs/ingest"
+        echo ""
+        echo -e "  Logs are forwarded to Manager automatically."
+        echo -e "  This node does NOT run the web UI."
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
+        echo -e "${BOLD}Useful commands:${NC}"
+        if _has_systemd; then
+            echo "  systemctl status exsiem      → check status"
+            echo "  journalctl -u exsiem -f      → live logs"
+        else
+            echo "  /etc/init.d/exsiem status    → check status"
+            echo "  tail -f /var/log/exsiem/exsiem.log"
+        fi
+        echo "  cat /var/log/exsiem-installer/install.log → installer log"
+        echo ""
+        echo "  Install log saved to: $INSTALL_LOG"
+        echo ""
+        return 0
+    fi
+
+    # ── Standalone and Manager mode summary ──────────────────────────────────
+
     # Determine the actual port the UI is reachable on.
     # Probe nginx first (port 80), then fall back to the direct app port.
     local ui_url app_url
@@ -1053,6 +1541,24 @@ display_summary() {
     echo -e "  Web UI    →  ${BOLD}${ui_url}${NC}"
     echo -e "  Syslog    →  UDP/TCP  ${ip}:5514"
     echo ""
+
+    # ── Manager-specific cluster section ────────────────────────────────────
+    if [[ "$DEPLOY_MODE" == "manager" ]]; then
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${BOLD}  Cluster Configuration${NC}"
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
+        echo -e "  CLUSTER_KEY  → ${BOLD}${CLUSTER_KEY}${NC}   <- save this for ingest nodes"
+        echo -e "  Manager URL  → http://${MANAGER_IP}:${APP_PORT}"
+        echo ""
+        echo -e "  To add an Ingest Node:"
+        echo -e "    1. Run install.sh on the new host"
+        echo -e "    2. Select \"Ingest Node\""
+        echo -e "    3. Enter this Manager URL and CLUSTER_KEY"
+        echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
+    fi
+
     echo -e "${BOLD}Next steps:${NC}"
     echo ""
     echo "  1. Open ${ui_url} in a browser"
@@ -1098,7 +1604,6 @@ display_summary() {
     echo "  After HTTPS:         set COOKIE_SECURE=true in ${INSTALL_DIR}/.env"
     echo "  Review .env secrets: chmod 600 ${INSTALL_DIR}/.env  (already set)"
     echo ""
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installation completed successfully" >> "$INSTALL_LOG"
     echo "  Install log saved to: $INSTALL_LOG"
     echo ""
 
@@ -1108,7 +1613,7 @@ display_summary() {
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
     echo -e "${GREEN}${BOLD}│   ExSIEM is ready. Open this URL in your browser:  │${NC}"
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
-    echo -e "${GREEN}${BOLD}│     👉  ${BOLD}${ui_url}${GREEN}${BOLD}$(printf '%*s' $((37 - ${#ui_url})) '')│${NC}"
+    echo -e "${GREEN}${BOLD}│     >>  ${BOLD}${ui_url}${GREEN}${BOLD}$(printf '%*s' $((37 - ${#ui_url})) '')│${NC}"
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
     echo -e "${GREEN}${BOLD}│   Register your admin account on first visit.       │${NC}"
     echo -e "${GREEN}${BOLD}│                                                     │${NC}"
@@ -1179,6 +1684,9 @@ tune_postgresql() {
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 main() {
+    # Parse arguments first (before logging banner, so --help exits cleanly)
+    parse_args "$@"
+
     clear 2>/dev/null || true
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
@@ -1191,10 +1699,27 @@ main() {
     check_ubuntu
     preflight_checks
 
+    # Deployment mode must be selected before installing packages so that
+    # database-only nodes can skip Node.js entirely.
+    select_deployment_mode
+
     update_system
     tune_os
-    install_nodejs
+
+    # Database nodes don't need Node.js
+    if [[ "$DEPLOY_MODE" != "database" ]]; then
+        install_nodejs
+    fi
+
     install_postgresql
+
+    # Database mode: configure PostgreSQL, print summary, and exit — no Node.js app needed.
+    if [[ "$DEPLOY_MODE" == "database" ]]; then
+        setup_database_node
+        display_summary
+        exit 0
+    fi
+
     tune_postgresql
     install_nginx
     create_system_user

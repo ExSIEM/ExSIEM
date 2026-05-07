@@ -39,7 +39,8 @@ import {
   GitBranch,
   DollarSign,
   Eye,
-  User
+  User,
+  Server
 } from "lucide-react";
 
 interface SystemStatus {
@@ -246,6 +247,13 @@ export default function Home() {
       icon: Users,
       href: "/community-intel",
       color: "bg-indigo-100 text-indigo-600 dark:bg-indigo-900/20"
+    },
+    {
+      title: "Cluster Management",
+      description: "Manage distributed ingest nodes, AI endpoint pool, and deployment topology",
+      icon: Server,
+      href: "/cluster-management",
+      color: "bg-slate-100 text-slate-600 dark:bg-slate-900/20"
     },
     {
       title: "Federated Search",

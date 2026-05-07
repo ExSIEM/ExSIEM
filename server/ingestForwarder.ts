@@ -1,0 +1,223 @@
+import os from "os";
+import { createChildLogger } from "./logger";
+
+const fwdLog = createChildLogger("ingest-forwarder");
+
+// ── In-memory buffer for failed log forwarding ────────────────────────────────
+
+const MAX_BUFFER = 50_000;
+let logBuffer: any[] = [];
+let bufferedTenantId = "";
+let retryInterval: NodeJS.Timeout | null = null;
+let heartbeatInterval: NodeJS.Timeout | null = null;
+let currentNodeId: string | null = null;
+let currentEpsCounter = 0;
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function getLocalIpAddress(): string {
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    const addresses = ifaces[name];
+    if (!addresses) continue;
+    for (const addr of addresses) {
+      if (addr.family === "IPv4" && !addr.internal) {
+        return addr.address;
+      }
+    }
+  }
+  return "127.0.0.1";
+}
+
+function getManagerUrl(): string {
+  return (process.env.EXSIEM_MANAGER_URL ?? "").replace(/\/$/, "");
+}
+
+function getClusterKey(): string {
+  return process.env.CLUSTER_KEY ?? "";
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+/**
+ * Returns true when this node is running in ingest mode and should forward logs
+ * to the manager instead of persisting them locally.
+ */
+export function shouldForwardLogs(): boolean {
+  return process.env.EXSIEM_MODE === "ingest";
+}
+
+/**
+ * Forward a batch of logs to the manager node.
+ * On failure, buffers logs in memory and retries every 30 seconds.
+ */
+export async function forwardLogsToManager(
+  logs: any[],
+  tenantId: string
+): Promise<{ forwarded: number; error?: string }> {
+  const managerUrl = getManagerUrl();
+  if (!managerUrl) {
+    return { forwarded: 0, error: "EXSIEM_MANAGER_URL not configured" };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+
+  try {
+    const response = await fetch(`${managerUrl}/api/cluster/logs/forward`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-cluster-key": getClusterKey(),
+      },
+      body: JSON.stringify({ tenantId, logs }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`Manager returned ${response.status}: ${text}`);
+    }
+
+    // Track EPS
+    currentEpsCounter += logs.length;
+
+    // If we had buffered logs for the same tenant, clear them on success
+    if (logBuffer.length > 0 && bufferedTenantId === tenantId) {
+      logBuffer = [];
+      fwdLog.info("Cleared log buffer after successful forward");
+    }
+
+    return { forwarded: logs.length };
+  } catch (error: any) {
+    clearTimeout(timeout);
+
+    const message = error?.message ?? "Unknown error";
+    fwdLog.error("Failed to forward logs to manager, buffering:", { error: message });
+
+    // Buffer logs; drop oldest if over limit
+    const incoming = logs;
+    const totalAfter = logBuffer.length + incoming.length;
+    if (totalAfter > MAX_BUFFER) {
+      const dropCount = totalAfter - MAX_BUFFER;
+      logBuffer.splice(0, dropCount);
+      fwdLog.warn(`Buffer overflow: dropped ${dropCount} oldest logs`);
+    }
+    logBuffer.push(...incoming);
+    bufferedTenantId = tenantId;
+
+    // Start retry cycle if not already running
+    if (!retryInterval) {
+      retryInterval = setInterval(async () => {
+        if (logBuffer.length === 0) return;
+        fwdLog.info(`Retrying ${logBuffer.length} buffered logs`);
+        const toRetry = logBuffer.splice(0);
+        const result = await forwardLogsToManager(toRetry, bufferedTenantId);
+        if (result.error) {
+          // Put them back if still failing
+          logBuffer.unshift(...toRetry.slice(0, MAX_BUFFER - logBuffer.length));
+        }
+      }, 30_000);
+    }
+
+    return { forwarded: 0, error: message };
+  }
+}
+
+/**
+ * Start the heartbeat/registration cycle for ingest nodes.
+ * Calls register on first run, then switches to heartbeat every 30 seconds.
+ */
+export function startHeartbeatCycle(): void {
+  if (!shouldForwardLogs()) return;
+
+  const managerUrl = getManagerUrl();
+  if (!managerUrl) {
+    fwdLog.warn("startHeartbeatCycle: EXSIEM_MANAGER_URL not set, skipping");
+    return;
+  }
+
+  const nodeName = process.env.EXSIEM_NODE_NAME || os.hostname();
+  const ipAddress = getLocalIpAddress();
+  const port = Number(process.env.PORT ?? 5000);
+  const clusterKey = getClusterKey();
+
+  const registerOrHeartbeat = async () => {
+    try {
+      if (!currentNodeId) {
+        // Register (or re-register) with the manager
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10_000);
+
+        const response = await fetch(`${managerUrl}/api/cluster/nodes/register`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-cluster-key": clusterKey,
+          },
+          body: JSON.stringify({
+            nodeName,
+            nodeType: "ingest",
+            ipAddress,
+            port,
+            version: "1.0.0",
+          }),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeout);
+
+        if (response.ok) {
+          const data = (await response.json()) as { id: string };
+          currentNodeId = data.id;
+          fwdLog.info(`Registered with manager. nodeId=${currentNodeId}`);
+        } else {
+          fwdLog.warn(`Registration failed: HTTP ${response.status}`);
+        }
+      } else {
+        // Send heartbeat
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10_000);
+
+        const response = await fetch(`${managerUrl}/api/cluster/nodes/heartbeat`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-cluster-key": clusterKey,
+          },
+          body: JSON.stringify({
+            nodeId: currentNodeId,
+            epsCurrent: currentEpsCounter,
+            epsForwardedTotal: currentEpsCounter,
+          }),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeout);
+
+        if (!response.ok) {
+          fwdLog.warn(`Heartbeat failed: HTTP ${response.status}, will re-register next cycle`);
+          // Force re-registration next cycle
+          currentNodeId = null;
+        } else {
+          // Reset per-interval EPS counter after each heartbeat
+          currentEpsCounter = 0;
+        }
+      }
+    } catch (error: any) {
+      fwdLog.error("Heartbeat/register error:", { error: error?.message });
+      // Force re-registration on next cycle if we lost contact
+      currentNodeId = null;
+    }
+  };
+
+  // Run immediately, then every 30 seconds
+  registerOrHeartbeat().catch((err) =>
+    fwdLog.error("Initial registration error:", { error: err?.message })
+  );
+
+  heartbeatInterval = setInterval(registerOrHeartbeat, 30_000);
+  fwdLog.info(`Heartbeat cycle started (30s interval) — node: ${nodeName} @ ${ipAddress}:${port}`);
+}

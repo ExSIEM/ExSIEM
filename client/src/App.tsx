@@ -67,6 +67,7 @@ import MitreCoverage from "@/pages/mitre-coverage";
 import ExecutiveDashboard from "@/pages/executive-dashboard";
 import SupplyChain from "@/pages/supply-chain";
 import ZeroTrust from "@/pages/zero-trust";
+import ClusterManagement from "@/pages/cluster-management";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -178,6 +179,7 @@ function Router() {
       <Route path="/executive-dashboard" component={ExecutiveDashboard} />
       <Route path="/supply-chain" component={SupplyChain} />
       <Route path="/zero-trust" component={ZeroTrust} />
+      <Route path="/cluster-management" component={ClusterManagement} />
       <Route component={NotFound} />
     </Switch>
     </WebSocketProvider>

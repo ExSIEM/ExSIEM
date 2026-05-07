@@ -1,0 +1,291 @@
+import type { Express } from "express";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { securityLogs } from "@shared/schema";
+import { isAuthenticated } from "./auth";
+import { createChildLogger } from "./logger";
+import { randomUUID } from "crypto";
+
+const log = createChildLogger("node-registry");
+
+// ── Table creation ────────────────────────────────────────────────────────────
+
+async function ensureClusterNodesTable(): Promise<void> {
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS cluster_nodes (
+      id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+      node_name TEXT NOT NULL,
+      node_type TEXT NOT NULL,
+      ip_address TEXT NOT NULL,
+      port INTEGER NOT NULL DEFAULT 5000,
+      status TEXT NOT NULL DEFAULT 'online',
+      eps_current INTEGER NOT NULL DEFAULT 0,
+      eps_peak INTEGER NOT NULL DEFAULT 0,
+      logs_forwarded_total BIGINT NOT NULL DEFAULT 0,
+      version TEXT,
+      last_heartbeat TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      metadata JSONB DEFAULT '{}'::jsonb
+    )
+  `);
+}
+
+// ── Auth helper ───────────────────────────────────────────────────────────────
+
+function checkClusterKey(req: any, res: any): boolean {
+  const provided = req.headers["x-cluster-key"] as string | undefined;
+  const expected = process.env.CLUSTER_KEY;
+  if (!expected || provided !== expected) {
+    res.status(401).json({ error: "Invalid cluster key" });
+    return false;
+  }
+  return true;
+}
+
+// ── Routes ────────────────────────────────────────────────────────────────────
+
+export function registerNodeRegistryRoutes(app: Express): void {
+  // POST /api/cluster/nodes/register
+  app.post("/api/cluster/nodes/register", async (req: any, res) => {
+    try {
+      if (!checkClusterKey(req, res)) return;
+
+      const { nodeName, nodeType, ipAddress, port, version } = req.body as {
+        nodeName: string;
+        nodeType: string;
+        ipAddress: string;
+        port?: number;
+        version?: string;
+      };
+
+      if (!nodeName || !nodeType || !ipAddress) {
+        return res.status(400).json({ error: "nodeName, nodeType, and ipAddress are required" });
+      }
+
+      // Upsert by (node_name, ip_address)
+      const result = await db.execute(sql`
+        INSERT INTO cluster_nodes (id, node_name, node_type, ip_address, port, version, status, last_heartbeat)
+        VALUES (
+          gen_random_uuid()::text,
+          ${nodeName},
+          ${nodeType},
+          ${ipAddress},
+          ${port ?? 5000},
+          ${version ?? null},
+          'online',
+          NOW()
+        )
+        ON CONFLICT (node_name, ip_address)
+        DO UPDATE SET
+          status = 'online',
+          port = EXCLUDED.port,
+          version = EXCLUDED.version,
+          last_heartbeat = NOW()
+        RETURNING id
+      `);
+
+      const rows = result.rows as Array<{ id: string }>;
+      const id = rows[0]?.id;
+
+      log.info(`Node registered: ${nodeName} (${nodeType}) @ ${ipAddress}`);
+      return res.json({ id, nodeKey: process.env.CLUSTER_KEY });
+    } catch (error: any) {
+      log.error("Error registering node:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/cluster/nodes/heartbeat
+  app.post("/api/cluster/nodes/heartbeat", async (req: any, res) => {
+    try {
+      if (!checkClusterKey(req, res)) return;
+
+      const { nodeId, epsCurrent, epsForwardedTotal } = req.body as {
+        nodeId: string;
+        epsCurrent?: number;
+        epsForwardedTotal?: number;
+      };
+
+      if (!nodeId) {
+        return res.status(400).json({ error: "nodeId is required" });
+      }
+
+      await db.execute(sql`
+        UPDATE cluster_nodes
+        SET
+          last_heartbeat = NOW(),
+          eps_current = ${epsCurrent ?? 0},
+          logs_forwarded_total = ${epsForwardedTotal ?? 0},
+          status = 'online'
+        WHERE id = ${nodeId}
+      `);
+
+      return res.json({ ok: true });
+    } catch (error: any) {
+      log.error("Error processing heartbeat:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/cluster/nodes
+  app.get("/api/cluster/nodes", isAuthenticated, async (_req: any, res) => {
+    try {
+      const result = await db.execute(sql`
+        SELECT
+          id,
+          node_name,
+          node_type,
+          ip_address,
+          port,
+          status,
+          eps_current,
+          eps_peak,
+          logs_forwarded_total,
+          version,
+          last_heartbeat,
+          registered_at,
+          metadata,
+          EXTRACT(EPOCH FROM (NOW() - last_heartbeat))::int AS seconds_since_heartbeat
+        FROM cluster_nodes
+        ORDER BY registered_at DESC
+      `);
+
+      return res.json(result.rows);
+    } catch (error: any) {
+      log.error("Error fetching nodes:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // DELETE /api/cluster/nodes/:id
+  app.delete("/api/cluster/nodes/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params as { id: string };
+
+      await db.execute(sql`
+        UPDATE cluster_nodes SET status = 'offline' WHERE id = ${id}
+      `);
+
+      return res.json({ ok: true });
+    } catch (error: any) {
+      log.error("Error deleting node:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/cluster/status
+  app.get("/api/cluster/status", isAuthenticated, async (_req: any, res) => {
+    try {
+      const result = await db.execute(sql`
+        SELECT
+          COUNT(*)::int AS node_count,
+          COUNT(*) FILTER (WHERE status = 'online')::int AS online_count,
+          COALESCE(SUM(eps_current), 0)::int AS total_eps
+        FROM cluster_nodes
+      `);
+
+      const row = (result.rows as Array<{ node_count: number; online_count: number; total_eps: number }>)[0];
+
+      return res.json({
+        mode: process.env.EXSIEM_MODE || "standalone",
+        nodeCount: row?.node_count ?? 0,
+        onlineCount: row?.online_count ?? 0,
+        totalEps: row?.total_eps ?? 0,
+        managerIp: process.env.MANAGER_IP,
+      });
+    } catch (error: any) {
+      log.error("Error fetching cluster status:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/cluster/logs/forward
+  app.post("/api/cluster/logs/forward", async (req: any, res) => {
+    try {
+      if (!checkClusterKey(req, res)) return;
+
+      const { tenantId, logs } = req.body as {
+        tenantId: string;
+        logs: Array<{
+          timestamp?: string;
+          source?: string;
+          level?: string;
+          category?: string;
+          message?: string;
+          rawPayload?: any;
+          sourceIp?: string;
+        }>;
+      };
+
+      if (!tenantId || !Array.isArray(logs) || logs.length === 0) {
+        return res.status(400).json({ error: "tenantId and logs[] are required" });
+      }
+
+      const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
+        const s = (v ?? "").toLowerCase();
+        if (["emergency", "alert", "critical", "error", "fatal", "severe"].includes(s)) return "error";
+        if (["warn", "warning", "notice"].includes(s)) return "warn";
+        if (["debug", "trace", "verbose"].includes(s)) return "debug";
+        return "info";
+      };
+
+      const rows = logs.map((entry) => ({
+        id: randomUUID(),
+        tenantId,
+        timestamp: entry.timestamp ? new Date(entry.timestamp) : new Date(),
+        source: entry.source ?? "forwarded",
+        level: normalizeLevel(entry.level ?? "info"),
+        category: entry.category ?? "forwarded",
+        message: entry.message ?? "",
+        sourceIp: entry.sourceIp,
+        rawPayload: entry.rawPayload ?? {},
+        sourceAgentType: "direct_api" as const,
+        ingestBatchId: randomUUID(),
+      }));
+
+      await db.insert(securityLogs).values(rows as any);
+
+      log.info(`Forwarded ${rows.length} logs from tenant ${tenantId}`);
+      return res.json({ accepted: rows.length });
+    } catch (error: any) {
+      log.error("Error forwarding logs:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // Ensure table exists when routes are registered
+  ensureClusterNodesTable().catch((err) =>
+    log.error("Failed to create cluster_nodes table:", { error: err?.message })
+  );
+}
+
+// ── Health monitor ────────────────────────────────────────────────────────────
+
+export async function startNodeHealthMonitor(): Promise<void> {
+  // Ensure table exists before starting monitor
+  await ensureClusterNodesTable();
+
+  const checkOfflineNodes = async () => {
+    try {
+      const result = await db.execute(sql`
+        UPDATE cluster_nodes
+        SET status = 'offline'
+        WHERE status != 'offline'
+          AND last_heartbeat < NOW() - INTERVAL '90 seconds'
+        RETURNING id, node_name
+      `);
+
+      const updated = result.rows as Array<{ id: string; node_name: string }>;
+      if (updated.length > 0) {
+        log.warn(`Marked ${updated.length} node(s) offline due to missed heartbeat`, {
+          nodes: updated.map((r) => r.node_name),
+        });
+      }
+    } catch (error: any) {
+      log.error("Health monitor error:", { error: error?.message });
+    }
+  };
+
+  setInterval(checkOfflineNodes, 60_000);
+  log.info("Node health monitor started (60s interval, 90s timeout)");
+}
