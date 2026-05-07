@@ -162,7 +162,37 @@ class BatchLogWriter {
 
     const t0 = Date.now();
     try {
-      await (storage as any).createSecurityLogBatch(batch);
+      // Dual-write: ClickHouse for raw log storage (when enabled), PostgreSQL for metadata
+      const { clickhouse } = await import("./clickhouseClient");
+
+      if (clickhouse.isEnabled) {
+        // Primary path: ClickHouse for raw logs (columnar, 500k+ EPS)
+        await clickhouse.insertLogs(batch.map(log => ({
+          tenant_id:   (log as any).tenantId ?? "",
+          timestamp:   log.timestamp ?? new Date(),
+          source:      log.source ?? "unknown",
+          level:       log.level ?? "info",
+          category:    log.category ?? "general",
+          message:     log.message ?? "",
+          source_ip:   (log as any).sourceIp ?? "",
+          dest_ip:     (log as any).destinationIp ?? "",
+          user:        (log as any).user ?? "",
+          action:      (log as any).action ?? "",
+          hostname:    log.source ?? "",
+          raw_line:    JSON.stringify((log as any).rawPayload ?? {}),
+          parser_used: (log as any).rawPayload?.parserUsed ?? "raw",
+        })));
+        // Still write to PostgreSQL for the last 24h hot window (for dashboard queries that use pg)
+        // but only retain a sliding window — older logs are in ClickHouse
+        // Write metadata-only subset (no raw_payload) to PG for fast recent queries
+        await (storage as any).createSecurityLogBatch(batch.map(log => ({
+          ...log,
+          rawPayload: null, // strip heavy payload — it's in ClickHouse
+        })));
+      } else {
+        // Fallback: PostgreSQL only
+        await (storage as any).createSecurityLogBatch(batch);
+      }
       const elapsed = Date.now() - t0;
 
       this.stats.totalWritten += batch.length;

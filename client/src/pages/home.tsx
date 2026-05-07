@@ -40,7 +40,8 @@ import {
   DollarSign,
   Eye,
   User,
-  Server
+  Server,
+  Globe
 } from "lucide-react";
 
 interface SystemStatus {
@@ -254,6 +255,13 @@ export default function Home() {
       icon: Server,
       href: "/cluster-management",
       color: "bg-slate-100 text-slate-600 dark:bg-slate-900/20"
+    },
+    {
+      title: "Fleet Dashboard",
+      description: "Central pane of glass — live metrics, EPS trends, and alerts across all ExSIEM nodes",
+      icon: Globe,
+      href: "/fleet-dashboard",
+      color: "bg-blue-100 text-blue-600 dark:bg-blue-900/20"
     },
     {
       title: "Federated Search",

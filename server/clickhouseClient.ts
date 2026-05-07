@@ -326,6 +326,127 @@ class ClickHouseService {
     }
   }
 
+  async initSchema(): Promise<void> {
+    if (!this.client) return;
+    try {
+      // Main logs table — MergeTree, partitioned by month, ordered for fast tenant+time queries
+      await this.client.command({
+        query: `
+          CREATE TABLE IF NOT EXISTS security_logs (
+            id           String DEFAULT generateUUIDv4(),
+            tenant_id    String,
+            timestamp    DateTime64(3) DEFAULT now64(),
+            source       LowCardinality(String) DEFAULT '',
+            level        LowCardinality(String) DEFAULT 'info',
+            category     LowCardinality(String) DEFAULT 'general',
+            message      String DEFAULT '',
+            source_ip    String DEFAULT '',
+            dest_ip      String DEFAULT '',
+            port         UInt16 DEFAULT 0,
+            protocol     LowCardinality(String) DEFAULT '',
+            action       LowCardinality(String) DEFAULT '',
+            user         LowCardinality(String) DEFAULT '',
+            hostname     String DEFAULT '',
+            application  LowCardinality(String) DEFAULT '',
+            raw_line     String CODEC(ZSTD(3)) DEFAULT '',
+            parser_used  LowCardinality(String) DEFAULT 'raw',
+            ai_threat_score   Float32 DEFAULT 0,
+            ai_category       LowCardinality(String) DEFAULT '',
+            ai_mitre_technique LowCardinality(String) DEFAULT '',
+            ai_confidence     Float32 DEFAULT 0,
+            ai_action         LowCardinality(String) DEFAULT '',
+            INDEX idx_source source TYPE bloom_filter(0.01) GRANULARITY 1,
+            INDEX idx_message message TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 1,
+            INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1
+          ) ENGINE = MergeTree()
+          PARTITION BY toYYYYMM(timestamp)
+          ORDER BY (tenant_id, timestamp, source)
+          TTL timestamp + INTERVAL 90 DAY
+          SETTINGS index_granularity = 8192
+        `,
+      });
+
+      // Per-minute EPS counters materialized view
+      await this.client.command({
+        query: `
+          CREATE TABLE IF NOT EXISTS eps_counters (
+            tenant_id  String,
+            minute     DateTime,
+            level      LowCardinality(String),
+            count      UInt64
+          ) ENGINE = SummingMergeTree(count)
+          ORDER BY (tenant_id, minute, level)
+          TTL minute + INTERVAL 30 DAY
+        `,
+      });
+
+      await this.client.command({
+        query: `
+          CREATE MATERIALIZED VIEW IF NOT EXISTS eps_counters_mv
+          TO eps_counters AS
+          SELECT
+            tenant_id,
+            toStartOfMinute(timestamp) AS minute,
+            level,
+            count() AS count
+          FROM security_logs
+          GROUP BY tenant_id, minute, level
+        `,
+      });
+
+      // Hourly source breakdown
+      await this.client.command({
+        query: `
+          CREATE TABLE IF NOT EXISTS source_hourly (
+            tenant_id  String,
+            hour       DateTime,
+            source     LowCardinality(String),
+            count      UInt64,
+            error_count UInt64
+          ) ENGINE = SummingMergeTree(count, error_count)
+          ORDER BY (tenant_id, hour, source)
+          TTL hour + INTERVAL 90 DAY
+        `,
+      });
+
+      await this.client.command({
+        query: `
+          CREATE MATERIALIZED VIEW IF NOT EXISTS source_hourly_mv
+          TO source_hourly AS
+          SELECT
+            tenant_id,
+            toStartOfHour(timestamp) AS hour,
+            source,
+            count() AS count,
+            countIf(level = 'error') AS error_count
+          FROM security_logs
+          GROUP BY tenant_id, hour, source
+        `,
+      });
+
+      // Hourly threat summary for AI analysis
+      await this.client.command({
+        query: `
+          CREATE TABLE IF NOT EXISTS threat_hourly (
+            tenant_id      String,
+            hour           DateTime,
+            ai_category    LowCardinality(String),
+            mitre_technique LowCardinality(String),
+            count          UInt64,
+            avg_score      Float64
+          ) ENGINE = AggregatingMergeTree()
+          ORDER BY (tenant_id, hour, ai_category, mitre_technique)
+          TTL hour + INTERVAL 90 DAY
+        `,
+      });
+
+      chLog.info("ClickHouse schema initialized");
+    } catch (err: any) {
+      chLog.error("ClickHouse schema init failed", { error: err.message });
+      // Non-fatal — log it and continue; tables may already exist
+    }
+  }
+
   async close(): Promise<void> {
     if (this.client) await this.client.close();
   }

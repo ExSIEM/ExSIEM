@@ -68,6 +68,7 @@ import ExecutiveDashboard from "@/pages/executive-dashboard";
 import SupplyChain from "@/pages/supply-chain";
 import ZeroTrust from "@/pages/zero-trust";
 import ClusterManagement from "@/pages/cluster-management";
+import FleetDashboard from "@/pages/fleet-dashboard";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -180,6 +181,7 @@ function Router() {
       <Route path="/supply-chain" component={SupplyChain} />
       <Route path="/zero-trust" component={ZeroTrust} />
       <Route path="/cluster-management" component={ClusterManagement} />
+      <Route path="/fleet-dashboard" component={FleetDashboard} />
       <Route component={NotFound} />
     </Switch>
     </WebSocketProvider>

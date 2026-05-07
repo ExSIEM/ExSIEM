@@ -1,0 +1,435 @@
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("fleet-monitor");
+
+// ── Table creation ─────────────────────────────────────────────────────────────
+
+async function ensureNodeMetricsTable(): Promise<void> {
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS node_metrics (
+      id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+      node_id TEXT NOT NULL,
+      node_name TEXT NOT NULL,
+      node_type TEXT NOT NULL,
+      ip_address TEXT NOT NULL,
+      port INTEGER NOT NULL,
+      sampled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      eps_current INTEGER NOT NULL DEFAULT 0,
+      eps_1m_avg INTEGER NOT NULL DEFAULT 0,
+      logs_total BIGINT NOT NULL DEFAULT 0,
+      logs_last_hour INTEGER NOT NULL DEFAULT 0,
+      alerts_critical INTEGER NOT NULL DEFAULT 0,
+      alerts_high INTEGER NOT NULL DEFAULT 0,
+      alerts_total_24h INTEGER NOT NULL DEFAULT 0,
+      cpu_percent REAL DEFAULT NULL,
+      ram_used_mb INTEGER DEFAULT NULL,
+      ram_total_mb INTEGER DEFAULT NULL,
+      disk_used_gb REAL DEFAULT NULL,
+      disk_total_gb REAL DEFAULT NULL,
+      is_online BOOLEAN NOT NULL DEFAULT true,
+      response_ms INTEGER DEFAULT NULL,
+      node_version TEXT DEFAULT NULL,
+      error_message TEXT DEFAULT NULL
+    )
+  `);
+
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS node_metrics_node_sampled ON node_metrics(node_id, sampled_at DESC)
+  `);
+}
+
+// ── Types ──────────────────────────────────────────────────────────────────────
+
+export interface FleetOverview {
+  totalNodes: number;
+  onlineNodes: number;
+  totalEps: number;
+  totalAlerts24h: number;
+  totalCritical: number;
+  totalLogsGb: number;
+  nodes: Array<{
+    nodeId: string;
+    nodeName: string;
+    nodeType: string;
+    ipAddress: string;
+    port: number;
+    status: "online" | "offline" | "degraded";
+    epsCurrent: number;
+    alertsCritical: number;
+    alertsHigh: number;
+    alertsTotal24h: number;
+    cpuPercent: number | null;
+    ramUsedMb: number | null;
+    ramTotalMb: number | null;
+    diskUsedGb: number | null;
+    diskTotalGb: number | null;
+    responseMs: number | null;
+    lastSeen: string;
+    version: string | null;
+  }>;
+}
+
+// ── Fetch helper with AbortController timeout ──────────────────────────────────
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ── Poll a single node ─────────────────────────────────────────────────────────
+
+interface NodeDescriptor {
+  id: string;
+  name: string;
+  type: string;
+  ip: string;
+  port: number;
+}
+
+export async function pollNode(node: NodeDescriptor): Promise<void> {
+  const base = `http://${node.ip}:${node.port}`;
+  const clusterKey = process.env.CLUSTER_KEY ?? "";
+  const authHeaders = { "x-cluster-key": clusterKey };
+
+  const startMs = Date.now();
+
+  const [healthResult, gateResult, statsResult] = await Promise.allSettled([
+    fetchWithTimeout(`${base}/api/health`, {}, 8_000)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+    fetchWithTimeout(`${base}/api/system/gate-stats`, { headers: authHeaders }, 8_000)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+    fetchWithTimeout(`${base}/api/stats/summary`, { headers: authHeaders }, 8_000)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+  ]);
+
+  const responseMs = Date.now() - startMs;
+
+  const isOnline =
+    healthResult.status === "fulfilled" ||
+    gateResult.status === "fulfilled" ||
+    statsResult.status === "fulfilled";
+
+  let errorMessage: string | null = null;
+  if (!isOnline) {
+    const reasons: string[] = [];
+    if (healthResult.status === "rejected") reasons.push((healthResult.reason as Error)?.message ?? "health failed");
+    if (gateResult.status === "rejected") reasons.push((gateResult.reason as Error)?.message ?? "gate-stats failed");
+    if (statsResult.status === "rejected") reasons.push((statsResult.reason as Error)?.message ?? "stats failed");
+    errorMessage = reasons.join("; ");
+  }
+
+  const health = healthResult.status === "fulfilled" ? (healthResult.value as any) : null;
+  const gate = gateResult.status === "fulfilled" ? (gateResult.value as any) : null;
+  const stats = statsResult.status === "fulfilled" ? (statsResult.value as any) : null;
+
+  await db.execute(sql`
+    INSERT INTO node_metrics (
+      id,
+      node_id,
+      node_name,
+      node_type,
+      ip_address,
+      port,
+      sampled_at,
+      eps_current,
+      eps_1m_avg,
+      logs_total,
+      logs_last_hour,
+      alerts_critical,
+      alerts_high,
+      alerts_total_24h,
+      cpu_percent,
+      ram_used_mb,
+      ram_total_mb,
+      disk_used_gb,
+      disk_total_gb,
+      is_online,
+      response_ms,
+      node_version,
+      error_message
+    ) VALUES (
+      gen_random_uuid()::text,
+      ${node.id},
+      ${node.name},
+      ${node.type},
+      ${node.ip},
+      ${node.port},
+      NOW(),
+      ${gate?.epsCurrentWindow ?? 0},
+      ${gate?.epsCurrentWindow ?? 0},
+      ${gate?.accepted ?? 0},
+      ${0},
+      ${stats?.alertsCritical ?? 0},
+      ${stats?.alertsHigh ?? 0},
+      ${stats?.alertsTotal24h ?? 0},
+      ${null},
+      ${null},
+      ${null},
+      ${stats?.logStorageGb ?? null},
+      ${null},
+      ${isOnline},
+      ${isOnline ? responseMs : null},
+      ${health ? null : null},
+      ${errorMessage}
+    )
+  `);
+}
+
+// ── Background polling cycle ───────────────────────────────────────────────────
+
+const POLL_INTERVAL_MS = 30_000;
+let monitorTimer: NodeJS.Timeout | null = null;
+
+export async function startFleetMonitor(): Promise<void> {
+  await ensureNodeMetricsTable();
+
+  if (monitorTimer) return;
+
+  async function cycle() {
+    try {
+      // Fetch all non-offline cluster nodes
+      const result = await db.execute(sql`
+        SELECT id, node_name, node_type, ip_address, port
+        FROM cluster_nodes
+        WHERE status != 'offline'
+      `);
+
+      const nodes: NodeDescriptor[] = (
+        result.rows as Array<{
+          id: string;
+          node_name: string;
+          node_type: string;
+          ip_address: string;
+          port: number;
+        }>
+      ).map((r) => ({
+        id: r.id,
+        name: r.node_name,
+        type: r.node_type,
+        ip: r.ip_address,
+        port: r.port,
+      }));
+
+      // Add local manager node
+      const managerPort = parseInt(process.env.PORT ?? "5000", 10);
+      const managerNode: NodeDescriptor = {
+        id: "manager",
+        name: "manager",
+        type: "manager",
+        ip: process.env.MANAGER_IP ?? "localhost",
+        port: managerPort,
+      };
+      nodes.push(managerNode);
+
+      // Poll all nodes concurrently
+      await Promise.allSettled(nodes.map((node) => pollNode(node)));
+
+      // Prune old metrics (older than 7 days)
+      await db.execute(sql`
+        DELETE FROM node_metrics WHERE sampled_at < NOW() - INTERVAL '7 days'
+      `);
+    } catch (err) {
+      log.error("[fleet-monitor] Cycle error:", { error: (err as any)?.message });
+    }
+
+    monitorTimer = setTimeout(cycle, POLL_INTERVAL_MS);
+  }
+
+  monitorTimer = setTimeout(cycle, 5_000); // first run after 5s
+  log.info("[fleet-monitor] Fleet monitor started (30s interval)");
+}
+
+export function stopFleetMonitor(): void {
+  if (monitorTimer) {
+    clearTimeout(monitorTimer);
+    monitorTimer = null;
+  }
+}
+
+// ── getFleetOverview ───────────────────────────────────────────────────────────
+
+export async function getFleetOverview(): Promise<FleetOverview> {
+  // Get latest metrics per node
+  const metricsResult = await db.execute(sql`
+    SELECT DISTINCT ON (node_id)
+      node_id,
+      node_name,
+      node_type,
+      ip_address,
+      port,
+      is_online,
+      eps_current,
+      alerts_critical,
+      alerts_high,
+      alerts_total_24h,
+      cpu_percent,
+      ram_used_mb,
+      ram_total_mb,
+      disk_used_gb,
+      disk_total_gb,
+      response_ms,
+      sampled_at,
+      node_version,
+      error_message
+    FROM node_metrics
+    ORDER BY node_id, sampled_at DESC
+  `);
+
+  const metricRows = metricsResult.rows as Array<{
+    node_id: string;
+    node_name: string;
+    node_type: string;
+    ip_address: string;
+    port: number;
+    is_online: boolean;
+    eps_current: number;
+    alerts_critical: number;
+    alerts_high: number;
+    alerts_total_24h: number;
+    cpu_percent: number | null;
+    ram_used_mb: number | null;
+    ram_total_mb: number | null;
+    disk_used_gb: number | null;
+    disk_total_gb: number | null;
+    response_ms: number | null;
+    sampled_at: string;
+    node_version: string | null;
+    error_message: string | null;
+  }>;
+
+  // Also fetch all cluster_nodes to include nodes not yet polled
+  const clusterResult = await db.execute(sql`
+    SELECT id, node_name, node_type, ip_address, port, status
+    FROM cluster_nodes
+  `);
+
+  const clusterRows = clusterResult.rows as Array<{
+    id: string;
+    node_name: string;
+    node_type: string;
+    ip_address: string;
+    port: number;
+    status: string;
+  }>;
+
+  // Build a map from node_id to latest metrics
+  const metricsMap = new Map(metricRows.map((r) => [r.node_id, r]));
+
+  // Merge: start with cluster nodes, then overlay metrics
+  const seenIds = new Set<string>();
+  const nodeList: FleetOverview["nodes"] = [];
+
+  for (const cn of clusterRows) {
+    seenIds.add(cn.id);
+    const m = metricsMap.get(cn.id);
+    if (m) {
+      const status: "online" | "offline" | "degraded" = m.is_online
+        ? m.error_message
+          ? "degraded"
+          : "online"
+        : "offline";
+      nodeList.push({
+        nodeId: cn.id,
+        nodeName: m.node_name,
+        nodeType: m.node_type,
+        ipAddress: m.ip_address,
+        port: m.port,
+        status,
+        epsCurrent: m.eps_current,
+        alertsCritical: m.alerts_critical,
+        alertsHigh: m.alerts_high,
+        alertsTotal24h: m.alerts_total_24h,
+        cpuPercent: m.cpu_percent,
+        ramUsedMb: m.ram_used_mb,
+        ramTotalMb: m.ram_total_mb,
+        diskUsedGb: m.disk_used_gb,
+        diskTotalGb: m.disk_total_gb,
+        responseMs: m.response_ms,
+        lastSeen: m.sampled_at,
+        version: m.node_version,
+      });
+    } else {
+      // Node registered but never polled
+      const status: "online" | "offline" | "degraded" =
+        cn.status === "offline" ? "offline" : "online";
+      nodeList.push({
+        nodeId: cn.id,
+        nodeName: cn.node_name,
+        nodeType: cn.node_type,
+        ipAddress: cn.ip_address,
+        port: cn.port,
+        status,
+        epsCurrent: 0,
+        alertsCritical: 0,
+        alertsHigh: 0,
+        alertsTotal24h: 0,
+        cpuPercent: null,
+        ramUsedMb: null,
+        ramTotalMb: null,
+        diskUsedGb: null,
+        diskTotalGb: null,
+        responseMs: null,
+        lastSeen: new Date(0).toISOString(),
+        version: null,
+      });
+    }
+  }
+
+  // Also include manager node metrics if present (id="manager")
+  const managerMetrics = metricsMap.get("manager");
+  if (managerMetrics && !seenIds.has("manager")) {
+    const status: "online" | "offline" | "degraded" = managerMetrics.is_online
+      ? managerMetrics.error_message
+        ? "degraded"
+        : "online"
+      : "offline";
+    nodeList.push({
+      nodeId: "manager",
+      nodeName: managerMetrics.node_name,
+      nodeType: managerMetrics.node_type,
+      ipAddress: managerMetrics.ip_address,
+      port: managerMetrics.port,
+      status,
+      epsCurrent: managerMetrics.eps_current,
+      alertsCritical: managerMetrics.alerts_critical,
+      alertsHigh: managerMetrics.alerts_high,
+      alertsTotal24h: managerMetrics.alerts_total_24h,
+      cpuPercent: managerMetrics.cpu_percent,
+      ramUsedMb: managerMetrics.ram_used_mb,
+      ramTotalMb: managerMetrics.ram_total_mb,
+      diskUsedGb: managerMetrics.disk_used_gb,
+      diskTotalGb: managerMetrics.disk_total_gb,
+      responseMs: managerMetrics.response_ms,
+      lastSeen: managerMetrics.sampled_at,
+      version: managerMetrics.node_version,
+    });
+  }
+
+  const totalNodes = nodeList.length;
+  const onlineNodes = nodeList.filter((n) => n.status !== "offline").length;
+  const totalEps = nodeList.reduce((acc, n) => acc + n.epsCurrent, 0);
+  const totalAlerts24h = nodeList.reduce((acc, n) => acc + n.alertsTotal24h, 0);
+  const totalCritical = nodeList.reduce((acc, n) => acc + n.alertsCritical, 0);
+  const totalLogsGb = nodeList.reduce((acc, n) => acc + (n.diskUsedGb ?? 0), 0);
+
+  return {
+    totalNodes,
+    onlineNodes,
+    totalEps,
+    totalAlerts24h,
+    totalCritical,
+    totalLogsGb,
+    nodes: nodeList,
+  };
+}

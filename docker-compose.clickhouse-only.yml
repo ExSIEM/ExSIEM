@@ -1,0 +1,39 @@
+# Add ClickHouse to an existing ExSIEM installation
+# Usage: docker compose -f docker-compose.clickhouse-only.yml up -d
+# Then add to /opt/exsiem/.env:
+#   CLICKHOUSE_URL=http://localhost:8123
+#   CLICKHOUSE_USER=exsiem
+#   CLICKHOUSE_PASSWORD=<your-password>
+#   CLICKHOUSE_DB=exsiem
+# Then: systemctl restart exsiem
+
+services:
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    container_name: exsiem-clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"   # HTTP interface
+      - "9000:9000"   # Native protocol
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./docker/clickhouse/config.xml:/etc/clickhouse-server/config.d/exsiem.xml:ro
+      - ./docker/clickhouse/users.xml:/etc/clickhouse-server/users.d/exsiem.xml:ro
+    environment:
+      CLICKHOUSE_DB: exsiem
+      CLICKHOUSE_USER: exsiem
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-exsiem_ch_pass}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  clickhouse_data:

@@ -1,0 +1,236 @@
+import type { Express } from "express";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { isAuthenticated } from "./auth";
+import { createChildLogger } from "./logger";
+import { getFleetOverview, pollNode } from "./fleetMonitor";
+
+const log = createChildLogger("fleet-routes");
+
+// ── Fetch helper with AbortController timeout ──────────────────────────────────
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ── Route registration ─────────────────────────────────────────────────────────
+
+export function registerFleetRoutes(app: Express): void {
+  // GET /api/fleet/overview
+  app.get("/api/fleet/overview", isAuthenticated, async (_req: any, res) => {
+    try {
+      const overview = await getFleetOverview();
+      return res.json(overview);
+    } catch (error: any) {
+      log.error("Error fetching fleet overview:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/fleet/nodes/:nodeId/history
+  app.get("/api/fleet/nodes/:nodeId/history", isAuthenticated, async (req: any, res) => {
+    try {
+      const { nodeId } = req.params as { nodeId: string };
+      let hours = parseInt((req.query as any).hours ?? "24", 10);
+      if (isNaN(hours) || hours < 1) hours = 24;
+      if (hours > 168) hours = 168;
+
+      const result = await db.execute(sql`
+        SELECT *
+        FROM node_metrics
+        WHERE node_id = ${nodeId}
+          AND sampled_at > NOW() - (${hours} || ' hours')::interval
+        ORDER BY sampled_at ASC
+      `);
+
+      return res.json(result.rows);
+    } catch (error: any) {
+      log.error("Error fetching node history:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/fleet/eps-trend
+  app.get("/api/fleet/eps-trend", isAuthenticated, async (_req: any, res) => {
+    try {
+      const result = await db.execute(sql`
+        SELECT
+          node_id,
+          node_name,
+          date_trunc('minute', sampled_at) - (EXTRACT(minute FROM sampled_at)::int % 5 * interval '1 minute') AS bucket,
+          AVG(eps_current)::int AS eps
+        FROM node_metrics
+        WHERE sampled_at > NOW() - INTERVAL '24 hours'
+        GROUP BY node_id, node_name, bucket
+        ORDER BY bucket ASC
+      `);
+
+      const rows = result.rows as Array<{
+        node_id: string;
+        node_name: string;
+        bucket: string;
+        eps: number;
+      }>;
+
+      // Group into series per node
+      const seriesMap = new Map<string, { nodeId: string; nodeName: string; data: Array<{ time: string; eps: number }> }>();
+
+      for (const row of rows) {
+        if (!seriesMap.has(row.node_id)) {
+          seriesMap.set(row.node_id, {
+            nodeId: row.node_id,
+            nodeName: row.node_name,
+            data: [],
+          });
+        }
+        seriesMap.get(row.node_id)!.data.push({
+          time: row.bucket,
+          eps: row.eps,
+        });
+      }
+
+      return res.json({ series: [...seriesMap.values()] });
+    } catch (error: any) {
+      log.error("Error fetching EPS trend:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/fleet/alerts
+  app.get("/api/fleet/alerts", isAuthenticated, async (_req: any, res) => {
+    try {
+      const clusterResult = await db.execute(sql`
+        SELECT id, node_name, ip_address, port
+        FROM cluster_nodes
+        WHERE status = 'online'
+      `);
+
+      const onlineNodes = clusterResult.rows as Array<{
+        id: string;
+        node_name: string;
+        ip_address: string;
+        port: number;
+      }>;
+
+      const clusterKey = process.env.CLUSTER_KEY ?? "";
+      const authHeaders = { "x-cluster-key": clusterKey };
+
+      const fetchResults = await Promise.allSettled(
+        onlineNodes.map(async (node) => {
+          const url = `http://${node.ip_address}:${node.port}/api/alerts?severity=critical,high&limit=20`;
+          const response = await fetchWithTimeout(url, { headers: authHeaders }, 5_000);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = (await response.json()) as any[];
+          return data.map((alert) => ({
+            ...alert,
+            nodeId: node.id,
+            nodeName: node.node_name,
+            nodeIp: node.ip_address,
+          }));
+        }),
+      );
+
+      const allAlerts: any[] = [];
+      for (const result of fetchResults) {
+        if (result.status === "fulfilled") {
+          allAlerts.push(...result.value);
+        }
+        // unreachable nodes are silently skipped
+      }
+
+      // Sort by timestamp DESC, return top 100
+      allAlerts.sort((a, b) => {
+        const ta = new Date(a.timestamp ?? a.createdAt ?? 0).getTime();
+        const tb = new Date(b.timestamp ?? b.createdAt ?? 0).getTime();
+        return tb - ta;
+      });
+
+      return res.json(allAlerts.slice(0, 100));
+    } catch (error: any) {
+      log.error("Error fetching fleet alerts:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/fleet/storage
+  app.get("/api/fleet/storage", isAuthenticated, async (_req: any, res) => {
+    try {
+      const result = await db.execute(sql`
+        SELECT DISTINCT ON (node_id)
+          node_id,
+          node_name,
+          disk_used_gb,
+          disk_total_gb,
+          logs_total,
+          sampled_at
+        FROM node_metrics
+        ORDER BY node_id, sampled_at DESC
+      `);
+
+      return res.json(result.rows);
+    } catch (error: any) {
+      log.error("Error fetching fleet storage:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/fleet/nodes/:nodeId/ping
+  app.post("/api/fleet/nodes/:nodeId/ping", isAuthenticated, async (req: any, res) => {
+    try {
+      const { nodeId } = req.params as { nodeId: string };
+
+      // Look up the node in cluster_nodes
+      const nodeResult = await db.execute(sql`
+        SELECT id, node_name, node_type, ip_address, port
+        FROM cluster_nodes
+        WHERE id = ${nodeId}
+        LIMIT 1
+      `);
+
+      const rows = nodeResult.rows as Array<{
+        id: string;
+        node_name: string;
+        node_type: string;
+        ip_address: string;
+        port: number;
+      }>;
+
+      if (rows.length === 0) {
+        return res.status(404).json({ error: "Node not found" });
+      }
+
+      const row = rows[0];
+      await pollNode({
+        id: row.id,
+        name: row.node_name,
+        type: row.node_type,
+        ip: row.ip_address,
+        port: row.port,
+      });
+
+      // Return the newly inserted metrics row
+      const metricsResult = await db.execute(sql`
+        SELECT *
+        FROM node_metrics
+        WHERE node_id = ${nodeId}
+        ORDER BY sampled_at DESC
+        LIMIT 1
+      `);
+
+      return res.json({ ok: true, metrics: metricsResult.rows[0] ?? null });
+    } catch (error: any) {
+      log.error("Error pinging node:", { error: error?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+}

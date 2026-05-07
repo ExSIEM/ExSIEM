@@ -56,6 +56,8 @@ import { registerZeroTrustRoutes } from "./zeroTrustRoutes";
 import { registerNodeRegistryRoutes, startNodeHealthMonitor } from "./nodeRegistry";
 import { initAILoadBalancer, registerAIPoolRoutes } from "./aiEndpointPool";
 import { startHeartbeatCycle } from "./ingestForwarder";
+import { startFleetMonitor } from "./fleetMonitor";
+import { registerFleetRoutes } from "./fleetRoutes";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -80,6 +82,10 @@ async function startServer(): Promise<void> {
   // Security: validate environment before starting
   const { enforceStartupSecurity } = await import("./securityHardening");
   enforceStartupSecurity();
+
+  // Initialize ClickHouse schema (no-op if CLICKHOUSE_URL not set)
+  const { clickhouse } = await import("./clickhouseClient");
+  clickhouse.initSchema().catch((err: any) => startLog.warn("[ClickHouse] Schema init skipped", { error: err?.message }));
 
   const app = express();
   app.use(express.json({ limit: "10mb" }));
@@ -117,6 +123,7 @@ async function startServer(): Promise<void> {
   registerZeroTrustRoutes(app);
   registerNodeRegistryRoutes(app);
   registerAIPoolRoutes(app);
+  registerFleetRoutes(app);
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
@@ -272,6 +279,9 @@ async function startServer(): Promise<void> {
 
       // Initialize AI endpoint pool (multi-server load balancer)
       initAILoadBalancer();
+
+      // Start fleet monitor (polls all nodes every 30s for metrics)
+      startFleetMonitor();
     }
 
     // Start ingest-mode heartbeat + log forwarding (only runs when EXSIEM_MODE=ingest)

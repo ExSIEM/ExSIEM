@@ -1,0 +1,24 @@
+<clickhouse>
+  <users>
+    <exsiem>
+      <password_sha256_hex><!-- will be set by env var --></password_sha256_hex>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <profile>default</profile>
+      <quota>default</quota>
+      <databases>
+        <database>exsiem</database>
+      </databases>
+    </exsiem>
+  </users>
+  <profiles>
+    <default>
+      <max_memory_usage>20000000000</max_memory_usage>  <!-- 20 GB -->
+      <use_uncompressed_cache>1</use_uncompressed_cache>
+      <load_balancing>random</load_balancing>
+      <max_execution_time>300</max_execution_time>
+      <max_rows_to_read>1000000000</max_rows_to_read>
+    </default>
+  </profiles>
+</clickhouse>
