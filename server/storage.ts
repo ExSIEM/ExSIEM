@@ -1273,7 +1273,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async linkLogToOffense(logId: string, offenseId: string): Promise<void> {
-    await db.transaction(async (tx) => {
+    await db.transaction(async (tx: typeof db) => {
       await tx.insert(logOffenseMapping).values({
         logId,
         offenseId,

@@ -213,7 +213,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
       if (matchedOffenseId) {
         // Wrap both writes in a transaction so a mid-flight crash can't leave
         // an alert linked but the offense log_count un-incremented.
-        await db.transaction(async (tx) => {
+        await db.transaction(async (tx: typeof db) => {
           await tx.update(alerts).set({
             offenseId: matchedOffenseId,
           }).where(eq(alerts.id, alert.id));

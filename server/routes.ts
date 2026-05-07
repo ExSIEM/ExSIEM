@@ -4939,7 +4939,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         // Enforce forward-only state transitions (closed/false_positive are terminal)
         const terminalStatuses = ["closed", "false_positive"];
-        if (terminalStatuses.includes(existingOffense.status) && existingOffense.status !== status) {
+        if (terminalStatuses.includes(existingOffense.status ?? '') && existingOffense.status !== status) {
           return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be transitioned` });
         }
         updateData.status = status;
@@ -5255,11 +5255,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const lbHealth = modelHealth.find((h: any) => h.modelId === m.id || h.modelName === m.name);
         const dbStatus = tenantDbStatus.find((s: any) => s.modelId === m.id);
 
-        const requests = Number(dbJob?.request_count ?? lbHealth?.requestCount ?? 0);
+        const lbHealthAny = lbHealth as any;
+        const requests = Number(dbJob?.request_count ?? lbHealthAny?.requestCount ?? 0);
         const tokens = Number(dbJob?.total_tokens ?? 0);
         const costUsd = tokens * (m.costPerToken || 0);
-        const errorCount = Number(dbJob?.error_count ?? lbHealth?.errorCount ?? dbStatus?.errorCount ?? 0);
-        const successCount = Number(dbJob?.success_count ?? lbHealth?.successCount ?? dbStatus?.successCount ?? 0);
+        const errorCount = Number(dbJob?.error_count ?? lbHealthAny?.errorCount ?? dbStatus?.errorCount ?? 0);
+        const successCount = Number(dbJob?.success_count ?? lbHealthAny?.successCount ?? dbStatus?.successCount ?? 0);
 
         return {
           modelId: m.id,
@@ -5274,7 +5275,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           errorCount,
           successCount,
           errorRate: (requests > 0) ? errorCount / requests : 0,
-          uptime: dbStatus?.uptime ?? lbHealth?.uptime ?? null,
+          uptime: dbStatus?.uptime ?? lbHealthAny?.uptime ?? null,
           status: dbStatus?.status ?? (lbHealth?.isHealthy ? 'active' : 'inactive'),
           circuitOpen: lbHealth?.circuitOpen ?? false,
           lastHealthCheck: dbStatus?.lastHealthCheck ?? lbHealth?.lastCheck ?? null,

@@ -204,7 +204,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
   // the same rule row, preventing MVCC snapshot races where multiple workers
   // all see last_triggered IS NULL before any commit fires the update.
   let fired = false;
-  await db.transaction(async (tx) => {
+  await db.transaction(async (tx: typeof db) => {
     // Lock the rule row — other workers block here until this tx commits
     const lockResult = await tx.execute(sql`
       SELECT id FROM correlation_rules
@@ -511,7 +511,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       ...alert,
       sourceIp: triggerLog.sourceIp || triggerLog.source,
       hostname: triggerLog.source,
-      user: triggerLog.userField,
+      user: (triggerLog as any).user,
       source_ip: triggerLog.sourceIp || triggerLog.source,
       network_destination: triggerLog.destinationIp,
     };
@@ -546,7 +546,7 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
       const existingRows = (existing as any).rows ?? (existing as any) ?? [];
       if (existingRows.length > 0) {
         const existingId = existingRows[0].id;
-        await db.transaction(async (tx) => {
+        await db.transaction(async (tx: typeof db) => {
           await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
           await tx.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${existingId}`);
         });
@@ -569,7 +569,7 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
     if (!offense) return;
 
     // Link this alert to the new offense atomically
-    await db.transaction(async (tx) => {
+    await db.transaction(async (tx: typeof db) => {
       await tx.execute(sql`UPDATE alerts SET offense_id = ${offense.id} WHERE id = ${alert.id}`);
     });
 
