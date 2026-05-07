@@ -8,6 +8,9 @@ vite.config.ts.*
 # Environment — contains secrets, never commit
 .env
 
+# Claude Code internal directory
+.claude/
+
 # Runtime logs
 logs/
 *.log
