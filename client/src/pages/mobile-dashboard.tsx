@@ -1,0 +1,570 @@
+// INTEGRATION REQUIRED - Add to client/src/App.tsx:
+// import MobileDashboard from "@/pages/mobile-dashboard";
+// <Route path="/mobile" component={MobileDashboard} />
+
+import { useState, useEffect, useCallback } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "wouter";
+import { apiJson } from "@/lib/queryClient";
+import { useWebSocket } from "@/hooks/use-websocket";
+import {
+  ShieldAlert,
+  AlertTriangle,
+  Activity,
+  Heart,
+  Bell,
+  List,
+  Swords,
+  BookOpen,
+  MoreHorizontal,
+  CheckCircle,
+  ChevronRight,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+} from "lucide-react";
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+interface Alert {
+  id: string;
+  title: string;
+  severity: "critical" | "high" | "medium" | "low";
+  status: string;
+  createdAt: string;
+  source?: string;
+  category?: string;
+}
+
+interface DashboardMetrics {
+  criticalAlerts: number;
+  activeOffenses: number;
+  threatScore: number;
+  systemHealth: number;
+}
+
+type NavTab = "dashboard" | "alerts" | "offenses" | "soar" | "more";
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+const severityColors: Record<string, string> = {
+  critical: "#dc2626",
+  high: "#ea580c",
+  medium: "#ca8a04",
+  low: "#16a34a",
+};
+
+const severityBg: Record<string, string> = {
+  critical: "rgba(220,38,38,0.15)",
+  high: "rgba(234,88,12,0.15)",
+  medium: "rgba(202,138,4,0.15)",
+  low: "rgba(22,163,74,0.15)",
+};
+
+function timeAgo(dateStr: string): string {
+  const diff = Date.now() - new Date(dateStr).getTime();
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+// ── Sub-components ───────────────────────────────────────────────────────────
+
+function StatCard({
+  label,
+  value,
+  color,
+  icon: Icon,
+}: {
+  label: string;
+  value: number | string;
+  color: string;
+  icon: React.ComponentType<{ size?: number; color?: string }>;
+}) {
+  return (
+    <div
+      style={{
+        flex: "1 1 0",
+        minWidth: 0,
+        background: "#1e293b",
+        borderRadius: 12,
+        padding: "12px 8px",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        gap: 4,
+        border: `1px solid ${color}33`,
+      }}
+    >
+      <Icon size={20} color={color} />
+      <span style={{ fontSize: 22, fontWeight: 700, color, lineHeight: 1.1 }}>
+        {value}
+      </span>
+      <span style={{ fontSize: 10, color: "#94a3b8", textAlign: "center", lineHeight: 1.2 }}>
+        {label}
+      </span>
+    </div>
+  );
+}
+
+function QuickActionButton({
+  label,
+  icon: Icon,
+  color,
+  onClick,
+}: {
+  label: string;
+  icon: React.ComponentType<{ size?: number; color?: string }>;
+  color: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        flex: "1 1 calc(50% - 6px)",
+        minWidth: 0,
+        minHeight: 64,
+        background: "#1e293b",
+        border: `1px solid ${color}44`,
+        borderRadius: 12,
+        color: "#f1f5f9",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 6,
+        fontSize: 12,
+        fontWeight: 600,
+        cursor: "pointer",
+        padding: "12px 8px",
+        touchAction: "manipulation",
+      }}
+    >
+      <Icon size={22} color={color} />
+      {label}
+    </button>
+  );
+}
+
+function AlertRow({
+  alert,
+  onAcknowledge,
+}: {
+  alert: Alert;
+  onAcknowledge: (id: string) => void;
+}) {
+  const color = severityColors[alert.severity] || "#94a3b8";
+  const bg = severityBg[alert.severity] || "rgba(148,163,184,0.1)";
+  const [dismissed, setDismissed] = useState(false);
+
+  if (dismissed) return null;
+
+  return (
+    <div
+      style={{
+        background: "#1e293b",
+        borderRadius: 10,
+        padding: "10px 12px",
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        borderLeft: `3px solid ${color}`,
+      }}
+    >
+      <div
+        style={{
+          background: bg,
+          borderRadius: 6,
+          padding: "3px 7px",
+          fontSize: 10,
+          fontWeight: 700,
+          color,
+          textTransform: "uppercase",
+          whiteSpace: "nowrap",
+          flexShrink: 0,
+        }}
+      >
+        {alert.severity}
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div
+          style={{
+            fontSize: 13,
+            fontWeight: 600,
+            color: "#f1f5f9",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {alert.title}
+        </div>
+        <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
+          {alert.source || "System"} · {timeAgo(alert.createdAt)}
+        </div>
+      </div>
+      <button
+        onClick={() => {
+          onAcknowledge(alert.id);
+          setDismissed(true);
+        }}
+        style={{
+          background: "rgba(34,197,94,0.15)",
+          border: "1px solid rgba(34,197,94,0.3)",
+          borderRadius: 8,
+          color: "#22c55e",
+          padding: "6px 10px",
+          fontSize: 11,
+          fontWeight: 600,
+          cursor: "pointer",
+          whiteSpace: "nowrap",
+          flexShrink: 0,
+          minHeight: 44,
+          touchAction: "manipulation",
+        }}
+      >
+        ACK
+      </button>
+    </div>
+  );
+}
+
+function BottomNav({
+  active,
+  onChange,
+}: {
+  active: NavTab;
+  onChange: (tab: NavTab) => void;
+}) {
+  const tabs: { id: NavTab; label: string; icon: React.ComponentType<{ size?: number; color?: string }> }[] = [
+    { id: "dashboard", label: "Dashboard", icon: Activity },
+    { id: "alerts", label: "Alerts", icon: Bell },
+    { id: "offenses", label: "Offenses", icon: AlertTriangle },
+    { id: "soar", label: "SOAR", icon: BookOpen },
+    { id: "more", label: "More", icon: MoreHorizontal },
+  ];
+
+  return (
+    <nav
+      style={{
+        position: "fixed",
+        bottom: 0,
+        left: 0,
+        right: 0,
+        background: "#0f172a",
+        borderTop: "1px solid #1e293b",
+        display: "flex",
+        alignItems: "stretch",
+        height: 60,
+        zIndex: 100,
+        paddingBottom: "env(safe-area-inset-bottom)",
+      }}
+    >
+      {tabs.map((tab) => {
+        const isActive = active === tab.id;
+        const color = isActive ? "#dc2626" : "#64748b";
+        return (
+          <button
+            key={tab.id}
+            onClick={() => onChange(tab.id)}
+            style={{
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 3,
+              background: "transparent",
+              border: "none",
+              cursor: "pointer",
+              color,
+              fontSize: 10,
+              fontWeight: isActive ? 700 : 400,
+              minHeight: 44,
+              touchAction: "manipulation",
+            }}
+          >
+            <tab.icon size={20} color={color} />
+            {tab.label}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+// ── Main Component ───────────────────────────────────────────────────────────
+
+export default function MobileDashboard() {
+  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  const [, navigate] = useLocation();
+  const queryClient = useQueryClient();
+  const { isConnected } = useWebSocket();
+
+  // Fetch metrics
+  const { data: metrics, isLoading: metricsLoading, refetch: refetchMetrics } = useQuery<DashboardMetrics>({
+    queryKey: ["/api/dashboard/metrics"],
+    queryFn: () => apiJson("/api/dashboard/metrics", "GET"),
+    refetchInterval: 30000,
+    retry: 1,
+  });
+
+  // Fetch critical alerts (last 10)
+  const { data: alertsData = [], isLoading: alertsLoading, refetch: refetchAlerts } = useQuery<Alert[]>({
+    queryKey: ["/api/siem/alerts", { severity: "critical", limit: 10 }],
+    queryFn: () => apiJson("/api/siem/alerts?severity=critical&limit=10", "GET"),
+    refetchInterval: 15000,
+    retry: 1,
+  });
+
+  const acknowledgeMutation = useMutation({
+    mutationFn: (alertId: string) =>
+      apiJson(`/api/siem/alerts/${alertId}/acknowledge`, "POST"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/siem/alerts"] });
+    },
+  });
+
+  const handleRefresh = useCallback(() => {
+    refetchMetrics();
+    refetchAlerts();
+  }, [refetchMetrics, refetchAlerts]);
+
+  // Tab navigation routing
+  const handleTabChange = useCallback((tab: NavTab) => {
+    setActiveTab(tab);
+    if (tab === "alerts") navigate("/siem-alerts");
+    else if (tab === "offenses") navigate("/offenses");
+    else if (tab === "soar") navigate("/soar-playbooks");
+    else if (tab === "more") navigate("/dashboard");
+    else setActiveTab("dashboard");
+  }, [navigate]);
+
+  const m = metrics ?? { criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 };
+
+  return (
+    <div
+      style={{
+        background: "#0f172a",
+        minHeight: "100dvh",
+        color: "#f1f5f9",
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        maxWidth: 430,
+        margin: "0 auto",
+        paddingBottom: 68,
+      }}
+    >
+      {/* Header */}
+      <header
+        style={{
+          background: "#0f172a",
+          borderBottom: "1px solid #1e293b",
+          padding: "12px 16px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          position: "sticky",
+          top: 0,
+          zIndex: 50,
+          paddingTop: "calc(12px + env(safe-area-inset-top))",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <ShieldAlert size={24} color="#dc2626" />
+          <span style={{ fontSize: 18, fontWeight: 700, color: "#f1f5f9" }}>ExSIEM</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          {/* Live indicator */}
+          <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            <div
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                background: isConnected ? "#22c55e" : "#dc2626",
+                boxShadow: isConnected ? "0 0 6px #22c55e" : "0 0 6px #dc2626",
+                animation: isConnected ? "pulse 2s infinite" : "none",
+              }}
+            />
+            <span style={{ fontSize: 11, color: isConnected ? "#22c55e" : "#dc2626" }}>
+              {isConnected ? "LIVE" : "OFFLINE"}
+            </span>
+          </div>
+          <button
+            onClick={handleRefresh}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#64748b",
+              cursor: "pointer",
+              padding: 4,
+              minHeight: 44,
+              minWidth: 44,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              touchAction: "manipulation",
+            }}
+          >
+            <RefreshCw size={18} />
+          </button>
+        </div>
+      </header>
+
+      <style>{`
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.4; }
+        }
+      `}</style>
+
+      <main style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 16 }}>
+        {/* Stats row */}
+        <section>
+          <div style={{ display: "flex", gap: 8 }}>
+            <StatCard
+              label="Critical Alerts"
+              value={metricsLoading ? "—" : m.criticalAlerts}
+              color="#dc2626"
+              icon={ShieldAlert}
+            />
+            <StatCard
+              label="Active Offenses"
+              value={metricsLoading ? "—" : m.activeOffenses}
+              color="#ea580c"
+              icon={AlertTriangle}
+            />
+            <StatCard
+              label="Threat Score"
+              value={metricsLoading ? "—" : m.threatScore}
+              color="#a855f7"
+              icon={Swords}
+            />
+            <StatCard
+              label="Health %"
+              value={metricsLoading ? "—" : m.systemHealth}
+              color="#22c55e"
+              icon={Heart}
+            />
+          </div>
+        </section>
+
+        {/* Quick actions */}
+        <section>
+          <h2 style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.05em" }}>
+            Quick Actions
+          </h2>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <QuickActionButton
+              label="Acknowledge Alert"
+              icon={CheckCircle}
+              color="#22c55e"
+              onClick={() => navigate("/siem-alerts")}
+            />
+            <QuickActionButton
+              label="Create Offense"
+              icon={AlertTriangle}
+              color="#ea580c"
+              onClick={() => navigate("/offenses")}
+            />
+            <QuickActionButton
+              label="View Logs"
+              icon={List}
+              color="#3b82f6"
+              onClick={() => navigate("/log-search")}
+            />
+            <QuickActionButton
+              label="Run Playbook"
+              icon={BookOpen}
+              color="#a855f7"
+              onClick={() => navigate("/soar-playbooks")}
+            />
+          </div>
+        </section>
+
+        {/* Recent critical alerts */}
+        <section>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+            <h2 style={{ fontSize: 13, fontWeight: 600, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+              Critical Alerts
+            </h2>
+            <button
+              onClick={() => navigate("/siem-alerts")}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#dc2626",
+                fontSize: 12,
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: 2,
+                minHeight: 44,
+                padding: "0 4px",
+                touchAction: "manipulation",
+              }}
+            >
+              View All <ChevronRight size={14} />
+            </button>
+          </div>
+
+          {alertsLoading ? (
+            <div style={{ color: "#64748b", fontSize: 13, textAlign: "center", padding: 24 }}>
+              Loading alerts...
+            </div>
+          ) : alertsData.length === 0 ? (
+            <div
+              style={{
+                background: "#1e293b",
+                borderRadius: 12,
+                padding: 24,
+                textAlign: "center",
+                color: "#64748b",
+                fontSize: 13,
+              }}
+            >
+              <CheckCircle size={32} color="#22c55e" style={{ margin: "0 auto 8px" }} />
+              No critical alerts
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {alertsData.slice(0, 10).map((alert) => (
+                <AlertRow
+                  key={alert.id}
+                  alert={alert}
+                  onAcknowledge={(id) => acknowledgeMutation.mutate(id)}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Connection status banner when offline */}
+        {!isConnected && (
+          <div
+            style={{
+              background: "rgba(220,38,38,0.1)",
+              border: "1px solid rgba(220,38,38,0.3)",
+              borderRadius: 10,
+              padding: "10px 14px",
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              fontSize: 12,
+              color: "#fca5a5",
+            }}
+          >
+            <WifiOff size={16} color="#dc2626" />
+            Live updates paused — working offline
+          </div>
+        )}
+      </main>
+
+      <BottomNav active={activeTab} onChange={handleTabChange} />
+    </div>
+  );
+}

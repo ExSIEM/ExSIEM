@@ -1,0 +1,651 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
+// registerFederatedRoutes(app);
+// startFederatedPingCycle();
+
+import { Router } from "express";
+import { pgTable, text, varchar, timestamp, jsonb, integer, boolean, real, index } from "drizzle-orm/pg-core";
+import { sql, eq, and, desc, inArray } from "drizzle-orm";
+import { db } from "./db";
+import { createChildLogger } from "./logger";
+import { createRateLimiter } from "./security";
+import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
+import { randomUUID } from "crypto";
+
+const fedLog = createChildLogger("federated");
+
+// ── Drizzle schema (inline) ───────────────────────────────────────────────────
+
+export const federatedInstances = pgTable("federated_instances", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  baseUrl: text("base_url").notNull(),
+  apiKey: text("api_key").notNull(), // stored XOR-encrypted
+  isActive: boolean("is_active").default(true),
+  lastSeenAt: timestamp("last_seen_at"),
+  lastPingMs: integer("last_ping_ms"),
+  version: text("version"),
+  instanceTenantId: text("instance_tenant_id"),
+  tags: jsonb("tags"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (t) => [
+  index("idx_fed_instances_tenant").on(t.tenantId),
+  index("idx_fed_instances_active").on(t.isActive),
+]);
+
+export const federatedSearchResults = pgTable("federated_search_results", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").notNull(),
+  queryId: varchar("query_id").notNull(),
+  instanceId: varchar("instance_id").references(() => federatedInstances.id, { onDelete: "cascade" }),
+  instanceName: text("instance_name"),
+  resultType: text("result_type", { enum: ["log", "alert", "offense", "ioc"] }).notNull(),
+  resultData: jsonb("result_data").notNull(),
+  relevanceScore: real("relevance_score"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (t) => [
+  index("idx_fed_results_query").on(t.queryId),
+  index("idx_fed_results_tenant").on(t.tenantId),
+  index("idx_fed_results_instance").on(t.instanceId),
+]);
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export type FederatedInstance = typeof federatedInstances.$inferSelect;
+export type InsertFederatedInstance = typeof federatedInstances.$inferInsert;
+export type FederatedSearchResult = typeof federatedSearchResults.$inferSelect;
+
+export interface FederatedResult {
+  id: string;
+  queryId: string;
+  instanceId: string;
+  instanceName: string;
+  resultType: "log" | "alert" | "offense" | "ioc";
+  resultData: Record<string, unknown>;
+  relevanceScore: number;
+  error?: string;
+}
+
+// ── Encryption helpers (XOR with env SECRET) ─────────────────────────────────
+
+function getSecret(): Buffer {
+  const raw = process.env.SECRET || process.env.SESSION_SECRET || "exsiem-default-secret-32chars!!";
+  return Buffer.from(raw.padEnd(32).slice(0, 32), "utf8");
+}
+
+export function encryptApiKey(plain: string): string {
+  const key = getSecret();
+  const buf = Buffer.from(plain, "utf8");
+  const out = Buffer.alloc(buf.length);
+  for (let i = 0; i < buf.length; i++) {
+    out[i] = buf[i] ^ key[i % key.length];
+  }
+  return out.toString("base64");
+}
+
+export function decryptApiKey(enc: string): string {
+  return encryptApiKey(Buffer.from(enc, "base64").toString("utf8"));
+}
+
+// ── Relevance scoring ─────────────────────────────────────────────────────────
+
+function scoreResult(item: Record<string, unknown>, query: string): number {
+  const q = query.toLowerCase();
+  const text = JSON.stringify(item).toLowerCase();
+  if (!text.includes(q)) return 0.1;
+
+  let score = 0.5;
+  // Boost for exact field matches
+  const words = q.split(/\s+/).filter(Boolean);
+  for (const word of words) {
+    const occurrences = (text.match(new RegExp(word, "g")) || []).length;
+    score += Math.min(occurrences * 0.1, 0.3);
+  }
+  // Boost for higher severity/critical
+  if (text.includes("critical") || text.includes("high")) score += 0.2;
+  return Math.min(score, 1.0);
+}
+
+// ── Federated search engine ───────────────────────────────────────────────────
+
+export async function federatedSearch(
+  query: string,
+  resultType: "logs" | "alerts" | "offenses" | "iocs",
+  instanceIds: string[],
+  tenantId: string,
+): Promise<FederatedResult[]> {
+  const queryId = randomUUID();
+
+  // Fetch instance records
+  let instances: FederatedInstance[];
+  try {
+    const rows = await db
+      .select()
+      .from(federatedInstances)
+      .where(
+        and(
+          eq(federatedInstances.tenantId, tenantId),
+          eq(federatedInstances.isActive, true),
+          instanceIds.length > 0
+            ? inArray(federatedInstances.id, instanceIds)
+            : sql`TRUE`,
+        ),
+      );
+    instances = rows;
+  } catch (err: any) {
+    fedLog.error("Failed to fetch federated instances", { error: err?.message });
+    return [];
+  }
+
+  if (instances.length === 0) return [];
+
+  // Fan out in parallel with 10s timeout
+  const TIMEOUT_MS = 10_000;
+
+  const searchPromises = instances.map(async (inst): Promise<FederatedResult[]> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const plainKey = decryptApiKey(inst.apiKey);
+
+    try {
+      const res = await fetch(`${inst.baseUrl}/api/federated/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query,
+          resultType,
+          apiKey: plainKey,
+          tenantId: inst.instanceTenantId,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      }
+
+      const body = await res.json() as { results?: unknown[] };
+      const items: Record<string, unknown>[] = Array.isArray(body?.results) ? (body.results as Record<string, unknown>[]) : [];
+
+      return items.map((item) => ({
+        id: randomUUID(),
+        queryId,
+        instanceId: inst.id,
+        instanceName: inst.name,
+        resultType: (item.resultType as "log" | "alert" | "offense" | "ioc") || "log",
+        resultData: item,
+        relevanceScore: scoreResult(item, query),
+      }));
+    } catch (err: any) {
+      fedLog.warn("Federated search failed for instance", {
+        instanceId: inst.id,
+        instanceName: inst.name,
+        error: err?.message,
+      });
+      return [{
+        id: randomUUID(),
+        queryId,
+        instanceId: inst.id,
+        instanceName: inst.name,
+        resultType: "log",
+        resultData: {},
+        relevanceScore: 0,
+        error: err?.message || "Instance unreachable",
+      }];
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  const settled = await Promise.allSettled(searchPromises);
+  const allResults: FederatedResult[] = [];
+
+  for (const result of settled) {
+    if (result.status === "fulfilled") {
+      allResults.push(...result.value);
+    }
+  }
+
+  // Sort by relevance score descending, errors last
+  allResults.sort((a, b) => {
+    if (a.error && !b.error) return 1;
+    if (!a.error && b.error) return -1;
+    return b.relevanceScore - a.relevanceScore;
+  });
+
+  // Persist results asynchronously (don't block the response)
+  const successResults = allResults.filter((r) => !r.error);
+  if (successResults.length > 0) {
+    db.insert(federatedSearchResults)
+      .values(
+        successResults.map((r) => ({
+          id: r.id,
+          tenantId,
+          queryId: r.queryId,
+          instanceId: r.instanceId,
+          instanceName: r.instanceName,
+          resultType: r.resultType,
+          resultData: r.resultData,
+          relevanceScore: r.relevanceScore,
+        })),
+      )
+      .catch((e: any) =>
+        fedLog.warn("Failed to persist federated results", { error: e?.message }),
+      );
+  }
+
+  return allResults;
+}
+
+// ── Ping ─────────────────────────────────────────────────────────────────────
+
+export async function pingInstance(
+  instance: FederatedInstance,
+): Promise<{ ok: boolean; ms: number; error?: string }> {
+  const start = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+
+  try {
+    const res = await fetch(`${instance.baseUrl}/api/health`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    const ms = Date.now() - start;
+    clearTimeout(timer);
+
+    const ok = res.status < 500;
+    await db
+      .update(federatedInstances)
+      .set({
+        lastSeenAt: new Date(),
+        lastPingMs: ms,
+        updatedAt: new Date(),
+      })
+      .where(eq(federatedInstances.id, instance.id));
+
+    return { ok, ms };
+  } catch (err: any) {
+    clearTimeout(timer);
+    const ms = Date.now() - start;
+    fedLog.warn("Ping failed", {
+      instanceId: instance.id,
+      instanceName: instance.name,
+      error: err?.message,
+    });
+    return { ok: false, ms, error: err?.message };
+  }
+}
+
+// ── Ping cycle ────────────────────────────────────────────────────────────────
+
+let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startFederatedPingCycle(): void {
+  if (pingTimer) return; // already running
+
+  const runPings = async () => {
+    try {
+      const instances = await db
+        .select()
+        .from(federatedInstances)
+        .where(eq(federatedInstances.isActive, true));
+
+      for (const inst of instances) {
+        await pingInstance(inst).catch(() => {});
+      }
+    } catch (err: any) {
+      fedLog.warn("Ping cycle error", { error: err?.message });
+    }
+  };
+
+  // Run once at start, then every 5 minutes
+  runPings();
+  pingTimer = setInterval(runPings, 5 * 60 * 1000);
+  fedLog.info("Federated ping cycle started (5-min interval)");
+}
+
+export function stopFederatedPingCycle(): void {
+  if (pingTimer) {
+    clearInterval(pingTimer);
+    pingTimer = null;
+  }
+}
+
+// ── Local endpoint: handle inbound search requests from other ExSIEM instances ──
+// POST /api/federated/search  (no session auth — validated via apiKey in body)
+
+const externalSearchLimiter = createRateLimiter(60_000, 10, "Rate limit: 10 federated searches per minute per API key");
+
+export function registerExternalFederatedEndpoint(app: import("express").Express): void {
+  // This must be registered BEFORE session auth middleware catches it.
+  // The route handler validates the apiKey from body against stored instances.
+  app.post(
+    "/api/federated/search",
+    externalSearchLimiter,
+    async (req, res, next) => {
+      // If the request is from an authenticated local session, pass it to the next handler
+      if ((req as any).user) return next();
+
+      const { query, resultType, apiKey } = req.body || {};
+      if (!apiKey) {
+        return res.status(401).json({ error: "apiKey required" });
+      }
+
+      try {
+        // Find the instance whose decrypted apiKey matches
+        const allInstances = await db
+          .select()
+          .from(federatedInstances)
+          .where(eq(federatedInstances.isActive, true));
+
+        const matched = allInstances.find(
+          (inst) => decryptApiKey(inst.apiKey) === apiKey,
+        );
+
+        if (!matched) {
+          return res.status(403).json({ error: "Invalid API key" });
+        }
+
+        const tenantId = matched.tenantId;
+        const type = (resultType || "logs") as string;
+
+        // Query local data based on resultType
+        const results = await queryLocalData(query || "", type, tenantId);
+        return res.json({ results, queryId: randomUUID() });
+      } catch (err: any) {
+        fedLog.error("External federated search error", { error: err?.message });
+        return res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+}
+
+// ── Local data query ──────────────────────────────────────────────────────────
+
+async function queryLocalData(
+  query: string,
+  resultType: string,
+  tenantId: string,
+): Promise<Record<string, unknown>[]> {
+  const q = query.toLowerCase();
+  const limit = 50;
+
+  try {
+    if (resultType === "logs" || resultType === "log") {
+      const { securityLogs } = await import("@shared/schema");
+      const rows = await db
+        .select()
+        .from(securityLogs)
+        .where(
+          and(
+            eq(securityLogs.tenantId, tenantId),
+            sql`LOWER(message) LIKE ${"%" + q + "%"}`,
+          ),
+        )
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(limit);
+      return rows.map((r) => ({ ...r, resultType: "log" }));
+    }
+
+    if (resultType === "alerts" || resultType === "alert") {
+      const { alerts } = await import("@shared/schema");
+      const rows = await db
+        .select()
+        .from(alerts)
+        .where(
+          and(
+            eq(alerts.tenantId, tenantId),
+            sql`LOWER(name) LIKE ${"%" + q + "%"}`,
+          ),
+        )
+        .orderBy(desc(alerts.createdAt))
+        .limit(limit);
+      return rows.map((r) => ({ ...r, resultType: "alert" }));
+    }
+
+    if (resultType === "offenses" || resultType === "offense") {
+      const { offenses } = await import("@shared/schema");
+      const rows = await db
+        .select()
+        .from(offenses)
+        .where(
+          and(
+            eq(offenses.tenantId, tenantId),
+            sql`LOWER(description) LIKE ${"%" + q + "%"}`,
+          ),
+        )
+        .orderBy(desc(offenses.createdAt))
+        .limit(limit);
+      return rows.map((r) => ({ ...r, resultType: "offense" }));
+    }
+
+    if (resultType === "iocs" || resultType === "ioc") {
+      const { iocEntries } = await import("@shared/schema");
+      const rows = await db
+        .select()
+        .from(iocEntries)
+        .where(
+          and(
+            eq(iocEntries.tenantId, tenantId),
+            sql`LOWER(value) LIKE ${"%" + q + "%"}`,
+          ),
+        )
+        .orderBy(desc(iocEntries.createdAt))
+        .limit(limit);
+      return rows.map((r) => ({ ...r, resultType: "ioc" }));
+    }
+
+    return [];
+  } catch (err: any) {
+    fedLog.warn("Local data query error", { resultType, error: err?.message });
+    return [];
+  }
+}
+
+// ── REST routes ────────────────────────────────────────────────────────────────
+
+export function registerFederatedRoutes(app: import("express").Express): void {
+  // Register the unauthenticated external endpoint first
+  registerExternalFederatedEndpoint(app);
+
+  const router = Router();
+  router.use(isAuthenticated);
+  router.use(enforceTenantIsolation);
+
+  // GET /api/federated/instances
+  router.get("/instances", async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const instances = await db
+        .select()
+        .from(federatedInstances)
+        .where(eq(federatedInstances.tenantId, tenantId))
+        .orderBy(desc(federatedInstances.createdAt));
+
+      // Strip encrypted apiKey before sending to client
+      const sanitized = instances.map(({ apiKey: _key, ...rest }) => rest);
+      return res.json(sanitized);
+    } catch (err: any) {
+      fedLog.error("List instances error", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/federated/instances
+  router.post("/instances", async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { name, description, baseUrl, apiKey, instanceTenantId, tags } = req.body || {};
+
+      if (!name || !baseUrl || !apiKey) {
+        return res.status(400).json({ error: "name, baseUrl, and apiKey are required" });
+      }
+
+      // Test connection first
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5_000);
+      let connectOk = false;
+      let connectMs = 0;
+      try {
+        const start = Date.now();
+        const healthRes = await fetch(`${baseUrl}/api/health`, { signal: controller.signal });
+        connectMs = Date.now() - start;
+        connectOk = healthRes.status < 500;
+        clearTimeout(timer);
+      } catch {
+        clearTimeout(timer);
+      }
+
+      const encKey = encryptApiKey(apiKey);
+      const [inserted] = await db
+        .insert(federatedInstances)
+        .values({
+          tenantId,
+          name,
+          description: description || null,
+          baseUrl,
+          apiKey: encKey,
+          isActive: true,
+          instanceTenantId: instanceTenantId || null,
+          tags: tags || null,
+          lastSeenAt: connectOk ? new Date() : null,
+          lastPingMs: connectOk ? connectMs : null,
+        })
+        .returning();
+
+      const { apiKey: _k, ...safe } = inserted;
+      return res.status(201).json({ ...safe, connectionTestPassed: connectOk });
+    } catch (err: any) {
+      fedLog.error("Create instance error", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // PATCH /api/federated/instances/:id
+  router.patch("/instances/:id", async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const { name, description, baseUrl, apiKey, isActive, instanceTenantId, tags } =
+        req.body || {};
+
+      const updates: Partial<InsertFederatedInstance> = { updatedAt: new Date() };
+      if (name !== undefined) updates.name = name;
+      if (description !== undefined) updates.description = description;
+      if (baseUrl !== undefined) updates.baseUrl = baseUrl;
+      if (apiKey !== undefined) updates.apiKey = encryptApiKey(apiKey);
+      if (isActive !== undefined) updates.isActive = isActive;
+      if (instanceTenantId !== undefined) updates.instanceTenantId = instanceTenantId;
+      if (tags !== undefined) updates.tags = tags;
+
+      const [updated] = await db
+        .update(federatedInstances)
+        .set(updates)
+        .where(
+          and(
+            eq(federatedInstances.id, id),
+            eq(federatedInstances.tenantId, tenantId),
+          ),
+        )
+        .returning();
+
+      if (!updated) return res.status(404).json({ error: "Instance not found" });
+
+      const { apiKey: _k, ...safe } = updated;
+      return res.json(safe);
+    } catch (err: any) {
+      fedLog.error("Update instance error", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // DELETE /api/federated/instances/:id
+  router.delete("/instances/:id", async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      await db
+        .delete(federatedInstances)
+        .where(
+          and(
+            eq(federatedInstances.id, id),
+            eq(federatedInstances.tenantId, tenantId),
+          ),
+        );
+      return res.status(204).send();
+    } catch (err: any) {
+      fedLog.error("Delete instance error", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/federated/instances/:id/ping
+  router.post("/instances/:id/ping", async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const [instance] = await db
+        .select()
+        .from(federatedInstances)
+        .where(
+          and(
+            eq(federatedInstances.id, id),
+            eq(federatedInstances.tenantId, tenantId),
+          ),
+        );
+
+      if (!instance) return res.status(404).json({ error: "Instance not found" });
+
+      const result = await pingInstance(instance);
+      return res.json(result);
+    } catch (err: any) {
+      fedLog.error("Ping instance error", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // POST /api/federated/search (authenticated, from local UI)
+  router.post("/search", async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { query, resultType, instanceIds } = req.body || {};
+
+      if (!query) return res.status(400).json({ error: "query is required" });
+
+      const type = (resultType || "logs") as "logs" | "alerts" | "offenses" | "iocs";
+      const ids: string[] = Array.isArray(instanceIds) ? instanceIds : [];
+
+      const results = await federatedSearch(query, type, ids, tenantId);
+      return res.json({ results, queryId: results[0]?.queryId || randomUUID(), count: results.length });
+    } catch (err: any) {
+      fedLog.error("Federated search error", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // GET /api/federated/search/history
+  router.get("/search/history", async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rows = await db.execute(
+        sql`SELECT query_id, instance_name, result_type, COUNT(*) as result_count, MAX(created_at) as searched_at
+            FROM federated_search_results
+            WHERE tenant_id = ${tenantId}
+            GROUP BY query_id, instance_name, result_type
+            ORDER BY searched_at DESC
+            LIMIT 50`,
+      );
+      return res.json(rows.rows || []);
+    } catch (err: any) {
+      fedLog.error("Search history error", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.use("/api/federated", router);
+}

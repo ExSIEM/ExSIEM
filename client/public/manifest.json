@@ -1,0 +1,21 @@
+{
+  "name": "ExSIEM Security Platform",
+  "short_name": "ExSIEM",
+  "description": "Enterprise Security Information and Event Management",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#dc2626",
+  "orientation": "portrait-primary",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ],
+  "screenshots": [],
+  "categories": ["security", "business", "productivity"],
+  "shortcuts": [
+    {"name": "Alerts", "url": "/siem-alerts", "description": "View security alerts"},
+    {"name": "Offenses", "url": "/offenses", "description": "View active offenses"},
+    {"name": "Dashboard", "url": "/dashboard", "description": "Security dashboard"}
+  ]
+}

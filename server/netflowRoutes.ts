@@ -1,0 +1,315 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { registerNetflowRoutes } from "./netflowRoutes";
+// registerNetflowRoutes(app);
+
+/**
+ * ExSIEM NetFlow REST API
+ *
+ * All routes require authentication via isAuthenticated middleware.
+ * Endpoints provide paginated flow queries, aggregated stats, timeline data,
+ * top conversations, collector listings, and bulk cleanup.
+ */
+
+import { Router, Request, Response, type Express } from "express";
+import { db } from "./db";
+import { isAuthenticated } from "./auth";
+import { networkFlows } from "./netflowCollector";
+import { sql, and, eq, gte, lte, desc, asc, isNotNull } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+const nfRouteLog = createChildLogger("netflow-routes");
+
+const router = Router();
+router.use(isAuthenticated);
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function parseIntOrUndef(v: unknown): number | undefined {
+  const n = parseInt(String(v), 10);
+  return isNaN(n) ? undefined : n;
+}
+
+function parseBoolOrUndef(v: unknown): boolean | undefined {
+  if (v === "true")  return true;
+  if (v === "false") return false;
+  return undefined;
+}
+
+function timeRangeToMs(range: string): number {
+  const map: Record<string, number> = {
+    "1h":  3_600_000,
+    "6h":  6 * 3_600_000,
+    "24h": 24 * 3_600_000,
+    "7d":  7 * 24 * 3_600_000,
+    "30d": 30 * 24 * 3_600_000,
+  };
+  return map[range] ?? 3_600_000;
+}
+
+// ── GET /api/netflow/flows ────────────────────────────────────────────────────
+
+router.get("/flows", async (req: Request, res: Response) => {
+  try {
+    const page     = parseIntOrUndef(req.query.page)     ?? 1;
+    const pageSize = Math.min(parseIntOrUndef(req.query.pageSize) ?? 50, 500);
+    const offset   = (page - 1) * pageSize;
+
+    const srcIp       = req.query.srcIp       ? String(req.query.srcIp)       : undefined;
+    const dstIp       = req.query.dstIp       ? String(req.query.dstIp)       : undefined;
+    const protocol    = parseIntOrUndef(req.query.protocol);
+    const minBytes    = parseIntOrUndef(req.query.minBytes);
+    const isAnomalous = parseBoolOrUndef(req.query.isAnomalous);
+    const timeRange   = req.query.timeRange ? String(req.query.timeRange) : "1h";
+
+    const since = new Date(Date.now() - timeRangeToMs(timeRange));
+
+    const conditions: any[] = [gte(networkFlows.createdAt, since)];
+    if (srcIp)                        conditions.push(eq(networkFlows.srcIp, srcIp));
+    if (dstIp)                        conditions.push(eq(networkFlows.dstIp, dstIp));
+    if (protocol !== undefined)       conditions.push(eq(networkFlows.protocol, protocol));
+    if (minBytes !== undefined)       conditions.push(gte(networkFlows.bytes, minBytes));
+    if (isAnomalous !== undefined)    conditions.push(eq(networkFlows.isAnomalous, isAnomalous));
+
+    const where = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const [flows, countResult] = await Promise.all([
+      db.select().from(networkFlows)
+        .where(where)
+        .orderBy(desc(networkFlows.createdAt))
+        .limit(pageSize)
+        .offset(offset),
+      db.select({ count: sql<number>`count(*)::int` })
+        .from(networkFlows)
+        .where(where),
+    ]);
+
+    res.json({
+      flows,
+      total: countResult[0]?.count ?? 0,
+      page,
+      pageSize,
+    });
+  } catch (err: any) {
+    nfRouteLog.error("GET /flows error", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch flows" });
+  }
+});
+
+// ── GET /api/netflow/stats ────────────────────────────────────────────────────
+
+router.get("/stats", async (req: Request, res: Response) => {
+  try {
+    const timeRange = req.query.timeRange ? String(req.query.timeRange) : "1h";
+    const since = new Date(Date.now() - timeRangeToMs(timeRange));
+
+    const [
+      totals,
+      anomalousCount,
+      topSources,
+      topDests,
+      protocolBreakdown,
+      portBreakdown,
+      collectors,
+    ] = await Promise.all([
+      // Total flows, bytes, packets
+      db.select({
+        totalFlows:   sql<number>`count(*)::int`,
+        totalBytes:   sql<string>`sum(bytes)::bigint`,
+        totalPackets: sql<string>`sum(packets)::bigint`,
+      }).from(networkFlows).where(gte(networkFlows.createdAt, since)),
+
+      // Anomalous count
+      db.select({ count: sql<number>`count(*)::int` })
+        .from(networkFlows)
+        .where(and(gte(networkFlows.createdAt, since), eq(networkFlows.isAnomalous, true))),
+
+      // Top 10 source IPs by bytes
+      db.select({
+        ip:    networkFlows.srcIp,
+        bytes: sql<string>`sum(bytes)::bigint`,
+        flows: sql<number>`count(*)::int`,
+      }).from(networkFlows)
+        .where(gte(networkFlows.createdAt, since))
+        .groupBy(networkFlows.srcIp)
+        .orderBy(desc(sql`sum(bytes)`))
+        .limit(10),
+
+      // Top 10 destination IPs by bytes
+      db.select({
+        ip:    networkFlows.dstIp,
+        bytes: sql<string>`sum(bytes)::bigint`,
+        flows: sql<number>`count(*)::int`,
+      }).from(networkFlows)
+        .where(gte(networkFlows.createdAt, since))
+        .groupBy(networkFlows.dstIp)
+        .orderBy(desc(sql`sum(bytes)`))
+        .limit(10),
+
+      // Protocol breakdown
+      db.select({
+        protocolName: networkFlows.protocolName,
+        count:        sql<number>`count(*)::int`,
+        bytes:        sql<string>`sum(bytes)::bigint`,
+      }).from(networkFlows)
+        .where(gte(networkFlows.createdAt, since))
+        .groupBy(networkFlows.protocolName),
+
+      // Top 10 destination ports
+      db.select({
+        port:  networkFlows.dstPort,
+        count: sql<number>`count(*)::int`,
+        bytes: sql<string>`sum(bytes)::bigint`,
+      }).from(networkFlows)
+        .where(gte(networkFlows.createdAt, since))
+        .groupBy(networkFlows.dstPort)
+        .orderBy(desc(sql`count(*)`))
+        .limit(10),
+
+      // Unique collectors
+      db.select({ collectorIp: networkFlows.collectorIp })
+        .from(networkFlows)
+        .where(gte(networkFlows.createdAt, since))
+        .groupBy(networkFlows.collectorIp),
+    ]);
+
+    res.json({
+      totalFlows:        totals[0]?.totalFlows   ?? 0,
+      totalBytes:        Number(totals[0]?.totalBytes   ?? 0),
+      totalPackets:      Number(totals[0]?.totalPackets ?? 0),
+      anomalousFlows:    anomalousCount[0]?.count ?? 0,
+      topSources:        topSources.map(r => ({ ip: r.ip, bytes: Number(r.bytes), flows: r.flows })),
+      topDestinations:   topDests.map(r => ({ ip: r.ip, bytes: Number(r.bytes), flows: r.flows })),
+      protocolBreakdown: protocolBreakdown.map(r => ({ protocol: r.protocolName, count: r.count, bytes: Number(r.bytes) })),
+      portBreakdown:     portBreakdown.map(r => ({ port: r.port, count: r.count, bytes: Number(r.bytes) })),
+      activeCollectors:  collectors.length,
+    });
+  } catch (err: any) {
+    nfRouteLog.error("GET /stats error", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch stats" });
+  }
+});
+
+// ── GET /api/netflow/timeline ─────────────────────────────────────────────────
+
+router.get("/timeline", async (req: Request, res: Response) => {
+  try {
+    // Last hour in 5-minute buckets = 12 buckets
+    const since = new Date(Date.now() - 3_600_000);
+
+    const rows = await db.select({
+      bucket: sql<string>`date_trunc('minute', created_at) -
+                          (EXTRACT(minute FROM created_at)::int % 5) * interval '1 minute'`,
+      flows:  sql<number>`count(*)::int`,
+      bytes:  sql<string>`sum(bytes)::bigint`,
+      anomalous: sql<number>`sum(case when is_anomalous then 1 else 0 end)::int`,
+    }).from(networkFlows)
+      .where(gte(networkFlows.createdAt, since))
+      .groupBy(sql`date_trunc('minute', created_at) -
+                   (EXTRACT(minute FROM created_at)::int % 5) * interval '1 minute'`)
+      .orderBy(asc(sql`1`));
+
+    // Fill in any missing 5-min buckets
+    const bucketMap = new Map(rows.map(r => [
+      new Date(r.bucket).toISOString(),
+      { flows: r.flows, bytes: Number(r.bytes), anomalous: r.anomalous }
+    ]));
+
+    const now    = new Date();
+    const filled = [];
+    for (let i = 11; i >= 0; i--) {
+      const t = new Date(now.getTime() - i * 5 * 60_000);
+      // Round down to nearest 5-min bucket
+      t.setMinutes(Math.floor(t.getMinutes() / 5) * 5, 0, 0);
+      const key = t.toISOString();
+      filled.push({
+        time:      t.toISOString(),
+        flows:     bucketMap.get(key)?.flows     ?? 0,
+        bytes:     bucketMap.get(key)?.bytes     ?? 0,
+        anomalous: bucketMap.get(key)?.anomalous ?? 0,
+      });
+    }
+
+    res.json(filled);
+  } catch (err: any) {
+    nfRouteLog.error("GET /timeline error", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch timeline" });
+  }
+});
+
+// ── GET /api/netflow/top-conversations ───────────────────────────────────────
+
+router.get("/top-conversations", async (req: Request, res: Response) => {
+  try {
+    const timeRange = req.query.timeRange ? String(req.query.timeRange) : "1h";
+    const since = new Date(Date.now() - timeRangeToMs(timeRange));
+
+    const rows = await db.select({
+      srcIp:     networkFlows.srcIp,
+      dstIp:     networkFlows.dstIp,
+      bytes:     sql<string>`sum(bytes)::bigint`,
+      packets:   sql<string>`sum(packets)::bigint`,
+      flows:     sql<number>`count(*)::int`,
+      maxThreat: sql<number>`max(threat_score)`,
+    }).from(networkFlows)
+      .where(gte(networkFlows.createdAt, since))
+      .groupBy(networkFlows.srcIp, networkFlows.dstIp)
+      .orderBy(desc(sql`sum(bytes)`))
+      .limit(20);
+
+    res.json(rows.map(r => ({
+      srcIp:     r.srcIp,
+      dstIp:     r.dstIp,
+      bytes:     Number(r.bytes),
+      packets:   Number(r.packets),
+      flows:     r.flows,
+      maxThreat: r.maxThreat,
+    })));
+  } catch (err: any) {
+    nfRouteLog.error("GET /top-conversations error", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch conversations" });
+  }
+});
+
+// ── GET /api/netflow/collectors ───────────────────────────────────────────────
+
+router.get("/collectors", async (req: Request, res: Response) => {
+  try {
+    const rows = await db.select({
+      collectorIp:  networkFlows.collectorIp,
+      totalFlows:   sql<number>`count(*)::int`,
+      lastSeen:     sql<string>`max(created_at)`,
+    }).from(networkFlows)
+      .groupBy(networkFlows.collectorIp)
+      .orderBy(desc(sql`max(created_at)`));
+
+    res.json(rows);
+  } catch (err: any) {
+    nfRouteLog.error("GET /collectors error", { error: err?.message });
+    res.status(500).json({ error: "Failed to fetch collectors" });
+  }
+});
+
+// ── DELETE /api/netflow/flows ─────────────────────────────────────────────────
+
+router.delete("/flows", async (req: Request, res: Response) => {
+  try {
+    const days = parseIntOrUndef(req.body?.days) ?? 30;
+    if (days < 1) return res.status(400).json({ error: "days must be >= 1" });
+
+    const cutoff = new Date(Date.now() - days * 24 * 3_600_000);
+
+    const result = await db.delete(networkFlows)
+      .where(lte(networkFlows.createdAt, cutoff));
+
+    res.json({ deleted: true, cutoff, days });
+  } catch (err: any) {
+    nfRouteLog.error("DELETE /flows error", { error: err?.message });
+    res.status(500).json({ error: "Failed to delete flows" });
+  }
+});
+
+// ── Registration helper ───────────────────────────────────────────────────────
+
+export function registerNetflowRoutes(app: Express): void {
+  app.use("/api/netflow", router);
+  nfRouteLog.info("NetFlow API routes registered at /api/netflow");
+}

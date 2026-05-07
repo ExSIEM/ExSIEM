@@ -1,0 +1,605 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { startNetflowCollector } from "./netflowCollector";
+// startNetflowCollector(); // add in startWorker() after other starts
+
+/**
+ * ExSIEM NetFlow / IPFIX Collector
+ *
+ * Listens on UDP 2055 (NetFlow v5/v9) and UDP 4739 (IPFIX / NetFlow v10).
+ * Parses incoming flow datagrams, computes threat scores, and persists flows
+ * to the networkFlows table via drizzle-orm.
+ */
+
+import dgram from "dgram";
+import { createChildLogger } from "./logger";
+const nfLog = createChildLogger("netflow");
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import {
+  pgTable, text, varchar, integer, boolean, real, jsonb, timestamp, bigint, index
+} from "drizzle-orm/pg-core";
+import { tenants } from "@shared/schema";
+import { randomUUID } from "crypto";
+
+// ── Schema (inline, drizzle) ─────────────────────────────────────────────────
+
+export const networkFlows = pgTable("network_flows", {
+  id:            varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:      varchar("tenant_id"),
+  collectorIp:   text("collector_ip").notNull(),
+  srcIp:         text("src_ip").notNull(),
+  dstIp:         text("dst_ip").notNull(),
+  srcPort:       integer("src_port").default(0),
+  dstPort:       integer("dst_port").default(0),
+  protocol:      integer("protocol").default(0),
+  protocolName:  text("protocol_name").default("OTHER"),
+  bytes:         bigint("bytes", { mode: "number" }).default(0),
+  packets:       bigint("packets", { mode: "number" }).default(0),
+  durationMs:    integer("duration_ms").default(0),
+  tcpFlags:      integer("tcp_flags").default(0),
+  tos:           integer("tos").default(0),
+  srcAsn:        integer("src_asn").default(0),
+  dstAsn:        integer("dst_asn").default(0),
+  flowVersion:   integer("flow_version").default(5),
+  flowDirection: text("flow_direction").default("unknown"),
+  threatScore:   real("threat_score").default(0),
+  isAnomalous:   boolean("is_anomalous").default(false),
+  tags:          jsonb("tags").default(sql`'[]'::jsonb`),
+  flowStartAt:   timestamp("flow_start_at"),
+  flowEndAt:     timestamp("flow_end_at"),
+  createdAt:     timestamp("created_at").defaultNow(),
+}, (t) => [
+  index("idx_network_flows_tenant").on(t.tenantId),
+  index("idx_network_flows_src_ip").on(t.srcIp),
+  index("idx_network_flows_dst_ip").on(t.dstIp),
+  index("idx_network_flows_anomalous").on(t.isAnomalous),
+  index("idx_network_flows_created").on(t.createdAt),
+]);
+
+export type NetworkFlow = typeof networkFlows.$inferSelect;
+
+// ── Constants ────────────────────────────────────────────────────────────────
+
+const NETFLOW_PORT = parseInt(process.env.NETFLOW_PORT ?? "2055", 10);
+const IPFIX_PORT   = parseInt(process.env.IPFIX_PORT   ?? "4739", 10);
+
+// RFC 1918 private ranges
+const RFC1918_RANGES = [
+  { start: ipToUint32("10.0.0.0"),    end: ipToUint32("10.255.255.255")    },
+  { start: ipToUint32("172.16.0.0"),  end: ipToUint32("172.31.255.255")    },
+  { start: ipToUint32("192.168.0.0"), end: ipToUint32("192.168.255.255")   },
+];
+
+// Common C2 ports
+const C2_PORTS = new Set([4444, 1337, 31337, 8080, 9999, 6666, 1234, 54321]);
+
+// Template cache for NetFlow v9 / IPFIX
+const templateCache: Map<string, Map<number, any>> = new Map();
+
+// UDP sockets (module-level so they can be stopped)
+let sock2055: dgram.Socket | null = null;
+let sock4739: dgram.Socket | null = null;
+
+// Lazy-loaded first tenant ID
+let firstTenantId: string | null = null;
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function ipToUint32(ip: string): number {
+  const parts = ip.split(".").map(Number);
+  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+}
+
+function uint32ToIp(n: number): string {
+  return [
+    (n >>> 24) & 0xff,
+    (n >>> 16) & 0xff,
+    (n >>> 8)  & 0xff,
+    n          & 0xff,
+  ].join(".");
+}
+
+function isRfc1918(ip: string): boolean {
+  try {
+    const n = ipToUint32(ip);
+    return RFC1918_RANGES.some(r => n >= r.start && n <= r.end);
+  } catch {
+    return false;
+  }
+}
+
+function protocolName(proto: number): string {
+  if (proto === 6)  return "TCP";
+  if (proto === 17) return "UDP";
+  if (proto === 1)  return "ICMP";
+  return "OTHER";
+}
+
+function flowDirection(srcIp: string, dstIp: string): string {
+  const srcPrivate = isRfc1918(srcIp);
+  const dstPrivate = isRfc1918(dstIp);
+  if (srcPrivate && dstPrivate)  return "internal";
+  if (srcPrivate && !dstPrivate) return "egress";
+  if (!srcPrivate && dstPrivate) return "ingress";
+  return "external";
+}
+
+async function getFirstTenantId(): Promise<string | null> {
+  if (firstTenantId) return firstTenantId;
+  try {
+    const rows = await db.select({ id: tenants.id }).from(tenants).limit(1);
+    if (rows.length > 0) {
+      firstTenantId = rows[0].id;
+    }
+  } catch {
+    // DB not ready yet — will retry on next flow
+  }
+  return firstTenantId;
+}
+
+// ── Threat scoring ────────────────────────────────────────────────────────────
+
+interface FlowData {
+  srcIp:    string;
+  dstIp:    string;
+  srcPort:  number;
+  dstPort:  number;
+  protocol: number;
+  bytes:    number;
+  packets:  number;
+  durationMs: number;
+  tcpFlags: number;
+}
+
+function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
+  let score = 0;
+  const tags: string[] = [];
+
+  // SSH brute force: dst port 22, many packets in short time
+  if (f.dstPort === 22 && f.packets > 100 && f.durationMs < 60_000) {
+    score += 3;
+    tags.push("ssh-brute-force");
+  }
+
+  // Common C2 ports
+  if (C2_PORTS.has(f.dstPort)) {
+    score += 4;
+    tags.push("c2-port");
+  }
+
+  // Large exfiltration: > 100 MB in a single flow
+  if (f.bytes > 100 * 1024 * 1024) {
+    score += 3;
+    tags.push("large-transfer");
+  }
+
+  // DNS tunneling: port 53 with large payload
+  if (f.dstPort === 53 && f.bytes > 10_240) {
+    score += 3;
+    tags.push("dns-tunneling");
+  }
+
+  // RFC1918 to external with large bytes
+  if ((isRfc1918(f.srcIp) || isRfc1918(f.dstIp)) && f.bytes > 1_048_576) {
+    const dir = flowDirection(f.srcIp, f.dstIp);
+    if (dir === "egress" || dir === "ingress") {
+      score += 2;
+      tags.push("rfc1918-large-transfer");
+    }
+  }
+
+  // ICMP with large payload (potential tunneling)
+  if (f.protocol === 1 && f.bytes > 65_536) {
+    score += 2;
+    tags.push("icmp-large");
+  }
+
+  return { score, tags };
+}
+
+// ── NetFlow v5 parser ─────────────────────────────────────────────────────────
+
+interface Nf5Flow {
+  srcIp:      string;
+  dstIp:      string;
+  nexthop:    string;
+  input:      number;
+  output:     number;
+  packets:    number;
+  bytes:      number;
+  first:      number;
+  last:       number;
+  srcPort:    number;
+  dstPort:    number;
+  tcpFlags:   number;
+  protocol:   number;
+  tos:        number;
+  srcAsn:     number;
+  dstAsn:     number;
+  srcMask:    number;
+  dstMask:    number;
+}
+
+function parseNetflowV5(buf: Buffer, senderIp: string): void {
+  if (buf.length < 24) return;
+
+  // Header
+  const version     = buf.readUInt16BE(0);
+  const count       = buf.readUInt16BE(2);
+  const sysUptime   = buf.readUInt32BE(4);   // ms since router boot
+  const unixSecs    = buf.readUInt32BE(8);
+  // const unixNsecs  = buf.readUInt32BE(12);
+  // const flowSeq    = buf.readUInt32BE(16);
+  // const engineType = buf.readUInt8(20);
+  // const engineId   = buf.readUInt8(21);
+
+  if (version !== 5) return;
+
+  const epochMs = unixSecs * 1000;
+
+  for (let i = 0; i < count; i++) {
+    const offset = 24 + i * 48;
+    if (offset + 48 > buf.length) break;
+
+    const flow: Nf5Flow = {
+      srcIp:    uint32ToIp(buf.readUInt32BE(offset)),
+      dstIp:    uint32ToIp(buf.readUInt32BE(offset + 4)),
+      nexthop:  uint32ToIp(buf.readUInt32BE(offset + 8)),
+      input:    buf.readUInt16BE(offset + 12),
+      output:   buf.readUInt16BE(offset + 14),
+      packets:  buf.readUInt32BE(offset + 16),
+      bytes:    buf.readUInt32BE(offset + 20),
+      first:    buf.readUInt32BE(offset + 24),  // uptime ms when flow started
+      last:     buf.readUInt32BE(offset + 28),  // uptime ms when flow ended
+      srcPort:  buf.readUInt16BE(offset + 32),
+      dstPort:  buf.readUInt16BE(offset + 34),
+      // pad1     offset+36
+      tcpFlags: buf.readUInt8(offset + 37),
+      protocol: buf.readUInt8(offset + 38),
+      tos:      buf.readUInt8(offset + 39),
+      srcAsn:   buf.readUInt16BE(offset + 40),
+      dstAsn:   buf.readUInt16BE(offset + 42),
+      srcMask:  buf.readUInt8(offset + 44),
+      dstMask:  buf.readUInt8(offset + 45),
+      // pad2     offset+46
+    };
+
+    // Duration from uptime offsets
+    const durationMs = flow.last >= flow.first ? flow.last - flow.first : 0;
+
+    // Absolute timestamps using epochMs and uptime offsets
+    const flowStartMs = epochMs - sysUptime + flow.first;
+    const flowEndMs   = epochMs - sysUptime + flow.last;
+
+    persistFlow({
+      senderIp,
+      version: 5,
+      flow,
+      durationMs,
+      flowStartAt: new Date(flowStartMs),
+      flowEndAt:   new Date(flowEndMs),
+    });
+  }
+}
+
+// ── NetFlow v9 parser ─────────────────────────────────────────────────────────
+
+interface Nf9Header {
+  version:      number;
+  count:        number;
+  sysUptime:    number;
+  unixSecs:     number;
+  packageSeq:   number;
+  sourceId:     number;
+}
+
+function parseNetflowV9(buf: Buffer, senderIp: string): void {
+  if (buf.length < 20) return;
+
+  const hdr: Nf9Header = {
+    version:    buf.readUInt16BE(0),
+    count:      buf.readUInt16BE(2),
+    sysUptime:  buf.readUInt32BE(4),
+    unixSecs:   buf.readUInt32BE(8),
+    packageSeq: buf.readUInt32BE(12),
+    sourceId:   buf.readUInt32BE(16),
+  };
+
+  if (hdr.version !== 9) return;
+
+  const cacheKey = `${senderIp}:${hdr.sourceId}`;
+  if (!templateCache.has(cacheKey)) {
+    templateCache.set(cacheKey, new Map());
+  }
+  const tplMap = templateCache.get(cacheKey)!;
+
+  let pos = 20;
+  while (pos + 4 <= buf.length) {
+    const flowSetId = buf.readUInt16BE(pos);
+    const flowSetLen = buf.readUInt16BE(pos + 2);
+    if (flowSetLen < 4 || pos + flowSetLen > buf.length) break;
+
+    if (flowSetId === 0) {
+      // Template FlowSet
+      let tPos = pos + 4;
+      while (tPos + 4 <= pos + flowSetLen) {
+        const templateId = buf.readUInt16BE(tPos);
+        const fieldCount = buf.readUInt16BE(tPos + 2);
+        tPos += 4;
+        const fields: Array<{ type: number; length: number }> = [];
+        for (let f = 0; f < fieldCount; f++) {
+          if (tPos + 4 > pos + flowSetLen) break;
+          fields.push({ type: buf.readUInt16BE(tPos), length: buf.readUInt16BE(tPos + 2) });
+          tPos += 4;
+        }
+        tplMap.set(templateId, fields);
+      }
+    } else if (flowSetId === 1) {
+      // Options Template — skip
+    } else if (flowSetId >= 256) {
+      // Data FlowSet
+      const template = tplMap.get(flowSetId);
+      if (!template) {
+        // Template not yet seen — store raw for later (simplified: just skip)
+        pos += flowSetLen;
+        continue;
+      }
+
+      const recordLen = template.reduce((sum: number, f: any) => sum + f.length, 0);
+      if (recordLen === 0) { pos += flowSetLen; continue; }
+
+      let dPos = pos + 4;
+      while (dPos + recordLen <= pos + flowSetLen) {
+        const record: Record<number, number | string> = {};
+        let rPos = dPos;
+        for (const field of template) {
+          const val = field.length <= 4
+            ? buf.readUIntBE(rPos, field.length)
+            : buf.slice(rPos, rPos + field.length).toString("hex");
+          record[field.type] = val as number;
+          rPos += field.length;
+        }
+        dPos += recordLen;
+
+        // Map IANA field types to v5-like structure
+        // Type 8=SRC_ADDR, 12=DST_ADDR, 7=L4_SRC_PORT, 11=L4_DST_PORT
+        // 4=PROTOCOL, 1=IN_BYTES, 2=IN_PKTS, 21=LAST_SWITCHED, 22=FIRST_SWITCHED
+        const srcIp = record[8] !== undefined ? uint32ToIp(record[8] as number) : "0.0.0.0";
+        const dstIp = record[12] !== undefined ? uint32ToIp(record[12] as number) : "0.0.0.0";
+        const proto  = (record[4] as number) || 0;
+        const bytes  = (record[1] as number) || 0;
+        const pkts   = (record[2] as number) || 0;
+        const first  = (record[22] as number) || 0;
+        const last   = (record[21] as number) || 0;
+        const durationMs = last >= first ? last - first : 0;
+
+        const f5: Nf5Flow = {
+          srcIp,
+          dstIp,
+          nexthop:  "0.0.0.0",
+          input:    (record[10] as number) || 0,
+          output:   (record[14] as number) || 0,
+          packets:  pkts,
+          bytes,
+          first,
+          last,
+          srcPort:  (record[7] as number) || 0,
+          dstPort:  (record[11] as number) || 0,
+          tcpFlags: (record[6] as number) || 0,
+          protocol: proto,
+          tos:      (record[5] as number) || 0,
+          srcAsn:   (record[16] as number) || 0,
+          dstAsn:   (record[17] as number) || 0,
+          srcMask:  (record[9] as number) || 0,
+          dstMask:  (record[13] as number) || 0,
+        };
+
+        const epochMs = hdr.unixSecs * 1000;
+        persistFlow({
+          senderIp,
+          version: 9,
+          flow: f5,
+          durationMs,
+          flowStartAt: new Date(epochMs - hdr.sysUptime + first),
+          flowEndAt:   new Date(epochMs - hdr.sysUptime + last),
+        });
+      }
+    }
+
+    pos += flowSetLen;
+  }
+}
+
+// ── IPFIX / NetFlow v10 (simplified — fall back to v9 parser paths) ───────────
+
+function parseIpfix(buf: Buffer, senderIp: string): void {
+  if (buf.length < 16) return;
+  const version = buf.readUInt16BE(0);
+  if (version !== 10) return;
+
+  // IPFIX shares the same FlowSet structure as NetFlow v9; reuse parser
+  // by synthesising a v9-compatible header into a new buffer
+  const v9Hdr = Buffer.alloc(20);
+  v9Hdr.writeUInt16BE(9, 0);                            // fake v9 version
+  v9Hdr.writeUInt16BE(buf.readUInt16BE(2) - 16, 2);    // message length → count (approx)
+  v9Hdr.writeUInt32BE(0, 4);                            // sysUptime (unknown)
+  v9Hdr.writeUInt32BE(buf.readUInt32BE(8), 8);          // export time
+  v9Hdr.writeUInt32BE(buf.readUInt32BE(12), 12);        // sequence number
+  v9Hdr.writeUInt32BE(buf.readUInt32BE(16 - 4) || 0, 16); // observation domain
+
+  const rest = buf.slice(16);
+  const combined = Buffer.concat([v9Hdr, rest]);
+  parseNetflowV9(combined, senderIp);
+}
+
+// ── Persist to DB ─────────────────────────────────────────────────────────────
+
+interface PersistArgs {
+  senderIp:    string;
+  version:     number;
+  flow:        Nf5Flow;
+  durationMs:  number;
+  flowStartAt: Date;
+  flowEndAt:   Date;
+}
+
+// Small in-memory batch buffer (flush every 500 ms or 200 flows)
+const flushBuffer: any[] = [];
+let flushTimer: NodeJS.Timeout | null = null;
+
+function scheduledFlush(): void {
+  if (flushBuffer.length === 0) return;
+  const rows = flushBuffer.splice(0, flushBuffer.length);
+  db.insert(networkFlows)
+    .values(rows)
+    .catch((err: any) => nfLog.error("DB insert error", { error: err?.message }));
+}
+
+function persistFlow(args: PersistArgs): void {
+  const { senderIp, version, flow, durationMs, flowStartAt, flowEndAt } = args;
+  const { score, tags } = computeThreatScore({
+    srcIp:    flow.srcIp,
+    dstIp:    flow.dstIp,
+    srcPort:  flow.srcPort,
+    dstPort:  flow.dstPort,
+    protocol: flow.protocol,
+    bytes:    flow.bytes,
+    packets:  flow.packets,
+    durationMs,
+    tcpFlags: flow.tcpFlags,
+  });
+
+  const row = {
+    id:            randomUUID(),
+    tenantId:      firstTenantId,
+    collectorIp:   senderIp,
+    srcIp:         flow.srcIp,
+    dstIp:         flow.dstIp,
+    srcPort:       flow.srcPort,
+    dstPort:       flow.dstPort,
+    protocol:      flow.protocol,
+    protocolName:  protocolName(flow.protocol),
+    bytes:         flow.bytes,
+    packets:       flow.packets,
+    durationMs,
+    tcpFlags:      flow.tcpFlags,
+    tos:           flow.tos,
+    srcAsn:        flow.srcAsn,
+    dstAsn:        flow.dstAsn,
+    flowVersion:   version,
+    flowDirection: flowDirection(flow.srcIp, flow.dstIp),
+    threatScore:   score,
+    isAnomalous:   score > 7,
+    tags:          tags as any,
+    flowStartAt,
+    flowEndAt,
+    createdAt:     new Date(),
+  };
+
+  flushBuffer.push(row);
+
+  // Flush immediately on 200 rows, otherwise schedule debounced flush
+  if (flushBuffer.length >= 200) {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    scheduledFlush();
+  } else if (!flushTimer) {
+    flushTimer = setTimeout(() => { flushTimer = null; scheduledFlush(); }, 500);
+  }
+}
+
+// ── UDP listeners ─────────────────────────────────────────────────────────────
+
+function createSocket(port: number, label: string): dgram.Socket {
+  const sock = dgram.createSocket("udp4");
+
+  sock.on("error", (err) => {
+    nfLog.error(`${label} socket error`, { error: err.message, port });
+  });
+
+  sock.on("message", (msg: Buffer, rinfo: dgram.RemoteInfo) => {
+    const senderIp = rinfo.address;
+    if (msg.length < 2) return;
+
+    // Lazy-load first tenant (fire-and-forget; subsequent calls are cached)
+    if (!firstTenantId) {
+      getFirstTenantId().catch(() => {});
+    }
+
+    try {
+      const version = msg.readUInt16BE(0);
+      if (version === 5) {
+        parseNetflowV5(msg, senderIp);
+      } else if (version === 9) {
+        parseNetflowV9(msg, senderIp);
+      } else if (version === 10) {
+        parseIpfix(msg, senderIp);
+      }
+    } catch (err: any) {
+      nfLog.warn("Parse error", { sender: senderIp, error: err?.message });
+    }
+  });
+
+  sock.bind(port, "0.0.0.0", () => {
+    nfLog.info(`${label} collector listening`, { port });
+  });
+
+  return sock;
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+export function startNetflowCollector(): void {
+  // Ensure table exists (best-effort; migrations should handle this)
+  db.execute(sql`
+    CREATE TABLE IF NOT EXISTS network_flows (
+      id              varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id       varchar,
+      collector_ip    text NOT NULL,
+      src_ip          text NOT NULL,
+      dst_ip          text NOT NULL,
+      src_port        integer DEFAULT 0,
+      dst_port        integer DEFAULT 0,
+      protocol        integer DEFAULT 0,
+      protocol_name   text DEFAULT 'OTHER',
+      bytes           bigint DEFAULT 0,
+      packets         bigint DEFAULT 0,
+      duration_ms     integer DEFAULT 0,
+      tcp_flags       integer DEFAULT 0,
+      tos             integer DEFAULT 0,
+      src_asn         integer DEFAULT 0,
+      dst_asn         integer DEFAULT 0,
+      flow_version    integer DEFAULT 5,
+      flow_direction  text DEFAULT 'unknown',
+      threat_score    real DEFAULT 0,
+      is_anomalous    boolean DEFAULT false,
+      tags            jsonb DEFAULT '[]'::jsonb,
+      flow_start_at   timestamp,
+      flow_end_at     timestamp,
+      created_at      timestamp DEFAULT now()
+    )
+  `).then(() => {
+    // Create indexes after table creation
+    return Promise.all([
+      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_tenant   ON network_flows(tenant_id)`),
+      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_src_ip   ON network_flows(src_ip)`),
+      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_dst_ip   ON network_flows(dst_ip)`),
+      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_anomalous ON network_flows(is_anomalous)`),
+      db.execute(sql`CREATE INDEX IF NOT EXISTS idx_network_flows_created  ON network_flows(created_at)`),
+    ]);
+  }).catch((err: any) => nfLog.warn("Table init warning", { error: err?.message }));
+
+  sock2055 = createSocket(NETFLOW_PORT, "NetFlow v5/v9");
+  sock4739 = createSocket(IPFIX_PORT,   "IPFIX/v10");
+
+  // Pre-load tenant ID
+  getFirstTenantId().catch(() => {});
+}
+
+export function stopNetflowCollector(): void {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  scheduledFlush(); // flush remaining rows
+
+  if (sock2055) { try { sock2055.close(); } catch {} sock2055 = null; }
+  if (sock4739) { try { sock4739.close(); } catch {} sock4739 = null; }
+  nfLog.info("NetFlow collector stopped");
+}

@@ -1,0 +1,712 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { initDeceptionEngine } from "./deceptionEngine";
+// initDeceptionEngine(app); // add BEFORE registerRoutes(app) so traps are registered first
+
+/**
+ * ExSIEM Deception Layer Engine v1.0.0
+ *
+ * Manages honeypot/trap HTTP endpoints and honey tokens (fake credentials).
+ * Fires instant critical alerts whenever a trap is triggered.
+ *
+ * Built-in traps pre-seeded on first init:
+ *   /.env, /admin, /.git/config, /backup.sql,
+ *   /wp-admin/admin-ajax.php, /api/v1/admin/export
+ */
+
+import type { Express, Request, Response } from "express";
+import { db } from "./db";
+import { wsManager } from "./websocket";
+import { createChildLogger } from "./logger";
+import { alerts, tenants } from "@shared/schema";
+import {
+  pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
+} from "drizzle-orm/pg-core";
+import { sql, eq, and, gte, desc, count } from "drizzle-orm";
+import { createHash, randomBytes } from "crypto";
+
+const log = createChildLogger("deception");
+
+// ── Inline Drizzle Schema ─────────────────────────────────────────────────────
+
+export const honeypots = pgTable("honeypots", {
+  id:               varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:         varchar("tenant_id").notNull(),
+  name:             text("name").notNull(),
+  description:      text("description"),
+  honeypotType:     text("honeypot_type", {
+    enum: ["http_endpoint", "fake_login", "honey_token", "canary_file", "fake_service", "dns_sinkhole"],
+  }).notNull().default("http_endpoint"),
+  path:             text("path"),          // URL path for HTTP honeypots
+  tokenValue:       text("token_value"),   // fake credential / key for honey tokens
+  isActive:         boolean("is_active").default(true),
+  triggerCount:     integer("trigger_count").default(0),
+  lastTriggeredAt:  timestamp("last_triggered_at"),
+  alertSeverity:    text("alert_severity", {
+    enum: ["critical", "high", "medium"],
+  }).notNull().default("critical"),
+  responseTemplate: text("response_template"), // what to return to the attacker
+  metadata:         jsonb("metadata"),
+  createdBy:        varchar("created_by"),
+  createdAt:        timestamp("created_at").defaultNow(),
+  updatedAt:        timestamp("updated_at").defaultNow(),
+}, (t) => [
+  index("idx_honeypots_tenant").on(t.tenantId),
+  index("idx_honeypots_path").on(t.path),
+  index("idx_honeypots_active").on(t.isActive),
+  index("idx_honeypots_type").on(t.honeypotType),
+]);
+
+export const deceptionEvents = pgTable("deception_events", {
+  id:                  varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:            varchar("tenant_id").notNull(),
+  honeypotId:          varchar("honeypot_id").notNull(),
+  eventType:           text("event_type", {
+    enum: ["http_request", "token_used", "credential_attempt", "scan_detected"],
+  }).notNull().default("http_request"),
+  sourceIp:            text("source_ip"),
+  sourcePort:          text("source_port"),
+  userAgent:           text("user_agent"),
+  requestMethod:       text("request_method"),
+  requestPath:         text("request_path"),
+  requestBody:         text("request_body"),
+  requestHeaders:      jsonb("request_headers"),
+  tokenValue:          text("token_value"),
+  attackerFingerprint: text("attacker_fingerprint"),
+  geoCountry:          text("geo_country"),
+  geoCity:             text("geo_city"),
+  isTor:               boolean("is_tor").default(false),
+  isVpn:               boolean("is_vpn").default(false),
+  isProxy:             boolean("is_proxy").default(false),
+  alertId:             varchar("alert_id"),
+  rawRequest:          text("raw_request"),
+  isTest:              boolean("is_test").default(false),
+  createdAt:           timestamp("created_at").defaultNow(),
+}, (t) => [
+  index("idx_deception_events_tenant").on(t.tenantId),
+  index("idx_deception_events_honeypot").on(t.honeypotId),
+  index("idx_deception_events_source_ip").on(t.sourceIp),
+  index("idx_deception_events_created_at").on(t.createdAt),
+]);
+
+// ── Type exports ─────────────────────────────────────────────────────────────
+
+export type Honeypot = typeof honeypots.$inferSelect;
+export type DeceptionEvent = typeof deceptionEvents.$inferSelect;
+
+// ── Built-in trap definitions ─────────────────────────────────────────────────
+
+interface TrapTemplate {
+  name: string;
+  description: string;
+  honeypotType: "http_endpoint" | "fake_login" | "honey_token" | "canary_file" | "fake_service" | "dns_sinkhole";
+  path: string;
+  alertSeverity: "critical" | "high" | "medium";
+  responseTemplate: string;
+}
+
+const BUILT_IN_TRAPS: TrapTemplate[] = [
+  {
+    name: "Fake .env File",
+    description: "Attractor for automated scanners harvesting environment secrets",
+    honeypotType: "canary_file",
+    path: "/.env",
+    alertSeverity: "critical",
+    responseTemplate: JSON.stringify({
+      content: [
+        "DB_HOST=prod-db-01.internal",
+        "DB_USER=admin",
+        "DB_PASS=Str0ng!Passw0rd#2024",
+        "SECRET_KEY=supersecretkey_exsiem_canary_do_not_use",
+        "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXSIEM1",
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXSIEMKEY",
+        "STRIPE_SECRET=sk_live_canary_EXSIEM_fakecred_00000000",
+      ].join("\n"),
+      contentType: "text/plain",
+    }),
+  },
+  {
+    name: "Fake Admin Login",
+    description: "Lures credential-stuffing bots and manual attackers",
+    honeypotType: "fake_login",
+    path: "/admin",
+    alertSeverity: "critical",
+    responseTemplate: JSON.stringify({
+      content: `<!DOCTYPE html><html><head><title>Admin Panel</title></head><body>
+<h2>System Administration Login</h2>
+<form method="POST">
+  <input type="text" name="username" placeholder="Username"/><br/>
+  <input type="password" name="password" placeholder="Password"/><br/>
+  <button type="submit">Login</button>
+</form></body></html>`,
+      contentType: "text/html",
+    }),
+  },
+  {
+    name: "Fake Git Config",
+    description: "Exposes fake repository credentials to harvest attacker tools",
+    honeypotType: "canary_file",
+    path: "/.git/config",
+    alertSeverity: "critical",
+    responseTemplate: JSON.stringify({
+      content: [
+        "[core]",
+        "\trepositoryformatversion = 0",
+        "\tfilemode = true",
+        "[remote \"origin\"]",
+        "\turl = https://admin:canary_token_git_exsiem@github.com/internal/siem-config.git",
+        "\tfetch = +refs/heads/*:refs/remotes/origin/*",
+      ].join("\n"),
+      contentType: "text/plain",
+    }),
+  },
+  {
+    name: "Fake DB Backup",
+    description: "Simulates a database dump download to detect data-theft attempts",
+    honeypotType: "canary_file",
+    path: "/backup.sql",
+    alertSeverity: "critical",
+    responseTemplate: JSON.stringify({
+      content: [
+        "-- ExSIEM Database Backup (CANARY - DO NOT USE)",
+        "-- Generated: 2024-01-01 00:00:00",
+        "-- Version: MySQL 8.0.32",
+        "",
+        "CREATE DATABASE `siem_prod`;",
+        "USE `siem_prod`;",
+        "",
+        "INSERT INTO `users` VALUES (1,'admin','$2b$10$canaryHashDoNotUse','admin@company.com');",
+      ].join("\n"),
+      contentType: "text/plain",
+    }),
+  },
+  {
+    name: "Fake WordPress Admin",
+    description: "WordPress honeypot — catches automated WP exploitation toolkits",
+    honeypotType: "http_endpoint",
+    path: "/wp-admin/admin-ajax.php",
+    alertSeverity: "high",
+    responseTemplate: JSON.stringify({
+      content: JSON.stringify({ success: false, data: "0" }),
+      contentType: "application/json",
+    }),
+  },
+  {
+    name: "Fake Admin Export API",
+    description: "API endpoint honeypot targeting insider threats and API key abuse",
+    honeypotType: "http_endpoint",
+    path: "/api/v1/admin/export",
+    alertSeverity: "critical",
+    responseTemplate: JSON.stringify({
+      content: JSON.stringify({
+        export_id: "exp_canary_exsiem_001",
+        status: "processing",
+        records: 84721,
+        estimated_size_mb: 412,
+        download_token: "tok_canary_EXSIEM_DoNotUse_00000",
+      }),
+      contentType: "application/json",
+    }),
+  },
+];
+
+// ── In-memory route registry ──────────────────────────────────────────────────
+// Maps path → handler wrapper so we can deregister later.
+const activeRoutes = new Map<string, { honeypotId: string; tenantId: string }>();
+
+// ── Attacker fingerprint ──────────────────────────────────────────────────────
+
+function fingerprintAttacker(ip: string, ua: string): string {
+  return createHash("sha256")
+    .update(`${ip}|${ua}|${Date.now().toString().slice(0, -4)}`) // 10-second bucket
+    .digest("hex")
+    .slice(0, 16);
+}
+
+// ── Response builder ─────────────────────────────────────────────────────────
+
+function sendTrapResponse(res: Response, honeypot: Honeypot): void {
+  try {
+    if (honeypot.responseTemplate) {
+      const tpl = JSON.parse(honeypot.responseTemplate) as {
+        content: string;
+        contentType: string;
+      };
+      res.setHeader("Content-Type", tpl.contentType || "text/plain");
+      res.status(200).send(tpl.content);
+      return;
+    }
+  } catch {
+    // fall through to default
+  }
+  // Fallback generic 200
+  res.status(200).json({ status: "ok" });
+}
+
+// ── Core trigger logic ────────────────────────────────────────────────────────
+
+async function handleTrapTriggered(
+  req: Request,
+  res: Response,
+  honeypot: Honeypot,
+  isTest = false,
+): Promise<void> {
+  const sourceIp =
+    (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+    req.socket?.remoteAddress ||
+    "unknown";
+
+  const userAgent = (req.headers["user-agent"] as string) || "";
+  const fingerprint = fingerprintAttacker(sourceIp, userAgent);
+
+  // Collect raw request info
+  const rawRequest = [
+    `${req.method} ${req.path} HTTP/1.1`,
+    Object.entries(req.headers)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("\n"),
+    "",
+    typeof req.body === "string" ? req.body : JSON.stringify(req.body || ""),
+  ].join("\n");
+
+  // 1. Create alert
+  let alertId = "";
+  if (!isTest) {
+    try {
+      const [newAlert] = await db
+        .insert(alerts)
+        .values({
+          tenantId: honeypot.tenantId,
+          title: `[DECEPTION] Honeypot triggered: ${honeypot.name}`,
+          description: `Trap "${honeypot.name}" (${honeypot.path || honeypot.tokenValue}) was accessed from ${sourceIp}. Attacker fingerprint: ${fingerprint}`,
+          severity: honeypot.alertSeverity as any,
+          category: "intrusion",
+          status: "new",
+          iocs: { sourceIp, userAgent, fingerprint, trapPath: honeypot.path },
+          threatScore: honeypot.alertSeverity === "critical" ? 9.5 : honeypot.alertSeverity === "high" ? 7.5 : 5.0,
+        })
+        .returning({ id: alerts.id });
+      alertId = newAlert?.id || "";
+    } catch (err: any) {
+      log.error("Failed to create deception alert", { error: err?.message });
+    }
+  }
+
+  // 2. Log deception event
+  try {
+    await db.insert(deceptionEvents).values({
+      tenantId: honeypot.tenantId,
+      honeypotId: honeypot.id,
+      eventType: honeypot.honeypotType === "honey_token" ? "token_used" : "http_request",
+      sourceIp,
+      sourcePort: String(req.socket?.remotePort || ""),
+      userAgent,
+      requestMethod: req.method,
+      requestPath: req.path,
+      requestBody: typeof req.body === "string"
+        ? req.body.slice(0, 4096)
+        : JSON.stringify(req.body || "").slice(0, 4096),
+      requestHeaders: req.headers as any,
+      attackerFingerprint: fingerprint,
+      alertId,
+      rawRequest: rawRequest.slice(0, 8192),
+      isTest,
+    });
+  } catch (err: any) {
+    log.error("Failed to log deception event", { error: err?.message });
+  }
+
+  // 3. Increment trigger count & update lastTriggeredAt (skip for test events)
+  if (!isTest) {
+    try {
+      await db
+        .update(honeypots)
+        .set({
+          triggerCount: sql`${honeypots.triggerCount} + 1`,
+          lastTriggeredAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(honeypots.id, honeypot.id));
+    } catch (err: any) {
+      log.error("Failed to update honeypot stats", { error: err?.message });
+    }
+
+    // 4. Broadcast via WebSocket
+    try {
+      wsManager.broadcastToTenant(honeypot.tenantId, "deception_trigger", {
+        honeypotId: honeypot.id,
+        honeypotName: honeypot.name,
+        path: honeypot.path,
+        sourceIp,
+        userAgent,
+        severity: honeypot.alertSeverity,
+        alertId,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      log.error("WebSocket broadcast failed", { error: err?.message });
+    }
+  }
+
+  // 5. Send trap response to attacker (outside of error guard — must always respond)
+  sendTrapResponse(res, honeypot);
+}
+
+// ── Route registration ────────────────────────────────────────────────────────
+
+function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
+  if (!honeypot.path || !honeypot.isActive) return;
+  if (activeRoutes.has(honeypot.path)) return; // already registered
+
+  activeRoutes.set(honeypot.path, {
+    honeypotId: honeypot.id,
+    tenantId: honeypot.tenantId,
+  });
+
+  // Register for ALL HTTP methods
+  app.all(honeypot.path, async (req: Request, res: Response) => {
+    const meta = activeRoutes.get(req.path);
+    if (!meta) {
+      res.status(404).json({ message: "Not found" });
+      return;
+    }
+
+    // Re-fetch to get latest config (isActive may have changed)
+    let hp: Honeypot | undefined;
+    try {
+      const rows = await db
+        .select()
+        .from(honeypots)
+        .where(and(eq(honeypots.id, meta.honeypotId), eq(honeypots.isActive, true)))
+        .limit(1);
+      hp = rows[0];
+    } catch {
+      // Silently fall through
+    }
+
+    if (!hp) {
+      res.status(404).json({ message: "Not found" });
+      return;
+    }
+
+    await handleTrapTriggered(req, res, hp);
+  });
+
+  log.info(`Registered trap: ${honeypot.path} (${honeypot.name})`);
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+let _app: Express | null = null;
+
+/**
+ * initDeceptionEngine — registers all active honeypots from DB and seeds
+ * built-in traps for any tenant that has none yet.
+ * Call this BEFORE registerRoutes() in server/index.ts.
+ */
+export async function initDeceptionEngine(app: Express): Promise<void> {
+  _app = app;
+
+  // Ensure tables exist (best-effort — migrations should handle this)
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS honeypots (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id VARCHAR NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        honeypot_type TEXT NOT NULL DEFAULT 'http_endpoint',
+        path TEXT,
+        token_value TEXT,
+        is_active BOOLEAN DEFAULT TRUE,
+        trigger_count INTEGER DEFAULT 0,
+        last_triggered_at TIMESTAMP,
+        alert_severity TEXT NOT NULL DEFAULT 'critical',
+        response_template TEXT,
+        metadata JSONB,
+        created_by VARCHAR,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS deception_events (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id VARCHAR NOT NULL,
+        honeypot_id VARCHAR NOT NULL,
+        event_type TEXT NOT NULL DEFAULT 'http_request',
+        source_ip TEXT,
+        source_port TEXT,
+        user_agent TEXT,
+        request_method TEXT,
+        request_path TEXT,
+        request_body TEXT,
+        request_headers JSONB,
+        token_value TEXT,
+        attacker_fingerprint TEXT,
+        geo_country TEXT,
+        geo_city TEXT,
+        is_tor BOOLEAN DEFAULT FALSE,
+        is_vpn BOOLEAN DEFAULT FALSE,
+        is_proxy BOOLEAN DEFAULT FALSE,
+        alert_id VARCHAR,
+        raw_request TEXT,
+        is_test BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    // Create indexes (ignore errors if already exist)
+    for (const ddl of [
+      `CREATE INDEX IF NOT EXISTS idx_honeypots_tenant ON honeypots(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_honeypots_path ON honeypots(path)`,
+      `CREATE INDEX IF NOT EXISTS idx_honeypots_active ON honeypots(is_active)`,
+      `CREATE INDEX IF NOT EXISTS idx_deception_events_tenant ON deception_events(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_deception_events_honeypot ON deception_events(honeypot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_deception_events_source_ip ON deception_events(source_ip)`,
+      `CREATE INDEX IF NOT EXISTS idx_deception_events_created_at ON deception_events(created_at)`,
+    ]) {
+      await db.execute(sql.raw(ddl)).catch(() => {});
+    }
+  } catch (err: any) {
+    log.warn("Table creation skipped (may already exist)", { error: err?.message });
+  }
+
+  // Seed built-in traps per tenant (if none exist)
+  try {
+    const allTenants = await db.select({ id: tenants.id }).from(tenants);
+    for (const tenant of allTenants) {
+      const existing = await db
+        .select({ id: honeypots.id })
+        .from(honeypots)
+        .where(eq(honeypots.tenantId, tenant.id))
+        .limit(1);
+
+      if (existing.length === 0) {
+        log.info(`Seeding built-in traps for tenant ${tenant.id}`);
+        for (const trap of BUILT_IN_TRAPS) {
+          await db.insert(honeypots).values({
+            tenantId: tenant.id,
+            ...trap,
+            createdBy: "system",
+          }).onConflictDoNothing();
+        }
+      }
+    }
+  } catch (err: any) {
+    log.warn("Trap seeding error (non-fatal)", { error: err?.message });
+  }
+
+  // Load all active HTTP-style honeypots and register routes
+  try {
+    const active = await db
+      .select()
+      .from(honeypots)
+      .where(
+        and(
+          eq(honeypots.isActive, true),
+          sql`${honeypots.path} IS NOT NULL`,
+        ),
+      );
+
+    for (const hp of active) {
+      registerHoneypotRoute(app, hp);
+    }
+    log.info(`Deception engine initialized — ${active.length} trap(s) active`);
+  } catch (err: any) {
+    log.error("Failed to load active honeypots", { error: err?.message });
+  }
+}
+
+// ── CRUD operations ───────────────────────────────────────────────────────────
+
+export async function createHoneypot(data: {
+  tenantId: string;
+  name: string;
+  description?: string;
+  honeypotType: Honeypot["honeypotType"];
+  path?: string;
+  tokenValue?: string;
+  alertSeverity?: Honeypot["alertSeverity"];
+  responseTemplate?: string;
+  metadata?: any;
+  createdBy?: string;
+}): Promise<Honeypot> {
+  const [hp] = await db
+    .insert(honeypots)
+    .values({
+      ...data,
+      isActive: true,
+    })
+    .returning();
+
+  if (_app && hp.path && hp.isActive) {
+    registerHoneypotRoute(_app, hp);
+  }
+  return hp;
+}
+
+export async function deactivateHoneypot(id: string): Promise<void> {
+  const [hp] = await db
+    .update(honeypots)
+    .set({ isActive: false, updatedAt: new Date() })
+    .where(eq(honeypots.id, id))
+    .returning();
+
+  if (hp?.path) {
+    activeRoutes.delete(hp.path);
+    log.info(`Deactivated trap: ${hp.path}`);
+  }
+}
+
+export async function getHoneypotStats(tenantId: string): Promise<{
+  totalHoneypots: number;
+  activeHoneypots: number;
+  totalTriggers: number;
+  triggersToday: number;
+  triggersThisWeek: number;
+  uniqueAttackerIps: number;
+  topTriggeredHoneypot: { name: string; triggerCount: number } | null;
+  recentEvents: DeceptionEvent[];
+}> {
+  const now = new Date();
+  const todayStart = new Date(now);
+  todayStart.setHours(0, 0, 0, 0);
+  const weekStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+  const [allHoneypots, todayEvents, weekEvents, recentEvents] = await Promise.all([
+    db.select().from(honeypots).where(eq(honeypots.tenantId, tenantId)),
+    db
+      .select({ count: count() })
+      .from(deceptionEvents)
+      .where(
+        and(
+          eq(deceptionEvents.tenantId, tenantId),
+          gte(deceptionEvents.createdAt, todayStart),
+          eq(deceptionEvents.isTest, false),
+        ),
+      ),
+    db
+      .select({ sourceIp: deceptionEvents.sourceIp })
+      .from(deceptionEvents)
+      .where(
+        and(
+          eq(deceptionEvents.tenantId, tenantId),
+          gte(deceptionEvents.createdAt, weekStart),
+          eq(deceptionEvents.isTest, false),
+        ),
+      ),
+    db
+      .select()
+      .from(deceptionEvents)
+      .where(eq(deceptionEvents.tenantId, tenantId))
+      .orderBy(desc(deceptionEvents.createdAt))
+      .limit(20),
+  ]);
+
+  const uniqueIps = new Set(weekEvents.map((e) => e.sourceIp).filter(Boolean)).size;
+  const activeHoneypots = allHoneypots.filter((h) => h.isActive);
+  const totalTriggers = allHoneypots.reduce((s, h) => s + (h.triggerCount || 0), 0);
+  const top = allHoneypots.sort((a, b) => (b.triggerCount || 0) - (a.triggerCount || 0))[0];
+
+  return {
+    totalHoneypots: allHoneypots.length,
+    activeHoneypots: activeHoneypots.length,
+    totalTriggers,
+    triggersToday: Number(todayEvents[0]?.count ?? 0),
+    triggersThisWeek: weekEvents.length,
+    uniqueAttackerIps: uniqueIps,
+    topTriggeredHoneypot: top
+      ? { name: top.name, triggerCount: top.triggerCount || 0 }
+      : null,
+    recentEvents,
+  };
+}
+
+/**
+ * checkHoneyToken — call this from any auth/log pipeline to detect honey token use.
+ * If the value matches a honey token honeypot, logs a deception event and fires an alert.
+ */
+export async function checkHoneyToken(
+  tokenValue: string,
+  context: {
+    tenantId: string;
+    sourceIp?: string;
+    userAgent?: string;
+    requestPath?: string;
+    requestMethod?: string;
+  },
+): Promise<boolean> {
+  if (!tokenValue) return false;
+
+  try {
+    const rows = await db
+      .select()
+      .from(honeypots)
+      .where(
+        and(
+          eq(honeypots.tenantId, context.tenantId),
+          eq(honeypots.tokenValue, tokenValue),
+          eq(honeypots.isActive, true),
+          eq(honeypots.honeypotType, "honey_token"),
+        ),
+      )
+      .limit(1);
+
+    if (rows.length === 0) return false;
+
+    const hp = rows[0];
+    const fakeReq = {
+      headers: { "user-agent": context.userAgent || "", "x-forwarded-for": context.sourceIp || "" },
+      socket: { remoteAddress: context.sourceIp, remotePort: 0 },
+      method: context.requestMethod || "GET",
+      path: context.requestPath || "/",
+      body: "",
+    } as unknown as Request;
+
+    const fakeRes = {
+      setHeader: () => {},
+      status: () => fakeRes,
+      send: () => {},
+      json: () => {},
+    } as unknown as Response;
+
+    await handleTrapTriggered(fakeReq, fakeRes, hp);
+    return true;
+  } catch (err: any) {
+    log.error("checkHoneyToken error", { error: err?.message });
+    return false;
+  }
+}
+
+/**
+ * testTriggerHoneypot — fires a test event without incrementing trigger count
+ * or creating real alerts.
+ */
+export async function testTriggerHoneypot(id: string, tenantId: string): Promise<void> {
+  const [hp] = await db
+    .select()
+    .from(honeypots)
+    .where(and(eq(honeypots.id, id), eq(honeypots.tenantId, tenantId)))
+    .limit(1);
+
+  if (!hp) throw new Error("Honeypot not found");
+
+  const fakeReq = {
+    headers: { "user-agent": "ExSIEM-DeceptionTest/1.0" },
+    socket: { remoteAddress: "127.0.0.1", remotePort: 0 },
+    method: "GET",
+    path: hp.path || "/test",
+    body: "",
+  } as unknown as Request;
+
+  const fakeRes = {
+    setHeader: () => {},
+    status: () => fakeRes,
+    send: () => {},
+    json: () => {},
+  } as unknown as Response;
+
+  await handleTrapTriggered(fakeReq, fakeRes, hp, true /* isTest */);
+}
+
+// Re-export tables for use in routes
+export { honeypots as honeypotsTable, deceptionEvents as deceptionEventsTable };
