@@ -263,7 +263,7 @@ export interface IStorage {
   getOffense(id: string): Promise<Offense | undefined>;
   updateOffense(id: string, offense: Partial<Offense>): Promise<Offense>;
   deleteOffense(id: string): Promise<void>;
-  getOffensesByThreatId(threatId: string): Promise<Offense[]>;
+  getOffensesByThreatId(threatId: string, tenantId?: string): Promise<Offense[]>;
   linkLogToOffense(logId: string, offenseId: string): Promise<void>;
   getLogsByOffense(offenseId: string): Promise<SecurityLog[]>;
   
@@ -1266,22 +1266,26 @@ export class DatabaseStorage implements IStorage {
     await db.delete(offenses).where(eq(offenses.id, id));
   }
 
-  async getOffensesByThreatId(threatId: string): Promise<Offense[]> {
-    // For now, search by related_offenses array containing the threat ID
+  async getOffensesByThreatId(threatId: string, tenantId?: string): Promise<Offense[]> {
+    const tenantFilter = tenantId ? eq(offenses.tenantId, tenantId) : undefined;
     return await db.select().from(offenses)
-      .where(sql`${offenses.relatedOffenses} @> ARRAY[${threatId}]::text[]`);
+      .where(tenantFilter
+        ? and(tenantFilter, sql`${offenses.relatedOffenses} @> ARRAY[${threatId}]::text[]`)
+        : sql`${offenses.relatedOffenses} @> ARRAY[${threatId}]::text[]`);
   }
 
   async linkLogToOffense(logId: string, offenseId: string): Promise<void> {
+    await this.linkLogsToOffense([logId], offenseId);
+  }
+
+  async linkLogsToOffense(logIds: string[], offenseId: string): Promise<void> {
+    if (logIds.length === 0) return;
     await db.transaction(async (tx: typeof db) => {
-      await tx.insert(logOffenseMapping).values({
-        logId,
-        offenseId,
-        relevance: "related",
-        confidence: 75
-      }).onConflictDoNothing();
+      await tx.insert(logOffenseMapping).values(
+        logIds.map(logId => ({ logId, offenseId, relevance: "related", confidence: 75 }))
+      ).onConflictDoNothing();
       await tx.execute(
-        sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${offenseId}`
+        sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + ${logIds.length}, last_updated = NOW() WHERE id = ${offenseId}`
       );
     });
   }

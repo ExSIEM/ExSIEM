@@ -821,6 +821,25 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
             await sendTelegramNotification(config.botToken, config.chatId, payload as any);
             break;
           }
+          case "email": {
+            const to = config.to || config.email;
+            if (to && process.env.SENDGRID_API_KEY) {
+              const sgMail = await import("@sendgrid/mail") as any;
+              const mailer = new sgMail.MailService();
+              mailer.setApiKey(process.env.SENDGRID_API_KEY);
+              const severityUpper = (payload.severity || "medium").toUpperCase();
+              await mailer.send({
+                to,
+                from: config.from || process.env.EMAIL_FROM || "alerts@exsiem.local",
+                subject: `[ExSIEM ${severityUpper}] ${payload.title}`,
+                text: `${payload.message}\n\nSeverity: ${payload.severity}\nCategory: ${payload.category}\nTimestamp: ${payload.timestamp}\nAlert ID: ${payload.alertId}`,
+                html: `<h2>${payload.title}</h2><p>${payload.message}</p><p><strong>Severity:</strong> ${payload.severity} | <strong>Category:</strong> ${payload.category}</p><p><em>${payload.timestamp}</em></p>`,
+              });
+            } else if (to) {
+              plog.info("Email channel configured but SENDGRID_API_KEY not set — alert would send to: " + to, { alertId: payload.alertId, severity: payload.severity });
+            }
+            break;
+          }
           case "webhook": {
             const url = config.webhookUrl || config.url || (channel as any).webhookUrl;
             if (url && isAllowedWebhookTarget(url)) {

@@ -1251,7 +1251,19 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
           if (!profile) continue;
 
-          // Insert anomaly
+          // Insert anomaly — skip if identical anomaly already recorded in the last 5 min (dedup)
+          const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
+          const [existing] = await db.select({ id: uebaAnomalies.id })
+            .from(uebaAnomalies)
+            .where(and(
+              eq(uebaAnomalies.tenantId, tenantId),
+              eq(uebaAnomalies.userProfileId, profile.id),
+              eq(uebaAnomalies.anomalyType, anomaly.detectorName),
+              gte(uebaAnomalies.detectedAt as any, cycleStart),
+            ))
+            .limit(1);
+          if (existing) continue;
+
           await db.insert(uebaAnomalies).values({
             tenantId,
             userProfileId: profile.id,

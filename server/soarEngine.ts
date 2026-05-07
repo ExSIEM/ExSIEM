@@ -182,10 +182,14 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
 
       case "create_ticket": {
         if (context.tenantId) {
+          // Strip any unresolved {{placeholder}} tokens left after variable resolution
+          const stripUnresolved = (s: string) => s.replace(/\{\{[^}]+\}\}/g, '').trim().replace(/\s+/g, ' ');
+          const rawTitle = config.title || `SOAR: ${context.playbookName}`;
+          const rawDesc = config.description || `Auto-created by playbook "${context.playbookName}"`;
           const [offense] = await db.insert(offenses).values({
             tenantId: context.tenantId,
-            title: config.title || `SOAR: ${context.playbookName}`,
-            description: config.description || `Auto-created by playbook "${context.playbookName}"`,
+            title: stripUnresolved(rawTitle),
+            description: stripUnresolved(rawDesc),
             severity: config.severity || "high",
             status: "open",
             source: "soar_playbook",

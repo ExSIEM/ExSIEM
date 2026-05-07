@@ -4217,14 +4217,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const offense = await storage.createOffense(result.data);
       
-      // If logIds are provided, link them to the offense
-      if (req.body.logIds && Array.isArray(req.body.logIds)) {
-        for (const logId of req.body.logIds) {
-          try {
-            await storage.linkLogToOffense(logId, offense.id);
-          } catch (linkError) {
-            routeLog.warn(`Failed to link log ${logId} to offense ${offense.id}:`, linkError);
-          }
+      // If logIds are provided, link them to the offense in one batch
+      if (req.body.logIds && Array.isArray(req.body.logIds) && req.body.logIds.length > 0) {
+        try {
+          await (storage as any).linkLogsToOffense(req.body.logIds, offense.id);
+        } catch (linkError) {
+          routeLog.warn(`Failed to link logs to offense ${offense.id}:`, linkError);
         }
       }
       

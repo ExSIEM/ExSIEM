@@ -107,8 +107,12 @@ export async function sendThreatAlertEmail(
             </p>
 
             <h3>Recent Security Insights</h3>
-            ${insights.slice(0, 10).map(insight => `
-              <div class="severity-${escapeHtml(insight.severity)}">
+            ${insights.slice(0, 10).map(insight => {
+              const VALID_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
+              const severityClass = VALID_SEVERITIES.includes(String(insight.severity).toLowerCase())
+                ? String(insight.severity).toLowerCase() : 'unknown';
+              return `
+              <div class="severity-${severityClass}">
                 <div class="insight-title">${escapeHtml(insight.title)}</div>
                 <div class="insight-desc">${escapeHtml(insight.description)}</div>
                 <div class="insight-meta">
@@ -119,9 +123,7 @@ export async function sendThreatAlertEmail(
                   Model: ${escapeHtml(insight.aiModel)}
                   ${insight.mispTags && insight.mispTags.length > 0 ? ` | MISP: ${insight.mispTags.map(t => escapeHtml(t)).join(', ')}` : ''}
                 </div>
-              </div>
-            `).join('')}
-            
+              </div>`}).join('')}
             ${insights.length > 10 ? `<p><em>... and ${insights.length - 10} more threats detected.</em></p>` : ''}
 
             <h3>Recommended Actions</h3>
