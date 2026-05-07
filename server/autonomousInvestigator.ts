@@ -1,0 +1,694 @@
+// INTEGRATION REQUIRED - Add to server/routes.ts:
+// import { investigateAlert, investigateOffense, getInvestigationReport } from "./autonomousInvestigator";
+// POST /api/investigate/alert/:alertId → investigateAlert(alertId, tenantId)
+// POST /api/investigate/offense/:offenseId → investigateOffense(offenseId, tenantId)
+// GET /api/investigate/report/:id → getInvestigationReport(id)
+
+/**
+ * ExSIEM Autonomous Investigation Engine
+ *
+ * Produces a full InvestigationReport from a single alert or offense trigger
+ * WITHOUT human intervention. Works with or without a configured AI model.
+ *
+ * Pipeline:
+ *   1. Trigger   — receives alertId or offenseId
+ *   2. Context   — fetch entity details + related logs (last 500) + IOC lookups
+ *   3. Enrichment — match all IPs/domains/hashes against threat intel
+ *   4. Timeline  — sort events chronologically, tag attack phases
+ *   5. MITRE     — map observed TTPs to ATT&CK techniques
+ *   6. AI        — structured prompt → summary/rootCause/blastRadius/remediation
+ *   7. Report    — assemble InvestigationReport
+ *   8. Auto-act  — if confidence>80 + critical: recommend playbooks
+ *   9. Persist   — store to aiInsights table
+ */
+
+import { db } from "./db";
+import {
+  alerts,
+  offenses,
+  securityLogs,
+  iocEntries,
+  aiInsights,
+} from "@shared/schema";
+import { eq, and, desc, or, gte, sql } from "drizzle-orm";
+import { extractIOCs, matchMitrePatterns } from "./mitreAttackLibrary";
+import { aiModelProvider } from "./aiModelProvider";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("autonomous-investigator");
+
+// ── Public Report Type ────────────────────────────────────────────────────────
+
+export interface InvestigationReport {
+  id: string;
+  tenantId: string;
+  triggeredBy: "alert" | "offense";
+  triggerId: string;
+  status: "running" | "complete" | "failed";
+  summary: string;
+  rootCause: string;
+  attackPhases: Array<{ phase: string; technique: string; evidence: string }>;
+  affectedAssets: string[];
+  iocMatches: Array<{ value: string; type: string; threatLevel: string; source: string }>;
+  mitreMapping: Array<{ techniqueId: string; techniqueName: string; confidence: number }>;
+  blastRadius: string;
+  confidence: number;
+  attackerProfile: string;
+  remediationSteps: string[];
+  recommendedPlaybooks: string[];
+  investigatedAt: Date;
+  durationMs: number;
+  rawLogCount: number;
+}
+
+// ── In-memory report store (keyed by reportId) ────────────────────────────────
+
+const reportStore = new Map<string, InvestigationReport>();
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function generateId(): string {
+  return `inv-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function extractIpList(text: string): string[] {
+  const matches = text.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) ?? [];
+  return [...new Set(matches.filter(ip => !ip.startsWith("127.") && !ip.startsWith("0.")))];
+}
+
+function extractDomainList(text: string): string[] {
+  const matches = text.match(/\b[a-z0-9][-a-z0-9]*\.(?:com|net|org|io|edu|gov|co|de|ru|cn|info|biz)\b/gi) ?? [];
+  return [...new Set(matches)];
+}
+
+function extractHashList(text: string): string[] {
+  const matches = text.match(/\b[0-9a-f]{32,64}\b/gi) ?? [];
+  return [...new Set(matches)];
+}
+
+function scoreConfidence(
+  iocMatchCount: number,
+  mitreMappingCount: number,
+  logCount: number,
+  severity: string
+): number {
+  let score = 30; // baseline
+  if (iocMatchCount > 0) score += Math.min(iocMatchCount * 8, 25);
+  if (mitreMappingCount > 0) score += Math.min(mitreMappingCount * 5, 20);
+  if (logCount >= 50) score += 10;
+  if (logCount >= 200) score += 5;
+  if (severity === "critical") score += 15;
+  else if (severity === "high") score += 10;
+  else if (severity === "medium") score += 5;
+  return Math.min(score, 98);
+}
+
+function classifyAttackerProfile(
+  mitreMappingCount: number,
+  iocMatchCount: number,
+  confidence: number,
+  logPatterns: string
+): string {
+  const sophisticationScore =
+    (mitreMappingCount > 5 ? 3 : mitreMappingCount > 2 ? 2 : 1) +
+    (iocMatchCount > 10 ? 3 : iocMatchCount > 3 ? 2 : 1) +
+    (confidence > 85 ? 2 : confidence > 65 ? 1 : 0);
+
+  const hasLateralMovement = /lateral.?mov|pass.the.hash|mimikatz|credential.dump/i.test(logPatterns);
+  const hasC2 = /c2|command.and.control|beaconing|cobalt.strike|meterpreter/i.test(logPatterns);
+  const hasExfil = /exfil|data.theft|upload.*sensitive|dns.tunnel/i.test(logPatterns);
+
+  if (sophisticationScore >= 7 || (hasLateralMovement && hasC2 && hasExfil)) {
+    return "Nation-state or APT — highly sophisticated, persistent, multi-stage attack with advanced evasion";
+  }
+  if (sophisticationScore >= 5 || (hasLateralMovement && hasC2)) {
+    return "Organized criminal group — coordinated attack with custom tooling and clear monetization goal";
+  }
+  if (sophisticationScore >= 3 || hasC2) {
+    return "Opportunistic threat actor — using known exploit kits or commodity malware against unpatched systems";
+  }
+  return "Script kiddie or automated scanner — low sophistication, likely automated tooling or publicly available exploits";
+}
+
+function buildRuleBasedAttackPhases(
+  logs: Array<{ message: string; category: string; level: string; timestamp: Date }>
+): Array<{ phase: string; technique: string; evidence: string }> {
+  const phases: Array<{ phase: string; technique: string; evidence: string }> = [];
+  const combinedText = logs.map(l => l.message).join(" ");
+
+  const phaseChecks: Array<[RegExp, string, string, string]> = [
+    [/scan|probe|nmap|masscan|recon|discovery/i, "Reconnaissance", "Active Scanning (T1595)", "Scanning activity detected in logs"],
+    [/exploit|vulnerabilit|cve-|overflow|injection|sqli|rce/i, "Initial Access", "Exploit Public-Facing Application (T1190)", "Exploitation attempt observed"],
+    [/login.*fail|brute.force|password.*attempt|auth.*fail/i, "Credential Access", "Brute Force (T1110)", "Authentication failure pattern detected"],
+    [/phish|malicious.*link|suspicious.*email|attachment/i, "Initial Access", "Spearphishing (T1566)", "Phishing indicators in logs"],
+    [/download|dropper|payload|stage[12]|backdoor|implant/i, "Execution", "Command and Scripting Interpreter (T1059)", "Payload delivery or execution observed"],
+    [/persist|autorun|registry.*run|scheduled.task|cron|service.*install/i, "Persistence", "Boot/Logon Autostart (T1547)", "Persistence mechanism established"],
+    [/privilege|escalat|sudo|admin.*gain|uac.*bypass|token.*imperson/i, "Privilege Escalation", "Privilege Escalation (T1068)", "Privilege escalation attempt detected"],
+    [/lateral.mov|pass.the.hash|wmi|psexec|rdp.*connect|smb.*spread/i, "Lateral Movement", "Lateral Movement (T1021)", "Lateral movement across the network"],
+    [/mimikatz|credential.*dump|lsass|sam.*extract|hashdump/i, "Credential Access", "OS Credential Dumping (T1003)", "Credential harvesting tool signatures"],
+    [/exfil|upload.*data|dns.*tunnel|http.*post.*large|data.*theft/i, "Exfiltration", "Exfiltration Over C2 Channel (T1041)", "Data exfiltration indicators"],
+    [/c2|command.and.control|beacon|callback.*url|cobalt.strike|empire/i, "Command & Control", "Application Layer Protocol (T1071)", "C2 communication patterns detected"],
+    [/encrypt|ransom|wiper|destruct|delete.*shadow|vssadmin/i, "Impact", "Data Encrypted for Impact (T1486)", "Destructive or ransomware behavior"],
+  ];
+
+  for (const [pattern, phase, technique, evidence] of phaseChecks) {
+    if (pattern.test(combinedText)) {
+      const matchingLog = logs.find(l => pattern.test(l.message));
+      phases.push({
+        phase,
+        technique,
+        evidence: matchingLog
+          ? `${evidence}: "${matchingLog.message.substring(0, 120)}"`
+          : evidence,
+      });
+    }
+  }
+
+  return phases;
+}
+
+function buildRemediationSteps(
+  iocMatchCount: number,
+  attackPhases: Array<{ phase: string; technique: string; evidence: string }>,
+  severity: string,
+  affectedAssets: string[]
+): string[] {
+  const steps: string[] = [];
+  const phaseNames = attackPhases.map(p => p.phase);
+
+  if (severity === "critical" || severity === "high") {
+    steps.push("IMMEDIATE: Isolate affected systems from the network to prevent lateral spread");
+  }
+  if (iocMatchCount > 0) {
+    steps.push(`Block all ${iocMatchCount} matched IOC indicators at perimeter firewall and DNS sinkhole`);
+  }
+  if (phaseNames.includes("Credential Access")) {
+    steps.push("Force password reset for all potentially compromised accounts; invalidate active sessions");
+    steps.push("Enable MFA on all privileged accounts if not already active");
+  }
+  if (phaseNames.includes("Persistence")) {
+    steps.push("Audit startup items, scheduled tasks, and services on affected hosts for unauthorized entries");
+  }
+  if (phaseNames.includes("Lateral Movement")) {
+    steps.push("Review and restrict SMB/RDP/WMI access between internal segments");
+    steps.push("Check all systems that communicated with the patient-zero host in the last 72 hours");
+  }
+  if (phaseNames.includes("Exfiltration")) {
+    steps.push("Identify what data was accessed and exfiltrated; initiate data breach assessment");
+    steps.push("Notify DPO if personal data may be involved (GDPR/CCPA requirement)");
+  }
+  if (phaseNames.includes("Command & Control")) {
+    steps.push("Block identified C2 domains/IPs at DNS, proxy, and firewall layers");
+    steps.push("Search for additional beaconing artifacts across all endpoints");
+  }
+  if (phaseNames.includes("Impact")) {
+    steps.push("Check and restore from clean backups if data was encrypted or destroyed");
+    steps.push("Preserve all forensic evidence before remediation");
+  }
+  if (affectedAssets.length > 0) {
+    steps.push(`Conduct forensic imaging of high-value assets: ${affectedAssets.slice(0, 3).join(", ")}`);
+  }
+  steps.push("Patch all identified vulnerabilities and update endpoint detection signatures");
+  steps.push("Conduct post-incident review within 72 hours and update detection rules");
+
+  return steps;
+}
+
+function recommendPlaybooks(
+  attackPhases: Array<{ phase: string; technique: string; evidence: string }>,
+  severity: string,
+  iocMatchCount: number
+): string[] {
+  const recommendations: string[] = [];
+  const phaseNames = attackPhases.map(p => p.phase);
+
+  if (phaseNames.includes("Impact")) recommendations.push("Ransomware Response Playbook");
+  if (phaseNames.includes("Exfiltration")) recommendations.push("Data Breach Containment Playbook");
+  if (phaseNames.includes("Credential Access")) recommendations.push("Compromised Credentials Response Playbook");
+  if (phaseNames.includes("Command & Control")) recommendations.push("C2 Takedown and Isolation Playbook");
+  if (phaseNames.includes("Initial Access")) recommendations.push("Initial Compromise Triage Playbook");
+  if (iocMatchCount > 0) recommendations.push("IOC Threat Hunt Playbook");
+  if (severity === "critical") recommendations.push("Critical Incident Escalation Playbook");
+
+  return [...new Set(recommendations)];
+}
+
+// ── AI Analysis ───────────────────────────────────────────────────────────────
+
+const INVESTIGATION_PROMPT = `You are an autonomous security investigator for ExSIEM. Analyze the provided security incident data and return ONLY a JSON object with this exact schema:
+
+{
+  "summary": "<2-3 sentence attack narrative>",
+  "rootCause": "<specific initial access vector or root cause>",
+  "blastRadius": "<what systems/data/users were affected>",
+  "confidence": <integer 0-100>,
+  "attackerProfile": "<nation-state|organized|opportunistic|script-kiddie> — brief reasoning",
+  "remediationSteps": ["<step1>", "<step2>", ...],
+  "recommendedPlaybooks": ["<playbook1>", ...]
+}
+
+Be specific. Cite IPs, usernames, log patterns. Do not fabricate data not present in the input.`;
+
+interface AIAnalysisOutput {
+  summary: string;
+  rootCause: string;
+  blastRadius: string;
+  confidence: number;
+  attackerProfile: string;
+  remediationSteps: string[];
+  recommendedPlaybooks: string[];
+}
+
+async function runAIAnalysis(
+  tenantId: string,
+  contextText: string
+): Promise<AIAnalysisOutput | null> {
+  try {
+    const result = await aiModelProvider.chat(
+      [
+        { role: "system", content: INVESTIGATION_PROMPT },
+        { role: "user", content: contextText },
+      ],
+      { tenantId, taskType: "threat_analysis_high", temperature: 0.15, maxTokens: 2000 }
+    );
+
+    if (!result?.content) return null;
+
+    const cleaned = result.content
+      .replace(/```json\s*/gi, "")
+      .replace(/```\s*/g, "")
+      .trim();
+
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+
+    const parsed = JSON.parse(jsonMatch[0]) as AIAnalysisOutput;
+    if (!parsed.summary || !parsed.rootCause) return null;
+    return parsed;
+  } catch (err: any) {
+    log.warn("AI analysis failed, using rule-based fallback", { error: err.message });
+    return null;
+  }
+}
+
+// ── Core Investigation Engine ─────────────────────────────────────────────────
+
+async function runInvestigation(
+  triggeredBy: "alert" | "offense",
+  triggerId: string,
+  tenantId: string
+): Promise<InvestigationReport> {
+  const t0 = Date.now();
+  const reportId = generateId();
+
+  // Mark as running
+  const running: InvestigationReport = {
+    id: reportId,
+    tenantId,
+    triggeredBy,
+    triggerId,
+    status: "running",
+    summary: "",
+    rootCause: "",
+    attackPhases: [],
+    affectedAssets: [],
+    iocMatches: [],
+    mitreMapping: [],
+    blastRadius: "",
+    confidence: 0,
+    attackerProfile: "",
+    remediationSteps: [],
+    recommendedPlaybooks: [],
+    investigatedAt: new Date(),
+    durationMs: 0,
+    rawLogCount: 0,
+  };
+  reportStore.set(reportId, running);
+
+  try {
+    // ── Step 1: Gather entity context ─────────────────────────────────────
+
+    let entityTitle = "";
+    let entityDescription = "";
+    let entitySeverity = "medium";
+    let involvedIps: string[] = [];
+    let involvedUsers: string[] = [];
+    let involvedDomains: string[] = [];
+
+    if (triggeredBy === "alert") {
+      const [alert] = await db
+        .select()
+        .from(alerts)
+        .where(and(eq(alerts.id, triggerId), eq(alerts.tenantId, tenantId)));
+
+      if (!alert) throw new Error(`Alert ${triggerId} not found`);
+
+      entityTitle = alert.title;
+      entityDescription = alert.description ?? "";
+      entitySeverity = alert.severity;
+
+      // Extract IOCs from alert
+      const alertText = `${alert.title} ${alert.description ?? ""}`;
+      involvedIps = extractIpList(alertText);
+      involvedDomains = extractDomainList(alertText);
+      involvedUsers = [];
+
+    } else {
+      const [offense] = await db
+        .select()
+        .from(offenses)
+        .where(and(eq(offenses.id, triggerId), eq(offenses.tenantId, tenantId)));
+
+      if (!offense) throw new Error(`Offense ${triggerId} not found`);
+
+      entityTitle = offense.title;
+      entityDescription = offense.description;
+      entitySeverity = offense.severity;
+
+      const offenseText = `${offense.title} ${offense.description}`;
+      involvedIps = extractIpList(offenseText);
+      involvedDomains = extractDomainList(offenseText);
+    }
+
+    // ── Step 2: Fetch related logs (last 500) ─────────────────────────────
+
+    const since = new Date(Date.now() - 7 * 24 * 3600 * 1000); // last 7 days
+    const logConditions: any[] = [
+      eq(securityLogs.tenantId, tenantId),
+      gte(securityLogs.timestamp, since),
+    ];
+
+    // Filter by involved IPs if we have them, else fallback to tenant-wide
+    let rawLogs: any[] = [];
+    if (involvedIps.length > 0) {
+      const ipConditions = involvedIps.flatMap(ip => [
+        eq(securityLogs.sourceIp, ip),
+        sql`${securityLogs.destinationIp} = ${ip}`,
+      ]);
+      rawLogs = await db
+        .select()
+        .from(securityLogs)
+        .where(and(...logConditions, or(...ipConditions)))
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(500);
+    }
+
+    // Supplement with keyword search if not enough logs
+    if (rawLogs.length < 20 && involvedUsers.length === 0) {
+      const keywordLogs = await db
+        .select()
+        .from(securityLogs)
+        .where(and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, since)))
+        .orderBy(desc(securityLogs.timestamp))
+        .limit(500 - rawLogs.length);
+      rawLogs = [...rawLogs, ...keywordLogs];
+    }
+
+    const sortedLogs = rawLogs.sort(
+      (a: any, b: any) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+
+    // Extract more IPs/domains/users from logs
+    const allLogText = sortedLogs.map((l: any) => l.message).join(" ");
+    const logIps = extractIpList(allLogText);
+    const logDomains = extractDomainList(allLogText);
+    const logHashes = extractHashList(allLogText);
+
+    involvedIps = [...new Set([...involvedIps, ...logIps])].slice(0, 20);
+    involvedDomains = [...new Set([...involvedDomains, ...logDomains])].slice(0, 10);
+
+    // Extract user list from logs
+    const users = sortedLogs
+      .map((l: any) => l.user)
+      .filter(Boolean) as string[];
+    involvedUsers = [...new Set(users)].slice(0, 10);
+
+    // ── Step 3: IOC Enrichment ─────────────────────────────────────────────
+
+    const allIndicators = [
+      ...involvedIps.map(v => ({ value: v, type: "ip" })),
+      ...involvedDomains.map(v => ({ value: v, type: "domain" })),
+      ...logHashes.map(v => ({ value: v, type: "hash" })),
+    ];
+
+    const iocMatches: InvestigationReport["iocMatches"] = [];
+
+    for (const indicator of allIndicators.slice(0, 30)) {
+      const matches = await db
+        .select()
+        .from(iocEntries)
+        .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, indicator.value)))
+        .limit(5);
+
+      for (const match of matches) {
+        iocMatches.push({
+          value: match.value,
+          type: match.type,
+          threatLevel: match.threatLevel,
+          source: match.source,
+        });
+      }
+    }
+
+    // ── Step 4: Timeline & Attack Phases ──────────────────────────────────
+
+    const attackPhases = buildRuleBasedAttackPhases(
+      sortedLogs.map((l: any) => ({
+        message: l.message,
+        category: l.category,
+        level: l.level,
+        timestamp: l.timestamp,
+      }))
+    );
+
+    // ── Step 5: MITRE Mapping ──────────────────────────────────────────────
+
+    const mitreMatches = matchMitrePatterns(
+      [entityTitle, entityDescription, allLogText.substring(0, 5000)].join(" ")
+    );
+
+    const mitreMapping: InvestigationReport["mitreMapping"] = [
+      ...new Map(
+        mitreMatches.map(m => [
+          m.technique.id,
+          {
+            techniqueId: m.technique.id,
+            techniqueName: m.technique.name,
+            confidence: Math.min(50 + mitreMatches.filter(x => x.technique.id === m.technique.id).length * 10, 95),
+          },
+        ])
+      ).values(),
+    ];
+
+    // ── Step 6: Affected assets ───────────────────────────────────────────
+
+    const affectedAssets = [...new Set([
+      ...involvedIps,
+      ...involvedUsers.map(u => `user:${u}`),
+    ])].slice(0, 15);
+
+    // ── Step 7: Score confidence ──────────────────────────────────────────
+
+    const baseConfidence = scoreConfidence(
+      iocMatches.length,
+      mitreMapping.length,
+      rawLogs.length,
+      entitySeverity
+    );
+
+    // ── Step 8: AI Analysis ───────────────────────────────────────────────
+
+    const contextSummary = [
+      `=== INCIDENT: ${entityTitle} ===`,
+      `Severity: ${entitySeverity}`,
+      `Description: ${entityDescription.substring(0, 500)}`,
+      ``,
+      `=== STATISTICS ===`,
+      `Raw logs analyzed: ${rawLogs.length}`,
+      `IOC matches: ${iocMatches.length}`,
+      `MITRE techniques mapped: ${mitreMapping.length}`,
+      `Attack phases detected: ${attackPhases.length}`,
+      `Involved IPs: ${involvedIps.join(", ") || "none"}`,
+      `Involved users: ${involvedUsers.join(", ") || "none"}`,
+      `Involved domains: ${involvedDomains.join(", ") || "none"}`,
+      ``,
+      `=== ATTACK PHASES ===`,
+      attackPhases.map(p => `- ${p.phase}: ${p.technique}\n  Evidence: ${p.evidence}`).join("\n") || "None detected",
+      ``,
+      `=== IOC MATCHES ===`,
+      iocMatches.map(i => `- ${i.type}:${i.value} (${i.threatLevel}) from ${i.source}`).join("\n") || "None",
+      ``,
+      `=== MITRE MAPPING ===`,
+      mitreMapping.map(m => `- ${m.techniqueId}: ${m.techniqueName}`).join("\n") || "None",
+      ``,
+      `=== RECENT LOG SAMPLES (last 10) ===`,
+      sortedLogs
+        .slice(-10)
+        .map((l: any) => `[${l.level.toUpperCase()}] ${l.source} @ ${l.timestamp}: ${(l.message || "").substring(0, 200)}`)
+        .join("\n"),
+    ].join("\n");
+
+    const aiOutput = await runAIAnalysis(tenantId, contextSummary);
+
+    // ── Step 9: Build final report ────────────────────────────────────────
+
+    const confidence = aiOutput?.confidence ?? baseConfidence;
+
+    const finalRemediationSteps = aiOutput?.remediationSteps?.length
+      ? aiOutput.remediationSteps
+      : buildRemediationSteps(iocMatches.length, attackPhases, entitySeverity, affectedAssets);
+
+    const finalRecommendedPlaybooks = aiOutput?.recommendedPlaybooks?.length
+      ? aiOutput.recommendedPlaybooks
+      : recommendPlaybooks(attackPhases, entitySeverity, iocMatches.length);
+
+    const logPatternText = allLogText.substring(0, 2000);
+
+    const attackerProfile =
+      aiOutput?.attackerProfile ||
+      classifyAttackerProfile(mitreMapping.length, iocMatches.length, confidence, logPatternText);
+
+    const summary =
+      aiOutput?.summary ||
+      [
+        `Investigation triggered by ${triggeredBy} "${entityTitle}" (${entitySeverity} severity).`,
+        attackPhases.length > 0
+          ? `Detected ${attackPhases.length} attack phase(s): ${attackPhases.map(p => p.phase).join(" → ")}.`
+          : "No distinct attack phases identified in available logs.",
+        iocMatches.length > 0
+          ? `Found ${iocMatches.length} IOC matches against threat intelligence.`
+          : "No IOC matches in threat intelligence database.",
+      ].join(" ");
+
+    const rootCause =
+      aiOutput?.rootCause ||
+      (attackPhases.length > 0
+        ? `Most likely initial vector: ${attackPhases[0].technique} — ${attackPhases[0].evidence}`
+        : `Initial access vector unclear; ${rawLogs.length} logs analyzed without definitive root cause indicator`);
+
+    const blastRadius =
+      aiOutput?.blastRadius ||
+      (affectedAssets.length > 0
+        ? `${affectedAssets.length} asset(s) involved: ${affectedAssets.slice(0, 5).join(", ")}${affectedAssets.length > 5 ? ` and ${affectedAssets.length - 5} more` : ""}`
+        : "Blast radius undetermined — insufficient asset context");
+
+    const durationMs = Date.now() - t0;
+
+    const report: InvestigationReport = {
+      id: reportId,
+      tenantId,
+      triggeredBy,
+      triggerId,
+      status: "complete",
+      summary,
+      rootCause,
+      attackPhases,
+      affectedAssets,
+      iocMatches,
+      mitreMapping,
+      blastRadius,
+      confidence,
+      attackerProfile,
+      remediationSteps: finalRemediationSteps,
+      recommendedPlaybooks: finalRecommendedPlaybooks,
+      investigatedAt: new Date(),
+      durationMs,
+      rawLogCount: rawLogs.length,
+    };
+
+    // ── Step 10: Persist to aiInsights ────────────────────────────────────
+
+    try {
+      await db.insert(aiInsights).values({
+        title: `Auto Investigation: ${entityTitle}`,
+        description: summary.substring(0, 1000),
+        category: "autonomous_investigation",
+        severity: entitySeverity as any,
+        confidence: String(confidence),
+        aiModel: "autonomous-investigator",
+        threatScore: String(Math.round(confidence / 10)),
+        iocCount: iocMatches.length,
+        mispTags: [
+          `investigation:${reportId}`,
+          `trigger:${triggeredBy}:${triggerId}`,
+          ...mitreMapping.slice(0, 5).map(m => `mitre:${m.techniqueId}`),
+        ],
+        tenantId,
+      } as any);
+    } catch (persistErr: any) {
+      log.warn("Failed to persist report to aiInsights", { error: persistErr.message });
+    }
+
+    // ── Step 11: Auto-action for high-confidence critical incidents ────────
+
+    if (confidence > 80 && (entitySeverity === "critical" || entitySeverity === "high")) {
+      log.info("High confidence critical incident — playbooks recommended", {
+        reportId,
+        confidence,
+        playbooks: finalRecommendedPlaybooks,
+      });
+      // Playbook execution is intentionally not automatic — we recommend only
+      // to keep humans in the loop for destructive response actions.
+    }
+
+    reportStore.set(reportId, report);
+
+    log.info("Investigation complete", {
+      reportId,
+      triggeredBy,
+      triggerId,
+      confidence,
+      phases: attackPhases.length,
+      iocs: iocMatches.length,
+      mitre: mitreMapping.length,
+      durationMs,
+    });
+
+    return report;
+
+  } catch (err: any) {
+    const failed: InvestigationReport = {
+      ...running,
+      status: "failed",
+      summary: `Investigation failed: ${err.message}`,
+      durationMs: Date.now() - t0,
+    };
+    reportStore.set(reportId, failed);
+    log.error("Investigation failed", { reportId, error: err.message });
+    return failed;
+  }
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+/**
+ * Autonomously investigate a SIEM alert and produce a full InvestigationReport.
+ */
+export async function investigateAlert(
+  alertId: string,
+  tenantId: string
+): Promise<InvestigationReport> {
+  log.info("Starting alert investigation", { alertId, tenantId });
+  return runInvestigation("alert", alertId, tenantId);
+}
+
+/**
+ * Autonomously investigate an offense and produce a full InvestigationReport.
+ */
+export async function investigateOffense(
+  offenseId: string,
+  tenantId: string
+): Promise<InvestigationReport> {
+  log.info("Starting offense investigation", { offenseId, tenantId });
+  return runInvestigation("offense", offenseId, tenantId);
+}
+
+/**
+ * Retrieve a previously generated investigation report by ID.
+ * Returns null if not found.
+ */
+export async function getInvestigationReport(
+  id: string
+): Promise<InvestigationReport | null> {
+  return reportStore.get(id) ?? null;
+}

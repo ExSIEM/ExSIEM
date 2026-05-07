@@ -176,10 +176,10 @@ router.get("/stats", async (req: Request, res: Response) => {
       totalBytes:        Number(totals[0]?.totalBytes   ?? 0),
       totalPackets:      Number(totals[0]?.totalPackets ?? 0),
       anomalousFlows:    anomalousCount[0]?.count ?? 0,
-      topSources:        topSources.map(r => ({ ip: r.ip, bytes: Number(r.bytes), flows: r.flows })),
-      topDestinations:   topDests.map(r => ({ ip: r.ip, bytes: Number(r.bytes), flows: r.flows })),
-      protocolBreakdown: protocolBreakdown.map(r => ({ protocol: r.protocolName, count: r.count, bytes: Number(r.bytes) })),
-      portBreakdown:     portBreakdown.map(r => ({ port: r.port, count: r.count, bytes: Number(r.bytes) })),
+      topSources:        topSources.map((r: any) => ({ ip: r.ip, bytes: Number(r.bytes), flows: r.flows })),
+      topDestinations:   topDests.map((r: any) => ({ ip: r.ip, bytes: Number(r.bytes), flows: r.flows })),
+      protocolBreakdown: protocolBreakdown.map((r: any) => ({ protocol: r.protocolName, count: r.count, bytes: Number(r.bytes) })),
+      portBreakdown:     portBreakdown.map((r: any) => ({ port: r.port, count: r.count, bytes: Number(r.bytes) })),
       activeCollectors:  collectors.length,
     });
   } catch (err: any) {
@@ -208,10 +208,12 @@ router.get("/timeline", async (req: Request, res: Response) => {
       .orderBy(asc(sql`1`));
 
     // Fill in any missing 5-min buckets
-    const bucketMap = new Map(rows.map(r => [
-      new Date(r.bucket).toISOString(),
-      { flows: r.flows, bytes: Number(r.bytes), anomalous: r.anomalous }
-    ]));
+    const bucketMap = new Map<string, { flows: number; bytes: number; anomalous: number }>(
+      rows.map((r: any) => [
+        new Date(r.bucket).toISOString(),
+        { flows: r.flows as number, bytes: Number(r.bytes), anomalous: r.anomalous as number },
+      ])
+    );
 
     const now    = new Date();
     const filled = [];
@@ -255,7 +257,7 @@ router.get("/top-conversations", async (req: Request, res: Response) => {
       .orderBy(desc(sql`sum(bytes)`))
       .limit(20);
 
-    res.json(rows.map(r => ({
+    res.json(rows.map((r: any) => ({
       srcIp:     r.srcIp,
       dstIp:     r.dstIp,
       bytes:     Number(r.bytes),

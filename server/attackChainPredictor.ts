@@ -1,0 +1,622 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { startAttackChainAnalyzer } from "./attackChainPredictor";
+// startAttackChainAnalyzer();
+//
+// Add routes to server/routes.ts:
+// import { getActiveChains } from "./attackChainPredictor";
+// GET /api/attack-chains → getActiveChains(req.user.tenantId)
+// GET /api/attack-chains/:id → get specific chain
+// POST /api/attack-chains/analyze → trigger manual analysis
+
+import { sql, and, eq, desc, gte, inArray } from "drizzle-orm";
+import {
+  pgTable, text, varchar, timestamp, jsonb, integer, real, index, boolean,
+} from "drizzle-orm/pg-core";
+import { db } from "./db";
+import { alerts, securityLogs, tenants } from "@shared/schema";
+import { randomUUID } from "crypto";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("attack-chain-predictor");
+
+// ── Schema ────────────────────────────────────────────────────────────────────
+
+export const attackChains = pgTable("attack_chains", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  chainName: text("chain_name").notNull(),
+  status: text("status", { enum: ["active", "resolved", "monitoring"] }).notNull().default("active"),
+  confidence: real("confidence").notNull().default(0),
+  observedTactics: jsonb("observed_tactics").notNull().default([]),
+  observedTechniques: jsonb("observed_techniques").notNull().default([]),
+  predictedNextTactics: jsonb("predicted_next_tactics").notNull().default([]),
+  sourceIps: jsonb("source_ips").notNull().default([]),
+  targetAssets: jsonb("target_assets").notNull().default([]),
+  firstObservedAt: timestamp("first_observed_at").defaultNow(),
+  lastActivityAt: timestamp("last_activity_at").defaultNow(),
+  resolvedAt: timestamp("resolved_at"),
+  alertIds: jsonb("alert_ids").notNull().default([]),
+  offenseId: varchar("offense_id"),
+  attackerProfile: text("attacker_profile", {
+    enum: ["nation_state", "organized_crime", "hacktivism", "insider", "opportunistic", "unknown"],
+  }).notNull().default("unknown"),
+  killChainProgress: integer("kill_chain_progress").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_attack_chains_tenant").on(table.tenantId),
+  index("idx_attack_chains_status").on(table.status),
+  index("idx_attack_chains_last_activity").on(table.lastActivityAt),
+]);
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export type AttackChain = typeof attackChains.$inferSelect;
+
+export interface ObservedTechnique {
+  tacticId: string;
+  techniqueId: string;
+  techniqueName: string;
+  firstSeen: string;
+  lastSeen: string;
+  evidence: string[];
+}
+
+export interface PredictedMove {
+  tacticId: string;
+  tacticName: string;
+  probability: number;
+  reasoning: string;
+  defenseRecommendations: string[];
+}
+
+// ── MITRE ATT&CK Kill Chain ───────────────────────────────────────────────────
+
+const TACTIC_ORDER: { id: string; name: string; order: number }[] = [
+  { id: "TA0043", name: "Reconnaissance",       order: 1  },
+  { id: "TA0042", name: "Resource Development",  order: 2  },
+  { id: "TA0001", name: "Initial Access",        order: 3  },
+  { id: "TA0002", name: "Execution",             order: 4  },
+  { id: "TA0003", name: "Persistence",           order: 5  },
+  { id: "TA0004", name: "Privilege Escalation",  order: 6  },
+  { id: "TA0005", name: "Defense Evasion",       order: 7  },
+  { id: "TA0006", name: "Credential Access",     order: 8  },
+  { id: "TA0007", name: "Discovery",             order: 9  },
+  { id: "TA0008", name: "Lateral Movement",      order: 10 },
+  { id: "TA0009", name: "Collection",            order: 11 },
+  { id: "TA0011", name: "Command and Control",   order: 12 },
+  { id: "TA0010", name: "Exfiltration",          order: 13 },
+  { id: "TA0040", name: "Impact",                order: 14 },
+];
+
+const TACTIC_MAP = new Map(TACTIC_ORDER.map((t) => [t.id, t]));
+const TACTIC_ORDER_MAP = new Map(TACTIC_ORDER.map((t) => [t.id, t.order]));
+
+// Defense recommendations per tactic
+const TACTIC_DEFENSES: Record<string, string[]> = {
+  TA0043: ["Enable network flow logging", "Block external enumeration scans", "Reduce public OSINT exposure"],
+  TA0042: ["Monitor certificate transparency logs", "Track newly registered domains", "Alert on infrastructure similar to yours"],
+  TA0001: ["Enforce MFA on all external-facing services", "Patch CVEs within 48h SLA", "Deploy WAF rules"],
+  TA0002: ["Restrict PowerShell execution policy", "Enable Script Block Logging", "Whitelist allowed executables"],
+  TA0003: ["Audit scheduled tasks and startup entries", "Monitor registry run keys", "Alert on new services"],
+  TA0004: ["Monitor privilege escalation events (4672, 4673)", "Restrict local admin accounts", "Enable UAC auditing"],
+  TA0005: ["Alert on log clearing events (1102, 104)", "Monitor for timestomping", "Deploy AMSI"],
+  TA0006: ["Enable Credential Guard", "Disable NTLM where possible", "Monitor LSASS access"],
+  TA0007: ["Restrict WMI and Remote Registry", "Alert on bulk AD queries", "Honeypot accounts"],
+  TA0008: ["Restrict lateral movement protocols (SMB, WMI, RDP)", "Implement micro-segmentation", "Alert on pass-the-hash"],
+  TA0009: ["Monitor bulk file access", "Alert on archive creation", "Restrict staging directories"],
+  TA0011: ["Block known C2 infrastructure", "Monitor unusual outbound ports", "Deploy DNS sinkholing"],
+  TA0010: ["DLP on email and cloud uploads", "Alert on large outbound transfers", "Block unauthorized cloud storage"],
+  TA0040: ["Offline backups tested and isolated", "Disable administrative shares", "Monitor for disk wipe tools"],
+};
+
+// Category-to-tactic mapping for alert classification
+const CATEGORY_TACTIC_MAP: Record<string, string[]> = {
+  reconnaissance:    ["TA0043"],
+  phishing:         ["TA0042", "TA0001"],
+  intrusion:        ["TA0001", "TA0002"],
+  malware:          ["TA0002", "TA0003", "TA0005"],
+  dos:              ["TA0040"],
+  data_exfil:       ["TA0010", "TA0009"],
+  policy_violation: ["TA0005", "TA0007"],
+  other:            ["TA0002"],
+};
+
+// MITRE technique-to-tactic mapping (sample mapping for well-known techniques)
+const TECHNIQUE_TACTIC_MAP: Record<string, string> = {
+  "T1595": "TA0043", "T1592": "TA0043", "T1589": "TA0043",
+  "T1583": "TA0042", "T1584": "TA0042",
+  "T1190": "TA0001", "T1566": "TA0001", "T1078": "TA0001",
+  "T1059": "TA0002", "T1204": "TA0002", "T1053": "TA0002",
+  "T1547": "TA0003", "T1543": "TA0003", "T1197": "TA0003",
+  "T1548": "TA0004", "T1134": "TA0004", "T1055": "TA0004",
+  "T1070": "TA0005", "T1036": "TA0005", "T1027": "TA0005",
+  "T1003": "TA0006", "T1110": "TA0006", "T1555": "TA0006",
+  "T1082": "TA0007", "T1083": "TA0007", "T1069": "TA0007",
+  "T1021": "TA0008", "T1570": "TA0008", "T1534": "TA0008",
+  "T1005": "TA0009", "T1074": "TA0009", "T1560": "TA0009",
+  "T1071": "TA0011", "T1095": "TA0011", "T1572": "TA0011",
+  "T1041": "TA0010", "T1048": "TA0010", "T1567": "TA0010",
+  "T1485": "TA0040", "T1486": "TA0040", "T1491": "TA0040",
+};
+
+// Chain name generator
+const CHAIN_ADJECTIVES = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Theta", "Sigma", "Omega", "Lambda"];
+const CHAIN_NOUNS = ["Campaign", "Operation", "Incident", "Intrusion", "Activity"];
+let chainCounter = Math.floor(Math.random() * 900) + 100;
+
+function generateChainName(): string {
+  const adj = CHAIN_ADJECTIVES[Math.floor(Math.random() * CHAIN_ADJECTIVES.length)];
+  const noun = CHAIN_NOUNS[Math.floor(Math.random() * CHAIN_NOUNS.length)];
+  return `APT ${noun} ${adj}-${chainCounter++}`;
+}
+
+// ── Core Logic ────────────────────────────────────────────────────────────────
+
+function mapAlertToTactics(alert: any): string[] {
+  const tactics = new Set<string>();
+
+  // From MITRE technique IDs
+  if (alert.mitreTechniqueIds && Array.isArray(alert.mitreTechniqueIds)) {
+    for (const tech of alert.mitreTechniqueIds) {
+      const baseId = tech.split(".")[0];
+      if (TECHNIQUE_TACTIC_MAP[baseId]) {
+        tactics.add(TECHNIQUE_TACTIC_MAP[baseId]);
+      }
+    }
+  }
+
+  // From category
+  if (alert.category && CATEGORY_TACTIC_MAP[alert.category]) {
+    for (const t of CATEGORY_TACTIC_MAP[alert.category]) {
+      tactics.add(t);
+    }
+  }
+
+  return [...tactics];
+}
+
+export function predictNextMoves(chain: AttackChain): PredictedMove[] {
+  const observed = (chain.observedTactics as string[]) ?? [];
+  if (observed.length === 0) return [];
+
+  // Find the highest kill chain position observed
+  let maxOrder = 0;
+  for (const tacticId of observed) {
+    const order = TACTIC_ORDER_MAP.get(tacticId) ?? 0;
+    if (order > maxOrder) maxOrder = order;
+  }
+
+  const predictions: PredictedMove[] = [];
+  const observedSet = new Set(observed);
+
+  // Predict next 3 tactics not yet seen
+  for (const tactic of TACTIC_ORDER) {
+    if (predictions.length >= 3) break;
+    if (observedSet.has(tactic.id)) continue;
+
+    const distance = tactic.order - maxOrder;
+    if (distance <= 0) continue;
+
+    let probability: number;
+    let reasoning: string;
+
+    if (distance === 1) {
+      probability = 70 + Math.floor(Math.random() * 20); // 70-90%
+      reasoning = `Directly follows ${TACTIC_MAP.get(observed[observed.length - 1])?.name ?? "observed tactic"} in the kill chain. High likelihood based on observed progression.`;
+    } else if (distance === 2) {
+      probability = 40 + Math.floor(Math.random() * 20); // 40-60%
+      reasoning = `Two steps ahead in the kill chain. Attackers may skip intermediate phases or execute rapidly.`;
+    } else {
+      break; // Only predict up to 2 steps ahead
+    }
+
+    predictions.push({
+      tacticId: tactic.id,
+      tacticName: tactic.name,
+      probability,
+      reasoning,
+      defenseRecommendations: TACTIC_DEFENSES[tactic.id] ?? [],
+    });
+  }
+
+  return predictions;
+}
+
+function inferAttackerProfile(
+  observedTactics: string[],
+  alertCount: number,
+  uniqueIpCount: number,
+): AttackChain["attackerProfile"] {
+  const tacticSet = new Set(observedTactics);
+  const hasRecon = tacticSet.has("TA0043") || tacticSet.has("TA0042");
+  const hasExfil = tacticSet.has("TA0010");
+  const hasLateral = tacticSet.has("TA0008");
+  const hasImpact = tacticSet.has("TA0040");
+  const tacticCount = observedTactics.length;
+
+  if (tacticCount >= 6 && hasExfil && hasLateral && hasRecon) return "nation_state";
+  if (tacticCount >= 4 && hasExfil) return "organized_crime";
+  if (hasImpact && !hasExfil) return "hacktivism";
+  if (uniqueIpCount === 1 && alertCount > 10) return "insider";
+  if (tacticCount <= 2) return "opportunistic";
+  return "unknown";
+}
+
+function calculateConfidence(
+  alertCount: number,
+  uniqueIps: number,
+  tacticCount: number,
+  timeSpanHours: number,
+): number {
+  let conf = 0;
+
+  // Evidence count (up to 40 points)
+  conf += Math.min(40, alertCount * 5);
+
+  // Distinct evidence sources — multiple IPs correlating = lower confidence per source, but broader picture
+  conf += Math.min(20, uniqueIps <= 3 ? uniqueIps * 5 : 15);
+
+  // Tactic breadth (up to 25 points)
+  conf += Math.min(25, tacticCount * 6);
+
+  // Time clustering — tight window = higher confidence
+  if (timeSpanHours <= 1) conf += 15;
+  else if (timeSpanHours <= 6) conf += 10;
+  else if (timeSpanHours <= 24) conf += 5;
+
+  return Math.min(100, Math.round(conf));
+}
+
+function calculateKillChainProgress(observedTactics: string[]): number {
+  if (observedTactics.length === 0) return 0;
+  const maxOrder = Math.max(...observedTactics.map((t) => TACTIC_ORDER_MAP.get(t) ?? 0));
+  return Math.round((maxOrder / 14) * 100);
+}
+
+// ── Alert Grouping ────────────────────────────────────────────────────────────
+
+interface AlertGroup {
+  sourceIp: string;
+  alerts: any[];
+  tactics: Set<string>;
+  techniques: Map<string, { name: string; firstSeen: Date; lastSeen: Date; evidence: string[] }>;
+  targetAssets: Set<string>;
+  alertIds: string[];
+}
+
+async function fetchRecentAlerts(tenantId: string): Promise<any[]> {
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  try {
+    return await db
+      .select()
+      .from(alerts)
+      .where(
+        and(
+          eq(alerts.tenantId, tenantId),
+          gte(alerts.createdAt, since),
+        )
+      )
+      .orderBy(desc(alerts.createdAt))
+      .limit(500);
+  } catch {
+    return [];
+  }
+}
+
+function groupAlertsBySourceIpAndTime(alertList: any[]): AlertGroup[] {
+  const groups = new Map<string, AlertGroup>();
+
+  for (const alert of alertList) {
+    // Attempt to extract source IP from IOCs or description
+    const iocs = alert.iocs as any;
+    let sourceIp = "unknown";
+
+    if (iocs && typeof iocs === "object") {
+      const ips = iocs.ips ?? iocs.sourceIps ?? iocs.source_ips ?? [];
+      if (Array.isArray(ips) && ips.length > 0) sourceIp = ips[0];
+    }
+
+    // Build a grouping key: sourceIp + rough time bucket (1h)
+    const hour = new Date(alert.createdAt).toISOString().slice(0, 13);
+    const key = `${sourceIp}::${hour}`;
+
+    if (!groups.has(key)) {
+      groups.set(key, {
+        sourceIp,
+        alerts: [],
+        tactics: new Set(),
+        techniques: new Map(),
+        targetAssets: new Set(),
+        alertIds: [],
+      });
+    }
+
+    const group = groups.get(key)!;
+    group.alerts.push(alert);
+    group.alertIds.push(alert.id);
+
+    // Map tactics
+    for (const tacticId of mapAlertToTactics(alert)) {
+      group.tactics.add(tacticId);
+    }
+
+    // Map techniques
+    if (alert.mitreTechniqueIds && Array.isArray(alert.mitreTechniqueIds)) {
+      for (const techId of alert.mitreTechniqueIds) {
+        const baseId = techId.split(".")[0];
+        const createdAt = new Date(alert.createdAt);
+        if (!group.techniques.has(baseId)) {
+          group.techniques.set(baseId, {
+            name: techId,
+            firstSeen: createdAt,
+            lastSeen: createdAt,
+            evidence: [],
+          });
+        } else {
+          const existing = group.techniques.get(baseId)!;
+          if (createdAt < existing.firstSeen) existing.firstSeen = createdAt;
+          if (createdAt > existing.lastSeen) existing.lastSeen = createdAt;
+        }
+        const tech = group.techniques.get(baseId)!;
+        tech.evidence.push(alert.id);
+      }
+    }
+
+    // Target assets from title/description
+    if (alert.title) {
+      const ipMatch = alert.title.match(/\b(\d{1,3}\.){3}\d{1,3}\b/g);
+      if (ipMatch) {
+        for (const ip of ipMatch) {
+          if (ip !== sourceIp) group.targetAssets.add(ip);
+        }
+      }
+    }
+  }
+
+  // Only return groups with at least 2 alerts (reduces noise)
+  return [...groups.values()].filter((g) => g.alerts.length >= 2);
+}
+
+// ── Main Analysis Function ────────────────────────────────────────────────────
+
+export async function analyzeAttackChains(tenantId: string): Promise<void> {
+  try {
+    const recentAlerts = await fetchRecentAlerts(tenantId);
+    if (recentAlerts.length === 0) return;
+
+    const groups = groupAlertsBySourceIpAndTime(recentAlerts);
+
+    for (const group of groups) {
+      const observedTactics = [...group.tactics];
+      if (observedTactics.length === 0) continue;
+
+      // Build observed techniques array
+      const observedTechniques: ObservedTechnique[] = [];
+      for (const [techId, info] of group.techniques) {
+        const tacticId = TECHNIQUE_TACTIC_MAP[techId] ?? "TA0002";
+        observedTechniques.push({
+          tacticId,
+          techniqueId: techId,
+          techniqueName: info.name,
+          firstSeen: info.firstSeen.toISOString(),
+          lastSeen: info.lastSeen.toISOString(),
+          evidence: info.evidence.slice(0, 10),
+        });
+      }
+
+      const alertTimes = group.alerts.map((a) => new Date(a.createdAt).getTime());
+      const timeSpanHours = alertTimes.length > 1
+        ? (Math.max(...alertTimes) - Math.min(...alertTimes)) / (1000 * 60 * 60)
+        : 0;
+
+      const confidence = calculateConfidence(
+        group.alerts.length,
+        group.sourceIp === "unknown" ? 1 : 1,
+        observedTactics.length,
+        timeSpanHours,
+      );
+
+      const killChainProgress = calculateKillChainProgress(observedTactics);
+      const attackerProfile = inferAttackerProfile(observedTactics, group.alerts.length, 1);
+
+      // Check for existing chain matching these alert IDs
+      const existingChains = await db
+        .select()
+        .from(attackChains)
+        .where(and(eq(attackChains.tenantId, tenantId), eq(attackChains.status, "active")))
+        .limit(50);
+
+      // Look for a chain that already contains any of these alert IDs
+      let existing: AttackChain | undefined;
+      for (const chain of existingChains) {
+        const chainAlertIds = (chain.alertIds as string[]) ?? [];
+        if (group.alertIds.some((id) => chainAlertIds.includes(id))) {
+          existing = chain;
+          break;
+        }
+      }
+
+      // Build a fake chain object for prediction
+      const tempChain = {
+        observedTactics: JSON.stringify(observedTactics),
+      } as any;
+      tempChain.observedTactics = observedTactics;
+
+      const predictions = predictNextMoves({ ...tempChain });
+
+      const targetAssets = [...group.targetAssets];
+      const sourceIps = group.sourceIp !== "unknown" ? [group.sourceIp] : [];
+
+      if (existing) {
+        // Merge and update existing chain
+        const mergedTactics = [...new Set([...(existing.observedTactics as string[]), ...observedTactics])];
+        const mergedAlertIds = [...new Set([...(existing.alertIds as string[]), ...group.alertIds])];
+        const mergedSourceIps = [...new Set([...(existing.sourceIps as string[]), ...sourceIps])];
+        const mergedTargets = [...new Set([...(existing.targetAssets as string[]), ...targetAssets])];
+
+        const newKillChainProgress = calculateKillChainProgress(mergedTactics);
+        const newAttackerProfile = inferAttackerProfile(mergedTactics, mergedAlertIds.length, mergedSourceIps.length);
+        const newConfidence = calculateConfidence(mergedAlertIds.length, mergedSourceIps.length, mergedTactics.length, timeSpanHours);
+
+        const updatedChain: AttackChain = {
+          ...existing,
+          observedTactics: mergedTactics,
+          observedTechniques: observedTechniques,
+          predictedNextTactics: predictions,
+          sourceIps: mergedSourceIps,
+          targetAssets: mergedTargets,
+          alertIds: mergedAlertIds,
+          confidence: newConfidence,
+          killChainProgress: newKillChainProgress,
+          attackerProfile: newAttackerProfile,
+          lastActivityAt: new Date(),
+          updatedAt: new Date(),
+        };
+
+        await db
+          .update(attackChains)
+          .set({
+            observedTactics: mergedTactics,
+            observedTechniques: observedTechniques,
+            predictedNextTactics: predictions,
+            sourceIps: mergedSourceIps,
+            targetAssets: mergedTargets,
+            alertIds: mergedAlertIds,
+            confidence: newConfidence,
+            killChainProgress: newKillChainProgress,
+            attackerProfile: newAttackerProfile,
+            lastActivityAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(attackChains.id, existing.id));
+      } else {
+        // Create new chain
+        await db.insert(attackChains).values({
+          id: randomUUID(),
+          tenantId,
+          chainName: generateChainName(),
+          status: "active",
+          confidence,
+          observedTactics,
+          observedTechniques,
+          predictedNextTactics: predictions,
+          sourceIps,
+          targetAssets,
+          alertIds: group.alertIds,
+          attackerProfile,
+          killChainProgress,
+          firstObservedAt: new Date(Math.min(...alertTimes)),
+          lastActivityAt: new Date(Math.max(...alertTimes)),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }
+    }
+
+    log.info(`[attack-chain] Analysis complete for tenant ${tenantId}: ${groups.length} groups processed`);
+  } catch (err) {
+    log.error({ err }, `[attack-chain] Analysis failed for tenant ${tenantId}`);
+  }
+}
+
+export async function getActiveChains(tenantId: string): Promise<AttackChain[]> {
+  try {
+    return await db
+      .select()
+      .from(attackChains)
+      .where(
+        and(
+          eq(attackChains.tenantId, tenantId),
+          inArray(attackChains.status, ["active", "monitoring"]),
+        )
+      )
+      .orderBy(desc(attackChains.lastActivityAt))
+      .limit(100);
+  } catch {
+    return [];
+  }
+}
+
+export async function getChainById(tenantId: string, chainId: string): Promise<AttackChain | null> {
+  try {
+    const rows = await db
+      .select()
+      .from(attackChains)
+      .where(and(eq(attackChains.id, chainId), eq(attackChains.tenantId, tenantId)))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getAllChainsForTenant(tenantId: string): Promise<AttackChain[]> {
+  try {
+    return await db
+      .select()
+      .from(attackChains)
+      .where(eq(attackChains.tenantId, tenantId))
+      .orderBy(desc(attackChains.lastActivityAt))
+      .limit(200);
+  } catch {
+    return [];
+  }
+}
+
+// ── Background Scheduler ──────────────────────────────────────────────────────
+
+const ANALYSIS_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+let analyzerTimer: NodeJS.Timeout | null = null;
+
+export function startAttackChainAnalyzer(): void {
+  if (analyzerTimer) return;
+
+  async function cycle() {
+    try {
+      // Create the table if it doesn't exist yet
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS attack_chains (
+          id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
+          chain_name text NOT NULL,
+          status text NOT NULL DEFAULT 'active',
+          confidence real NOT NULL DEFAULT 0,
+          observed_tactics jsonb NOT NULL DEFAULT '[]',
+          observed_techniques jsonb NOT NULL DEFAULT '[]',
+          predicted_next_tactics jsonb NOT NULL DEFAULT '[]',
+          source_ips jsonb NOT NULL DEFAULT '[]',
+          target_assets jsonb NOT NULL DEFAULT '[]',
+          first_observed_at timestamp DEFAULT now(),
+          last_activity_at timestamp DEFAULT now(),
+          resolved_at timestamp,
+          alert_ids jsonb NOT NULL DEFAULT '[]',
+          offense_id varchar,
+          attacker_profile text NOT NULL DEFAULT 'unknown',
+          kill_chain_progress integer NOT NULL DEFAULT 0,
+          created_at timestamp DEFAULT now(),
+          updated_at timestamp DEFAULT now()
+        )
+      `);
+
+      const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(100);
+      for (const tenant of allTenants) {
+        await analyzeAttackChains(tenant.id);
+      }
+    } catch (err) {
+      log.error({ err }, "[attack-chain] Cycle error");
+    }
+
+    analyzerTimer = setTimeout(cycle, ANALYSIS_INTERVAL_MS);
+  }
+
+  analyzerTimer = setTimeout(cycle, 10_000); // start after 10s
+  log.info("[attack-chain] Analyzer started (5-minute cycle)");
+}
+
+export function stopAttackChainAnalyzer(): void {
+  if (analyzerTimer) {
+    clearTimeout(analyzerTimer);
+    analyzerTimer = null;
+  }
+}

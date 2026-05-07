@@ -247,8 +247,8 @@ export function registerCaseRoutes(app: any) {
       const { status, priority, assignedTo, search } = req.query as Record<string, string>;
 
       const conditions: any[] = [eq(cases.tenantId, tenantId)];
-      if (status) conditions.push(eq(cases.status, status));
-      if (priority) conditions.push(eq(cases.priority, priority));
+      if (status) conditions.push(eq(cases.status, status as any));
+      if (priority) conditions.push(eq(cases.priority, priority as any));
       if (assignedTo) conditions.push(eq(cases.assignedTo, assignedTo));
       if (search) {
         conditions.push(
