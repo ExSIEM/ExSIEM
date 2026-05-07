@@ -69,7 +69,10 @@ export function DashboardWidget({
       }
       
       const url = `/api/dashboard-data/${widget.dataSource}${params.toString() ? '?' + params.toString() : ''}`;
-      return fetch(url).then(res => res.json());
+      return fetch(url, { credentials: 'include' }).then(res => {
+        if (!res.ok) throw new Error(`API error ${res.status}`);
+        return res.json();
+      });
     },
     enabled: widget.isVisible,
     refetchInterval: widget.configuration.autoRefresh ? widget.refreshInterval * 1000 : false,
@@ -147,7 +150,10 @@ export function DashboardWidget({
   };
 
   const renderThreatScoreMetric = (data: any) => {
-    const averageScore = data?.reduce((sum: number, item: any) => sum + parseFloat(item.threatScore || 0), 0) / (data?.length || 1);
+    const items = Array.isArray(data) ? data : [];
+    const averageScore = items.length > 0
+      ? items.reduce((sum: number, item: any) => sum + parseFloat(item.threatScore || 0), 0) / items.length
+      : 0;
     const scoreColor = averageScore > 7 ? 'text-red-600' : averageScore > 4 ? 'text-yellow-600' : 'text-green-600';
     
     return (

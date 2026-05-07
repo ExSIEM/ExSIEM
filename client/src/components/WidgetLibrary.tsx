@@ -36,7 +36,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Display current threat level with AI-calculated score',
     icon: Shield,
     category: 'metrics',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 3, height: 2 },
     configurable: ['title', 'threshold', 'colors', 'timeRange']
   },
@@ -46,7 +46,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Count of active critical security alerts',
     icon: AlertTriangle,
     category: 'metrics',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 3, height: 2 },
     configurable: ['title', 'severity', 'timeRange']
   },
@@ -56,7 +56,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Total number of security logs processed',
     icon: FileText,
     category: 'metrics',
-    dataSource: 'system_metrics',
+    dataSource: 'system-metrics',
     defaultSize: { width: 3, height: 2 },
     configurable: ['title', 'timeRange', 'format']
   },
@@ -66,7 +66,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Current number of active user sessions',
     icon: Users,
     category: 'metrics',
-    dataSource: 'system_metrics',
+    dataSource: 'system-metrics',
     defaultSize: { width: 3, height: 2 },
     configurable: ['title', 'autoRefresh']
   },
@@ -78,7 +78,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Time series chart of detected threats over time',
     icon: LineChart,
     category: 'charts',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 6, height: 4 },
     configurable: ['title', 'timeRange', 'groupBy', 'severity', 'chartType']
   },
@@ -88,7 +88,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Pie chart showing distribution of threats by severity',
     icon: PieChart,
     category: 'charts',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 4, height: 4 },
     configurable: ['title', 'timeRange', 'colors']
   },
@@ -98,7 +98,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Bar chart of different attack types detected',
     icon: BarChart3,
     category: 'charts',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 6, height: 4 },
     configurable: ['title', 'timeRange', 'limit', 'colors']
   },
@@ -108,7 +108,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Real-time network traffic and security events',
     icon: Activity,
     category: 'charts',
-    dataSource: 'security_logs',
+    dataSource: 'security-logs',
     defaultSize: { width: 8, height: 4 },
     configurable: ['title', 'timeRange', 'eventTypes', 'autoRefresh']
   },
@@ -120,7 +120,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Table of most recent threat detections with details',
     icon: Target,
     category: 'tables',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 8, height: 6 },
     configurable: ['title', 'limit', 'columns', 'severity', 'timeRange']
   },
@@ -130,7 +130,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Real-time feed of security events and activities',
     icon: FileText,
     category: 'tables',
-    dataSource: 'security_logs',
+    dataSource: 'security-logs',
     defaultSize: { width: 12, height: 6 },
     configurable: ['title', 'limit', 'columns', 'eventTypes', 'autoRefresh']
   },
@@ -140,7 +140,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Most active IP addresses in security events',
     icon: Globe,
     category: 'tables',
-    dataSource: 'security_logs',
+    dataSource: 'security-logs',
     defaultSize: { width: 6, height: 5 },
     configurable: ['title', 'limit', 'timeRange', 'blockedOnly']
   },
@@ -152,7 +152,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Geographic visualization of threats and attacks',
     icon: Globe,
     category: 'visualizations',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 8, height: 6 },
     configurable: ['title', 'timeRange', 'severity', 'showDetails']
   },
@@ -162,7 +162,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Overall security health indicator with metrics',
     icon: Shield,
     category: 'visualizations',
-    dataSource: 'system_metrics',
+    dataSource: 'system-metrics',
     defaultSize: { width: 6, height: 4 },
     configurable: ['title', 'metrics', 'thresholds']
   },
@@ -172,7 +172,7 @@ export const WIDGET_TYPES: WidgetType[] = [
     description: 'Visual indicator of security trends and improvements',
     icon: TrendingUp,
     category: 'visualizations',
-    dataSource: 'ai_insights',
+    dataSource: 'ai-insights',
     defaultSize: { width: 4, height: 3 },
     configurable: ['title', 'metric', 'timeRange', 'direction']
   }

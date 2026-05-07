@@ -98,6 +98,7 @@ export function DashboardBuilder({
       const response = await fetch(url, {
         method: widget.id ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify(widget),
       });
       
@@ -127,6 +128,7 @@ export function DashboardBuilder({
     mutationFn: async (widgetId: string) => {
       const response = await fetch(`/api/dashboard-widgets/${widgetId}`, {
         method: 'DELETE',
+        credentials: 'include',
       });
       if (!response.ok) throw new Error('Failed to delete widget');
       return response.json();
