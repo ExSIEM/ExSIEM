@@ -602,10 +602,10 @@ export async function getHoneypotStats(tenantId: string): Promise<{
       .limit(20),
   ]);
 
-  const uniqueIps = new Set(weekEvents.map((e) => e.sourceIp).filter(Boolean)).size;
-  const activeHoneypots = allHoneypots.filter((h) => h.isActive);
-  const totalTriggers = allHoneypots.reduce((s, h) => s + (h.triggerCount || 0), 0);
-  const top = allHoneypots.sort((a, b) => (b.triggerCount || 0) - (a.triggerCount || 0))[0];
+  const uniqueIps = new Set(weekEvents.map((e: { sourceIp: string | null }) => e.sourceIp).filter((ip: string | null): ip is string => !!ip)).size;
+  const activeHoneypots = allHoneypots.filter((h: Honeypot) => h.isActive);
+  const totalTriggers = allHoneypots.reduce((s: number, h: Honeypot) => s + (h.triggerCount || 0), 0);
+  const top = allHoneypots.sort((a: Honeypot, b: Honeypot) => (b.triggerCount || 0) - (a.triggerCount || 0))[0];
 
   return {
     totalHoneypots: allHoneypots.length,

@@ -344,7 +344,7 @@ export function registerExternalFederatedEndpoint(app: import("express").Express
           .where(eq(federatedInstances.isActive, true));
 
         const matched = allInstances.find(
-          (inst) => decryptApiKey(inst.apiKey) === apiKey,
+          (inst: FederatedInstance) => decryptApiKey(inst.apiKey) === apiKey,
         );
 
         if (!matched) {
@@ -389,7 +389,7 @@ async function queryLocalData(
         )
         .orderBy(desc(securityLogs.timestamp))
         .limit(limit);
-      return rows.map((r) => ({ ...r, resultType: "log" }));
+      return rows.map((r: Record<string, unknown>) => ({ ...r, resultType: "log" }));
     }
 
     if (resultType === "alerts" || resultType === "alert") {
@@ -405,7 +405,7 @@ async function queryLocalData(
         )
         .orderBy(desc(alerts.createdAt))
         .limit(limit);
-      return rows.map((r) => ({ ...r, resultType: "alert" }));
+      return rows.map((r: Record<string, unknown>) => ({ ...r, resultType: "alert" }));
     }
 
     if (resultType === "offenses" || resultType === "offense") {
@@ -421,7 +421,7 @@ async function queryLocalData(
         )
         .orderBy(desc(offenses.createdAt))
         .limit(limit);
-      return rows.map((r) => ({ ...r, resultType: "offense" }));
+      return rows.map((r: Record<string, unknown>) => ({ ...r, resultType: "offense" }));
     }
 
     if (resultType === "iocs" || resultType === "ioc") {
@@ -437,7 +437,7 @@ async function queryLocalData(
         )
         .orderBy(desc(iocEntries.createdAt))
         .limit(limit);
-      return rows.map((r) => ({ ...r, resultType: "ioc" }));
+      return rows.map((r: Record<string, unknown>) => ({ ...r, resultType: "ioc" }));
     }
 
     return [];
@@ -468,7 +468,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
         .orderBy(desc(federatedInstances.createdAt));
 
       // Strip encrypted apiKey before sending to client
-      const sanitized = instances.map(({ apiKey: _key, ...rest }) => rest);
+      const sanitized = instances.map(({ apiKey: _key, ...rest }: FederatedInstance) => rest);
       return res.json(sanitized);
     } catch (err: any) {
       fedLog.error("List instances error", { error: err?.message });
