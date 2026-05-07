@@ -85,7 +85,7 @@ async function ensureTableExists() {
       )
     `);
   } catch (err) {
-    log.error({ err }, "Failed to ensure threat_hunts table");
+    log.error("Failed to ensure threat_hunts table:", { error: (err as any)?.message });
   }
 }
 
@@ -143,7 +143,7 @@ Provide:
         return data.content?.[0]?.text ?? "";
       }
     } catch (err) {
-      log.warn({ err }, "Anthropic AI analysis failed, falling back to rule-based");
+      log.warn("Anthropic AI analysis failed, falling back to rule-based:", { error: (err as any)?.message });
     }
   }
 
@@ -168,7 +168,7 @@ Provide:
         return data.choices?.[0]?.message?.content ?? "";
       }
     } catch (err) {
-      log.warn({ err }, "OpenAI analysis failed, falling back to rule-based");
+      log.warn("OpenAI analysis failed, falling back to rule-based:", { error: (err as any)?.message });
     }
   }
 
@@ -269,7 +269,7 @@ async function executeHuntQuery(
 
     return rows;
   } catch (err) {
-    log.warn({ err }, "Hunt query execution failed");
+    log.warn("Hunt query execution failed:", { error: (err as any)?.message });
     return [];
   }
 }
@@ -278,7 +278,7 @@ async function executeHuntQuery(
 
 export function registerThreatHuntingRoutes(app: any) {
   // Ensure table exists on startup
-  ensureTableExists().catch((err) => log.error({ err }, "Table init failed"));
+  ensureTableExists().catch((err) => log.error("Table init failed:", { error: (err as any)?.message }));
 
   // GET /api/threat-hunts
   app.get("/api/threat-hunts", isAuthenticated, async (req: any, res: any) => {
@@ -287,9 +287,9 @@ export function registerThreatHuntingRoutes(app: any) {
       const { status, priority, assignedTo } = req.query;
 
       const conditions: any[] = [eq(threatHunts.tenantId, tenantId)];
-      if (status && status !== "all") conditions.push(eq(threatHunts.status, status as string));
-      if (priority) conditions.push(eq(threatHunts.priority, priority as string));
-      if (assignedTo) conditions.push(eq(threatHunts.assignedTo, assignedTo as string));
+      if (status && status !== "all") conditions.push(eq(threatHunts.status, status as any));
+      if (priority) conditions.push(eq(threatHunts.priority, priority as any));
+      if (assignedTo) conditions.push(eq(threatHunts.assignedTo, assignedTo as any));
 
       const rows = await db
         .select()
@@ -300,7 +300,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.json(rows);
     } catch (err) {
-      log.error({ err }, "GET /api/threat-hunts failed");
+      log.error("GET /api/threat-hunts failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to fetch threat hunts" });
     }
   });
@@ -341,7 +341,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.status(201).json(created[0]);
     } catch (err) {
-      log.error({ err }, "POST /api/threat-hunts failed");
+      log.error("POST /api/threat-hunts failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to create threat hunt" });
     }
   });
@@ -361,7 +361,7 @@ export function registerThreatHuntingRoutes(app: any) {
       if (!rows[0]) return res.status(404).json({ error: "Hunt not found" });
       return res.json(rows[0]);
     } catch (err) {
-      log.error({ err }, "GET /api/threat-hunts/:id failed");
+      log.error("GET /api/threat-hunts/:id failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to fetch threat hunt" });
     }
   });
@@ -396,7 +396,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.json(updated[0]);
     } catch (err) {
-      log.error({ err }, "PATCH /api/threat-hunts/:id failed");
+      log.error("PATCH /api/threat-hunts/:id failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to update threat hunt" });
     }
   });
@@ -413,7 +413,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.status(204).send();
     } catch (err) {
-      log.error({ err }, "DELETE /api/threat-hunts/:id failed");
+      log.error("DELETE /api/threat-hunts/:id failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to delete threat hunt" });
     }
   });
@@ -458,7 +458,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.json(newQuery);
     } catch (err) {
-      log.error({ err }, "POST /api/threat-hunts/:id/queries failed");
+      log.error("POST /api/threat-hunts/:id/queries failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to execute query" });
     }
   });
@@ -518,7 +518,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.status(201).json(newEvidence);
     } catch (err) {
-      log.error({ err }, "POST /api/threat-hunts/:id/evidence failed");
+      log.error("POST /api/threat-hunts/:id/evidence failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to add evidence" });
     }
   });
@@ -613,7 +613,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.json({ analysis });
     } catch (err) {
-      log.error({ err }, "POST /api/threat-hunts/:id/analyze failed");
+      log.error("POST /api/threat-hunts/:id/analyze failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Analysis failed" });
     }
   });
@@ -656,7 +656,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.json(updated[0]);
     } catch (err) {
-      log.error({ err }, "POST /api/threat-hunts/:id/conclude failed");
+      log.error("POST /api/threat-hunts/:id/conclude failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to conclude hunt" });
     }
   });
@@ -706,7 +706,7 @@ export function registerThreatHuntingRoutes(app: any) {
 
       return res.json({ offenseId, message: "Offense created from threat hunt" });
     } catch (err) {
-      log.error({ err }, "POST /api/threat-hunts/:id/escalate failed");
+      log.error("POST /api/threat-hunts/:id/escalate failed:", { error: (err as any)?.message });
       return res.status(500).json({ error: "Failed to escalate hunt" });
     }
   });

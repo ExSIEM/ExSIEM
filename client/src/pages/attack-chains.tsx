@@ -534,7 +534,7 @@ export default function AttackChains() {
 
   return (
     <div className="flex h-screen bg-background overflow-hidden">
-      <SIEMNavigation />
+      <SIEMNavigation title="Attack Chain Predictor" />
 
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Header */}

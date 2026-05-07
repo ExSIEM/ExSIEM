@@ -516,7 +516,7 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
 
     log.info(`[attack-chain] Analysis complete for tenant ${tenantId}: ${groups.length} groups processed`);
   } catch (err) {
-    log.error({ err }, `[attack-chain] Analysis failed for tenant ${tenantId}`);
+    log.error(`[attack-chain] Analysis failed for tenant ${tenantId}:`, { error: (err as any)?.message });
   }
 }
 
@@ -604,7 +604,7 @@ export function startAttackChainAnalyzer(): void {
         await analyzeAttackChains(tenant.id);
       }
     } catch (err) {
-      log.error({ err }, "[attack-chain] Cycle error");
+      log.error("[attack-chain] Cycle error:", { error: (err as any)?.message });
     }
 
     analyzerTimer = setTimeout(cycle, ANALYSIS_INTERVAL_MS);
