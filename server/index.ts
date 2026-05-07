@@ -36,6 +36,17 @@ import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
+import { registerCaseRoutes } from "./caseRoutes";
+import { registerNetflowRoutes } from "./netflowRoutes";
+import { startNetflowCollector } from "./netflowCollector";
+import { initDeceptionEngine } from "./deceptionEngine";
+import { registerDeceptionRoutes } from "./deceptionRoutes";
+import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
+import { startAttackChainAnalyzer } from "./attackChainPredictor";
+import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
+import { registerBreachCalculatorRoutes } from "./breachCalculator";
+import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
+import { registerCommunityRoutes, startCommunitySyncCycle } from "./communityThreatNetwork";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -77,7 +88,20 @@ async function startServer(): Promise<void> {
   app.use(performanceMiddleware);
   app.use(PerformanceMonitor.apiPerformanceMiddleware());
 
+  // Register deception traps before main routes so honeypot paths fire first
+  initDeceptionEngine(app);
+
   const server = await registerRoutes(app);
+
+  // Register new feature route modules
+  registerCaseRoutes(app);
+  registerNetflowRoutes(app);
+  registerDeceptionRoutes(app);
+  registerFederatedRoutes(app);
+  registerThreatHuntingRoutes(app);
+  registerBreachCalculatorRoutes(app);
+  registerSOCGamificationRoutes(app);
+  registerCommunityRoutes(app);
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
@@ -212,7 +236,19 @@ async function startServer(): Promise<void> {
 
       // Auto-discover assets from ingested log IPs every 5 minutes
       startAssetDiscovery(5 * 60 * 1000);
+
+      // Start attack chain predictor (5-minute cycle — groups alerts into kill chains, predicts next moves)
+      startAttackChainAnalyzer();
+
+      // Start federated instance ping cycle (5-minute cycle — health checks remote ExSIEM instances)
+      startFederatedPingCycle();
+
+      // Start community threat intel sync (30-minute cycle — syncs IOCs with community network)
+      startCommunitySyncCycle();
     }
+
+    // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)
+    startNetflowCollector();
 
     // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)
     startSyslogServer();

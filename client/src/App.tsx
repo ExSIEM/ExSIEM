@@ -52,6 +52,17 @@ import ApiKeys from "./pages/api-keys";
 import IpAccessRules from "./pages/ip-access-rules";
 import BackupDashboard from "./pages/backup-dashboard";
 import EntityProfiling from "./pages/entity-profiling";
+import Cases from "@/pages/cases";
+import CaseDetail from "@/pages/case-detail";
+import NetworkFlow from "@/pages/network-flow";
+import Deception from "@/pages/deception";
+import FederatedSearch from "@/pages/federated-search";
+import MobileDashboard from "@/pages/mobile-dashboard";
+import AttackChains from "@/pages/attack-chains";
+import ThreatHunting from "@/pages/threat-hunting";
+import BreachCalculator from "@/pages/breach-calculator";
+import SOCMetrics from "@/pages/soc-metrics";
+import CommunityIntel from "@/pages/community-intel";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -148,6 +159,17 @@ function Router() {
       <Route path="/entity-profiling" component={EntityProfiling} />
       <Route path="/soc-view" component={UnifiedDashboard} />
       <Route path="/soc" component={SocRedirect} />
+      <Route path="/cases" component={Cases} />
+      <Route path="/cases/:id" component={CaseDetail} />
+      <Route path="/network-flow" component={NetworkFlow} />
+      <Route path="/deception" component={Deception} />
+      <Route path="/federated-search" component={FederatedSearch} />
+      <Route path="/mobile" component={MobileDashboard} />
+      <Route path="/attack-chains" component={AttackChains} />
+      <Route path="/threat-hunting" component={ThreatHunting} />
+      <Route path="/breach-calculator" component={BreachCalculator} />
+      <Route path="/soc-metrics" component={SOCMetrics} />
+      <Route path="/community-intel" component={CommunityIntel} />
       <Route component={NotFound} />
     </Switch>
     </WebSocketProvider>

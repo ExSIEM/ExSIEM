@@ -190,6 +190,70 @@ export default function Home() {
       href: "/retention-settings",
       color: "bg-amber-100 text-amber-600 dark:bg-amber-900/20"
     },
+    // New Tier 1-3 Features
+    {
+      title: "Case Management",
+      description: "Full SOC workflow: assign, track SLA, collect evidence, escalate",
+      icon: FileText,
+      href: "/cases",
+      color: "bg-blue-100 text-blue-600 dark:bg-blue-900/20"
+    },
+    {
+      title: "Network Flow Analysis",
+      description: "NetFlow/IPFIX traffic analysis with anomaly detection",
+      icon: Activity,
+      href: "/network-flow",
+      color: "bg-cyan-100 text-cyan-600 dark:bg-cyan-900/20"
+    },
+    {
+      title: "Deception Layer",
+      description: "Honeypots, honey tokens, and attacker intelligence",
+      icon: Eye,
+      href: "/deception",
+      color: "bg-red-100 text-red-600 dark:bg-red-900/20"
+    },
+    {
+      title: "Attack Chain Predictor",
+      description: "Real-time MITRE kill chain tracking and next-move prediction",
+      icon: GitBranch,
+      href: "/attack-chains",
+      color: "bg-orange-100 text-orange-600 dark:bg-orange-900/20"
+    },
+    {
+      title: "Threat Hunting",
+      description: "Hypothesis-driven hunting with AI evidence analysis",
+      icon: Search,
+      href: "/threat-hunting",
+      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
+    },
+    {
+      title: "Breach Calculator",
+      description: "GDPR/HIPAA/CCPA/PCI regulatory fine exposure calculator",
+      icon: DollarSign,
+      href: "/breach-calculator",
+      color: "bg-yellow-100 text-yellow-600 dark:bg-yellow-900/20"
+    },
+    {
+      title: "SOC Metrics",
+      description: "Analyst leaderboard, rank progression, and achievement badges",
+      icon: Zap,
+      href: "/soc-metrics",
+      color: "bg-emerald-100 text-emerald-600 dark:bg-emerald-900/20"
+    },
+    {
+      title: "Community Intel",
+      description: "Opt-in anonymous IOC sharing with 47,000+ ExSIEM installations",
+      icon: Users,
+      href: "/community-intel",
+      color: "bg-indigo-100 text-indigo-600 dark:bg-indigo-900/20"
+    },
+    {
+      title: "Federated Search",
+      description: "Search across multiple ExSIEM instances simultaneously",
+      icon: Search,
+      href: "/federated-search",
+      color: "bg-teal-100 text-teal-600 dark:bg-teal-900/20"
+    },
     // SIEM Operations
     {
       title: "SIEM Alerts",
