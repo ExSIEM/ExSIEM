@@ -937,6 +937,19 @@ display_summary() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] ExSIEM installation completed successfully" >> "$INSTALL_LOG"
     echo "  Install log saved to: $INSTALL_LOG"
     echo ""
+
+    # ── Final access URL — printed last so it's the first thing the user sees ──
+    echo ""
+    echo -e "${GREEN}${BOLD}┌─────────────────────────────────────────────────────┐${NC}"
+    echo -e "${GREEN}${BOLD}│                                                     │${NC}"
+    echo -e "${GREEN}${BOLD}│   ExSIEM is ready. Open this URL in your browser:  │${NC}"
+    echo -e "${GREEN}${BOLD}│                                                     │${NC}"
+    echo -e "${GREEN}${BOLD}│     👉  ${BOLD}${ui_url}${GREEN}${BOLD}$(printf '%*s' $((37 - ${#ui_url})) '')│${NC}"
+    echo -e "${GREEN}${BOLD}│                                                     │${NC}"
+    echo -e "${GREEN}${BOLD}│   Register your admin account on first visit.       │${NC}"
+    echo -e "${GREEN}${BOLD}│                                                     │${NC}"
+    echo -e "${GREEN}${BOLD}└─────────────────────────────────────────────────────┘${NC}"
+    echo ""
 }
 
 # ── OS kernel tuning (network + file-descriptor limits for 500K+ EPS) ─────────

@@ -167,8 +167,8 @@ export default function LoginPage() {
           {step === "login" && (
             <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
               <CardHeader className="text-center pb-2">
-                <div className="mx-auto mb-4 w-16 h-16 bg-cyan-600/20 rounded-full flex items-center justify-center">
-                  <Shield className="h-8 w-8 text-cyan-400" />
+                <div className="mx-auto mb-4 flex items-center justify-center">
+                  <BrandLogo variant="full" size="xl" />
                 </div>
                 <CardTitle className="text-2xl font-bold text-white">Sign in to ExSIEM</CardTitle>
                 <CardDescription className="text-gray-400">
@@ -298,8 +298,8 @@ export default function LoginPage() {
           {step === "register" && (
             <Card className="border-white/10 bg-white/5 backdrop-blur-sm shadow-2xl">
               <CardHeader className="text-center pb-2">
-                <div className="mx-auto mb-4 w-16 h-16 bg-green-600/20 rounded-full flex items-center justify-center">
-                  <UserPlus className="h-8 w-8 text-green-400" />
+                <div className="mx-auto mb-4 flex items-center justify-center">
+                  <BrandLogo variant="full" size="xl" />
                 </div>
                 <CardTitle className="text-2xl font-bold text-white">Initial Setup</CardTitle>
                 <CardDescription className="text-gray-400">
