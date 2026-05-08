@@ -1,8 +1,4 @@
-// INTEGRATION REQUIRED - Add to client/src/App.tsx:
-// import MobileDashboard from "@/pages/mobile-dashboard";
-// <Route path="/mobile" component={MobileDashboard} />
-
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiJson } from "@/lib/queryClient";
@@ -13,6 +9,8 @@ import {
   Activity,
   Heart,
   Bell,
+  BellOff,
+  BellRing,
   List,
   Swords,
   BookOpen,
@@ -22,6 +20,8 @@ import {
   Wifi,
   WifiOff,
   RefreshCw,
+  Download,
+  X,
 } from "lucide-react";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -299,11 +299,136 @@ function BottomNav({
 
 // ── Main Component ───────────────────────────────────────────────────────────
 
+type NotifState = "unknown" | "granted" | "denied" | "requesting" | "unsupported";
+
+async function subscribeToPush(): Promise<boolean> {
+  if (!("Notification" in window) || !("serviceWorker" in navigator)) return false;
+
+  const reg = await navigator.serviceWorker.ready;
+  if (!reg.pushManager) return false;
+
+  const keyRes = await fetch("/api/push/vapid-public-key");
+  const { publicKey } = await keyRes.json();
+  if (!publicKey) return false;
+
+  const raw = atob(publicKey.replace(/-/g, "+").replace(/_/g, "/"));
+  const appKey = new Uint8Array(raw.split("").map((c) => c.charCodeAt(0)));
+
+  const sub = await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: appKey,
+  });
+
+  await fetch("/api/push/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sub.toJSON()),
+    credentials: "include",
+  });
+  return true;
+}
+
+async function unsubscribeFromPush(): Promise<boolean> {
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  if (!sub) return true;
+  await fetch("/api/push/unsubscribe", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint: sub.endpoint }),
+    credentials: "include",
+  });
+  await sub.unsubscribe();
+  return true;
+}
+
 export default function MobileDashboard() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const { isConnected } = useWebSocket();
+
+  // Push notification state
+  const [notifState, setNotifState] = useState<NotifState>("unknown");
+  const [notifLoading, setNotifLoading] = useState(false);
+
+  // Install prompt state
+  const [installPrompt, setInstallPrompt] = useState<any>(null);
+  const [showInstallBanner, setShowInstallBanner] = useState(false);
+
+  useEffect(() => {
+    if (!("Notification" in window)) {
+      setNotifState("unsupported");
+      return;
+    }
+    const perm = Notification.permission;
+    if (perm === "granted") {
+      // Check if actually subscribed
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.ready.then((reg) =>
+          reg.pushManager?.getSubscription().then((sub) => {
+            setNotifState(sub ? "granted" : "unknown");
+          })
+        ).catch(() => setNotifState("unknown"));
+      } else {
+        setNotifState("granted");
+      }
+    } else if (perm === "denied") {
+      setNotifState("denied");
+    } else {
+      setNotifState("unknown");
+    }
+  }, []);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+      const isStandalone = window.matchMedia("(display-mode: standalone)").matches;
+      if (!isStandalone) setShowInstallBanner(true);
+    };
+    window.addEventListener("beforeinstallprompt", handler);
+    return () => window.removeEventListener("beforeinstallprompt", handler);
+  }, []);
+
+  const handleEnableNotifications = useCallback(async () => {
+    if (notifLoading) return;
+    setNotifLoading(true);
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setNotifState("denied");
+        return;
+      }
+      const ok = await subscribeToPush();
+      setNotifState(ok ? "granted" : "unknown");
+    } catch {
+      setNotifState("unknown");
+    } finally {
+      setNotifLoading(false);
+    }
+  }, [notifLoading]);
+
+  const handleDisableNotifications = useCallback(async () => {
+    if (notifLoading) return;
+    setNotifLoading(true);
+    try {
+      await unsubscribeFromPush();
+      setNotifState("unknown");
+    } catch { /* non-fatal */ } finally {
+      setNotifLoading(false);
+    }
+  }, [notifLoading]);
+
+  const handleInstall = useCallback(async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    const { outcome } = await installPrompt.userChoice;
+    if (outcome === "accepted") {
+      setShowInstallBanner(false);
+      setInstallPrompt(null);
+    }
+  }, [installPrompt]);
 
   // Fetch metrics
   const { data: metrics, isLoading: metricsLoading, refetch: refetchMetrics } = useQuery<DashboardMetrics>({
@@ -422,6 +547,52 @@ export default function MobileDashboard() {
         }
       `}</style>
 
+      {/* Install banner */}
+      {showInstallBanner && (
+        <div style={{
+          background: "#1e293b",
+          borderBottom: "1px solid #dc262633",
+          padding: "10px 16px",
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+        }}>
+          <Download size={18} color="#dc2626" />
+          <span style={{ flex: 1, fontSize: 13, color: "#f1f5f9" }}>
+            Add ExSIEM to your home screen
+          </span>
+          <button
+            onClick={handleInstall}
+            style={{
+              background: "#dc2626",
+              border: "none",
+              borderRadius: 8,
+              color: "#fff",
+              padding: "6px 14px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+              touchAction: "manipulation",
+            }}
+          >
+            Install
+          </button>
+          <button
+            onClick={() => setShowInstallBanner(false)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#64748b",
+              cursor: "pointer",
+              padding: 4,
+              touchAction: "manipulation",
+            }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       <main style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 16 }}>
         {/* Stats row */}
         <section>
@@ -485,6 +656,90 @@ export default function MobileDashboard() {
             />
           </div>
         </section>
+
+        {/* Push notification opt-in */}
+        {notifState !== "unsupported" && (
+          <section>
+            {notifState === "granted" ? (
+              <div style={{
+                background: "rgba(34,197,94,0.08)",
+                border: "1px solid rgba(34,197,94,0.25)",
+                borderRadius: 12,
+                padding: "10px 14px",
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+              }}>
+                <BellRing size={18} color="#22c55e" />
+                <span style={{ flex: 1, fontSize: 13, color: "#86efac" }}>
+                  Offense alerts enabled
+                </span>
+                <button
+                  onClick={handleDisableNotifications}
+                  disabled={notifLoading}
+                  style={{
+                    background: "transparent",
+                    border: "1px solid rgba(34,197,94,0.3)",
+                    borderRadius: 8,
+                    color: "#86efac",
+                    padding: "5px 12px",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    touchAction: "manipulation",
+                    opacity: notifLoading ? 0.5 : 1,
+                  }}
+                >
+                  Disable
+                </button>
+              </div>
+            ) : notifState === "denied" ? (
+              <div style={{
+                background: "rgba(220,38,38,0.08)",
+                border: "1px solid rgba(220,38,38,0.25)",
+                borderRadius: 12,
+                padding: "10px 14px",
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+              }}>
+                <BellOff size={18} color="#dc2626" />
+                <span style={{ fontSize: 13, color: "#fca5a5", lineHeight: 1.4 }}>
+                  Notifications blocked. Enable them in your browser/phone settings.
+                </span>
+              </div>
+            ) : (
+              <button
+                onClick={handleEnableNotifications}
+                disabled={notifLoading}
+                style={{
+                  width: "100%",
+                  background: notifLoading ? "#1e293b" : "rgba(220,38,38,0.12)",
+                  border: "1px solid rgba(220,38,38,0.35)",
+                  borderRadius: 12,
+                  padding: "12px 14px",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  cursor: notifLoading ? "default" : "pointer",
+                  touchAction: "manipulation",
+                  opacity: notifLoading ? 0.6 : 1,
+                }}
+              >
+                <Bell size={18} color="#dc2626" />
+                <div style={{ flex: 1, textAlign: "left" }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "#f1f5f9" }}>
+                    {notifLoading ? "Requesting…" : "Enable Offense Alerts"}
+                  </div>
+                  <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>
+                    Get push notifications for critical & high offenses
+                  </div>
+                </div>
+                <ChevronRight size={14} color="#64748b" />
+              </button>
+            )}
+          </section>
+        )}
 
         {/* Recent critical alerts */}
         <section>

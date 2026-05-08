@@ -1,0 +1,99 @@
+import webPush from "web-push";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { createChildLogger } from "./logger";
+
+const pushLog = createChildLogger("web-push");
+
+interface PushPayload {
+  title: string;
+  body: string;
+  url?: string;
+  icon?: string;
+  badge?: string;
+}
+
+let initialized = false;
+
+export function initWebPush(): void {
+  const pub = process.env.VAPID_PUBLIC_KEY;
+  const priv = process.env.VAPID_PRIVATE_KEY;
+  const email = process.env.VAPID_EMAIL || "mailto:admin@exsiem.local";
+
+  if (!pub || !priv) {
+    const keys = webPush.generateVAPIDKeys();
+    pushLog.warn("VAPID keys not set — generated ephemeral keys. Add to .env to persist across restarts:", {
+      VAPID_PUBLIC_KEY: keys.publicKey,
+      VAPID_PRIVATE_KEY: keys.privateKey,
+    });
+    webPush.setVapidDetails(email, keys.publicKey, keys.privateKey);
+  } else {
+    webPush.setVapidDetails(email, pub, priv);
+  }
+
+  initialized = true;
+  pushLog.info("Web Push initialized");
+}
+
+export function getVapidPublicKey(): string {
+  return process.env.VAPID_PUBLIC_KEY || "";
+}
+
+interface StoredSubscription {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+export async function broadcastToTenant(tenantId: string, payload: PushPayload): Promise<void> {
+  if (!initialized) return;
+
+  let subscriptions: StoredSubscription[] = [];
+  try {
+    const rows = await db.execute(sql`
+      SELECT endpoint, p256dh, auth FROM push_subscriptions
+      WHERE tenant_id = ${tenantId}
+    `);
+    subscriptions = rows.rows as StoredSubscription[];
+  } catch {
+    return;
+  }
+
+  if (subscriptions.length === 0) return;
+
+  const notification = JSON.stringify({
+    title: payload.title,
+    body: payload.body,
+    icon: payload.icon || "/exsiem-icon.png",
+    badge: payload.badge || "/favicon.png",
+    data: { url: payload.url || "/offenses" },
+  });
+
+  const stale: string[] = [];
+
+  await Promise.allSettled(
+    subscriptions.map(async (sub) => {
+      try {
+        await webPush.sendNotification(
+          { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+          notification,
+          { TTL: 86400 }
+        );
+      } catch (err: any) {
+        if (err?.statusCode === 410 || err?.statusCode === 404) {
+          stale.push(sub.endpoint);
+        } else {
+          pushLog.warn("Push send failed", { endpoint: sub.endpoint.slice(0, 40), error: err?.message });
+        }
+      }
+    })
+  );
+
+  if (stale.length > 0) {
+    try {
+      await db.execute(sql`
+        DELETE FROM push_subscriptions WHERE endpoint = ANY(${stale})
+      `);
+    } catch { /* non-fatal */ }
+  }
+}

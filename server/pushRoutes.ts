@@ -1,0 +1,96 @@
+import type { Express, Request, Response } from "express";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { isAuthenticated } from "./auth";
+import { getVapidPublicKey } from "./webPushService";
+import { createChildLogger } from "./logger";
+
+const pushLog = createChildLogger("push-routes");
+
+export async function initPushSchema(): Promise<void> {
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await db.execute(sql`
+      CREATE INDEX IF NOT EXISTS idx_push_subs_tenant ON push_subscriptions(tenant_id)
+    `);
+  } catch (err: any) {
+    pushLog.warn("push_subscriptions schema init skipped", { error: err?.message });
+  }
+}
+
+export function registerPushRoutes(app: Express): void {
+  // No auth — client needs this before subscribing
+  app.get("/api/push/vapid-public-key", (_req: Request, res: Response) => {
+    const key = getVapidPublicKey();
+    res.json({ publicKey: key });
+  });
+
+  app.post("/api/push/subscribe", isAuthenticated, async (req: any, res: Response) => {
+    try {
+      const { endpoint, keys } = req.body;
+      if (!endpoint || !keys?.p256dh || !keys?.auth) {
+        return res.status(400).json({ message: "Invalid subscription object" });
+      }
+
+      const tenantId = req.tenantId || req.user?.claims?.tenantId || req.user?.claims?.sub;
+      const userId = req.user?.claims?.sub;
+
+      await db.execute(sql`
+        INSERT INTO push_subscriptions (tenant_id, user_id, endpoint, p256dh, auth, user_agent)
+        VALUES (${tenantId}, ${userId}, ${endpoint}, ${keys.p256dh}, ${keys.auth}, ${req.headers["user-agent"] || null})
+        ON CONFLICT (endpoint) DO UPDATE SET
+          tenant_id = EXCLUDED.tenant_id,
+          user_id = EXCLUDED.user_id,
+          p256dh = EXCLUDED.p256dh,
+          auth = EXCLUDED.auth,
+          user_agent = EXCLUDED.user_agent
+      `);
+
+      res.json({ subscribed: true });
+    } catch (err: any) {
+      pushLog.error("Subscribe failed", { error: err?.message });
+      res.status(500).json({ message: "Failed to save subscription" });
+    }
+  });
+
+  app.delete("/api/push/unsubscribe", isAuthenticated, async (req: any, res: Response) => {
+    try {
+      const { endpoint } = req.body;
+      if (!endpoint) return res.status(400).json({ message: "endpoint required" });
+
+      const userId = req.user?.claims?.sub;
+      await db.execute(sql`
+        DELETE FROM push_subscriptions
+        WHERE endpoint = ${endpoint} AND user_id = ${userId}
+      `);
+      res.json({ unsubscribed: true });
+    } catch (err: any) {
+      pushLog.error("Unsubscribe failed", { error: err?.message });
+      res.status(500).json({ message: "Failed to remove subscription" });
+    }
+  });
+
+  app.get("/api/push/status", isAuthenticated, async (req: any, res: Response) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      const rows = await db.execute(sql`
+        SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ${userId}
+      `);
+      const cnt = parseInt((rows.rows[0] as any)?.cnt ?? "0", 10);
+      res.json({ subscribed: cnt > 0, count: cnt });
+    } catch {
+      res.json({ subscribed: false, count: 0 });
+    }
+  });
+}

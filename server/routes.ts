@@ -15,6 +15,7 @@ import { z } from "zod";
 import { db } from "./db";
 import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
+import { broadcastToTenant } from "./webPushService";
 import multer from "multer";
 import type { UploadedFile, Tenant, NetworkAsset, NetworkSegment } from "@shared/schema";
 import { ObjectStorageService, ObjectNotFoundError, parseObjectPath, objectStorageClient } from "./objectStorage";
@@ -899,6 +900,15 @@ async function createAutomaticOffense(insight: any, tenant: Tenant, uploadedFile
     });
 
     routeLog.info(`Auto-created offense ${offense.id} for critical threat: ${insight.title}`);
+
+    if (["critical", "high"].includes(offense.severity || "")) {
+      broadcastToTenant(tenant.id, {
+        title: `New ${offense.severity?.toUpperCase()} Offense`,
+        body: offense.title,
+        url: `/offenses`,
+      }).catch(() => {});
+    }
+
     return offense;
   } catch (error: any) {
     routeLog.error("Failed to create automatic offense:", { error: error?.message });
@@ -4234,6 +4244,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         routeLog.warn(`Failed to auto-generate artifacts for offense ${offense.id}:`, artifactError);
       }
       
+      if (["critical", "high"].includes(offense.severity || "")) {
+        broadcastToTenant((req as any).tenantId, {
+          title: `New ${offense.severity?.toUpperCase()} Offense`,
+          body: offense.title,
+          url: `/offenses`,
+        }).catch(() => {});
+      }
+
       auditLog(SecurityEvents.OFFENSE_CREATED, { offenseId: offense.id, title: offense.title }, req);
       res.status(201).json(offense);
     } catch (error: any) {

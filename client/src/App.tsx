@@ -58,6 +58,7 @@ import NetworkFlow from "@/pages/network-flow";
 import Deception from "@/pages/deception";
 import FederatedSearch from "@/pages/federated-search";
 import MobileDashboard from "@/pages/mobile-dashboard";
+import MobileInstall from "@/pages/mobile-install";
 import AttackChains from "@/pages/attack-chains";
 import ThreatHunting from "@/pages/threat-hunting";
 import BreachCalculator from "@/pages/breach-calculator";
@@ -172,6 +173,7 @@ function Router() {
       <Route path="/deception" component={Deception} />
       <Route path="/federated-search" component={FederatedSearch} />
       <Route path="/mobile" component={MobileDashboard} />
+      <Route path="/mobile-install" component={MobileInstall} />
       <Route path="/attack-chains" component={AttackChains} />
       <Route path="/threat-hunting" component={ThreatHunting} />
       <Route path="/breach-calculator" component={BreachCalculator} />

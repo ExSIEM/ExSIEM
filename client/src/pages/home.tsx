@@ -41,7 +41,8 @@ import {
   Eye,
   User,
   Server,
-  Globe
+  Globe,
+  Smartphone
 } from "lucide-react";
 
 interface SystemStatus {
@@ -262,6 +263,13 @@ export default function Home() {
       icon: Globe,
       href: "/fleet-dashboard",
       color: "bg-blue-100 text-blue-600 dark:bg-blue-900/20"
+    },
+    {
+      title: "Mobile App",
+      description: "Install ExSIEM on iOS or Android — manage your SIEM and get offense push notifications",
+      icon: Smartphone,
+      href: "/mobile-install",
+      color: "bg-rose-100 text-rose-600 dark:bg-rose-900/20"
     },
     {
       title: "Federated Search",

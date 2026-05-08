@@ -60,6 +60,8 @@ import { startHeartbeatCycle } from "./ingestForwarder";
 import { startFleetMonitor } from "./fleetMonitor";
 import { registerFleetRoutes } from "./fleetRoutes";
 import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
+import { initWebPush } from "./webPushService";
+import { registerPushRoutes, initPushSchema } from "./pushRoutes";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -107,6 +109,9 @@ async function startServer(): Promise<void> {
 
   // Register update routes early (before catch-all /api handlers in registerRoutes)
   registerUpdateRoutes(app);
+
+  // Register push notification routes early (VAPID public key endpoint has no auth)
+  registerPushRoutes(app);
 
   // Register deception traps before main routes so honeypot paths fire first
   initDeceptionEngine(app);
@@ -278,6 +283,10 @@ async function startServer(): Promise<void> {
 
       // Start Zero Trust posture scheduler (weekly assessment cycle)
       startZeroTrustScheduler();
+
+      // Initialize Web Push (VAPID key setup)
+      initWebPush();
+      initPushSchema().catch(() => {});
 
       // Start cluster node health monitor (marks stale ingest nodes offline)
       startNodeHealthMonitor();
