@@ -97,12 +97,30 @@ export const validateInput = (req: Request, res: Response, next: NextFunction) =
   next();
 };
 
-// Tenant isolation middleware
+// Tenant isolation middleware.
+//
+// Role model:
+//   superadmin — cross-tenant access; sees all tenants, req.tenantId = null
+//   admin      — tenant admin; full access within their own tenant only
+//   analyst    — read/write within their tenant
+//   viewer     — read-only within their tenant
+//
+// Superadmins bypass tenant filtering entirely. All other roles are scoped
+// to the tenant stored in their session.
 export const enforceTenantIsolation = (req: Request, res: Response, next: NextFunction) => {
   const user = (req as any).user;
-  
+
   if (!user) {
     return res.status(401).json({ error: "Authentication required" });
+  }
+
+  // Superadmins can access all tenants — skip isolation
+  const userRole = user.role || user.claims?.role;
+  if (userRole === "superadmin") {
+    (req as any).tenantId = null;
+    (req as any).isSuperAdmin = true;
+    user.isSuperAdmin = true;
+    return next();
   }
 
   // Extract tenant context from user claims or user object (multiple auth strategies)
@@ -110,9 +128,9 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
   const userTenantId = user.claims?.tenant_id || user.tenantId || user.id || user.claims?.sub;
   const requestedTenantId = req.query.tenantId || req.body?.tenantId;
 
-  // Ensure user can only access their tenant's data
+  // Reject explicit cross-tenant requests
   if (requestedTenantId && userTenantId && requestedTenantId !== userTenantId) {
-    return res.status(403).json({ error: "Access denied: tenant isolation violation" });
+    return res.status(403).json({ error: "Access denied: you do not have permission to access another tenant's data" });
   }
 
   // Add tenant ID to user object and request for downstream processing
@@ -120,8 +138,44 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
     user.tenantId = userTenantId;
   }
   (req as any).tenantId = userTenantId;
+  (req as any).isSuperAdmin = false;
   next();
 };
+
+// ── Tenant access helpers ─────────────────────────────────────────────────────
+
+/**
+ * Returns the effective tenantId for list queries.
+ * Superadmins get null (no tenant filter — see all tenants).
+ * Everyone else is scoped to their own tenant.
+ */
+export function getEffectiveTenantId(req: any): string | null {
+  return req.isSuperAdmin ? null : (req.tenantId || null);
+}
+
+/**
+ * Checks whether the authenticated user may access a resource owned by
+ * resourceTenantId. On failure, sends a 403 response and returns false.
+ * Call this after fetching a resource by ID when you need per-row tenant check.
+ *
+ * Usage:
+ *   const offense = await storage.getOffense(id);
+ *   if (!offense) return res.status(404).json({ message: "Offense not found" });
+ *   if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
+ */
+export function assertTenantAccess(
+  req: any,
+  res: any,
+  resourceTenantId: string | null | undefined,
+  resourceLabel = "Resource",
+): boolean {
+  if (req.isSuperAdmin) return true;
+  if (!resourceTenantId || resourceTenantId === req.tenantId) return true;
+  res.status(403).json({
+    error: `Access denied: ${resourceLabel} belongs to a different tenant`,
+  });
+  return false;
+}
 
 // Security headers and CORS configuration
 export const setupSecurity = (app: Express) => {

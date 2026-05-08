@@ -9,7 +9,7 @@ const routeLog = createChildLogger("routes");
 import { setupLocalAuth } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, assertTenantAccess, getEffectiveTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
 import { z } from "zod";
 import { db } from "./db";
@@ -1487,9 +1487,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Agent not found" });
       }
       // Verify tenant ownership
-      if (agent.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Agent not found" });
-      }
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
       res.json(agent);
     } catch (error: any) {
       res.status(500).json({ message: "Failed to fetch agent" });
@@ -1507,9 +1505,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       // Verify tenant ownership
-      if (agent.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Agent not found" });
-      }
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
 
       const revokedAgent = await storage.revokeAgent(id, userId);
       res.json(revokedAgent);
@@ -2563,9 +2559,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       
       const bucket = await storage.getLogStorageBucket(id);
-      if (!bucket || bucket.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Bucket not found" });
-      }
+      if (!bucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
       
       // Mask sensitive credentials
       const maskedBucket = {
@@ -2709,9 +2704,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify bucket exists and belongs to tenant
       const existingBucket = await storage.getLogStorageBucket(id);
-      if (!existingBucket || existingBucket.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Bucket not found" });
-      }
+      if (!existingBucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (existingBucket as any).tenantId, "Storage bucket")) return;
 
       const {
         name,
@@ -2827,9 +2821,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify bucket exists and belongs to tenant
       const bucket = await storage.getLogStorageBucket(id);
-      if (!bucket || bucket.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Bucket not found" });
-      }
+      if (!bucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
 
       await storage.deleteLogStorageBucket(id);
 
@@ -2855,9 +2848,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify bucket exists and belongs to tenant
       const bucket = await storage.getLogStorageBucket(id);
-      if (!bucket || bucket.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Bucket not found" });
-      }
+      if (!bucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
 
       let testResult = { success: false, message: '', details: {} as any };
 
@@ -3072,9 +3064,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify model exists and belongs to tenant
       const existingModel = await storage.getAiModel(id);
-      if (!existingModel || existingModel.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Model not found" });
-      }
+      if (!existingModel) return res.status(404).json({ message: "Model not found" });
+      if (!assertTenantAccess(req, res, (existingModel as any).tenantId, "Model")) return;
       
       // SSRF guard: reject private/loopback endpoints before storing
       if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
@@ -3112,9 +3103,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Get the actual model from storage
       const model = await storage.getAiModel(id);
-      if (!model || model.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Model not found" });
-      }
+      if (!model) return res.status(404).json({ message: "Model not found" });
+      if (!assertTenantAccess(req, res, (model as any).tenantId, "Model")) return;
 
       // Test the model
       const testResult = await testAiModel(model);
@@ -3701,9 +3691,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getNotificationChannel(id);
-      if (!existing || (existing as any).tenantId !== tenantId) {
-        return res.status(404).json({ message: "Notification channel not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Notification channel not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       // Client sends 'configuration', DB column is 'config'
       const { configuration, ...patchRest } = req.body;
       const patchBody = { ...patchRest, ...(configuration !== undefined && { config: configuration }) };
@@ -3721,9 +3710,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getNotificationChannel(id);
-      if (!existing || (existing as any).tenantId !== tenantId) {
-        return res.status(404).json({ message: "Notification channel not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Notification channel not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       await storage.deleteNotificationChannel(id);
       res.json({ message: "Notification channel deleted successfully" });
     } catch (error: any) {
@@ -3737,9 +3725,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenantId = req.tenantId;
       const { id } = req.params;
       const channel = await storage.getNotificationChannel(id);
-      if (!channel || channel.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Channel not found" });
-      }
+      if (!channel) return res.status(404).json({ message: "Channel not found" });
+      if (!assertTenantAccess(req, res, (channel as any).tenantId, "Notification channel")) return;
 
       // Build a test notification payload
       const testPayload: any = {
@@ -3849,9 +3836,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getNetworkSegment(id);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Network segment not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Network segment not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       const { cidr, parentId, ...rest } = req.body;
       const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse({
         ...rest,
@@ -3871,9 +3857,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getNetworkSegment(id);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Network segment not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Network segment not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       await storage.deleteNetworkSegment(id);
       res.json({ message: "Network segment deleted successfully" });
     } catch (error: any) {
@@ -4054,9 +4039,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getNetworkAsset(id);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Network asset not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Network asset not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       const updateData = insertNetworkAssetSchema.partial().omit({ tenantId: true }).parse(req.body);
       const asset = await storage.updateNetworkAsset(id, updateData);
       res.json(asset);
@@ -4071,9 +4055,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
       const existing = await storage.getNetworkAsset(id);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Network asset not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Network asset not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       await storage.deleteNetworkAsset(id);
       res.json({ message: "Network asset deleted successfully" });
     } catch (error: any) {
@@ -4293,16 +4276,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const offense = await storage.getOffense(id);
-      
-      if (!offense) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
-      
-      // Ensure tenant isolation
-      if (offense.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
-      
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
       res.json(offense);
     } catch (error: any) {
       routeLog.error("Error fetching offense:", { error: error?.message });
@@ -4314,13 +4289,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/offenses/:offenseId/logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { offenseId } = req.params;
-      
-      const tenantId = (req as any).tenantId;
       const offense = await storage.getOffense(offenseId);
-      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
-
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
       const logs = await storage.getLogsByOffense(offenseId);
       res.json(logs);
     } catch (error: any) {
@@ -4333,11 +4304,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/offenses/:offenseId/artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { offenseId } = req.params;
-      const tenantId = req.tenantId;
       const offense = await storage.getOffense(offenseId);
-      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
       const artifacts = await db.select().from(offenseArtifacts)
         .where(eq(offenseArtifacts.offenseId, offenseId))
         .orderBy(desc(offenseArtifacts.createdAt))
@@ -4351,11 +4320,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/offenses/:offenseId/activities", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { offenseId } = req.params;
-      const tenantId = req.tenantId;
       const offense = await storage.getOffense(offenseId);
-      if (!offense || (tenantId && offense.tenantId !== tenantId)) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
       const activities = await db.select().from(offenseActivities)
         .where(eq(offenseActivities.offenseId, offenseId))
         .orderBy(desc(offenseActivities.createdAt))
@@ -4378,9 +4345,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!offense) {
           return res.status(404).json({ message: "Offense not found" });
         }
-        if (tenantId && offense.tenantId && offense.tenantId !== tenantId) {
-          return res.status(404).json({ message: "Offense not found" });
-        }
+        if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
         const artifacts = await storage.getOffenseArtifacts(offenseId as string);
         res.json(artifacts);
       } else {
@@ -4520,9 +4485,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       // Verify tenant match
-      if (tenantId && offense.tenantId && offense.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
       
       const notes = await storage.getOffenseNotes(offenseId, tenantId);
       res.json(notes);
@@ -4557,9 +4520,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       // Verify tenant match
-      if (tenantId && offense.tenantId && offense.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
       
       const noteData = insertOffenseNoteSchema.parse({
         ...req.body,
@@ -4586,9 +4547,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       // Ensure tenant isolation
-      if (note.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Note not found" });
-      }
+      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
       
       res.json(note);
     } catch (error: any) {
@@ -4608,9 +4567,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       // Ensure tenant isolation
-      if (existingNote.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Note not found" });
-      }
+      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
       
       const { content, isPrivate } = req.body;
       const updateData: Record<string, any> = { editedBy: userId };
@@ -4636,9 +4593,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       // Ensure tenant isolation
-      if (existingNote.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Note not found" });
-      }
+      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
       
       await storage.deleteOffenseNote(id);
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_deleted", noteId: id }, req);
@@ -4692,9 +4647,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify note exists and belongs to tenant
       const note = await storage.getOffenseNote(noteId);
-      if (!note || note.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Note not found" });
-      }
+      if (!note) return res.status(404).json({ message: "Note not found" });
+      if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
       
       if (!req.file) {
         return res.status(400).json({ message: "No file uploaded" });
@@ -4771,9 +4725,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify note exists and belongs to tenant
       const note = await storage.getOffenseNote(noteId);
-      if (!note || note.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Note not found" });
-      }
+      if (!note) return res.status(404).json({ message: "Note not found" });
+      if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
       
       const attachments = await storage.getNoteAttachments(noteId);
       res.json(attachments);
@@ -4790,9 +4743,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenantId = (req as any).tenantId;
       
       const attachment = await storage.getNoteAttachment(id);
-      if (!attachment || attachment.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Attachment not found" });
-      }
+      if (!attachment) return res.status(404).json({ message: "Attachment not found" });
+      if (!assertTenantAccess(req, res, (attachment as any).tenantId, "Attachment")) return;
       
       // Get file from object storage
       const { bucketName, objectName } = parseObjectPath(attachment.storagePath);
@@ -4827,9 +4779,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenantId = (req as any).tenantId;
       
       const attachment = await storage.getNoteAttachment(id);
-      if (!attachment || attachment.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Attachment not found" });
-      }
+      if (!attachment) return res.status(404).json({ message: "Attachment not found" });
+      if (!assertTenantAccess(req, res, (attachment as any).tenantId, "Attachment")) return;
       
       res.json(attachment);
     } catch (error: any) {
@@ -4845,9 +4796,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenantId = (req as any).tenantId;
       
       const attachment = await storage.getNoteAttachment(id);
-      if (!attachment || attachment.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Attachment not found" });
-      }
+      if (!attachment) return res.status(404).json({ message: "Attachment not found" });
+      if (!assertTenantAccess(req, res, (attachment as any).tenantId, "Attachment")) return;
       
       // Delete from object storage
       try {
@@ -4884,9 +4834,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify offense exists and belongs to tenant
       const offense = await storage.getOffense(offenseId);
-      if (!offense || offense.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
       
       const attachments = await storage.getAttachmentsByOffense(offenseId);
       res.json(attachments);
@@ -4967,9 +4916,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       // Check if offense exists and belongs to tenant before modifying
       const existingOffense = await storage.getOffense(id);
-      if (!existingOffense || existingOffense.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (existingOffense as any).tenantId, "Offense")) return;
 
       // Whitelist updatable fields — prevents tenantId/id injection via req.body
       const { title, description, severity, status, category, source, assignedTo,
@@ -5015,9 +4963,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Check if offense exists and belongs to tenant
       const existingOffense = await storage.getOffense(id);
-      if (!existingOffense || existingOffense.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (existingOffense as any).tenantId, "Offense")) return;
       
       await storage.deleteOffense(id);
       auditLog(SecurityEvents.OFFENSE_DELETED, { offenseId: id }, req);
@@ -5041,9 +4988,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Verify offense exists and belongs to tenant
       const offense = await storage.getOffense(offenseId);
-      if (!offense || offense.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Offense not found" });
-      }
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
 
       // Generate AI query for offense summary
       const contextQuery = `Analyze this cybersecurity offense for ${summaryType} recommendations:
@@ -5455,9 +5401,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       // Check if config exists and belongs to tenant
       const existingConfig = await storage.getMispConfiguration(id);
-      if (!existingConfig || existingConfig.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!existingConfig) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (existingConfig as any).tenantId, "Configuration")) return;
 
       // Whitelist mutable fields — prevent tenantId/createdBy/id injection
       const { name, url, apiKey, isEnabled, syncDirection, syncInterval } = req.body;
@@ -5487,9 +5432,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       
       // Check if config exists and belongs to tenant
       const existingConfig = await storage.getMispConfiguration(id);
-      if (!existingConfig || existingConfig.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!existingConfig) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (existingConfig as any).tenantId, "Configuration")) return;
       
       await storage.deleteMispConfiguration(id);
       auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, action: "deleted" }, req);
@@ -5506,9 +5450,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { id } = req.params;
       
       const config = await storage.getMispConfiguration(id);
-      if (!config || config.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       // Test connection to MISP
       const testResult = await testMispConnection(config);
@@ -5525,9 +5468,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { id } = req.params;
       
       const config = await storage.getMispConfiguration(id);
-      if (!config || config.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       // Sync IOCs from MISP
       const syncResult = await syncFromMisp(config, (req as any).tenantId, (req as any).user.claims.sub);
@@ -5552,9 +5494,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { limit, page, tags, threatLevel, dateFrom, dateTo, last } = req.body;
       
       const config = await storage.getMispConfiguration(id);
-      if (!config || config.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       const mispService = new MispService(config);
       const events = await mispService.searchEvents({
@@ -5580,9 +5521,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { id, eventId } = req.params;
       
       const config = await storage.getMispConfiguration(id);
-      if (!config || config.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       const mispService = new MispService(config);
       const event = await mispService.getEvent(eventId);
@@ -5602,9 +5542,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { limit, page, types, tags, threatLevel, dateFrom, dateTo, last, toIds } = req.body;
       
       const config = await storage.getMispConfiguration(id);
-      if (!config || config.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       const mispService = new MispService(config);
       const attributes = await mispService.searchAttributes({
@@ -5633,9 +5572,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { attributeIds, eventId } = req.body;
       
       const config = await storage.getMispConfiguration(id);
-      if (!config || config.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       const tenantId = (req as any).tenantId;
       const userId = (req as any).user.claims.sub;
@@ -5725,14 +5663,12 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { mispConfigId } = req.body;
       
       const ioc = await storage.getIocEntry(iocId);
-      if (!ioc || ioc.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "IOC not found" });
-      }
+      if (!ioc) return res.status(404).json({ message: "IOC not found" });
+      if (!assertTenantAccess(req, res, (ioc as any).tenantId, "IOC")) return;
       
       const config = await storage.getMispConfiguration(mispConfigId);
-      if (!config || config.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "MISP configuration not found" });
-      }
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
       
       const mispService = new MispService(config);
       const enrichment = await mispService.enrichIoc(ioc.value, ioc.type);
@@ -5791,9 +5727,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const { id } = req.params;
       // Verify ownership before updating
       const existingIoc = await storage.getIocEntry(id);
-      if (!existingIoc || existingIoc.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "IOC not found" });
-      }
+      if (!existingIoc) return res.status(404).json({ message: "IOC not found" });
+      if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
       // Whitelist mutable fields — prevent tenantId/id injection
       const { type, value, description, severity, confidence, tags, expiresAt, isActive } = req.body;
       const updateData: Record<string, any> = {};
@@ -5821,9 +5756,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       
       // Check if IOC exists and belongs to tenant
       const existingIoc = await storage.getIocEntry(id);
-      if (!existingIoc || existingIoc.tenantId !== (req as any).tenantId) {
-        return res.status(404).json({ message: "IOC not found" });
-      }
+      if (!existingIoc) return res.status(404).json({ message: "IOC not found" });
+      if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
       
       await storage.deleteIocEntry(id);
       auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
@@ -7067,9 +7001,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
 
       // Verify dashboard exists and belongs to user's tenant
       const existingDashboard = await storage.getCustomDashboard(id);
-      if (!existingDashboard || existingDashboard.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Dashboard not found" });
-      }
+      if (!existingDashboard) return res.status(404).json({ message: "Dashboard not found" });
+      if (!assertTenantAccess(req, res, (existingDashboard as any).tenantId, "Dashboard")) return;
 
       // Check if user has permission to edit this dashboard
       if (existingDashboard.createdBy !== userId) {
@@ -7641,9 +7574,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const theme = await storage.getCustomTheme(req.params.id);
       
-      if (!theme || theme.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Theme not found" });
-      }
+      if (!theme) return res.status(404).json({ message: "Theme not found" });
+      if (!assertTenantAccess(req, res, (theme as any).tenantId, "Theme")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await storage.updateCustomTheme(req.params.id, updateData);
@@ -7659,9 +7591,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const theme = await storage.getCustomTheme(req.params.id);
       
-      if (!theme || theme.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Theme not found" });
-      }
+      if (!theme) return res.status(404).json({ message: "Theme not found" });
+      if (!assertTenantAccess(req, res, (theme as any).tenantId, "Theme")) return;
       
       await storage.deleteCustomTheme(req.params.id);
       res.json({ success: true });
@@ -7702,9 +7633,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const rule = await storage.getDetectionRule(req.params.id);
       
-      if (!rule || rule.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Detection rule not found" });
-      }
+      if (!rule) return res.status(404).json({ message: "Detection rule not found" });
+      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await storage.updateDetectionRule(req.params.id, updateData);
@@ -7720,9 +7650,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const rule = await storage.getDetectionRule(req.params.id);
       
-      if (!rule || rule.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Detection rule not found" });
-      }
+      if (!rule) return res.status(404).json({ message: "Detection rule not found" });
+      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
       
       await storage.deleteDetectionRule(req.params.id);
       res.json({ success: true });
@@ -7762,9 +7691,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const template = await storage.getReportTemplate(req.params.id);
       
-      if (!template || template.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Report template not found" });
-      }
+      if (!template) return res.status(404).json({ message: "Report template not found" });
+      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await storage.updateReportTemplate(req.params.id, updateData);
@@ -7780,9 +7708,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const template = await storage.getReportTemplate(req.params.id);
       
-      if (!template || template.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Report template not found" });
-      }
+      if (!template) return res.status(404).json({ message: "Report template not found" });
+      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
       
       await storage.deleteReportTemplate(req.params.id);
       res.json({ success: true });
@@ -7843,9 +7770,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
       
-      if (!playbook || playbook.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Playbook not found" });
-      }
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await (storage as any).updateAutomationPlaybook(req.params.id, updateData);
@@ -7861,9 +7787,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
       
-      if (!playbook || playbook.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Playbook not found" });
-      }
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       
       await (storage as any).deleteAutomationPlaybook(req.params.id);
       res.json({ success: true });
@@ -7909,9 +7834,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const webhook = await storage.getIntegrationWebhook(req.params.id);
-      if (!webhook || webhook.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Webhook not found" });
-      }
+      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
+      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       const logs = await storage.getWebhookLogs(req.params.id);
       res.json(logs);
     } catch (error: any) {
@@ -7925,9 +7849,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const webhook = await storage.getIntegrationWebhook(req.params.id);
       
-      if (!webhook || webhook.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Webhook not found" });
-      }
+      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
+      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await storage.updateIntegrationWebhook(req.params.id, updateData);
@@ -7943,9 +7866,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const webhook = await storage.getIntegrationWebhook(req.params.id);
       
-      if (!webhook || webhook.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Webhook not found" });
-      }
+      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
+      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
       await storage.deleteIntegrationWebhook(req.params.id);
       res.json({ success: true });
@@ -8123,9 +8045,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
-      if (!playbook || (playbook as any).tenantId !== tenantId) {
-        return res.status(404).json({ message: "Playbook not found" });
-      }
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       res.json({ ...playbook, steps });
     } catch (error: any) {
@@ -8168,9 +8089,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
 
       const existing = await storage.getSoarPlaybook(req.params.id);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Playbook not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
 
       // Whitelist mutable fields — prevent tenantId/createdBy/executionCount injection
       const {
@@ -8198,9 +8118,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const existing = await storage.getSoarPlaybook(req.params.id);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Playbook not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
       await storage.deleteSoarPlaybook(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -8373,9 +8292,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);
-      if (!playbook || (playbook as any).tenantId !== tenantId) {
-        return res.status(404).json({ message: "Playbook not found" });
-      }
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
       const exportData = {
         exportVersion: "1.0",
@@ -8458,9 +8376,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const path = await storage.getAttackPath(req.params.id);
-      if (!path || (path as any).tenantId !== tenantId) {
-        return res.status(404).json({ message: "Attack path not found" });
-      }
+      if (!path) return res.status(404).json({ message: "Attack path not found" });
+      if (!assertTenantAccess(req, res, (path as any).tenantId, "Attack path")) return;
       const nodes = await storage.getAttackPathNodes(req.params.id);
       const edges = await storage.getAttackPathEdges(req.params.id);
       res.json({ ...path, nodes, edges });
@@ -8515,9 +8432,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const existing = await storage.getAttackPath(req.params.id);
-      if (!existing || (existing as any).tenantId !== tenantId) {
-        return res.status(404).json({ message: "Attack path not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Attack path not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Attack path")) return;
       const { tenantId: _, ...updateData } = req.body;
       const path = await storage.updateAttackPath(req.params.id, updateData);
       res.json(path);
@@ -8531,9 +8447,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const existing = await storage.getAttackPath(req.params.id);
-      if (!existing || (existing as any).tenantId !== tenantId) {
-        return res.status(404).json({ message: "Attack path not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Attack path not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Attack path")) return;
       await storage.deleteAttackPath(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -8811,9 +8726,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const [existing] = await db.select({ tenantId: credentialMonitoringDomains.tenantId })
         .from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, req.params.id)).limit(1);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Domain not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Domain not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Domain")) return;
       await storage.deleteCredentialMonitoringDomain(req.params.id);
       res.json({ success: true });
     } catch (error: any) {
@@ -8851,9 +8765,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const [existing] = await db.select({ tenantId: credentialBreaches.tenantId })
         .from(credentialBreaches).where(eq(credentialBreaches.id, req.params.id)).limit(1);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Breach not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Breach not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Breach")) return;
       const { tenantId: _, ...updateData } = req.body;
       const breach = await storage.updateCredentialBreach(req.params.id, updateData);
       res.json(breach);
@@ -8892,9 +8805,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const [existing] = await db.select({ tenantId: darkWebMentions.tenantId })
         .from(darkWebMentions).where(eq(darkWebMentions.id, req.params.id)).limit(1);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Mention not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Mention not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Mention")) return;
       const updateData = insertDarkWebMentionSchema.partial().omit({ tenantId: true }).parse(req.body);
       const mention = await storage.updateDarkWebMention(req.params.id, updateData);
       res.json(mention);
@@ -8924,9 +8836,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const profile = await storage.getUebaUserProfile(req.params.id);
-      if (!profile || (tenantId && (profile as any).tenantId !== tenantId)) {
-        return res.status(404).json({ message: "User profile not found" });
-      }
+      if (!profile) return res.status(404).json({ message: "User profile not found" });
+      if (!assertTenantAccess(req, res, (profile as any).tenantId, "User profile")) return;
       const anomalies = await storage.getUebaAnomalies(req.params.id);
       res.json({ ...profile, anomalies });
     } catch (error: any) {
@@ -8951,9 +8862,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     try {
       const tenantId = (req as any).tenantId;
       const existing = await storage.getUebaUserProfile(req.params.id);
-      if (!existing || (tenantId && (existing as any).tenantId !== tenantId)) {
-        return res.status(404).json({ message: "User profile not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "User profile not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       const updateData = insertUebaUserProfileSchema.partial().omit({ tenantId: true }).parse(req.body);
       const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
       res.json(profile);
@@ -8993,9 +8903,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const [existing] = await db.select({ tenantId: uebaAnomalies.tenantId })
         .from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Anomaly not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Anomaly not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Anomaly")) return;
       const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
       const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
       res.json(anomaly);
@@ -9034,9 +8943,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
         .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Risk rule not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Risk rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       const { tenantId: _, ...updateData } = req.body;
       const rule = await storage.updateUebaRiskRule(req.params.id, updateData);
       res.json(rule);
@@ -9051,9 +8959,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = (req as any).tenantId;
       const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
         .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
-      if (!existing || existing.tenantId !== tenantId) {
-        return res.status(404).json({ message: "Risk rule not found" });
-      }
+      if (!existing) return res.status(404).json({ message: "Risk rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       await storage.deleteUebaRiskRule(req.params.id);
       res.json({ success: true });
     } catch (error: any) {

@@ -8,7 +8,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation } from "./security";
+import { enforceTenantIsolation, assertTenantAccess, getEffectiveTenantId } from "./security";
 import { db } from "./db";
 import { tenants, users, offenses } from "@shared/schema";
 
@@ -207,16 +207,29 @@ export function registerCaseRoutes(app: any) {
 
   ensureTables().catch(() => {});
 
+  // ── Per-case access check helper ──────────────────────────────────────────
+  // Fetches a case by ID without a tenant filter, then verifies tenant access.
+  // Returns the case row on success; sends 404/403 and returns null on failure.
+  async function getCaseWithAccessCheck(req: any, res: any, caseId: string): Promise<any | null> {
+    const rows = await db.select().from(cases).where(eq(cases.id, caseId)).limit(1);
+    if (!rows.length) {
+      res.status(404).json({ error: "Case not found" });
+      return null;
+    }
+    if (!assertTenantAccess(req, res, rows[0].tenantId, "Case")) return null;
+    return rows[0];
+  }
+
   // ── GET /api/cases/stats/summary ──────────────────────────────────────────
   // Must be defined BEFORE /api/cases/:id to avoid "stats" being treated as an id
   app.get("/api/cases/stats/summary", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
+      const tenantId = getEffectiveTenantId(req);
 
       const rows = await db
         .select({ status: cases.status, priority: cases.priority, slaBreached: cases.slaBreached })
         .from(cases)
-        .where(eq(cases.tenantId, tenantId));
+        .where(tenantId ? eq(cases.tenantId, tenantId) : undefined);
 
       const stats = {
         total: rows.length,
@@ -244,10 +257,10 @@ export function registerCaseRoutes(app: any) {
   // ── GET /api/cases ────────────────────────────────────────────────────────
   app.get("/api/cases", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
+      const tenantId = getEffectiveTenantId(req);
       const { status, priority, assignedTo, search } = req.query as Record<string, string>;
 
-      const conditions: any[] = [eq(cases.tenantId, tenantId)];
+      const conditions: any[] = tenantId ? [eq(cases.tenantId, tenantId)] : [];
       if (status) conditions.push(eq(cases.status, status as any));
       if (priority) conditions.push(eq(cases.priority, priority as any));
       if (assignedTo) conditions.push(eq(cases.assignedTo, assignedTo));
@@ -320,16 +333,10 @@ export function registerCaseRoutes(app: any) {
   // ── GET /api/cases/:id ────────────────────────────────────────────────────
   app.get("/api/cases/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const { id } = req.params;
-
-      const caseRows = await db
-        .select()
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!caseRows.length) return res.status(404).json({ error: "Case not found" });
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      const tenantId = c.tenantId;
 
       await checkAndSetSlaBreached(id, tenantId);
 
@@ -357,19 +364,11 @@ export function registerCaseRoutes(app: any) {
   // ── PATCH /api/cases/:id ──────────────────────────────────────────────────
   app.patch("/api/cases/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
-
-      const existing = await db
-        .select()
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
-
-      const prev = existing[0];
+      const prev = await getCaseWithAccessCheck(req, res, id);
+      if (!prev) return;
+      const tenantId = prev.tenantId;
       const {
         title, description, status, priority, severity,
         category, assignedTo, offenseId, tags, slaDeadline,
@@ -428,16 +427,9 @@ export function registerCaseRoutes(app: any) {
   // ── DELETE /api/cases/:id ─────────────────────────────────────────────────
   app.delete("/api/cases/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const { id } = req.params;
-
-      const existing = await db
-        .select({ id: cases.id })
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
 
       await db.delete(caseEvidence).where(eq(caseEvidence.caseId, id));
       await db.delete(caseActivities).where(eq(caseActivities.caseId, id));
@@ -452,20 +444,15 @@ export function registerCaseRoutes(app: any) {
   // ── POST /api/cases/:id/activities ────────────────────────────────────────
   app.post("/api/cases/:id/activities", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
       const { content, activityType } = req.body;
 
       if (!content) return res.status(400).json({ error: "content is required" });
 
-      const existing = await db
-        .select({ id: cases.id })
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      const tenantId = c.tenantId;
 
       await logActivity(id, tenantId, activityType ?? "comment", content, userId);
 
@@ -484,16 +471,9 @@ export function registerCaseRoutes(app: any) {
   // ── GET /api/cases/:id/activities ─────────────────────────────────────────
   app.get("/api/cases/:id/activities", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const { id } = req.params;
-
-      const existing = await db
-        .select({ id: cases.id })
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
 
       const activities = await db
         .select()
@@ -510,20 +490,15 @@ export function registerCaseRoutes(app: any) {
   // ── POST /api/cases/:id/evidence ──────────────────────────────────────────
   app.post("/api/cases/:id/evidence", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
       const { evidenceType, title, description, content, source } = req.body;
 
       if (!title) return res.status(400).json({ error: "title is required" });
 
-      const existing = await db
-        .select({ id: cases.id })
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      const tenantId = c.tenantId;
 
       const evidenceId = randomUUID();
       await db.insert(caseEvidence).values({
@@ -558,16 +533,9 @@ export function registerCaseRoutes(app: any) {
   // ── GET /api/cases/:id/evidence ───────────────────────────────────────────
   app.get("/api/cases/:id/evidence", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const { id } = req.params;
-
-      const existing = await db
-        .select({ id: cases.id })
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
 
       const evidence = await db
         .select()
@@ -584,9 +552,11 @@ export function registerCaseRoutes(app: any) {
   // ── DELETE /api/cases/:id/evidence/:evidenceId ────────────────────────────
   app.delete("/api/cases/:id/evidence/:evidenceId", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id, evidenceId } = req.params;
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      const tenantId = c.tenantId;
 
       const ev = await db
         .select({ id: caseEvidence.id, title: caseEvidence.title })
@@ -614,20 +584,12 @@ export function registerCaseRoutes(app: any) {
   // ── POST /api/cases/:id/assign ────────────────────────────────────────────
   app.post("/api/cases/:id/assign", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
       const { assignedTo } = req.body;
-
-      const existing = await db
-        .select({ assignedTo: cases.assignedTo })
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
-
-      const prev = existing[0];
+      const prev = await getCaseWithAccessCheck(req, res, id);
+      if (!prev) return;
+      const tenantId = prev.tenantId;
       await db.update(cases).set({ assignedTo: assignedTo ?? null, updatedAt: new Date() }).where(eq(cases.id, id));
 
       await logActivity(id, tenantId, "assignment",
@@ -644,20 +606,15 @@ export function registerCaseRoutes(app: any) {
   // ── POST /api/cases/:id/link-offense ──────────────────────────────────────
   app.post("/api/cases/:id/link-offense", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
-      const tenantId: string = req.tenantId;
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id } = req.params;
       const { offenseId } = req.body;
 
       if (!offenseId) return res.status(400).json({ error: "offenseId is required" });
 
-      const existing = await db
-        .select({ id: cases.id })
-        .from(cases)
-        .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing.length) return res.status(404).json({ error: "Case not found" });
+      const c = await getCaseWithAccessCheck(req, res, id);
+      if (!c) return;
+      const tenantId = c.tenantId;
 
       await db.update(cases).set({ offenseId, updatedAt: new Date() }).where(eq(cases.id, id));
 
