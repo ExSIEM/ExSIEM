@@ -14,6 +14,8 @@ import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { randomUUID, createHash } from "crypto";
 import { createChildLogger } from "./logger";
+import { isAuthenticated } from "./auth";
+import { enforceTenantIsolation } from "./security";
 import {
   initCommunityNetwork,
   shareIOC,
@@ -39,9 +41,9 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── GET /api/community/config ─────────────────────────────────────────────
   // Returns the sharing configuration for the requesting tenant.
-  app.get("/api/community/config", async (req: any, res) => {
+  app.get("/api/community/config", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       const result = await db.execute(sql`
@@ -75,9 +77,9 @@ export function registerCommunityRoutes(app: Express): void {
   // ── POST /api/community/opt-in ────────────────────────────────────────────
   // Enable community sharing for the tenant.
   // Body: { shareThreshold?: "critical"|"high"|"medium", anonymizationLevel?: "full"|"partial" }
-  app.post("/api/community/opt-in", async (req: any, res) => {
+  app.post("/api/community/opt-in", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       const {
@@ -132,9 +134,9 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── POST /api/community/opt-out ───────────────────────────────────────────
   // Disable community sharing.
-  app.post("/api/community/opt-out", async (req: any, res) => {
+  app.post("/api/community/opt-out", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       await db.execute(sql`
@@ -154,9 +156,9 @@ export function registerCommunityRoutes(app: Express): void {
   // ── GET /api/community/feed ───────────────────────────────────────────────
   // Paginated community IOC feed.
   // Query: page, limit, type, threatLevel, malwareFamily, search
-  app.get("/api/community/feed", async (req: any, res) => {
+  app.get("/api/community/feed", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       const page   = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -219,9 +221,9 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── GET /api/community/stats ──────────────────────────────────────────────
   // Global + per-tenant contribution stats.
-  app.get("/api/community/stats", async (req: any, res) => {
+  app.get("/api/community/stats", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       const cfgResult = await db.execute(sql`
@@ -290,7 +292,7 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── GET /api/community/enrichment/:iocValue ───────────────────────────────
   // Enrich a specific IOC value with community intelligence.
-  app.get("/api/community/enrichment/:iocValue", async (req: any, res) => {
+  app.get("/api/community/enrichment/:iocValue", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { iocValue } = req.params;
       if (!iocValue) return res.status(400).json({ message: "iocValue is required" });
@@ -305,9 +307,9 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── GET /api/community/trending ───────────────────────────────────────────
   // Top 10 most-seen IOCs in the community in the last 24 hours.
-  app.get("/api/community/trending", async (req: any, res) => {
+  app.get("/api/community/trending", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -402,9 +404,9 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── GET /api/community/contributions ─────────────────────────────────────
   // IOCs this tenant has contributed. Only available when opted in.
-  app.get("/api/community/contributions", async (req: any, res) => {
+  app.get("/api/community/contributions", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       const page  = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -477,9 +479,9 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── POST /api/community/sync ──────────────────────────────────────────────
   // Manually trigger a community feed sync.
-  app.post("/api/community/sync", async (req: any, res) => {
+  app.post("/api/community/sync", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       await ensureInitialized(tenantId);
 
       const cfgResult = await db.execute(sql`
@@ -505,9 +507,9 @@ export function registerCommunityRoutes(app: Express): void {
 
   // ── POST /api/community/share ─────────────────────────────────────────────
   // Manually share a specific IOC to the community.
-  app.post("/api/community/share", async (req: any, res) => {
+  app.post("/api/community/share", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const tenantId: string = req.tenantId ?? req.user?.tenantId ?? "default";
+      const tenantId: string = req.tenantId;
       const { iocValue, iocType, threatLevel, tags, malwareFamily } = req.body ?? {};
 
       if (!iocValue || !iocType || !threatLevel) {
