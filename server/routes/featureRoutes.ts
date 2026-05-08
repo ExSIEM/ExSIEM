@@ -28,9 +28,12 @@ const router = Router();
 router.get("/soar/playbooks", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const playbooks = await db.select().from(soarPlaybooks)
-      .where(eq(soarPlaybooks.tenantId, tenantId))
-      .orderBy(desc(soarPlaybooks.updatedAt));
+    const playbooks = tenantId
+      ? await db.select().from(soarPlaybooks)
+          .where(eq(soarPlaybooks.tenantId, tenantId))
+          .orderBy(desc(soarPlaybooks.updatedAt))
+      : await db.select().from(soarPlaybooks)
+          .orderBy(desc(soarPlaybooks.updatedAt));
 
     // Include step count for each playbook using a single aggregation query
     // instead of N individual queries (one per playbook).
@@ -195,10 +198,11 @@ router.post("/soar/playbooks/:id/execute", isAuthenticated, enforceTenantIsolati
     const { triggerSource = "manual", triggerEntityId, triggerEntityType, inputData } = req.body;
 
     // Verify ownership before executing to prevent cross-tenant playbook triggering
+    const isSuperAdmin = (req as any).isSuperAdmin;
     const [playbook] = await db.select({ id: soarPlaybooks.id, tenantId: soarPlaybooks.tenantId })
       .from(soarPlaybooks).where(eq(soarPlaybooks.id, req.params.id));
     if (!playbook) return res.status(404).json({ error: "Playbook not found" });
-    if (playbook.tenantId !== callerTenantId) return res.status(403).json({ error: "Access denied" });
+    if (!isSuperAdmin && playbook.tenantId !== callerTenantId) return res.status(403).json({ error: "Access denied" });
 
     const result = await executePlaybook(
       req.params.id,
@@ -243,11 +247,12 @@ router.get("/ueba/user-profiles", isAuthenticated, enforceTenantIsolation, async
     const tenantId = (req as any).tenantId;
     const riskLevel = req.query.riskLevel as string;
 
-    const conditions: any[] = [eq(uebaUserProfiles.tenantId, tenantId)];
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(eq(uebaUserProfiles.tenantId, tenantId));
     if (riskLevel) conditions.push(eq(uebaUserProfiles.riskLevel, riskLevel));
 
-    const profiles = await db.select().from(uebaUserProfiles)
-      .where(and(...conditions))
+    const query = db.select().from(uebaUserProfiles);
+    const profiles = await (conditions.length > 0 ? query.where(and(...conditions)) : query)
       .orderBy(desc(uebaUserProfiles.riskScore))
       .limit(200);
 
@@ -280,8 +285,8 @@ router.get("/ueba/user-profiles/:id", isAuthenticated, enforceTenantIsolation, a
 router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const anomalies = await db.select().from(uebaAnomalies)
-      .where(eq(uebaAnomalies.tenantId, tenantId))
+    const q = db.select().from(uebaAnomalies);
+    const anomalies = await (tenantId ? q.where(eq(uebaAnomalies.tenantId, tenantId)) : q)
       .orderBy(desc(uebaAnomalies.detectedAt))
       .limit(200);
     res.json(anomalies);
@@ -322,8 +327,8 @@ router.patch("/ueba/anomalies/:id", isAuthenticated, enforceTenantIsolation, asy
 router.get("/ueba/risk-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const rules = await db.select().from(uebaRiskRules)
-      .where(eq(uebaRiskRules.tenantId, tenantId))
+    const q = db.select().from(uebaRiskRules);
+    const rules = await (tenantId ? q.where(eq(uebaRiskRules.tenantId, tenantId)) : q)
       .orderBy(desc(uebaRiskRules.createdAt));
     res.json(rules);
   } catch (error: any) {
@@ -535,8 +540,8 @@ import { testParser, getCustomParserStats, refreshCustomParsers, isSafeRegex } f
 router.get("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const parsers = await db.select().from(customParsers)
-      .where(eq(customParsers.tenantId, tenantId))
+    const q = db.select().from(customParsers);
+    const parsers = await (tenantId ? q.where(eq(customParsers.tenantId, tenantId)) : q)
       .orderBy(customParsers.priority);
     res.json(parsers);
   } catch (error: any) {
@@ -928,4 +933,3 @@ router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolatio
   }
   res.json(getRunHistory(req.params.id));
 });
-
