@@ -34,6 +34,7 @@ import {
   Activity,
   Shield,
   Crosshair,
+  type LucideIcon,
 } from "lucide-react";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -123,7 +124,7 @@ function threatLevelBadge(level: string) {
   );
 }
 
-function SectionHeader({ icon: Icon, title }: { icon: React.ComponentType<{ size?: number; className?: string }>; title: string }) {
+function SectionHeader({ icon: Icon, title }: { icon: LucideIcon; title: string }) {
   return (
     <div className="flex items-center gap-2 mb-3">
       <Icon size={16} className="text-blue-400" />
@@ -464,9 +465,9 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
   const printRef = useRef<HTMLDivElement>(null);
   const stepTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const investigateMutation = useMutation({
+  const investigateMutation = useMutation<InvestigationReport>({
     mutationFn: () =>
-      apiJson(`/api/investigate/${triggerType}/${triggerId}`, "POST"),
+      apiJson(`/api/investigate/${triggerType}/${triggerId}`, "POST") as Promise<InvestigationReport>,
     onMutate: () => {
       setIsInvestigating(true);
       setProgressStep(0);

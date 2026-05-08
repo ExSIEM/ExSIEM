@@ -1766,6 +1766,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Compact metrics for mobile dashboard: { criticalAlerts, activeOffenses, threatScore, systemHealth }
+  app.get("/api/dashboard/metrics", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const offenses = await storage.getOffenses(tenantId);
+      const active = offenses.filter((o: any) => ["open", "new", "investigating"].includes(o.status));
+      const criticalAlerts = active.filter((o: any) => o.severity === "critical").length;
+      const activeOffenses = active.length;
+
+      const severityWeights: Record<string, number> = { critical: 10, high: 7, medium: 4, low: 1 };
+      const threatScore = active.length === 0 ? 0 : Math.min(10,
+        Math.round((active.reduce((s: number, o: any) => s + (severityWeights[o.severity] || 2), 0)
+          / active.length) * 10) / 10
+      );
+
+      // System health: inverse of threat score, 100 = clean
+      const systemHealth = Math.round(Math.max(0, 100 - threatScore * 9));
+
+      res.json({ criticalAlerts, activeOffenses, threatScore, systemHealth });
+    } catch (error: any) {
+      routeLog.error("Error fetching dashboard metrics:", { error: error?.message });
+      res.status(500).json({ criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 });
+    }
+  });
+
   // Get comprehensive dashboard statistics for threat visualization
   app.get("/api/dashboard-stats", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

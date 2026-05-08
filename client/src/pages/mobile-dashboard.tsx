@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { apiJson } from "@/lib/queryClient";
@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Download,
   X,
+  type LucideIcon,
 } from "lucide-react";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -82,7 +83,7 @@ function StatCard({
   label: string;
   value: number | string;
   color: string;
-  icon: React.ComponentType<{ size?: number; color?: string }>;
+  icon: LucideIcon;
 }) {
   return (
     <div
@@ -117,7 +118,7 @@ function QuickActionButton({
   onClick,
 }: {
   label: string;
-  icon: React.ComponentType<{ size?: number; color?: string }>;
+  icon: LucideIcon;
   color: string;
   onClick: () => void;
 }) {
@@ -240,7 +241,7 @@ function BottomNav({
   active: NavTab;
   onChange: (tab: NavTab) => void;
 }) {
-  const tabs: { id: NavTab; label: string; icon: React.ComponentType<{ size?: number; color?: string }> }[] = [
+  const tabs: { id: NavTab; label: string; icon: LucideIcon }[] = [
     { id: "dashboard", label: "Dashboard", icon: Activity },
     { id: "alerts", label: "Alerts", icon: Bell },
     { id: "offenses", label: "Offenses", icon: AlertTriangle },

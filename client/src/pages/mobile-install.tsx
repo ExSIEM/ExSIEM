@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import QRCode from "qrcode";
-import { ShieldAlert, Smartphone, Share2, CheckCircle, Chrome, Apple } from "lucide-react";
+import { ShieldAlert, Smartphone, Share2, CheckCircle, Chrome, Apple, type LucideIcon } from "lucide-react";
 import { Link } from "wouter";
 
 function Step({ num, title, children }: { num: number; title: string; children: React.ReactNode }) {
@@ -27,7 +27,7 @@ function Step({ num, title, children }: { num: number; title: string; children: 
 }
 
 function PlatformCard({ icon: Icon, title, color, children }: {
-  icon: React.ComponentType<{ size?: number; color?: string }>;
+  icon: LucideIcon;
   title: string;
   color: string;
   children: React.ReactNode;
