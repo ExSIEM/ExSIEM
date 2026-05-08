@@ -1298,16 +1298,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Admin access required" });
       }
 
-      const userData = insertUserSchema.parse({
-        ...req.body,
-        tenantId: (req as any).tenantId
-      });
-      
+      // Superadmin may specify tenantId in body; regular users are scoped to their own tenant
+      const effectiveTenantId = (req as any).isSuperAdmin
+        ? (req.body?.tenantId || null)
+        : (req as any).tenantId;
+
+      const bodyForSchema = { ...req.body, tenantId: effectiveTenantId };
+
+      // Hash plain-text password if provided (admin user creation)
+      if (bodyForSchema.password && !bodyForSchema.passwordHash) {
+        bodyForSchema.passwordHash = await hashPassword(bodyForSchema.password);
+        delete bodyForSchema.password;
+      }
+
+      const userData = insertUserSchema.parse(bodyForSchema);
+
       const user = await storage.createUser(userData);
       auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
       res.status(201).json(user);
     } catch (error: any) {
       routeLog.error("Error creating user:", { error: error?.message });
+      // Return 409 for duplicate email constraint violations
+      if (error?.message?.includes('unique') || error?.code === '23505') {
+        return res.status(409).json({ message: "User with this email already exists" });
+      }
       res.status(400).json({ message: "Failed to create user" });
     }
   });
@@ -7735,7 +7749,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const ruleData = insertDetectionRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
       const rule = await storage.createDetectionRule(ruleData);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'create_detection_rule', ruleId: rule.id }, req);
-      res.json(rule);
+      res.status(201).json(rule);
     } catch (error: any) {
       routeLog.error("Error creating detection rule:", { error: error?.message });
       res.status(400).json({ message: "Failed to create detection rule" });
