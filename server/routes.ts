@@ -6,7 +6,7 @@ import { createChildLogger } from "./logger";
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
-import { setupLocalAuth } from "./localAuth";
+import { setupLocalAuth, hashPassword, verifyPassword } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, assertTenantAccess, getEffectiveTenantId } from "./security";
@@ -51,6 +51,7 @@ import { investigate as agenticInvestigate, getAvailableActions } from './agenti
 import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
 import { seedDemoData } from './demoSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
+import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
 import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer } from './aiLoadBalancer';
@@ -1167,6 +1168,36 @@ const SOAR_PLAYBOOK_TEMPLATES = [
   },
 ];
 
+// ── Default Detection Rules Seeding ──────────────────────────────────────────
+// Ensures every tenant (including the default Admin tenant) always has baseline
+// detection rules. Called on new tenant creation and at startup.
+const DEFAULT_DETECTION_RULES = [
+  { name: "Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }], threshold: 5, window: 300 }, autoCreateOffense: true  },
+  { name: "SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "SELECT" }] },                          autoCreateOffense: true  },
+  { name: "Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
+  { name: "Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "sudo" }] },                             autoCreateOffense: false },
+  { name: "Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
+  { name: "Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
+] as const;
+
+async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
+  const { detectionRules } = await import("@shared/schema");
+  const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
+    .where(eq(detectionRules.tenantId, tenantId)).limit(1);
+  if (existing.length > 0) return; // Already seeded
+  for (const rule of DEFAULT_DETECTION_RULES) {
+    await db.insert(detectionRules).values({ ...rule, tenantId, isEnabled: true }).onConflictDoNothing();
+  }
+}
+
+async function seedAllTenantsDetectionRules(): Promise<void> {
+  try {
+    const { tenants: tenantsTable } = await import("@shared/schema");
+    const allTenants = await db.select({ id: tenantsTable.id }).from(tenantsTable);
+    await Promise.all(allTenants.map(t => seedDefaultDetectionRules(t.id)));
+  } catch { /* non-fatal */ }
+}
+
 export async function registerRoutes(app: Express): Promise<Server> {
   // Health check routes (before any middleware)
   app.get('/api/health', healthCheck);
@@ -1224,7 +1255,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Security-enhanced auth routes
-  app.get('/api/auth/user', authLimiter, isAuthenticated, async (req: any, res) => {
+  const authUserHandler = async (req: any, res: any) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -1239,13 +1270,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.error("Error fetching user:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch user" });
     }
-  });
+  };
+  app.get('/api/auth/user', authLimiter, isAuthenticated, authUserHandler);
+  app.get('/api/auth/me', authLimiter, isAuthenticated, authUserHandler);
 
   // User management routes (admin only)
   app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
       
@@ -1261,7 +1294,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -1282,7 +1315,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -1316,10 +1349,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.post("/api/users/:id/reset-password", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { id } = req.params;
+      const targetUser = await storage.getUser(id);
+      const isSuperAdmin = currentUser?.role === 'superadmin';
+      if (!targetUser || (!isSuperAdmin && targetUser.tenantId !== (req as any).tenantId)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const { newPassword } = req.body;
+      if (!newPassword || newPassword.length < 8) {
+        return res.status(400).json({ message: "New password must be at least 8 characters" });
+      }
+
+      const newHash = await hashPassword(newPassword);
+      await storage.updateUser(id, { passwordHash: newHash } as any);
+      auditLog(SecurityEvents.USER_UPDATED, { userId: id, action: "password_reset_by_admin" }, req);
+      res.json({ success: true, message: "Password reset successfully" });
+    } catch (error: any) {
+      routeLog.error("Error resetting user password:", { error: error?.message });
+      res.status(500).json({ message: "Failed to reset password" });
+    }
+  });
+
   app.delete("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -1370,8 +1432,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const callerTenantId = (req as any).tenantId;
       const callerUser = await storage.getUser((req as any).user?.claims?.sub);
-      // Platform admins may see all tenants; everyone else sees only their own
-      if (callerUser?.role === 'admin') {
+      // Only superadmin sees all tenants; tenant admins see only their own
+      if (callerUser?.role === 'superadmin') {
         res.json(await storage.getTenants());
       } else {
         const own = await storage.getTenantById(callerTenantId);
@@ -1385,11 +1447,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const callerUser = await storage.getUser(req.user?.claims?.sub);
-      if (callerUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
       const tenantData = insertTenantSchema.parse(req.body);
       const tenant = await storage.createTenant(tenantData);
+      // Seed default detection rules for the new tenant (fire-and-forget)
+      seedDefaultDetectionRules(tenant.id).catch((e: any) =>
+        routeLog.warn("Detection rule seeding skipped for new tenant", { tenantId: tenant.id, error: e?.message })
+      );
       res.status(201).json(tenant);
     } catch (error: any) {
       res.status(400).json({ message: "Invalid tenant data" });
@@ -1428,6 +1494,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error("Error updating tenant:", { error: error?.message });
       res.status(400).json({ message: "Failed to update tenant" });
+    }
+  });
+
+  // MSSP tenant health endpoint — aggregated per-tenant security posture for SOC operators
+  // NOTE: must be registered BEFORE /api/tenants/:id to avoid "health" being parsed as an id
+  app.get("/api/tenants/health", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const callerUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      let tenantList: { id: string }[];
+      if (callerUser?.role === 'superadmin') {
+        tenantList = await db.select({ id: tenantsTable.id }).from(tenantsTable);
+      } else {
+        tenantList = [{ id: req.tenantId }];
+      }
+
+      const health = await Promise.all(tenantList.map(async (t) => {
+        const [openRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(offensesTable)
+          .where(and(eq(offensesTable.tenantId, t.id), eq(offensesTable.status, 'open')));
+        const [critRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(offensesTable)
+          .where(and(eq(offensesTable.tenantId, t.id), eq(offensesTable.severity, 'critical'), eq(offensesTable.status, 'open')));
+        const [usersRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(usersTable)
+          .where(and(eq(usersTable.tenantId, t.id)));
+        const [logsRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(securityLogs)
+          .where(eq(securityLogs.tenantId, t.id));
+
+        const tenant = await storage.getTenantById(t.id);
+        const open = Number(openRow?.cnt || 0);
+        const critical = Number(critRow?.cnt || 0);
+        return {
+          tenantId: t.id,
+          tenantName: tenant?.name || t.id,
+          openOffenses: open,
+          criticalOffenses: critical,
+          activeUsers: Number(usersRow?.cnt || 0),
+          logsTotal: Number(logsRow?.cnt || 0),
+          healthScore: Math.max(0, 100 - critical * 20 - open * 5),
+          status: critical > 0 ? 'critical' : open > 5 ? 'warning' : 'healthy',
+        };
+      }));
+
+      res.json(health);
+    } catch (error: any) {
+      routeLog.error("Error fetching tenant health:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch tenant health" });
     }
   });
 
@@ -7200,7 +7314,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/system-security", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7231,7 +7345,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/system-security/lockdown", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7266,7 +7380,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/system-security/unlock", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7294,7 +7408,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.patch("/api/system-security/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7364,7 +7478,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7394,7 +7508,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/logs/archive", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7437,7 +7551,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7485,7 +7599,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -7521,7 +7635,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.post("/api/branding", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user.claims.sub);
-      if (currentUser?.role !== 'admin') {
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
         return res.status(403).json({ message: "Admin access required" });
       }
 
@@ -9471,6 +9585,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(500).json({ error: "Seed failed" });
     }
   });
+
+  // Seed default detection rules for all existing tenants (non-blocking)
+  seedAllTenantsDetectionRules().catch(() => {});
 
   const httpServer = createServer(app);
   return httpServer;

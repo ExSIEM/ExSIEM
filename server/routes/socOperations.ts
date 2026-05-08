@@ -290,15 +290,41 @@ router.post("/response/unwatch-user", isAuthenticated, enforceTenantIsolation, a
 // LOG INGESTION REST API
 // ══════════════════════════════════════════════════════════════════════════════
 
-// Ingest a single log line (parsed automatically)
+// Ingest a single log line or array of log objects (parsed automatically)
 router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { message, source, level, category, sourceIp, timestamp } = req.body;
+    const body = req.body;
 
-    if (!message && !req.body.raw) return res.status(400).json({ error: "message or raw log required" });
+    // Handle array payloads (Elastic/Logstash style batch)
+    if (Array.isArray(body)) {
+      let accepted = 0, dropped = 0;
+      await Promise.all(body.map(async (item: any) => {
+        const raw = item.raw || item.message || item.msg || JSON.stringify(item);
+        const lvl: "error"|"warn"|"info"|"debug" = item.level || item.severity || "info";
+        const gate = await gateLog(raw, item.source || item.host?.name || item.hostname || "api", lvl, item.category || item.type || "ingested");
+        if (gate.action === 'drop') { dropped++; return; }
+        accepted++;
+        batchLogWriter.enqueue({
+          tenantId,
+          source:        item.source || item.host?.name || item.hostname || "api",
+          level:         gate.level,
+          category:      gate.category,
+          message:       gate.message,
+          sourceIp:      gate.parsedFields.sourceIp ?? item.source_ip ?? item.host?.ip,
+          destinationIp: gate.parsedFields.destinationIp,
+          user:          gate.parsedFields.user,
+          action:        gate.parsedFields.action,
+          timestamp:     item.timestamp || item["@timestamp"] ? new Date(item.timestamp || item["@timestamp"]) : new Date(),
+        } as any);
+      }));
+      return res.json({ success: true, accepted, dropped, total: body.length });
+    }
 
-    const raw = req.body.raw || message;
+    const { message, source, level, category, sourceIp, timestamp } = body;
+    if (!message && !body.raw) return res.status(400).json({ error: "message or raw log required" });
+
+    const raw = body.raw || message;
     const lvl: "error"|"warn"|"info"|"debug" = (level as any) || "info";
     const cat: string = category || "general";
 

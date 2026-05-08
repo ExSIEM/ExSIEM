@@ -1,25 +1,32 @@
+import { useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { EnhancedThemeToggle } from "@/components/ui/enhanced-theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
 import { Link, useLocation } from "wouter";
 import BrandLogo from "@/components/BrandLogo";
-import { 
-  Shield, 
-  Search, 
-  Brain, 
-  AlertTriangle, 
-  BarChart, 
+import {
+  Shield,
+  Search,
+  Brain,
+  AlertTriangle,
+  BarChart,
   Users,
   FileText,
   Settings,
@@ -39,10 +46,12 @@ import {
   GitBranch,
   DollarSign,
   Eye,
+  EyeOff,
   User,
   Server,
   Globe,
-  Smartphone
+  Smartphone,
+  Lock
 } from "lucide-react";
 
 interface SystemStatus {
@@ -56,6 +65,30 @@ interface SystemStatus {
 export default function Home() {
   const { user } = useAuth();
   const [, setLocation] = useLocation();
+  const { toast } = useToast();
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [cpCurrentPassword, setCpCurrentPassword] = useState("");
+  const [cpNewPassword, setCpNewPassword] = useState("");
+  const [cpConfirmPassword, setCpConfirmPassword] = useState("");
+  const [cpShowCurrent, setCpShowCurrent] = useState(false);
+  const [cpShowNew, setCpShowNew] = useState(false);
+
+  const changePasswordMutation = useMutation({
+    mutationFn: async () => {
+      return apiJson("/api/auth/change-password", "POST", {
+        currentPassword: cpCurrentPassword,
+        newPassword: cpNewPassword,
+      });
+    },
+    onSuccess: () => {
+      setShowChangePassword(false);
+      setCpCurrentPassword(""); setCpNewPassword(""); setCpConfirmPassword("");
+      toast({ title: "Password changed", description: "Your password has been updated successfully." });
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err?.message || "Failed to change password", variant: "destructive" });
+    },
+  });
 
   const { data: systemStatus, isLoading: statusLoading } = useQuery<SystemStatus>({
     queryKey: ['/api/system-status'],
@@ -428,36 +461,39 @@ export default function Home() {
           </div>
           <div className="flex items-center space-x-4">
 {user ? (
-              <div className="flex items-center space-x-3">
-                <div className="text-right">
-                  <p className="text-sm font-medium text-gray-900 dark:text-white">
-                    {(user as any).firstName && (user as any).lastName 
-                      ? `${(user as any).firstName} ${(user as any).lastName}`
-                      : (user as any).email || 'Analyst'
-                    }
-                  </p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    {(user as any).role || 'Analyst'}
-                  </p>
-                </div>
-                {(user as any).profileImageUrl && (
-                  <img 
-                    src={(user as any).profileImageUrl} 
-                    alt="Profile"
-                    className="h-8 w-8 rounded-full object-cover"
-                  />
-                )}
-              </div>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" className="flex items-center space-x-2">
+                    <User className="h-4 w-4" />
+                    <span className="hidden sm:inline">
+                      {(user as any).firstName || (user as any).email || 'Account'}
+                    </span>
+                    <ChevronDown className="h-3 w-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  <div className="px-3 py-2 text-sm">
+                    <p className="font-medium text-gray-900 dark:text-white truncate">
+                      {(user as any).firstName && (user as any).lastName
+                        ? `${(user as any).firstName} ${(user as any).lastName}`
+                        : (user as any).email || 'Analyst'}
+                    </p>
+                    <p className="text-xs text-gray-500 capitalize">{(user as any).role || 'analyst'}</p>
+                  </div>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setShowChangePassword(true)}>
+                    <Lock className="mr-2 h-4 w-4" />
+                    Change Password
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => window.location.href = '/api/logout'} className="text-red-600 dark:text-red-400">
+                    <LogOut className="mr-2 h-4 w-4" />
+                    Logout
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : null}
             <EnhancedThemeToggle variant="prominent" showLabel />
-            <Button 
-              variant="outline"
-              onClick={() => window.location.href = '/api/logout'}
-              className="flex items-center space-x-2"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Logout</span>
-            </Button>
           </div>
         </div>
       </header>
@@ -683,6 +719,85 @@ export default function Home() {
           </CardContent>
         </Card>
       </main>
+
+      {/* Change Password Dialog */}
+      <Dialog open={showChangePassword} onOpenChange={(open) => {
+        if (!open) { setCpCurrentPassword(""); setCpNewPassword(""); setCpConfirmPassword(""); }
+        setShowChangePassword(open);
+      }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Lock className="h-5 w-5 text-blue-500" />
+              Change Password
+            </DialogTitle>
+            <DialogDescription>
+              Enter your current password and choose a new one.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label>Current Password</Label>
+              <div className="relative">
+                <input
+                  type={cpShowCurrent ? "text" : "password"}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pr-10"
+                  placeholder="Your current password"
+                  value={cpCurrentPassword}
+                  onChange={(e) => setCpCurrentPassword(e.target.value)}
+                />
+                <button type="button" className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                  onClick={() => setCpShowCurrent(!cpShowCurrent)}>
+                  {cpShowCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label>New Password</Label>
+              <div className="relative">
+                <input
+                  type={cpShowNew ? "text" : "password"}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pr-10"
+                  placeholder="Min. 8 characters"
+                  value={cpNewPassword}
+                  onChange={(e) => setCpNewPassword(e.target.value)}
+                />
+                <button type="button" className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                  onClick={() => setCpShowNew(!cpShowNew)}>
+                  {cpShowNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label>Confirm New Password</Label>
+              <input
+                type="password"
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                placeholder="Repeat new password"
+                value={cpConfirmPassword}
+                onChange={(e) => setCpConfirmPassword(e.target.value)}
+              />
+              {cpConfirmPassword && cpConfirmPassword !== cpNewPassword && (
+                <p className="text-xs text-red-500">Passwords do not match</p>
+              )}
+            </div>
+          </div>
+          <div className="flex justify-end space-x-2">
+            <Button variant="outline" onClick={() => setShowChangePassword(false)}>Cancel</Button>
+            <Button
+              onClick={() => changePasswordMutation.mutate()}
+              disabled={
+                !cpCurrentPassword ||
+                cpNewPassword.length < 8 ||
+                cpNewPassword !== cpConfirmPassword ||
+                changePasswordMutation.isPending
+              }
+            >
+              {changePasswordMutation.isPending ? "Saving..." : "Change Password"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

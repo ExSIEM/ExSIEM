@@ -206,6 +206,14 @@ export default function TenantsPage() {
     queryKey: ["/api/tenants"],
   });
 
+  const { data: tenantHealth = [] } = useQuery<any[]>({
+    queryKey: ["/api/tenants/health"],
+    refetchInterval: 60000,
+  });
+
+  const getHealthData = (tenantId: string) =>
+    tenantHealth.find((h: any) => h.tenantId === tenantId);
+
   const form = useForm<InsertTenant>({
     resolver: zodResolver(insertTenantSchema),
     defaultValues: {
@@ -505,23 +513,87 @@ export default function TenantsPage() {
       </SIEMNavigation>
 
       <div className="container mx-auto py-6 space-y-6">
+        {/* MSSP Health Overview Banner */}
+        {tenantHealth.length > 0 && (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-2">
+            <Card className="bg-white dark:bg-gray-800 border-l-4 border-blue-500">
+              <CardContent className="pt-4 pb-3">
+                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Total Tenants</p>
+                <p className="text-3xl font-bold text-gray-900 dark:text-white">{tenantHealth.length}</p>
+              </CardContent>
+            </Card>
+            <Card className={`bg-white dark:bg-gray-800 border-l-4 ${tenantHealth.some((h: any) => h.status === 'critical') ? 'border-red-500' : 'border-green-500'}`}>
+              <CardContent className="pt-4 pb-3">
+                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Critical Offenses</p>
+                <p className="text-3xl font-bold text-red-600 dark:text-red-400">
+                  {tenantHealth.reduce((s: number, h: any) => s + h.criticalOffenses, 0)}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="bg-white dark:bg-gray-800 border-l-4 border-orange-500">
+              <CardContent className="pt-4 pb-3">
+                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Open Offenses</p>
+                <p className="text-3xl font-bold text-orange-600 dark:text-orange-400">
+                  {tenantHealth.reduce((s: number, h: any) => s + h.openOffenses, 0)}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="bg-white dark:bg-gray-800 border-l-4 border-purple-500">
+              <CardContent className="pt-4 pb-3">
+                <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">Healthy Tenants</p>
+                <p className="text-3xl font-bold text-green-600 dark:text-green-400">
+                  {tenantHealth.filter((h: any) => h.status === 'healthy').length}
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {tenants?.map((tenant) => (
-          <Card key={tenant.id} className="hover:shadow-lg transition-shadow">
+          {tenants?.map((tenant) => {
+            const health = getHealthData(tenant.id);
+            return (
+          <Card key={tenant.id} className={`hover:shadow-lg transition-shadow ${health?.status === 'critical' ? 'ring-2 ring-red-500 ring-offset-1' : health?.status === 'warning' ? 'ring-1 ring-orange-400 ring-offset-1' : ''}`}>
             <CardHeader>
               <CardTitle className="flex items-center justify-between">
                 <span className="flex items-center gap-2">
                   <Building2 className="h-5 w-5" />
                   {tenant.name}
                 </span>
-                <Badge variant="outline" className="text-xs">
-                  {tenant.bindplaneAgentId}
-                </Badge>
+                <div className="flex items-center gap-2">
+                  {health && (
+                    <Badge className={
+                      health.status === 'critical' ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' :
+                      health.status === 'warning' ? 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200' :
+                      'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'
+                    }>
+                      {health.status}
+                    </Badge>
+                  )}
+                  <Badge variant="outline" className="text-xs">
+                    {tenant.bindplaneAgentId}
+                  </Badge>
+                </div>
               </CardTitle>
               <CardDescription className="flex items-center gap-2">
                 <Mail className="h-4 w-4" />
                 {tenant.contactEmail}
               </CardDescription>
+              {health && (
+                <div className="flex gap-3 text-xs text-gray-600 dark:text-gray-400 mt-1">
+                  <span className="flex items-center gap-1">
+                    <span className={`inline-block w-2 h-2 rounded-full ${health.criticalOffenses > 0 ? 'bg-red-500' : 'bg-gray-300'}`} />
+                    {health.criticalOffenses} critical
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="inline-block w-2 h-2 rounded-full bg-orange-400" />
+                    {health.openOffenses} open
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="inline-block w-2 h-2 rounded-full bg-blue-400" />
+                    {health.activeUsers} users
+                  </span>
+                </div>
+              )}
             </CardHeader>
             
             <CardContent className="space-y-4">
@@ -614,7 +686,8 @@ export default function TenantsPage() {
               </div>
             </CardContent>
           </Card>
-          ))}
+            );
+          })}
         </div>
 
         {tenants?.length === 0 && (

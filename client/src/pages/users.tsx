@@ -18,17 +18,20 @@ import { insertUserSchema, type User } from "@shared/schema";
 import { apiJson } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Link, useLocation } from "wouter";
-import { 
+import {
   ArrowLeft,
-  Plus, 
-  Users as UsersIcon, 
-  Edit, 
-  Trash2, 
-  Shield, 
+  Plus,
+  Users as UsersIcon,
+  Edit,
+  Trash2,
+  Shield,
   User as UserIcon,
   Mail,
   Calendar,
-  Search
+  Search,
+  KeyRound,
+  Eye,
+  EyeOff
 } from "lucide-react";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { z } from "zod";
@@ -59,6 +62,9 @@ export default function Users() {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [deletingUser, setDeletingUser] = useState<User | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const [resetPasswordUser, setResetPasswordUser] = useState<User | null>(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
 
   // Redirect if not admin
   if (currentUser && (currentUser as any).role !== 'admin') {
@@ -201,6 +207,20 @@ export default function Users() {
         description: "Failed to delete user",
         variant: "destructive",
       });
+    },
+  });
+
+  const resetPasswordMutation = useMutation({
+    mutationFn: async ({ userId, password }: { userId: string; password: string }) => {
+      return apiJson(`/api/users/${userId}/reset-password`, "POST", { newPassword: password });
+    },
+    onSuccess: () => {
+      setResetPasswordUser(null);
+      setNewPassword("");
+      toast({ title: "Success", description: "Password reset successfully" });
+    },
+    onError: () => {
+      toast({ title: "Error", description: "Failed to reset password", variant: "destructive" });
     },
   });
 
@@ -485,14 +505,24 @@ export default function Users() {
                             variant="outline"
                             size="sm"
                             onClick={() => startEdit(user)}
+                            title="Edit user"
                           >
                             <Edit className="h-3 w-3" />
                           </Button>
                           <Button
                             variant="outline"
                             size="sm"
+                            onClick={() => { setResetPasswordUser(user); setNewPassword(""); setShowNewPassword(false); }}
+                            title="Reset password"
+                          >
+                            <KeyRound className="h-3 w-3" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
                             onClick={() => setDeletingUser(user)}
                             disabled={user.id === (currentUser as any)?.id}
+                            title="Delete user"
                           >
                             <Trash2 className="h-3 w-3" />
                           </Button>
@@ -618,6 +648,59 @@ export default function Users() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Reset Password Dialog */}
+      <Dialog open={!!resetPasswordUser} onOpenChange={(open) => { if (!open) { setResetPasswordUser(null); setNewPassword(""); } }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-amber-500" />
+              Reset Password
+            </DialogTitle>
+            <DialogDescription>
+              Set a new password for {resetPasswordUser?.firstName} {resetPasswordUser?.lastName} ({resetPasswordUser?.email}).
+              They will need to use this new password on their next login.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label htmlFor="new-password">New Password</Label>
+              <div className="relative">
+                <Input
+                  id="new-password"
+                  type={showNewPassword ? "text" : "password"}
+                  placeholder="Min. 8 characters"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                  onClick={() => setShowNewPassword(!showNewPassword)}
+                >
+                  {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              {newPassword && newPassword.length < 8 && (
+                <p className="text-xs text-red-500">Password must be at least 8 characters</p>
+              )}
+            </div>
+          </div>
+          <div className="flex justify-end space-x-2">
+            <Button variant="outline" onClick={() => { setResetPasswordUser(null); setNewPassword(""); }}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => resetPasswordUser && resetPasswordMutation.mutate({ userId: resetPasswordUser.id, password: newPassword })}
+              disabled={newPassword.length < 8 || resetPasswordMutation.isPending}
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+            >
+              {resetPasswordMutation.isPending ? "Resetting..." : "Reset Password"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

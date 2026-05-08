@@ -235,6 +235,47 @@ export function setupLocalAuth(app: Express) {
     }
   });
 
+  app.post('/api/auth/change-password', authRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const userId = (req.session as any).nativeUserId;
+      if (!userId) {
+        return res.status(401).json({ message: 'Not authenticated' });
+      }
+
+      const { currentPassword, newPassword } = req.body;
+      if (!currentPassword || !newPassword) {
+        return res.status(400).json({ message: 'Current password and new password are required' });
+      }
+      if (newPassword.length < 8) {
+        return res.status(400).json({ message: 'New password must be at least 8 characters' });
+      }
+
+      const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+      if (!user) {
+        return res.status(404).json({ message: 'User not found' });
+      }
+
+      const passwordHash = (user as any).passwordHash;
+      if (!passwordHash) {
+        return res.status(400).json({ message: 'Account uses SSO — password change not applicable' });
+      }
+
+      const valid = await verifyPassword(currentPassword, passwordHash);
+      if (!valid) {
+        return res.status(401).json({ message: 'Current password is incorrect' });
+      }
+
+      const newHash = await hashPassword(newPassword);
+      await storage.updateUser(userId, { passwordHash: newHash } as any);
+
+      authLog.info('Password changed', { userId });
+      res.json({ success: true, message: 'Password changed successfully' });
+    } catch (error: any) {
+      authLog.error('Change password error:', { error: error?.message });
+      res.status(500).json({ message: 'Failed to change password' });
+    }
+  });
+
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     (req.session as any).nativeUserId = undefined;
     req.session.destroy((err) => {
