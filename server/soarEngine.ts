@@ -1,5 +1,6 @@
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
+import { createHash } from "crypto";
 const slog = createChildLogger("soar");
 
 // SSRF guard for SOAR api_call and send_notification webhook URLs
@@ -239,15 +240,33 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       case "enrichment": {
-        const ioc = config.ioc || context.triggerData?.sourceIp;
+        const ioc = config.ioc || context.triggerData?.sourceIp || context.triggerData?.hostname;
         if (!ioc) throw new Error("No IOC specified for enrichment");
-        // Query local IOC database
-        const iocResults = await storage.searchIocs?.() || [];
+        // Query local IOC database for matching entries
+        const iocRows = await db.execute(sql`
+          SELECT value, type, threat_level, description, source, confidence, tags, first_seen, last_seen
+          FROM ioc_entries
+          WHERE (tenant_id = ${context.tenantId} OR tenant_id IS NULL)
+            AND LOWER(value) = LOWER(${ioc})
+          ORDER BY confidence DESC
+          LIMIT 5
+        `).catch(() => ({ rows: [] }));
+        const matches = ((iocRows as any).rows ?? []);
         output = {
           ioc,
-          localMatches: iocResults.length,
-          message: `Enrichment lookup completed for ${ioc}`,
+          found: matches.length > 0,
+          matches: matches.map((r: any) => ({
+            type: r.type, threatLevel: r.threat_level,
+            confidence: r.confidence, source: r.source,
+            description: r.description,
+          })),
+          maxThreatLevel: matches[0]?.threat_level || null,
+          message: matches.length > 0
+            ? `IOC ${ioc} found in threat intel: ${matches[0].threat_level} severity (${matches[0].source})`
+            : `IOC ${ioc} not found in local threat intel`,
         };
+        // Expose enrichment result to downstream steps
+        context.enrichmentResult = output;
         break;
       }
 
@@ -614,6 +633,9 @@ export async function checkPlaybookTriggers(
       )
     );
 
+    // Execute higher-priority playbooks first
+    playbooks.sort((a: any, b: any) => ((b.priority || 0) - (a.priority || 0)));
+
     for (const playbook of playbooks) {
       const conditions = (playbook.triggerConditions || {}) as any;
       const severityRank: Record<string, number> = { low: 1, medium: 2, high: 3, critical: 4 };
@@ -654,19 +676,33 @@ export async function checkPlaybookTriggers(
         if (Date.now() - playbook.lastExecutedAt.getTime() < cooldownMs) continue;
       }
 
-      // Dedup guard: skip if this playbook already fired for this entity in the last 5 minutes.
-      // Prevents two cluster workers from both executing the same playbook for the same alert.
+      // Dedup guard: use an advisory lock to prevent two cluster workers from both
+      // executing the same playbook for the same entity in the same 5-minute window.
+      // pg_try_advisory_xact_lock is transaction-scoped so the lock releases on commit.
       if (entity.id) {
-        const recentExec = await db.execute(sql`
-          SELECT id FROM soar_playbook_executions
-          WHERE playbook_id        = ${playbook.id}
-            AND trigger_entity_id  = ${entity.id}
-            AND trigger_entity_type = ${entityType}
-            AND created_at         >= NOW() - INTERVAL '5 minutes'
-          LIMIT 1
-        `);
-        const recentRows = (recentExec as any).rows ?? (recentExec as any) ?? [];
-        if (recentRows.length > 0) continue;
+        const bucket = Math.floor(Date.now() / (5 * 60_000));
+        const dedupKey = `soar:${playbook.id}:${entity.id}:${bucket}`;
+        const lockInt = parseInt(
+          createHash("sha256").update(dedupKey).digest("hex").slice(0, 15), 16
+        ) % 9007199254740991;
+
+        let claimed = false;
+        await db.transaction(async (tx: any) => {
+          const lockRes = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(${lockInt})`);
+          if (!(lockRes as any).rows?.[0]?.pg_try_advisory_xact_lock) return; // another worker holds it
+
+          const recent = await tx.execute(sql`
+            SELECT id FROM soar_playbook_executions
+            WHERE playbook_id         = ${playbook.id}
+              AND trigger_entity_id   = ${entity.id}
+              AND trigger_entity_type = ${entityType}
+              AND created_at          >= NOW() - INTERVAL '5 minutes'
+            LIMIT 1
+          `);
+          if (((recent as any).rows ?? []).length === 0) claimed = true;
+        }).catch(() => { /* lock contention — another worker claimed it */ });
+
+        if (!claimed) continue;
       }
 
       // Execute playbook asynchronously

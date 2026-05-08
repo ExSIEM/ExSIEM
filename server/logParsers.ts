@@ -155,11 +155,19 @@ function parseCEF(line: string): NormalizedLog | null {
 
   const extensions: Record<string, string> = {};
   const extStr = m[8];
-  // Parse key=value pairs (CEF extension format)
-  const kvRe = /(\w+)=((?:[^=](?!(?:\w+=)))*)/g;
-  let kv;
-  while ((kv = kvRe.exec(extStr)) !== null) {
-    extensions[kv[1]] = kv[2].trim();
+  // Parse CEF extension key=value pairs.
+  // Strategy: find all "key=" positions, then slice the value between them.
+  // This correctly handles values that contain spaces, special chars, or "=" signs
+  // as long as they're not followed by another word= boundary.
+  const keyPositions: Array<{ key: string; start: number }> = [];
+  const keyRe = /\b(\w+)=/g;
+  let km: RegExpExecArray | null;
+  while ((km = keyRe.exec(extStr)) !== null) {
+    keyPositions.push({ key: km[1], start: km.index + km[0].length });
+  }
+  for (let ki = 0; ki < keyPositions.length; ki++) {
+    const end = ki + 1 < keyPositions.length ? keyPositions[ki + 1].start - keyPositions[ki + 1].key.length - 1 : extStr.length;
+    extensions[keyPositions[ki].key] = extStr.slice(keyPositions[ki].start, end).trim();
   }
 
   return {
@@ -86868,6 +86876,7 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     return { timestamp: new Date(), source: "unknown", level: "info", category: "unknown", message: "", rawLine: line };
   }
 
+  try {
   // 0. Custom parsers FIRST (user-defined, highest priority)
   if (_customParserHook) {
     const custom = _customParserHook(trimmed, tenantId);
@@ -93419,6 +93428,18 @@ export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
     rawLine: line,
     parserUsed: "raw",
   };
+  } catch {
+    // Parser threw unexpectedly — return the raw line so the pipeline keeps moving
+    return {
+      timestamp: new Date(),
+      source: "unknown",
+      level: "error",
+      category: "parse_error",
+      message: line.substring(0, 2000),
+      rawLine: line,
+      parserUsed: "error",
+    };
+  }
 }
 
 // ── Bulk parser for file uploads ─────────────────────────────────────────────

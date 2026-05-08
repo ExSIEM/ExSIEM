@@ -108,8 +108,9 @@ async function refreshIocCache(): Promise<void> {
     }));
     iocCacheRefreshed = Date.now();
   } catch (err: any) {
-    plog.warn("IOC cache refresh failed — will retry next cycle", { error: err?.message });
-    iocCacheRefreshed = 0; // force retry on next batch
+    plog.warn("IOC cache refresh failed — will retry in 60s", { error: err?.message });
+    // Back-off: retry after 60s rather than on every batch (avoids hammering a broken DB)
+    iocCacheRefreshed = Date.now() - IOC_CACHE_TTL + 60_000;
   }
 }
 
@@ -248,10 +249,10 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "ends_with":     return lower.endsWith(condLower);
     case "regex":         return cond.regex?.test(fieldValue) ?? false;
     case "not_regex":     return !(cond.regex?.test(fieldValue) ?? false);
-    case "gt":            return Number(fieldValue) > Number(cond.value);
-    case "lt":            return Number(fieldValue) < Number(cond.value);
-    case "gte":           return Number(fieldValue) >= Number(cond.value);
-    case "lte":           return Number(fieldValue) <= Number(cond.value);
+    case "gt":  { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
+    case "lt":  { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
+    case "gte": { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
+    case "lte": { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
     case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
     case "not_in":        return !cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
     case "exists":        return raw !== undefined && raw !== null && raw !== "";
@@ -376,20 +377,27 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
     refreshIocCache().catch(err => plog.warn("IOC cache refresh error", { error: (err as any)?.message }));
   }
 
-  // ── 1. Correlation rule evaluation (fast, synchronous per log) ──────────
+  // ── 1. Correlation rule evaluation — all matching rules run simultaneously ──
+  // Evaluate every rule against every log in the batch synchronously (fast),
+  // then fire all threshold checks in parallel so no rule waits for another.
   if (compiledRules.length > 0) {
+    const ruleMatches: Array<{ rule: CompiledRule; log: BatchLogEntry }> = [];
     for (const log of batch) {
       for (const rule of compiledRules) {
-        if (!evaluateRule(log, rule)) continue;
-
-        pipelineStats.correlationMatches++;
-
-        // All rules use fireIfThresholdMet — it serializes via FOR UPDATE SKIP LOCKED
-        // so only one cluster worker fires per time-window, preventing duplicate alerts.
-        fireIfThresholdMet(rule, log).catch((err: any) =>
-          plog.error(" Threshold check failed:", err.message)
-        );
+        if (evaluateRule(log, rule)) ruleMatches.push({ rule, log });
       }
+    }
+    if (ruleMatches.length > 0) {
+      pipelineStats.correlationMatches += ruleMatches.length;
+      // Fire all threshold DB checks simultaneously — each serializes internally
+      // with SELECT FOR UPDATE SKIP LOCKED so cluster workers don't duplicate alerts
+      await Promise.allSettled(
+        ruleMatches.map(({ rule, log }) =>
+          fireIfThresholdMet(rule, log).catch((err: any) =>
+            plog.error(" Threshold check failed:", err.message)
+          )
+        )
+      );
     }
   }
 
@@ -406,16 +414,31 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       if (matchedIoc) {
         const hitIp = srcIp === matchedIoc.value ? srcIp : dstIp;
         pipelineStats.correlationMatches++;
-        db.insert(alerts).values({
-          tenantId,
-          alertNumber: nextAlertNumber(tenantId),
-          title: `IOC Match: ${hitIp}`,
-          description: `IP ${hitIp} matched a known threat indicator. ${matchedIoc.description || ""} Seen in log from ${(log as any).source} (${log.message?.substring(0, 120)}).`,
-          severity: matchedIoc.severity as any || "high",
-          status: "new",
-          category: "intrusion",
-          threatScore: 8,
-        } as any).catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
+        // Fingerprint dedup: one IOC alert per IP per 5-minute window per tenant
+        const iocBucket = Math.floor(Date.now() / (5 * 60_000));
+        const iocFingerprint = createHash("sha256")
+          .update(`${tenantId}:ioc:${hitIp}:${iocBucket}`)
+          .digest("hex").slice(0, 32);
+        db.execute(sql`
+          INSERT INTO alerts (
+            tenant_id, alert_number, title, description,
+            severity, status, category, threat_score,
+            fingerprint, duplicate_count
+          ) VALUES (
+            ${tenantId},
+            ${nextAlertNumber(tenantId)},
+            ${"IOC Match: " + hitIp},
+            ${"IP " + hitIp + " matched a known threat indicator. " + (matchedIoc.description || "") + " Seen in log from " + ((log as any).source || "unknown") + " (" + (log.message?.substring(0, 120) || "") + ")."},
+            ${matchedIoc.severity || "high"},
+            ${"new"},
+            ${"intrusion"},
+            ${8.0},
+            ${iocFingerprint},
+            1
+          )
+          ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
+          DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
+        `).catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
         pipelineStats.alertsCreated++;
       }
     }
@@ -854,7 +877,7 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
           }
         }
       } catch (chErr: any) {
-        // Non-fatal — don't crash pipeline if a notification fails
+        plog.debug("Notification channel delivery failed", { channel: channelType, error: chErr?.message });
       }
     }
   } catch (err: any) {
