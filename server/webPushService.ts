@@ -11,6 +11,8 @@ interface PushPayload {
   url?: string;
   icon?: string;
   badge?: string;
+  severity?: string;
+  alertId?: string;
 }
 
 let initialized = false;
@@ -66,6 +68,8 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
     body: payload.body,
     icon: payload.icon || "/exsiem-icon.png",
     badge: payload.badge || "/favicon.png",
+    severity: payload.severity || "medium",
+    alertId: payload.alertId || null,
     data: { url: payload.url || "/offenses" },
   });
 

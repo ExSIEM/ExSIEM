@@ -906,6 +906,8 @@ async function createAutomaticOffense(insight: any, tenant: Tenant, uploadedFile
         title: `New ${offense.severity?.toUpperCase()} Offense`,
         body: offense.title,
         url: `/offenses`,
+        severity: offense.severity,
+        alertId: offense.id,
       }).catch(() => {});
     }
 
@@ -4274,6 +4276,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           title: `New ${offense.severity?.toUpperCase()} Offense`,
           body: offense.title,
           url: `/offenses`,
+          severity: offense.severity,
+          alertId: offense.id,
         }).catch(() => {});
       }
 

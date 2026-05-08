@@ -225,7 +225,12 @@ export class LogStorageService {
 
   private decryptDek(encryptedKey: string): Buffer {
     const masterKey = Buffer.from(this.getMasterEncryptionKey(), "utf8");
-    const encryptedData: EncryptedData = JSON.parse(encryptedKey);
+    let encryptedData: EncryptedData;
+    try {
+      encryptedData = JSON.parse(encryptedKey);
+    } catch {
+      throw new Error("Corrupted encryption key data: invalid JSON");
+    }
     return this.decrypt(encryptedData, masterKey);
   }
 
@@ -256,7 +261,12 @@ export class LogStorageService {
 
   async decryptLogData(encryptedData: Buffer, tenantId: string): Promise<Buffer> {
     const headerLength = encryptedData.readUInt32BE(0);
-    const header = JSON.parse(encryptedData.subarray(4, 4 + headerLength).toString());
+    let header: any;
+    try {
+      header = JSON.parse(encryptedData.subarray(4, 4 + headerLength).toString());
+    } catch {
+      throw new Error("Corrupted log data: invalid encryption header");
+    }
     
     const key = await (this.storage as any).getLogEncryptionKeyById(header.keyId);
     if (!key) {
@@ -306,7 +316,15 @@ export class LogStorageService {
 
   private deserializeFromNDJSON(data: Buffer): SecurityLog[] {
     const lines = data.toString("utf8").split("\n").filter(l => l.trim());
-    return lines.map(line => JSON.parse(line));
+    const results: SecurityLog[] = [];
+    for (const line of lines) {
+      try {
+        results.push(JSON.parse(line));
+      } catch {
+        // Skip corrupted lines rather than crashing the whole batch
+      }
+    }
+    return results;
   }
 
   private generateObjectKey(
