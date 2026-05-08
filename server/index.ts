@@ -46,7 +46,8 @@ import { startAttackChainAnalyzer } from "./attackChainPredictor";
 import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
 import { registerBreachCalculatorRoutes } from "./breachCalculator";
 import { registerSOCGamificationRoutes } from "./socGamificationRoutes";
-import { registerCommunityRoutes, startCommunitySyncCycle } from "./communityThreatNetwork";
+import { startCommunitySyncCycle } from "./communityThreatNetwork";
+import { registerCommunityRoutes } from "./communityRoutes";
 import { registerMitreCoverageRoutes } from "./mitreCoverageRoutes";
 import { registerExecutiveRiskRoutes } from "./executiveRiskRoutes";
 import { startSupplyChainMonitor } from "./supplyChainMonitor";
@@ -58,6 +59,7 @@ import { initAILoadBalancer, registerAIPoolRoutes } from "./aiEndpointPool";
 import { startHeartbeatCycle } from "./ingestForwarder";
 import { startFleetMonitor } from "./fleetMonitor";
 import { registerFleetRoutes } from "./fleetRoutes";
+import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -102,6 +104,9 @@ async function startServer(): Promise<void> {
   app.use(auditMiddleware);
   app.use(performanceMiddleware);
   app.use(PerformanceMonitor.apiPerformanceMiddleware());
+
+  // Register update routes early (before catch-all /api handlers in registerRoutes)
+  registerUpdateRoutes(app);
 
   // Register deception traps before main routes so honeypot paths fire first
   initDeceptionEngine(app);
@@ -282,6 +287,9 @@ async function startServer(): Promise<void> {
 
       // Start fleet monitor (polls all nodes every 30s for metrics)
       startFleetMonitor();
+
+      // Start update checker (polls GitHub releases every 6h)
+      initUpdateChecker();
     }
 
     // Start ingest-mode heartbeat + log forwarding (only runs when EXSIEM_MODE=ingest)

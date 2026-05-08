@@ -1,0 +1,544 @@
+import type { Express } from "express";
+import { EventEmitter } from "events";
+import { spawn } from "child_process";
+import * as fs from "fs";
+import * as path from "path";
+import { db } from "./db";
+import { sql } from "drizzle-orm";
+import { isAuthenticated } from "./auth";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("update-service");
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+interface UpdateStatus {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  checkedAt: string;
+  channel: "stable" | "unknown";
+}
+
+interface ClusterUpdateResult {
+  success: boolean;
+  nodes: Array<{
+    nodeId: string;
+    nodeName: string;
+    nodeType: string;
+    success: boolean;
+    error?: string;
+  }>;
+}
+
+// ── Module-level state ────────────────────────────────────────────────────────
+
+let cachedUpdateStatus: UpdateStatus | null = null;
+const updateEmitter = new EventEmitter();
+updateEmitter.setMaxListeners(50);
+
+// ── Helper: read current version ──────────────────────────────────────────────
+
+function readCurrentVersion(): string {
+  const candidates: string[] = [];
+
+  if (process.env.INSTALL_DIR) {
+    candidates.push(path.join(process.env.INSTALL_DIR, "VERSION"));
+  }
+  candidates.push(path.join(process.cwd(), "VERSION"));
+
+  for (const candidate of candidates) {
+    try {
+      const content = fs.readFileSync(candidate, "utf8").trim();
+      if (content) return content;
+    } catch {
+      // try next
+    }
+  }
+
+  return "unknown";
+}
+
+// ── Helper: semver comparison ─────────────────────────────────────────────────
+
+function isNewerVersion(latest: string, current: string): boolean {
+  const parseParts = (v: string): number[] =>
+    v
+      .replace(/^v/, "")
+      .split(".")
+      .map((p) => parseInt(p, 10) || 0);
+
+  const latestParts = parseParts(latest);
+  const currentParts = parseParts(current);
+  const len = Math.max(latestParts.length, currentParts.length);
+
+  for (let i = 0; i < len; i++) {
+    const l = latestParts[i] ?? 0;
+    const c = currentParts[i] ?? 0;
+    if (l > c) return true;
+    if (l < c) return false;
+  }
+  return false;
+}
+
+// ── checkForUpdates ───────────────────────────────────────────────────────────
+
+export async function checkForUpdates(): Promise<UpdateStatus> {
+  const currentVersion = readCurrentVersion();
+  const checkedAt = new Date().toISOString();
+
+  let latestVersion: string | null = null;
+  let releaseNotes: string | null = null;
+  let releaseUrl: string | null = null;
+  let updateAvailable = false;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+
+    let response: Response;
+    try {
+      response = await fetch(
+        "https://api.github.com/repos/Arkus626/ExSIEM-fixed/releases/latest",
+        {
+          signal: controller.signal,
+          headers: {
+            "User-Agent": "ExSIEM-UpdateChecker/2.0",
+          },
+        }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      log.warn(`GitHub releases API returned ${response.status}`);
+    } else {
+      const data = (await response.json()) as {
+        tag_name?: string;
+        body?: string;
+        html_url?: string;
+      };
+
+      if (data.tag_name) {
+        latestVersion = data.tag_name.replace(/^v/, "");
+        releaseNotes = data.body ?? null;
+        releaseUrl = data.html_url ?? null;
+        updateAvailable =
+          currentVersion !== "unknown" &&
+          isNewerVersion(latestVersion, currentVersion);
+      }
+    }
+  } catch (err: any) {
+    log.warn("Failed to check for updates:", { error: err?.message });
+  }
+
+  const status: UpdateStatus = {
+    currentVersion,
+    latestVersion,
+    updateAvailable,
+    releaseNotes,
+    releaseUrl,
+    checkedAt,
+    channel: latestVersion ? "stable" : "unknown",
+  };
+
+  cachedUpdateStatus = status;
+  return status;
+}
+
+// ── triggerSelfUpdate ─────────────────────────────────────────────────────────
+
+export async function triggerSelfUpdate(opts?: {
+  onProgress?: (line: string) => void;
+}): Promise<{ success: boolean; error?: string }> {
+  const onProgress = opts?.onProgress ?? (() => {});
+
+  // Find the update script
+  const scriptCandidates = [
+    "/usr/local/bin/exsiem-update",
+    "/opt/exsiem/exsiem-update.sh",
+  ];
+
+  let resolvedScript: string | null = null;
+  for (const candidate of scriptCandidates) {
+    if (fs.existsSync(candidate)) {
+      resolvedScript = candidate;
+      break;
+    }
+  }
+
+  let spawnArgs: [string, string[]] ;
+  if (resolvedScript) {
+    spawnArgs = ["bash", [resolvedScript]];
+    onProgress(`Using update script: ${resolvedScript}`);
+  } else {
+    // Fallback: git pull + npm run build
+    onProgress("No update script found, falling back to git pull + npm run build");
+    spawnArgs = [
+      "bash",
+      ["-c", "git pull && npm run build"],
+    ];
+  }
+
+  return new Promise((resolve) => {
+    const child = spawn(spawnArgs[0], spawnArgs[1], {
+      cwd: process.cwd(),
+      env: process.env,
+    });
+
+    const handleLine = (data: Buffer) => {
+      const lines = data.toString().split("\n");
+      for (const line of lines) {
+        const trimmed = line.trimEnd();
+        if (trimmed) {
+          onProgress(trimmed);
+        }
+      }
+    };
+
+    child.stdout.on("data", handleLine);
+    child.stderr.on("data", handleLine);
+
+    child.on("close", (code) => {
+      if (code === 0) {
+        onProgress("Update completed successfully. Restarting in 3 seconds...");
+        setTimeout(() => process.exit(0), 3000);
+        resolve({ success: true });
+      } else {
+        const errMsg = `Update script exited with code ${code}`;
+        onProgress(`ERROR: ${errMsg}`);
+        resolve({ success: false, error: errMsg });
+      }
+    });
+
+    child.on("error", (err) => {
+      const errMsg = `Failed to spawn update process: ${err.message}`;
+      onProgress(`ERROR: ${errMsg}`);
+      resolve({ success: false, error: errMsg });
+    });
+  });
+}
+
+// ── triggerClusterUpdate ──────────────────────────────────────────────────────
+
+export async function triggerClusterUpdate(opts: {
+  onProgress?: (msg: string) => void;
+}): Promise<ClusterUpdateResult> {
+  const onProgress = opts.onProgress ?? (() => {});
+  const results: ClusterUpdateResult["nodes"] = [];
+
+  onProgress("Starting cluster update...");
+
+  // Fetch all online nodes
+  let rows: Array<{
+    id: string;
+    node_name: string;
+    node_type: string;
+    ip_address: string;
+    port: number;
+  }> = [];
+
+  try {
+    const result = await db.execute(sql`
+      SELECT id, node_name, node_type, ip_address, port
+      FROM cluster_nodes
+      WHERE status = 'online'
+      ORDER BY
+        CASE node_type
+          WHEN 'database' THEN 1
+          WHEN 'ingest'   THEN 2
+          WHEN 'manager'  THEN 3
+          ELSE 4
+        END
+    `);
+    rows = result.rows as typeof rows;
+  } catch (err: any) {
+    log.error("Failed to fetch cluster nodes:", { error: err?.message });
+    onProgress(`ERROR: Failed to fetch cluster nodes: ${err?.message}`);
+    return { success: false, nodes: [] };
+  }
+
+  onProgress(`Found ${rows.length} online node(s).`);
+
+  // Separate manager from non-manager nodes
+  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager");
+  const managerNodes = rows.filter((r) => r.node_type === "manager");
+
+  const clusterKey = process.env.CLUSTER_KEY ?? "";
+
+  // Update non-manager nodes one at a time
+  for (const node of nonManagerNodes) {
+    onProgress(`Updating node: ${node.node_name} (${node.node_type}) @ ${node.ip_address}:${node.port}`);
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5 * 60 * 1000); // 5 minutes
+
+      let fetchResponse: Response;
+      try {
+        fetchResponse = await fetch(
+          `http://${node.ip_address}:${node.port}/api/system/update`,
+          {
+            method: "POST",
+            signal: controller.signal,
+            headers: {
+              "x-cluster-key": clusterKey,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ selfOnly: true }),
+          }
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (fetchResponse.ok) {
+        const body = (await fetchResponse.json()) as { success?: boolean };
+        if (body.success !== false) {
+          onProgress(`  ✓ Node ${node.node_name} updated successfully.`);
+          results.push({
+            nodeId: node.id,
+            nodeName: node.node_name,
+            nodeType: node.node_type,
+            success: true,
+          });
+        } else {
+          const errMsg = "Node returned success:false";
+          onProgress(`  ✗ Node ${node.node_name} failed: ${errMsg}`);
+          results.push({
+            nodeId: node.id,
+            nodeName: node.node_name,
+            nodeType: node.node_type,
+            success: false,
+            error: errMsg,
+          });
+        }
+      } else {
+        const errMsg = `HTTP ${fetchResponse.status}`;
+        onProgress(`  ✗ Node ${node.node_name} failed: ${errMsg}`);
+        results.push({
+          nodeId: node.id,
+          nodeName: node.node_name,
+          nodeType: node.node_type,
+          success: false,
+          error: errMsg,
+        });
+      }
+    } catch (err: any) {
+      const errMsg = err?.message ?? "Unknown error";
+      onProgress(`  ✗ Node ${node.node_name} failed: ${errMsg}`);
+      results.push({
+        nodeId: node.id,
+        nodeName: node.node_name,
+        nodeType: node.node_type,
+        success: false,
+        error: errMsg,
+      });
+    }
+  }
+
+  // Update manager nodes (self) last
+  for (const node of managerNodes) {
+    onProgress(`Updating manager node (self): ${node.node_name}`);
+    const selfResult = await triggerSelfUpdate({ onProgress });
+    results.push({
+      nodeId: node.id,
+      nodeName: node.node_name,
+      nodeType: node.node_type,
+      success: selfResult.success,
+      error: selfResult.error,
+    });
+  }
+
+  // If no manager node in the list, still update self
+  if (managerNodes.length === 0) {
+    onProgress("Updating this manager node (self)...");
+    await triggerSelfUpdate({ onProgress });
+  }
+
+  const overallSuccess = results.every((r) => r.success);
+  onProgress(overallSuccess ? "Cluster update complete." : "Cluster update finished with some errors.");
+
+  return { success: overallSuccess, nodes: results };
+}
+
+// ── initUpdateChecker ─────────────────────────────────────────────────────────
+
+export function initUpdateChecker(): void {
+  const SIX_HOURS = 6 * 60 * 60 * 1000;
+
+  // First check after 30 seconds
+  setTimeout(() => {
+    checkForUpdates()
+      .then((status) => {
+        if (status.updateAvailable) {
+          log.info(`Update available: ${status.currentVersion} → ${status.latestVersion}`);
+        } else {
+          log.info(`Running current version: ${status.currentVersion}`);
+        }
+      })
+      .catch((err) => log.error("Initial update check failed:", { error: err?.message }));
+  }, 30_000);
+
+  // Then every 6 hours
+  setInterval(() => {
+    checkForUpdates().catch((err) =>
+      log.error("Periodic update check failed:", { error: err?.message })
+    );
+  }, SIX_HOURS);
+
+  log.info("Update checker initialized (first check in 30s, then every 6h)");
+}
+
+// ── registerUpdateRoutes ──────────────────────────────────────────────────────
+
+export function registerUpdateRoutes(app: Express): void {
+
+  // ── GET /api/system/version ────────────────────────────────────────────────
+  // No auth required
+  app.get("/api/system/version", async (_req: any, res) => {
+    try {
+      const version = readCurrentVersion();
+      const mode = process.env.EXSIEM_MODE ?? "standalone";
+
+      let nodeCount: number | undefined;
+      try {
+        const result = await db.execute(sql`
+          SELECT COUNT(*)::int AS cnt FROM cluster_nodes WHERE status = 'online'
+        `);
+        const row = (result.rows as Array<{ cnt: number }>)[0];
+        nodeCount = row?.cnt ?? 0;
+      } catch {
+        // not critical
+      }
+
+      return res.json({ version, mode, nodeCount });
+    } catch (err: any) {
+      log.error("Error in /api/system/version:", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // ── GET /api/system/update-status ─────────────────────────────────────────
+  app.get("/api/system/update-status", isAuthenticated, async (_req: any, res) => {
+    try {
+      const status = cachedUpdateStatus ?? (await checkForUpdates());
+      return res.json(status);
+    } catch (err: any) {
+      log.error("Error in /api/system/update-status:", { error: err?.message });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  // ── POST /api/system/update ────────────────────────────────────────────────
+  // Auth: isAuthenticated OR valid x-cluster-key
+  app.post("/api/system/update", async (req: any, res) => {
+    // Auth check: cluster key OR session
+    const clusterKey = process.env.CLUSTER_KEY;
+    const providedKey = req.headers["x-cluster-key"] as string | undefined;
+    const hasValidClusterKey = clusterKey && providedKey === clusterKey;
+
+    if (!hasValidClusterKey) {
+      // Fall through to session auth
+      const isAuth = await new Promise<boolean>((resolve) => {
+        isAuthenticated(req, res, () => resolve(true));
+      });
+      if (!isAuth) {
+        // isAuthenticated already sent the response
+        return;
+      }
+    }
+
+    const { selfOnly } = (req.body ?? {}) as { selfOnly?: boolean };
+
+    res.status(202).json({ started: true });
+
+    // Background update
+    const broadcastLine = (line: string) => {
+      updateEmitter.emit("line", line);
+    };
+
+    if (selfOnly) {
+      triggerSelfUpdate({ onProgress: broadcastLine }).then((result) => {
+        updateEmitter.emit("done", result);
+      });
+    } else {
+      triggerSelfUpdate({ onProgress: broadcastLine }).then((result) => {
+        updateEmitter.emit("done", result);
+      });
+    }
+  });
+
+  // ── GET /api/system/update/stream ─────────────────────────────────────────
+  app.get("/api/system/update/stream", isAuthenticated, (req: any, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+
+    const sendLine = (line: string) => {
+      res.write(`data: ${line}\n\n`);
+    };
+
+    const sendDone = (result: { success: boolean; error?: string }) => {
+      if (result.success) {
+        res.write(`data: ${JSON.stringify({ done: true, success: true })}\n\n`);
+      } else {
+        res.write(
+          `data: ${JSON.stringify({ done: true, success: false, error: result.error ?? "Unknown error" })}\n\n`
+        );
+      }
+      res.end();
+    };
+
+    updateEmitter.on("line", sendLine);
+    updateEmitter.once("done", sendDone);
+
+    req.on("close", () => {
+      updateEmitter.off("line", sendLine);
+      updateEmitter.off("done", sendDone);
+    });
+  });
+
+  // ── POST /api/system/cluster-update ───────────────────────────────────────
+  app.post("/api/system/cluster-update", isAuthenticated, (_req: any, res) => {
+    res.status(202).json({ started: true });
+
+    const broadcastLine = (msg: string) => {
+      updateEmitter.emit("line", msg);
+    };
+
+    triggerClusterUpdate({ onProgress: broadcastLine }).then((result) => {
+      updateEmitter.emit("done", { success: result.success });
+    });
+  });
+
+  // ── GET /api/system/update/history ────────────────────────────────────────
+  app.get("/api/system/update/history", isAuthenticated, (_req: any, res) => {
+    const logPaths = [
+      "/var/log/exsiem-installer/update.log",
+      "/tmp/exsiem-update.log",
+    ];
+
+    let logContent: string | null = null;
+    for (const logPath of logPaths) {
+      try {
+        if (fs.existsSync(logPath)) {
+          const full = fs.readFileSync(logPath, "utf8");
+          const lines = full.split("\n");
+          logContent = lines.slice(-200).join("\n");
+          break;
+        }
+      } catch {
+        // try next
+      }
+    }
+
+    return res.json({ log: logContent ?? "" });
+  });
+
+  log.info("Update routes registered");
+}
