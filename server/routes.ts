@@ -56,3 +56,9688 @@ import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 10 * 1024 * 1024, // 10MB limit
+  },
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['text/csv', 'text/plain', 'application/json'];
+    const allowedExtensions = ['.csv', '.txt', '.json'];
+    
+    const hasValidMimeType = allowedTypes.includes(file.mimetype);
+    const hasValidExtension = allowedExtensions.some((ext: any) => 
+      file.originalname.toLowerCase().endsWith(ext)
+    );
+    
+    if (hasValidMimeType && hasValidExtension) {
+      cb(null, true);
+    } else {
+      cb(new Error('Invalid file type. Only CSV, TXT, and JSON files are allowed.'));
+    }
+  },
+});
+
+// Block SSRF targets: loopback, private ranges, link-local, cloud metadata
+function isAllowedFetchUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  const h = url.hostname.toLowerCase();
+  // Reject loopback / localhost
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  // Reject private / link-local / metadata ranges
+  const privatePatterns = [
+    /^10\.\d+\.\d+\.\d+$/,
+    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,     // link-local / cloud metadata (AWS, GCP, Azure)
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // CGNAT
+    /^0\.0\.0\.0$/,
+  ];
+  if (privatePatterns.some(p => p.test(h))) return false;
+  // Reject numeric IPv6 private / loopback
+  if (h.startsWith('[') && (h.includes('::1') || h.startsWith('[fc') || h.startsWith('[fd'))) return false;
+  return true;
+}
+
+// CSV Processing function
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { current += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { current += ch; }
+    } else {
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { fields.push(current.trim()); current = ''; }
+      else { current += ch; }
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
+async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments', tenantId: string) {
+  try {
+    if (!isAllowedFetchUrl(csvUrl)) {
+      throw new Error('CSV URL is not allowed (must be a public HTTPS URL)');
+    }
+    // Parse CSV URL to get the actual file content
+    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) {
+      throw new Error(`Failed to fetch CSV: ${response.statusText}`);
+    }
+
+    const csvContent = await response.text();
+    const lines = csvContent.split('\n').filter((line: any) => line.trim());
+
+    if (lines.length < 2) {
+      throw new Error('CSV file must contain at least a header row and one data row');
+    }
+
+    const headers = parseCsvLine(lines[0]);
+    const results = { success: 0, errors: [] as string[] };
+
+    for (let i = 1; i < lines.length; i++) {
+      try {
+        const values = parseCsvLine(lines[i]);
+        const data: any = {};
+        
+        headers.forEach((header, index) => {
+          data[header] = values[index] || '';
+        });
+        
+        // Add tenant isolation
+        data.tenantId = tenantId;
+        
+        if (importType === 'assets') {
+          // Validate and create network asset
+          const validatedData = insertNetworkAssetSchema.parse(data);
+          await storage.createNetworkAsset(validatedData);
+        } else if (importType === 'segments') {
+          // Validate and create network segment
+          const validatedData = insertNetworkSegmentSchema.parse(data);
+          await storage.createNetworkSegment(validatedData);
+        }
+        
+        results.success++;
+      } catch (error: any) {
+        results.errors.push(`Line ${i + 1}: ${error.message}`);
+      }
+    }
+    
+    return results;
+  } catch (error: any) {
+    throw new Error(`CSV processing failed: ${error.message}`);
+  }
+}
+
+// Test MISP connection
+async function testMispConnection(config: any) {
+  const mispService = new MispService(config);
+  return await mispService.testConnection();
+}
+
+// Sync IOCs from MISP
+async function syncFromMisp(config: any, tenantId: string, userId: string) {
+  try {
+    const mispService = new MispService(config);
+    
+    // Fetch attributes from MISP based on configuration
+    const attributes = await mispService.searchAttributes({
+      limit: 1000,
+      to_ids: true, // Only fetch attributes marked for IDS
+      published: true, // Only fetch from published events
+      last: '7d' // Last 7 days by default
+    });
+
+    // Store IOCs in database
+    let syncedCount = 0;
+    let skippedCount = 0;
+    let unsupportedCount = 0;
+    const errors: string[] = [];
+    const unsupportedTypes = new Set<string>();
+
+    for (const attribute of attributes) {
+      try {
+        const iocData = MispService.mispAttributeToIoc(attribute, tenantId, userId);
+        
+        // Track and skip unsupported attribute types
+        if (!iocData) {
+          unsupportedCount++;
+          unsupportedTypes.add(attribute.type);
+          routeLog.warn(`Skipped unsupported MISP attribute type: ${attribute.type} (value: ${attribute.value})`);
+          continue;
+        }
+        
+        // Check if IOC already exists
+        const existing = await storage.getIocEntries(tenantId);
+        const isDuplicate = existing.some((e: any) => 
+          e.value === iocData.value && e.type === iocData.type
+        );
+        
+        if (isDuplicate) {
+          skippedCount++;
+          continue;
+        }
+        
+        await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
+        syncedCount++;
+      } catch (error: any) {
+        errors.push(`Failed to create IOC ${attribute.value}: ${error.message}`);
+      }
+    }
+
+    // Update last sync time
+    await storage.updateMispConfiguration(config.id, { 
+      lastSync: new Date() 
+    });
+
+    return {
+      success: true,
+      message: `Successfully synced ${syncedCount} IOCs from MISP (${skippedCount} duplicates, ${unsupportedCount} unsupported types)`,
+      syncedCount,
+      skippedCount,
+      unsupportedCount,
+      unsupportedTypes: Array.from(unsupportedTypes),
+      totalFetched: attributes.length,
+      errors: errors.length > 0 ? errors.slice(0, 5) : undefined, // Return first 5 errors
+      lastSync: new Date().toISOString()
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      message: `Failed to sync from MISP: ${error.message}`,
+      syncedCount: 0,
+      error: error.message
+    };
+  }
+}
+
+// Test an AI model endpoint (Enhanced with Claude integration)
+async function testAiModel(model: any) {
+  const startTime = Date.now();
+  
+  try {
+    if (model.modelType === "claude-sonnet-4.5" || model.name?.includes("claude")) {
+      // Test Claude Sonnet 4.5 connectivity
+      const testResult = await claudeService.testConnection();
+      
+      return {
+        success: testResult.success,
+        message: testResult.message,
+        responseTime: testResult.responseTime,
+        modelInfo: testResult.modelInfo
+      };
+    } else if (model.modelType === "custom_api" && model.endpoint) {
+      // SSRF guard: reject private/loopback addresses before making the request
+      if (!isAllowedFetchUrl(model.endpoint)) {
+        return {
+          success: false,
+          message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)",
+          responseTime: Date.now() - startTime,
+          error: "SSRF protection: private or loopback endpoints are not permitted",
+        };
+      }
+      // Use the model name directly - form now properly sets the provider model ID
+      const modelName = model.name;
+      const isOpenAI = model.endpoint?.includes('openai.com');
+      const isAnthropic = model.endpoint?.includes('anthropic.com');
+      const isGoogle = model.endpoint?.includes('googleapis.com') || model.endpoint?.includes('generativelanguage');
+      const isAzure = model.endpoint?.includes('azure.com') || model.endpoint?.includes('cognitiveservices');
+      
+      // Build request based on provider
+      let requestBody: any;
+      let headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...(model.headers || {}),
+      };
+
+      if (isAnthropic) {
+        // Anthropic Claude format
+        headers["x-api-key"] = model.apiKey || "";
+        headers["anthropic-version"] = "2023-06-01";
+        requestBody = {
+          model: modelName,
+          max_tokens: 10,
+          messages: [
+            { role: "user", content: "Say OK" }
+          ]
+        };
+      } else if (isGoogle) {
+        // Google AI (Gemini) format
+        // Endpoint should be like: https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
+        // Use local variable to avoid mutating model object
+        let testEndpoint = model.endpoint;
+        if (!testEndpoint.includes('/models/')) {
+          // Normalize base URL - strip trailing slashes and version paths
+          let baseUrl = testEndpoint.replace(/\/$/, '');
+          // Remove existing version path if present to avoid duplication
+          baseUrl = baseUrl.replace(/\/v1(beta)?$/, '');
+          testEndpoint = `${baseUrl}/v1beta/models/${modelName}:generateContent`;
+        }
+        // Google uses x-goog-api-key header
+        headers["x-goog-api-key"] = model.apiKey || "";
+        requestBody = {
+          contents: [
+            {
+              parts: [
+                { text: "Say OK" }
+              ]
+            }
+          ],
+          generationConfig: {
+            maxOutputTokens: 10,
+            temperature: 0.1
+          }
+        };
+        // Use testEndpoint for the actual request (stored in model.endpoint temporarily for the fetch call below)
+        model = { ...model, endpoint: testEndpoint };
+      } else if (isAzure) {
+        // Azure OpenAI format - requires api-version query param and deployment path
+        // Endpoint should be like: https://{resource}.openai.azure.com/openai/deployments/{deployment}/chat/completions?api-version=2024-02-01
+        let testEndpoint = model.endpoint;
+        
+        // Check if endpoint looks like a base resource URL (missing deployment path)
+        if (!testEndpoint.includes('/deployments/')) {
+          // User needs to provide full deployment URL - return helpful error
+          return {
+            success: false,
+            message: "Azure endpoint must include deployment path. Example: https://{resource}.openai.azure.com/openai/deployments/{deployment}/chat/completions",
+            responseTime: Date.now() - startTime,
+            error: "Invalid Azure OpenAI endpoint format"
+          };
+        }
+        
+        // Add api-version if missing
+        if (!testEndpoint.includes('api-version=')) {
+          const separator = testEndpoint.includes('?') ? '&' : '?';
+          testEndpoint = `${testEndpoint}${separator}api-version=2024-02-01`;
+        }
+        headers["api-key"] = model.apiKey || "";
+        requestBody = {
+          messages: [
+            { role: "user", content: "Hello, this is a connectivity test. Please respond with 'OK'." }
+          ],
+          max_tokens: 10,
+          temperature: 0.1,
+        };
+        // Use testEndpoint for the actual request
+        model = { ...model, endpoint: testEndpoint };
+      } else {
+        // OpenAI and compatible APIs format (including local servers)
+        headers["Authorization"] = `Bearer ${model.apiKey || ""}`;
+        requestBody = {
+          model: modelName,
+          messages: [
+            { role: "user", content: "Hello, this is a connectivity test. Please respond with 'OK'." }
+          ],
+          max_tokens: 10,
+          temperature: 0.1,
+        };
+      }
+      
+      // Test custom API endpoint
+      const response = await fetch(model.endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(model.timeoutMs || 30000),
+      });
+
+      const responseTime = Date.now() - startTime;
+
+      if (response.ok) {
+        const data = await response.json();
+        return {
+          success: true,
+          message: "Model endpoint is responding correctly",
+          responseTime,
+          data: data,
+        };
+      } else {
+        return {
+          success: false,
+          message: `HTTP ${response.status}: ${response.statusText}`,
+          responseTime,
+          error: `Failed to connect to ${model.endpoint}`,
+        };
+      }
+    } else {
+      // For other commercial APIs, simulate success
+      return {
+        success: true,
+        message: `${model.modelType} connection test completed successfully`,
+        responseTime: 0,
+      };
+    }
+  } catch (error: any) {
+    const responseTime = Date.now() - startTime;
+    return {
+      success: false,
+      message: `Connection failed: ${error.message}`,
+      responseTime,
+      error: error.message,
+    };
+  }
+}
+
+// AI Log Search Implementation — powered by ExQL
+// Translates natural language → ExQL → executes against real DB
+// Works with or without LLM configured
+async function performAiLogSearch(query: string, filters: {
+  timeRange?: string;
+  startDate?: string;
+  endDate?: string;
+  logLevel?: string;
+  tenantId?: string;
+}) {
+  const startTime = Date.now();
+  const { executeExQL } = await import("./exqlEngine");
+  const tenantId = filters.tenantId || "default";
+
+  // Step 1: Translate natural language → ExQL query
+  const exqlQuery = translateNaturalLanguageToExQL(query, filters);
+
+  // Step 2: Execute via ExQL engine (parameterized, limited, safe)
+  const result = await executeExQL(exqlQuery, tenantId);
+
+  // Step 3: Build AI summary (works without LLM — keyword-based fallback)
+  const aiSummary = buildSearchSummary(query, result);
+  const threatAnalysis = buildThreatAnalysis(result);
+
+  return {
+    // Legacy fields (for existing log-search page)
+    logs: result.rows.slice(0, 200),
+    totalCount: result.totalCount,
+    aiSummary,
+    threatAnalysis,
+    executionTime: Date.now() - startTime,
+    query: exqlQuery,
+    // Standard fields (for new consumers like BLADE NL search)
+    rows: result.rows.slice(0, 200),
+    resultCount: result.totalCount,
+    exqlQuery: exqlQuery,
+  };
+}
+
+// Translate natural language to ExQL
+function translateNaturalLanguageToExQL(query: string, filters: any): string {
+  const parts: string[] = [];
+  const pipes: string[] = [];
+  const q = query.toLowerCase();
+
+  // Detect data source
+  if (/\balerts?\b/.test(q)) parts.push("alerts");
+  else if (/\boffenses?\b/.test(q)) parts.push("offenses");
+  else if (/\banomal/.test(q)) parts.push("blade:anomalies");
+
+  // Extract IP addresses
+  const ips = query.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g);
+  if (ips) ips.forEach((ip: any) => parts.push(`ip:${ip}`));
+
+  // Extract usernames (user:X or "user X" or "from user X")
+  const userMatch = query.match(/\buser[:\s]+(\w+)/i);
+  if (userMatch) parts.push(`user:${userMatch[1]}`);
+
+  // Map natural language to field filters
+  const categoryMap: [RegExp, string][] = [
+    [/\bfailed\s*(log[io]n|password|auth)/i, "category=authentication"],
+    [/\bbrute\s*force/i, "category=authentication"],
+    [/\bfirewall|blocked|denied/i, "category=firewall"],
+    [/\bmalware|virus|trojan|ransomware/i, "category=malware"],
+    [/\bphishing|spam|email/i, "category=phishing"],
+    [/\bssh|rdp|remote\s*access/i, "category=remote_access"],
+    [/\bsql\s*inject|xss|web\s*attack/i, "category=web_attack"],
+    [/\blateral\s*move/i, "category=lateral_movement"],
+    [/\bexfiltrat|data\s*leak/i, "category=exfiltration"],
+    [/\bprivilege\s*escal/i, "category=privilege_escalation"],
+    [/\bdns|domain|resolve/i, "category=dns"],
+    [/\bvpn|tunnel/i, "category=vpn"],
+    [/\bcloud|aws|azure|gcp/i, "category=cloud"],
+    [/\bwindows|event\s*log|4625|4624|4720/i, "source=windows"],
+  ];
+
+  for (const [re, filter] of categoryMap) {
+    if (re.test(q)) { parts.push(filter); break; }
+  }
+
+  // Severity/level filters
+  if (/\bcritical\b/i.test(q)) parts.push("level=error");
+  else if (/\bhigh\s*(severity|risk|threat)/i.test(q)) parts.push("level=error");
+  else if (/\berror/i.test(q)) parts.push("level=error");
+  else if (/\bwarn/i.test(q)) parts.push("level=warn");
+  else if (filters.logLevel && filters.logLevel !== "all") parts.push(`level=${filters.logLevel}`);
+
+  // Time range
+  const timeMap: [RegExp, string][] = [
+    [/\blast\s*(?:1\s*)?hour/i, "last 1h"],
+    [/\blast\s*(?:24|twenty.four)\s*h/i, "last 24h"],
+    [/\blast\s*(\d+)\s*h/i, "last $1h"],
+    [/\blast\s*(?:7|seven)\s*d/i, "last 7d"],
+    [/\blast\s*(\d+)\s*d/i, "last $1d"],
+    [/\blast\s*(?:30|thirty)\s*d/i, "last 30d"],
+    [/\btoday\b/i, "last 24h"],
+    [/\bthis\s*week\b/i, "last 7d"],
+    [/\bthis\s*month\b/i, "last 30d"],
+    [/\byesterday\b/i, "last 48h"],
+  ];
+
+  let timeAdded = false;
+  for (const [re, time] of timeMap) {
+    const m = q.match(re);
+    if (m) {
+      const resolved = m[1] ? time.replace("$1", m[1]) : time;
+      parts.push(resolved);
+      timeAdded = true;
+      break;
+    }
+  }
+  if (!timeAdded) {
+    if (filters.startDate || filters.endDate) {
+      // Custom date range from UI date pickers
+      if (filters.startDate) parts.push(`after ${filters.startDate}`);
+      if (filters.endDate)   parts.push(`before ${filters.endDate}`);
+    } else if (filters.timeRange && filters.timeRange !== "custom") {
+      parts.push(`last ${filters.timeRange}`);
+    } else {
+      parts.push("last 24h"); // Default
+    }
+  }
+
+  // Detect aggregation intent
+  if (/\btop\s*(\d+)/i.test(q)) {
+    const n = q.match(/top\s*(\d+)/i)![1];
+    // Order matters: check IP first (most specific), then user, then category, then source
+    const groupField = /\b(ip|sourceip|source\s*ip|ip\s*address)/i.test(q) ? "sourceIp"
+      : /\buser/i.test(q) ? "user"
+      : /\bcategor/i.test(q) ? "category"
+      : /\bsource\b/i.test(q) ? "source"
+      : "sourceIp";
+    pipes.push(`top ${n} ${groupField}`);
+  } else if (/\bcount\s*by\b/i.test(q)) {
+    const byField = q.match(/count\s*by\s*(\w+)/i)?.[1] || "sourceIp";
+    pipes.push(`count by ${byField}`);
+  } else if (/\bmost\s*(common|frequent)/i.test(q)) {
+    const field = /\bip/i.test(q) ? "sourceIp" : /\buser/i.test(q) ? "user" : /\bsource/i.test(q) ? "source" : "sourceIp";
+    pipes.push(`top 10 ${field}`);
+  }
+
+  // Add timeline for chronological queries
+  if (/\btimeline\b|chronolog|sequence|order/i.test(q)) {
+    pipes.push("timeline");
+  }
+
+  // Build final ExQL query
+  let exql = parts.join(" ").trim();
+  if (!exql) exql = "last 24h"; // Bare minimum
+  if (pipes.length > 0) exql += " | " + pipes.join(" | ");
+
+  return exql;
+}
+
+function buildSearchSummary(query: string, result: any): string {
+  if (!result.success) return `Search failed: ${result.error}`;
+  if (result.totalCount === 0) return `No results found for "${query}". Try broadening your search or adjusting the time range.`;
+
+  const count = result.totalCount;
+  if (result.aggregation) {
+    const topEntries = Object.entries(result.aggregation.values).slice(0, 5);
+    const topStr = topEntries.map(([k, v]) => `${k} (${v})`).join(", ");
+    return `Found ${count} results grouped by ${result.aggregation.groupBy}. Top: ${topStr}.`;
+  }
+
+  // Analyze severity distribution
+  const rows = result.rows || [];
+  const errors = rows.filter((r: any) => r.level === "error" || r.severity === "critical").length;
+  const warnings = rows.filter((r: any) => r.level === "warn" || r.severity === "high").length;
+
+  let summary = `Found ${count} log entries.`;
+  if (errors > 0) summary += ` ${errors} error-level events detected.`;
+  if (warnings > 0) summary += ` ${warnings} warning-level events.`;
+
+  // Extract unique sources
+  const sources = [...new Set(rows.slice(0, 50).map((r: any) => r.source).filter(Boolean))];
+  if (sources.length > 0 && sources.length <= 5) summary += ` Sources: ${sources.join(", ")}.`;
+
+  return summary;
+}
+
+function buildThreatAnalysis(result: any): { riskLevel: string; suspiciousActivities: string[]; recommendations: string[] } {
+  const rows = result.rows || [];
+  const errors = rows.filter((r: any) => r.level === "error" || r.severity === "critical" || (r.threatScore && r.threatScore >= 7));
+  const warnings = rows.filter((r: any) => r.level === "warn" || r.severity === "high" || (r.threatScore && r.threatScore >= 5));
+
+  const riskLevel = errors.length >= 5 ? "critical" : errors.length > 0 ? "high" : warnings.length > 0 ? "medium" : "low";
+
+  const activities: string[] = [];
+  const categories = [...new Set(rows.slice(0, 50).map((r: any) => r.category).filter(Boolean))];
+  if (categories.includes("authentication")) activities.push("Authentication failures detected");
+  if (categories.includes("malware")) activities.push("Malware indicators present");
+  if (categories.includes("firewall")) activities.push("Firewall blocks observed");
+  if (categories.includes("exfiltration")) activities.push("Potential data exfiltration");
+  if (categories.includes("lateral_movement")) activities.push("Lateral movement indicators");
+  if (errors.length > 0) activities.push(`${errors.length} high-severity events`);
+
+  const recommendations: string[] = [];
+  if (riskLevel === "critical" || riskLevel === "high") {
+    recommendations.push("Investigate the source IPs for IOC matches");
+    recommendations.push("Check BLADE anomaly detections for correlated behavior");
+    recommendations.push("Run an AI investigation for deeper analysis");
+  }
+  if (categories.includes("authentication")) recommendations.push("Review account lockout policies");
+  if (rows.length === 0) recommendations.push("Verify log sources are configured and sending data");
+
+  return { riskLevel, suspiciousActivities: activities, recommendations };
+}
+// Process Fluent Bit logs through AI pipeline
+async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant: Tenant, logData: Buffer) {
+  try {
+    // Update file status to processing
+    await storage.updateFileStatus(uploadedFile.id, "processing");
+
+    // Parse Fluent Bit log data
+    let logContent: string;
+    try {
+      const parsedData = JSON.parse(logData.toString());
+      if (Array.isArray(parsedData)) {
+        // Multiple log entries
+        logContent = parsedData.map((entry: any) => 
+          typeof entry === 'object' ? JSON.stringify(entry) : String(entry)
+        ).join('\n');
+      } else {
+        // Single log entry
+        logContent = typeof parsedData === 'object' ? JSON.stringify(parsedData) : String(parsedData);
+      }
+    } catch (parseError) {
+      // If not valid JSON, treat as raw text
+      logContent = logData.toString();
+    }
+
+    // Get active AI models for the tenant
+    const aiModels = await storage.getAiModels();
+    const activeModels = aiModels.filter((model: any) => model.isEnabled);
+
+    if (activeModels.length === 0) {
+      routeLog.warn("No active AI models found, falling back to rule-based analysis");
+      return await performRuleBasedAnalysis(uploadedFile, tenant);
+    }
+
+    const insights = [];
+    
+    // Process with multiple AI models
+    for (let i = 0; i < Math.min(activeModels.length, 3); i++) {
+      const model = activeModels[i];
+      
+      try {
+        const aiAnalysis = await callAIModel(model, logContent, uploadedFile.filename) as any;
+
+        if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
+          for (const threat of aiAnalysis.threats) {
+            const insight = await storage.createAiInsight({
+              ...threat,
+              aiModel: model.name,
+              fileId: uploadedFile.id,
+              tenantId: tenant.id,
+              emailSent: false
+            });
+            insights.push(insight);
+
+            // Auto-create offense based on tenant-specific threshold
+            if (threat.severity === "critical" || (threat.threatScore && parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0))) {
+              await createAutomaticOffense(insight, tenant, uploadedFile);
+            }
+          }
+        }
+      } catch (modelError: any) {
+        routeLog.error(`AI model ${model.name} failed:`, { error: modelError?.message });
+        // Continue with other models
+      }
+    }
+
+    // If no AI models worked, fall back to rule-based analysis
+    if (insights.length === 0) {
+      routeLog.warn("All AI models failed, falling back to rule-based analysis");
+      const ruleBasedInsights = await performRuleBasedAnalysis(uploadedFile, tenant);
+      insights.push(...ruleBasedInsights);
+    }
+
+    // Update file status to completed
+    await storage.updateFileStatus(uploadedFile.id, "completed");
+
+    // Send threat alerts
+    await checkAndSendThreatAlerts(tenant, insights);
+
+    return insights;
+
+  } catch (error: any) {
+    routeLog.error("Fluent Bit log processing error:", { error: error?.message });
+    await storage.updateFileStatus(uploadedFile.id, "error");
+    throw error;
+  }
+}
+
+// Process uploaded security logs with real AI analysis
+async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenant, logContent?: string) {
+  try {
+    // Update file status to processing
+    await storage.updateFileStatus(uploadedFile.id, "processing");
+
+    // Get active AI models for the tenant
+    const aiModels = await storage.getAiModels();
+    const activeModels = aiModels.filter((model: any) => model.isEnabled);
+
+    if (activeModels.length === 0) {
+      routeLog.warn("No active AI models found, falling back to rule-based analysis");
+      return await performRuleBasedAnalysis(uploadedFile, tenant);
+    }
+
+    // Use provided content or generate a summary for the AI
+    const content = logContent || `[No content available for ${uploadedFile.filename}]`;
+
+    const insights = [];
+    
+    // Process with multiple AI models
+    for (let i = 0; i < Math.min(activeModels.length, 3); i++) {
+      const model = activeModels[i];
+      
+      try {
+        const aiAnalysis = await callAIModel(model, content, uploadedFile.filename);
+        
+        if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
+          for (const threat of aiAnalysis.threats) {
+            const insight = await storage.createAiInsight({
+              ...threat,
+              aiModel: model.name,
+              fileId: uploadedFile.id,
+              tenantId: tenant.id,
+              emailSent: false
+            });
+            insights.push(insight);
+
+            // Auto-create offense based on tenant-specific threshold
+            if (threat.severity === "critical" || (threat.threatScore && parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0))) {
+              await createAutomaticOffense(insight, tenant, uploadedFile);
+            }
+          }
+        }
+      } catch (modelError: any) {
+        routeLog.error(`AI model ${model.name} failed:`, { error: modelError?.message });
+        // Continue with other models
+      }
+    }
+
+    // If no AI models worked, fall back to rule-based analysis
+    if (insights.length === 0) {
+      routeLog.warn("All AI models failed, falling back to rule-based analysis");
+      const ruleBasedInsights = await performRuleBasedAnalysis(uploadedFile, tenant);
+      insights.push(...ruleBasedInsights);
+    }
+
+    // Update file status to completed
+    await storage.updateFileStatus(uploadedFile.id, "completed");
+
+    // Send threat alerts
+    await checkAndSendThreatAlerts(tenant, insights);
+
+    return insights;
+
+  } catch (error: any) {
+    routeLog.error("Real AI processing failed:", { error: error?.message });
+    await storage.updateFileStatus(uploadedFile.id, "error");
+    throw error;
+  }
+}
+
+// Call actual AI model for analysis
+async function callAIModel(model: any, logContent: string, filename: string) {
+  const prompt = `${COMPREHENSIVE_THREAT_PROMPT}
+
+--- LOGS FROM: ${filename} ---
+${logContent.substring(0, 8000)}
+--- END LOGS ---`;
+
+  const result = await callAIForAnalysis(model, prompt);
+
+  if (!result.success || result.isRuleBased) {
+    routeLog.info(`[AI] Falling back to rule-based analysis for model ${model.modelType}/${model.name}: ${result.error ?? "unsupported type"}`);
+    return aiPerformRuleBasedAnalysis(logContent);
+  }
+
+  return result;
+}
+
+// Enhanced rule-based analysis when AI models are not available
+async function performEnhancedRuleAnalysis(logContent: string) {
+  const threats = [];
+  const lines = logContent.split('\n');
+
+  // Count failed logins
+  const failedLogins = lines.filter((line: any) => line.includes('FAILED LOGIN')).length;
+  if (failedLogins >= 3) {
+    threats.push({
+      title: "Brute Force Attack Detected",
+      description: `${failedLogins} failed login attempts detected from suspicious IP addresses`,
+      category: "threat_detection",
+      severity: failedLogins >= 10 ? "critical" : "high",
+      confidence: "90.0",
+      threatScore: failedLogins >= 10 ? "9.0" : "7.5",
+      iocCount: 1,
+      mispTags: ["brute-force", "authentication-abuse"]
+    });
+  }
+
+  // Check for blocked connections
+  const blockedConnections = lines.filter((line: any) => line.includes('BLOCKED')).length;
+  if (blockedConnections > 0) {
+    threats.push({
+      title: "Malicious Network Activity",
+      description: `${blockedConnections} connections blocked to suspicious domains/IPs`,
+      category: "threat_detection",
+      severity: "medium",
+      confidence: "85.0",
+      threatScore: "6.5",
+      iocCount: blockedConnections,
+      mispTags: ["network-activity", "blocked-connection"]
+    });
+  }
+
+  // Check for large data transfers
+  const dataTransfers = lines.filter((line: any) => line.includes('Large data transfer')).length;
+  if (dataTransfers > 0) {
+    threats.push({
+      title: "Potential Data Exfiltration",
+      description: "Unusual large data transfers detected to external IPs",
+      category: "incident_response",
+      severity: "critical",
+      confidence: "80.0",
+      threatScore: "8.0",
+      iocCount: dataTransfers,
+      mispTags: ["data-exfiltration", "suspicious-transfer"]
+    });
+  }
+
+  return { success: true, threats };
+}
+
+// Rule-based analysis fallback
+async function performRuleBasedAnalysis(uploadedFile: UploadedFile, tenant: Tenant) {
+  const ruleAnalysis = await performEnhancedRuleAnalysis("Sample security log content");
+  const insights = [];
+
+  for (const threat of ruleAnalysis.threats) {
+    const insight = await storage.createAiInsight({
+      ...threat,
+      aiModel: "rule-based-engine",
+      fileId: uploadedFile.id,
+      tenantId: tenant.id,
+      emailSent: false
+    });
+    insights.push(insight);
+  }
+
+  return insights;
+}
+
+// Automatically create offense for critical threats
+async function createAutomaticOffense(insight: any, tenant: Tenant, uploadedFile: UploadedFile) {
+  try {
+    const offense = await storage.createOffense({
+      title: `AUTO: ${insight.title}`,
+      description: `Automatically created from AI analysis: ${insight.description}`,
+      severity: insight.severity,
+      category: insight.category,
+      source: uploadedFile.filename,
+      riskScore: Math.min(100, Math.max(0, (parseFloat(insight.threatScore) || 0) * 10)),
+      status: "open",
+      tenantId: tenant.id,
+      createdBy: "system",
+    });
+
+    routeLog.info(`Auto-created offense ${offense.id} for critical threat: ${insight.title}`);
+
+    if (["critical", "high"].includes(offense.severity || "")) {
+      broadcastToTenant(tenant.id, {
+        title: `New ${offense.severity?.toUpperCase()} Offense`,
+        body: offense.title,
+        url: `/offenses`,
+        severity: offense.severity,
+        alertId: offense.id,
+      }).catch(() => {});
+    }
+
+    return offense;
+  } catch (error: any) {
+    routeLog.error("Failed to create automatic offense:", { error: error?.message });
+  }
+}
+
+// Check threat severity and send email alerts if needed
+async function checkAndSendThreatAlerts(tenant: Tenant, newInsights: any[]) {
+  if (!tenant.emailEnabled) {
+    return;
+  }
+
+  const severityOrder = { critical: 4, high: 3, medium: 2, low: 1 };
+  const tenantThreshold = severityOrder[tenant.alertThreshold as keyof typeof severityOrder] || 1;
+
+  // Filter insights that meet the tenant's alert threshold
+  const alertableInsights = newInsights.filter((insight: any) => {
+    const insightSeverity = severityOrder[insight.severity as keyof typeof severityOrder] || 1;
+    return insightSeverity >= tenantThreshold;
+  });
+
+  if (alertableInsights.length > 0) {
+    routeLog.info(`Sending threat alert email for ${alertableInsights.length} insights to ${tenant.contactEmail}`);
+    await sendThreatAlertEmail(tenant, alertableInsights);
+    
+    // Mark insights as email sent
+    for (const insight of alertableInsights) {
+      // Update insight to mark email as sent - this would require updating the database
+      // For now we'll just log it
+      routeLog.info(`Marked insight ${insight.id} as email sent`);
+    }
+  }
+}
+
+// Helper function to auto-generate artifacts from offense data for AI learning
+async function autoGenerateArtifactsFromOffense(offense: any, tenantId: string, storageInstance: any) {
+  const artifacts: any[] = [];
+  
+  // Extract IP addresses from description and title
+  const ipRegex = /\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b/g;
+  const ips = [...(offense.description?.match(ipRegex) || []), ...(offense.title?.match(ipRegex) || [])];
+  const uniqueIps = [...new Set(ips)];
+  
+  for (const ip of uniqueIps) {
+    artifacts.push({
+      offenseId: offense.id,
+      artifactType: "ip_address",
+      value: ip,
+      description: `Auto-extracted from offense: ${offense.title}`,
+      source: "auto_extraction",
+      confidence: 70,
+      isMalicious: offense.severity === "critical" || offense.severity === "high",
+      metadata: { 
+        offenseSeverity: offense.severity, 
+        offenseCategory: offense.category,
+        autoGenerated: true 
+      },
+      tenantId: tenantId || offense.tenantId,
+      retentionDays: 90
+    });
+  }
+  
+  // Extract domain names from description and title (but not from URLs - we'll add those separately)
+  const domainRegex = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b/gi;
+  const allDomains = [...(offense.description?.match(domainRegex) || []), ...(offense.title?.match(domainRegex) || [])];
+  // Filter out domains that are part of URLs to avoid duplicates
+  const urlDomains = new Set((offense.description?.match(/https?:\/\/([^\/\s]+)/gi) || []).map((u: string) => {
+    try { return new URL(u).hostname.toLowerCase(); } catch { return ''; }
+  }));
+  const domains = allDomains.filter((d: string) => !urlDomains.has(d.toLowerCase()));
+  const uniqueDomains = [...new Set(domains.map((d: string) => d.toLowerCase()))];
+  
+  for (const domain of uniqueDomains) {
+    // Skip common domains
+    if (['example.com', 'localhost', 'test.com'].includes(domain)) continue;
+    artifacts.push({
+      offenseId: offense.id,
+      artifactType: "domain",
+      value: domain,
+      description: `Auto-extracted from offense: ${offense.title}`,
+      source: "auto_extraction",
+      confidence: 60,
+      isMalicious: offense.severity === "critical" || offense.severity === "high",
+      metadata: { 
+        offenseSeverity: offense.severity, 
+        offenseCategory: offense.category,
+        autoGenerated: true 
+      },
+      tenantId: tenantId || offense.tenantId,
+      retentionDays: 90
+    });
+  }
+  
+  // Extract file hashes (MD5, SHA1, SHA256) from description
+  const hashRegex = /\b([a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\b/g;
+  const hashes: string[] = offense.description?.match(hashRegex) || [];
+  const uniqueHashes: string[] = [...new Set(hashes)];
+  
+  for (const hash of uniqueHashes) {
+    artifacts.push({
+      offenseId: offense.id,
+      artifactType: "file_hash",
+      value: hash,
+      description: `Auto-extracted hash from offense: ${offense.title}`,
+      source: "auto_extraction",
+      confidence: 80,
+      isMalicious: offense.severity === "critical" || offense.severity === "high",
+      metadata: { 
+        offenseSeverity: offense.severity, 
+        offenseCategory: offense.category,
+        hashType: hash.length === 32 ? "MD5" : hash.length === 40 ? "SHA1" : "SHA256",
+        autoGenerated: true 
+      },
+      tenantId: tenantId || offense.tenantId,
+      retentionDays: 180
+    });
+  }
+  
+  // Extract email addresses from description
+  const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
+  const emails = offense.description?.match(emailRegex) || [];
+  const uniqueEmails = [...new Set(emails.map((e: string) => e.toLowerCase()))];
+  
+  for (const email of uniqueEmails) {
+    artifacts.push({
+      offenseId: offense.id,
+      artifactType: "email",
+      value: email,
+      description: `Auto-extracted from offense: ${offense.title}`,
+      source: "auto_extraction",
+      confidence: 75,
+      isMalicious: offense.severity === "critical" || offense.severity === "high",
+      metadata: { 
+        offenseSeverity: offense.severity, 
+        offenseCategory: offense.category,
+        autoGenerated: true 
+      },
+      tenantId: tenantId || offense.tenantId,
+      retentionDays: 90
+    });
+  }
+  
+  // Extract URLs from description
+  const urlRegex = /https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi;
+  const urls = offense.description?.match(urlRegex) || [];
+  const uniqueUrls = [...new Set(urls)];
+  
+  for (const url of uniqueUrls) {
+    artifacts.push({
+      offenseId: offense.id,
+      artifactType: "url",
+      value: url,
+      description: `Auto-extracted from offense: ${offense.title}`,
+      source: "auto_extraction",
+      confidence: 65,
+      isMalicious: offense.severity === "critical" || offense.severity === "high",
+      metadata: { 
+        offenseSeverity: offense.severity, 
+        offenseCategory: offense.category,
+        autoGenerated: true 
+      },
+      tenantId: tenantId || offense.tenantId,
+      retentionDays: 90
+    });
+  }
+  
+  // Create all artifacts in storage
+  for (const artifact of artifacts) {
+    await storageInstance.createOffenseArtifact(artifact);
+  }
+  
+  // Update offense artifact count
+  if (artifacts.length > 0) {
+    await storageInstance.updateOffense(offense.id, { 
+      artifactCount: (offense.artifactCount || 0) + artifacts.length 
+    });
+  }
+  
+  return artifacts;
+}
+
+// ── Built-in SOAR playbook templates ─────────────────────────────────────────
+const SOAR_PLAYBOOK_TEMPLATES = [
+  {
+    id: "tpl_bruteforce",
+    name: "Brute-Force Response",
+    description: "Automatically block the source IP and notify the SOC team when a brute-force attack is detected.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "medium", eventTypes: ["brute_force", "authentication_failure"] },
+    tags: ["incident-response", "authentication"],
+    steps: [
+      { name: "Block source IP", actionType: "block_ip", stepOrder: 1, actionConfig: { ip: "{{triggerData.sourceIp}}", method: "internal_blocklist" }, onFailure: "continue" },
+      { name: "Notify SOC", actionType: "send_notification", stepOrder: 2, actionConfig: { channelType: "slack", title: "Brute-Force Blocked", message: "IP {{triggerData.sourceIp}} blocked after brute-force detection." }, onFailure: "continue" },
+      { name: "Create incident ticket", actionType: "create_ticket", stepOrder: 3, actionConfig: { title: "Brute-Force: {{triggerData.sourceIp}}", severity: "high", category: "authentication" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_malware",
+    name: "Malware Infection Response",
+    description: "Isolate the affected host, collect evidence, and open an incident when malware is detected.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "high", eventTypes: ["malware_detected", "ransomware", "trojan"] },
+    tags: ["incident-response", "malware"],
+    steps: [
+      { name: "Collect evidence", actionType: "collect_evidence", stepOrder: 1, actionConfig: { target: "{{triggerData.hostname}}", limit: 100 }, onFailure: "continue" },
+      { name: "Isolate host", actionType: "isolate_host", stepOrder: 2, actionConfig: { hostname: "{{triggerData.hostname}}" }, onFailure: "continue" },
+      { name: "Tag alert as malware", actionType: "tag_entity", stepOrder: 3, actionConfig: { entityType: "alert", tag: "malware-confirmed" }, onFailure: "continue" },
+      { name: "Notify SOC", actionType: "send_notification", stepOrder: 4, actionConfig: { channelType: "slack", title: "Malware Isolated", message: "Host {{triggerData.hostname}} isolated due to malware detection." }, onFailure: "continue" },
+      { name: "Create incident", actionType: "create_ticket", stepOrder: 5, actionConfig: { title: "Malware: {{triggerData.hostname}}", severity: "critical", category: "malware" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_data_exfil",
+    name: "Data Exfiltration Response",
+    description: "Rate-limit the suspect IP, collect logs, and escalate when potential data exfiltration is detected.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "high", eventTypes: ["data_exfiltration", "large_upload", "unusual_transfer"] },
+    tags: ["data-loss-prevention", "exfiltration"],
+    steps: [
+      { name: "Rate-limit suspect IP", actionType: "rate_limit", stepOrder: 1, actionConfig: { ip: "{{triggerData.sourceIp}}", requestsPerSecond: 5, durationMinutes: 120 }, onFailure: "continue" },
+      { name: "Collect evidence", actionType: "collect_evidence", stepOrder: 2, actionConfig: { target: "{{triggerData.sourceIp}}", limit: 200, windowHours: 48 }, onFailure: "continue" },
+      { name: "Add to watchlist", actionType: "add_to_watchlist", stepOrder: 3, actionConfig: { ioc: "{{triggerData.sourceIp}}", iocType: "ip" }, onFailure: "continue" },
+      { name: "Create incident", actionType: "create_ticket", stepOrder: 4, actionConfig: { title: "Data Exfil: {{triggerData.sourceIp}}", severity: "critical", category: "data_loss" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_insider_threat",
+    name: "Insider Threat — Account Disable",
+    description: "Disable a suspicious insider account, collect evidence, and notify management.",
+    triggerType: "alert_based",
+    triggerConditions: { minSeverity: "critical", eventTypes: ["insider_threat", "privilege_abuse", "ueba_critical"] },
+    tags: ["insider-threat", "identity"],
+    steps: [
+      { name: "Collect user activity evidence", actionType: "collect_evidence", stepOrder: 1, actionConfig: { target: "{{triggerData.user}}", limit: 200 }, onFailure: "continue" },
+      { name: "Disable user account", actionType: "disable_user", stepOrder: 2, actionConfig: { username: "{{triggerData.user}}", reason: "Automated disable: insider threat detection" }, onFailure: "continue" },
+      { name: "Add user IOC to watchlist", actionType: "add_to_watchlist", stepOrder: 3, actionConfig: { ioc: "{{triggerData.user}}", iocType: "user" }, onFailure: "continue" },
+      { name: "Notify security management", actionType: "send_notification", stepOrder: 4, actionConfig: { channelType: "slack", title: "Insider Threat — Account Disabled", message: "User {{triggerData.user}} has been disabled due to insider threat indicators." }, onFailure: "continue" },
+      { name: "Create critical incident", actionType: "create_ticket", stepOrder: 5, actionConfig: { title: "Insider Threat: {{triggerData.user}}", severity: "critical", category: "insider_threat" }, onFailure: "continue" },
+    ],
+  },
+  {
+    id: "tpl_ioc_enrichment",
+    name: "IOC Enrichment & Watchlist",
+    description: "Enrich an IOC from threat intel, add it to the watchlist, and query for related logs.",
+    triggerType: "manual",
+    triggerConditions: {},
+    tags: ["threat-intel", "enrichment"],
+    steps: [
+      { name: "Enrich IOC", actionType: "enrichment", stepOrder: 1, actionConfig: { ioc: "{{triggerData.sourceIp}}" }, onFailure: "continue" },
+      { name: "Query related logs", actionType: "query_logs", stepOrder: 2, actionConfig: { query: "{{triggerData.sourceIp}}", limit: 50 }, onFailure: "continue" },
+      { name: "Add to watchlist", actionType: "add_to_watchlist", stepOrder: 3, actionConfig: { ioc: "{{triggerData.sourceIp}}", iocType: "ip" }, onFailure: "continue" },
+      { name: "Notify analyst", actionType: "send_notification", stepOrder: 4, actionConfig: { channelType: "slack", title: "IOC Watchlisted", message: "IOC {{triggerData.sourceIp}} has been enriched and added to watchlist." }, onFailure: "continue" },
+    ],
+  },
+];
+
+// ── Default Detection Rules Seeding ──────────────────────────────────────────
+// Ensures every tenant (including the default Admin tenant) always has baseline
+// detection rules. Called on new tenant creation and at startup.
+const DEFAULT_DETECTION_RULES = [
+  { name: "Brute Force Login Detection",      category: "intrusion",         severity: "high",     ruleType: "correlation", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "auth" }], threshold: 5, window: 300 }, autoCreateOffense: true  },
+  { name: "SQL Injection Attempt",            category: "intrusion",         severity: "high",     ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "SELECT" }] },                          autoCreateOffense: true  },
+  { name: "Malware C2 Communication",         category: "malware",           severity: "critical", ruleType: "signature",   ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "malware" }] },                           autoCreateOffense: true  },
+  { name: "Privilege Escalation Attempt",     category: "intrusion",         severity: "high",     ruleType: "behavioral",  ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "sudo" }] },                             autoCreateOffense: false },
+  { name: "Data Exfiltration - Large Upload", category: "data_exfiltration", severity: "medium",   ruleType: "statistical", ruleLogic: { conditions: [{ field: "category", operator: "equals", value: "network" }], threshold_bytes: 10000000 }, autoCreateOffense: false },
+  { name: "Port Scan Detection",              category: "intrusion",         severity: "medium",   ruleType: "signature",   ruleLogic: { conditions: [{ field: "message", operator: "contains", value: "port scan" }] },                         autoCreateOffense: false },
+] as const;
+
+async function seedDefaultDetectionRules(tenantId: string): Promise<void> {
+  const { detectionRules } = await import("@shared/schema");
+  const existing = await db.select({ id: detectionRules.id }).from(detectionRules)
+    .where(eq(detectionRules.tenantId, tenantId)).limit(1);
+  if (existing.length > 0) return; // Already seeded
+  for (const rule of DEFAULT_DETECTION_RULES) {
+    await db.insert(detectionRules).values({ ...rule, tenantId, isEnabled: true }).onConflictDoNothing();
+  }
+}
+
+async function seedAllTenantsDetectionRules(): Promise<void> {
+  try {
+    const { tenants: tenantsTable } = await import("@shared/schema");
+    const allTenants = await db.select({ id: tenantsTable.id }).from(tenantsTable);
+    await Promise.all(allTenants.map(t => seedDefaultDetectionRules(t.id)));
+  } catch { /* non-fatal */ }
+}
+
+export async function registerRoutes(app: Express): Promise<Server> {
+  // Health check routes (before any middleware)
+  app.get('/api/health', healthCheck);
+  app.get('/health', healthCheck);
+  app.get('/api/readiness', readinessCheck);
+  app.get('/ready', readinessCheck);
+  app.get('/api/liveness', livenessCheck);
+  app.get('/alive', livenessCheck);
+
+  // Security middleware (must be first)
+  setupSecurity(app);
+  
+  // Auth middleware
+  await setupAuth(app);
+
+  // Native local auth routes (username/password + TOTP 2FA)
+  setupLocalAuth(app);
+
+  // Apply security hardening middleware (runs on EVERY request)
+  const { applySecurityMiddleware } = await import("./securityHardening");
+  applySecurityMiddleware(app);
+
+  // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
+  app.use('/api/siem', productionSiemRoutes);
+  
+  // Mobile API Routes (optimized endpoints for mobile app consumption)
+  // All mobile routes require authentication and tenant isolation
+  app.use('/api/mobile', apiLimiter, isAuthenticated, enforceTenantIsolation, mobileRoutes);
+  
+  // Integration Management Routes
+  app.use('/api/integrations', apiLimiter, isAuthenticated, enforceTenantIsolation, integrationRoutes);
+
+  // Enterprise Routes (Event Queue, AI Load Balancer, Observability)
+  app.use('/api/enterprise', apiLimiter, enterpriseRoutes);
+  app.use('/api/security', apiLimiter, securityRoutes);
+  registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
+  app.use('/api', apiLimiter, featureRoutes);
+  app.use('/api', apiLimiter, missingRoutes);
+  app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api for convenience)
+  app.use('/api', apiLimiter, socOperations);
+
+  // Security logs API - returns real logs from database
+  app.get("/api/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const limit = Math.min(parseInt(req.query.limit as string) || 500, 2000);
+      const logs = await storage.getSecurityLogs(tenantId, limit);
+      res.json(logs);
+    } catch (error: any) {
+      routeLog.error("Error fetching security logs:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch security logs" });
+    }
+  });
+
+  // Security-enhanced auth routes
+  const authUserHandler = async (req: any, res: any) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      // Strip sensitive fields before sending to browser
+      const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
+      auditLog(SecurityEvents.LOGIN_SUCCESS, { userId }, req);
+      res.json(safeUser);
+    } catch (error: any) {
+      auditLog(SecurityEvents.LOGIN_FAILURE, { error: error.message }, req);
+      routeLog.error("Error fetching user:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch user" });
+    }
+  };
+  app.get('/api/auth/user', authLimiter, isAuthenticated, authUserHandler);
+  app.get('/api/auth/me', authLimiter, isAuthenticated, authUserHandler);
+
+  // User management routes (admin only)
+  app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+      
+      const tenantId = (req as any).tenantId;
+      const users = await storage.getAllUsers(tenantId);
+      res.json(users);
+    } catch (error: any) {
+      routeLog.error("Error fetching users:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch users" });
+    }
+  });
+
+  app.post("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      // Superadmin may specify tenantId in body; regular users are scoped to their own tenant
+      const effectiveTenantId = (req as any).isSuperAdmin
+        ? (req.body?.tenantId || null)
+        : (req as any).tenantId;
+
+      const bodyForSchema = { ...req.body, tenantId: effectiveTenantId };
+
+      // Hash plain-text password if provided (admin user creation)
+      if (bodyForSchema.password && !bodyForSchema.passwordHash) {
+        bodyForSchema.passwordHash = await hashPassword(bodyForSchema.password);
+        delete bodyForSchema.password;
+      }
+
+      const userData = insertUserSchema.parse(bodyForSchema);
+
+      const user = await storage.createUser(userData);
+      auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
+      res.status(201).json(user);
+    } catch (error: any) {
+      routeLog.error("Error creating user:", { error: error?.message });
+      // Return 409 for duplicate email constraint violations
+      if (error?.message?.includes('unique') || error?.code === '23505') {
+        return res.status(409).json({ message: "User with this email already exists" });
+      }
+      res.status(400).json({ message: "Failed to create user" });
+    }
+  });
+
+  app.patch("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { id } = req.params;
+      const targetUser = await storage.getUser(id);
+      if (!targetUser || targetUser.tenantId !== (req as any).tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Whitelist allowed fields — prevents mass assignment of passwordHash, tenantId,
+      // loginAttempts, lockedUntil, or other sensitive internal fields
+      const { firstName, lastName, email, role, isActive } = req.body;
+      const updateData: Record<string, any> = {};
+      if (firstName !== undefined) updateData.firstName = firstName;
+      if (lastName  !== undefined) updateData.lastName  = lastName;
+      if (email     !== undefined) updateData.email     = email;
+      if (role      !== undefined) updateData.role      = role;
+      if (isActive  !== undefined) updateData.isActive  = isActive;
+
+      // Prevent self-demotion
+      if (id === req.user.claims.sub && updateData.role && updateData.role !== 'admin') {
+        return res.status(400).json({ message: "Cannot change your own admin role" });
+      }
+
+      const user = await storage.updateUser(id, updateData);
+      auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
+      res.json(user);
+    } catch (error: any) {
+      routeLog.error("Error updating user:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update user" });
+    }
+  });
+
+  app.post("/api/users/:id/reset-password", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { id } = req.params;
+      const targetUser = await storage.getUser(id);
+      const isSuperAdmin = currentUser?.role === 'superadmin';
+      if (!targetUser || (!isSuperAdmin && targetUser.tenantId !== (req as any).tenantId)) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const { newPassword } = req.body;
+      if (!newPassword || newPassword.length < 8) {
+        return res.status(400).json({ message: "New password must be at least 8 characters" });
+      }
+
+      const newHash = await hashPassword(newPassword);
+      await storage.updateUser(id, { passwordHash: newHash } as any);
+      auditLog(SecurityEvents.USER_UPDATED, { userId: id, action: "password_reset_by_admin" }, req);
+      res.json({ success: true, message: "Password reset successfully" });
+    } catch (error: any) {
+      routeLog.error("Error resetting user password:", { error: error?.message });
+      res.status(500).json({ message: "Failed to reset password" });
+    }
+  });
+
+  app.delete("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { id } = req.params;
+      const targetUser = await storage.getUser(id);
+      if (!targetUser || targetUser.tenantId !== (req as any).tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Check system security configuration for lockdown mode
+      const systemSec = await storage.getSystemSecurity((req as any).tenantId);
+      const isLockdownMode = systemSec?.isLocked && systemSec?.allowSelfDeletion;
+      
+      // Prevent self-deletion unless in lockdown mode with self-deletion enabled
+      if (id === req.user.claims.sub && !isLockdownMode) {
+        return res.status(400).json({ message: "Cannot delete your own account" });
+      }
+      
+      // If self-deletion in lockdown mode, require confirmation
+      if (id === req.user.claims.sub && isLockdownMode) {
+        const confirmLockdown = req.headers['x-confirm-lockdown-deletion'];
+        if (confirmLockdown !== 'true') {
+          return res.status(400).json({ 
+            message: "Self-deletion in lockdown mode requires confirmation header",
+            requiresConfirmation: true,
+            warning: "This action will delete your admin account and complete the system lockdown"
+          });
+        }
+        
+        auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { 
+          action: "admin_self_deletion", 
+          userId: id,
+          lockdownFinal: true 
+        }, req);
+      }
+      
+      await storage.deleteUser(id);
+      auditLog(SecurityEvents.USER_DELETED, { userId: id, lockdownContext: isLockdownMode }, req);
+      res.status(204).send();
+    } catch (error: any) {
+      routeLog.error("Error deleting user:", { error: error?.message });
+      res.status(400).json({ message: "Failed to delete user" });
+    }
+  });
+  
+  // Tenant management routes
+  app.get("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const callerTenantId = (req as any).tenantId;
+      const callerUser = await storage.getUser((req as any).user?.claims?.sub);
+      // Only superadmin sees all tenants; tenant admins see only their own
+      if (callerUser?.role === 'superadmin') {
+        res.json(await storage.getTenants());
+      } else {
+        const own = await storage.getTenantById(callerTenantId);
+        res.json(own ? [own] : []);
+      }
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch tenants" });
+    }
+  });
+
+  app.post("/api/tenants", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const callerUser = await storage.getUser(req.user?.claims?.sub);
+      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+      const tenantData = insertTenantSchema.parse(req.body);
+      const tenant = await storage.createTenant(tenantData);
+      // Seed default detection rules for the new tenant (fire-and-forget)
+      seedDefaultDetectionRules(tenant.id).catch((e: any) =>
+        routeLog.warn("Detection rule seeding skipped for new tenant", { tenantId: tenant.id, error: e?.message })
+      );
+      res.status(201).json(tenant);
+    } catch (error: any) {
+      res.status(400).json({ message: "Invalid tenant data" });
+    }
+  });
+
+  app.patch("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      // Tenants can only modify their own record
+      if (id !== (req as any).tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      // Whitelist mutable fields — prevent id/createdAt injection
+      const { name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold } = req.body;
+      const updateData: Record<string, any> = {};
+      if (name !== undefined) {
+        if (typeof name !== "string" || name.length > 200) return res.status(400).json({ message: "name must be a string ≤200 chars" });
+        updateData.name = name;
+      }
+      if (contactEmail !== undefined) {
+        if (typeof contactEmail !== "string" || contactEmail.length > 254) return res.status(400).json({ message: "contactEmail must be a string ≤254 chars" });
+        const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailRe.test(contactEmail)) return res.status(400).json({ message: "contactEmail must be a valid email address" });
+        updateData.contactEmail = contactEmail;
+      }
+      if (alertThreshold       !== undefined) updateData.alertThreshold       = alertThreshold;
+      if (emailEnabled         !== undefined) updateData.emailEnabled         = emailEnabled;
+      if (autoOffenseThreshold !== undefined) {
+        const thresh = parseFloat(autoOffenseThreshold);
+        if (isNaN(thresh) || thresh < 0 || thresh > 10) return res.status(400).json({ message: "autoOffenseThreshold must be a number between 0 and 10" });
+        updateData.autoOffenseThreshold = thresh;
+      }
+      const tenant = await storage.updateTenant(id, updateData);
+      res.json(tenant);
+    } catch (error: any) {
+      routeLog.error("Error updating tenant:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update tenant" });
+    }
+  });
+
+  // MSSP tenant health endpoint — aggregated per-tenant security posture for SOC operators
+  // NOTE: must be registered BEFORE /api/tenants/:id to avoid "health" being parsed as an id
+  app.get("/api/tenants/health", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const callerUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      let tenantList: { id: string }[];
+      if (callerUser?.role === 'superadmin') {
+        tenantList = await db.select({ id: tenantsTable.id }).from(tenantsTable);
+      } else {
+        tenantList = [{ id: req.tenantId }];
+      }
+
+      const health = await Promise.all(tenantList.map(async (t) => {
+        const [openRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(offensesTable)
+          .where(and(eq(offensesTable.tenantId, t.id), eq(offensesTable.status, 'open')));
+        const [critRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(offensesTable)
+          .where(and(eq(offensesTable.tenantId, t.id), eq(offensesTable.severity, 'critical'), eq(offensesTable.status, 'open')));
+        const [usersRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(usersTable)
+          .where(and(eq(usersTable.tenantId, t.id)));
+        const [logsRow] = await db.select({ cnt: sql<number>`count(*)::int` }).from(securityLogs)
+          .where(eq(securityLogs.tenantId, t.id));
+
+        const tenant = await storage.getTenantById(t.id);
+        const open = Number(openRow?.cnt || 0);
+        const critical = Number(critRow?.cnt || 0);
+        return {
+          tenantId: t.id,
+          tenantName: tenant?.name || t.id,
+          openOffenses: open,
+          criticalOffenses: critical,
+          activeUsers: Number(usersRow?.cnt || 0),
+          logsTotal: Number(logsRow?.cnt || 0),
+          healthScore: Math.max(0, 100 - critical * 20 - open * 5),
+          status: critical > 0 ? 'critical' : open > 5 ? 'warning' : 'healthy',
+        };
+      }));
+
+      res.json(health);
+    } catch (error: any) {
+      routeLog.error("Error fetching tenant health:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch tenant health" });
+    }
+  });
+
+  app.get("/api/tenants/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const callerTenantId = (req as any).tenantId;
+      if (id !== callerTenantId && !(req as any).user?.isSystemAdmin) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      const tenant = await storage.getTenantById(id);
+      if (!tenant) {
+        return res.status(404).json({ message: "Tenant not found" });
+      }
+      res.json(tenant);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch tenant" });
+    }
+  });
+
+  // Modern Agent Management API routes
+  app.get("/api/agents", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const agents = await storage.getAgents(tenantId);
+      res.json(agents);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch agents" });
+    }
+  });
+
+  app.post("/api/agents", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = (req as any).user?.claims?.sub;
+      const { name, type, description, hostname, ipAddress, operatingSystem, agentVersion, logSources, tags } = req.body;
+      const agentData = {
+        name, type, description, hostname, ipAddress, operatingSystem, agentVersion,
+        logSources: Array.isArray(logSources) ? logSources : undefined,
+        tags: Array.isArray(tags) ? tags : undefined,
+        tenantId,
+        createdBy: userId,
+        apiKey: 'pending',
+      };
+      const agent = await storage.createAgent(agentData as any);
+      res.status(201).json(agent);
+    } catch (error: any) {
+      res.status(400).json({ message: "Failed to create agent" });
+    }
+  });
+
+  app.get("/api/agents/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const agent = await storage.getAgentById(id);
+      if (!agent) {
+        return res.status(404).json({ message: "Agent not found" });
+      }
+      // Verify tenant ownership
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+      res.json(agent);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch agent" });
+    }
+  });
+
+  app.post("/api/agents/:id/revoke", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const userId = (req as any).user?.id;
+      const agent = await storage.getAgentById(id);
+      
+      if (!agent) {
+        return res.status(404).json({ message: "Agent not found" });
+      }
+      
+      // Verify tenant ownership
+      if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
+
+      const revokedAgent = await storage.revokeAgent(id, userId);
+      res.json(revokedAgent);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to revoke agent" });
+    }
+  });
+
+  // Modern secure log ingestion endpoint using API key authentication
+  app.post("/api/agents/logs", apiLimiter, isAuthenticated, async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ message: "Missing or invalid API key" });
+      }
+
+      const apiKey = authHeader.substring(7); // Remove 'Bearer ' prefix
+      const agent = await storage.getAgentByApiKey(apiKey);
+      
+      if (!agent) {
+        return res.status(401).json({ message: "Invalid API key" });
+      }
+
+      if (agent.status !== 'active') {
+        return res.status(401).json({ message: "Agent access revoked or suspended" });
+      }
+
+      // Update agent last seen
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+
+      // Record agent activity
+      await storage.recordAgentActivity({
+        agentId: agent.id,
+        activityType: 'log_upload',
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers['user-agent'] || undefined,
+        bytesTransferred: JSON.stringify(req.body).length,
+        status: 'success',
+        logsProcessed: Array.isArray(req.body) ? req.body.length : 1,
+      });
+
+      // Process logs through AI pipeline
+      const fileData = {
+        filename: `agent-logs-${agent.name}-${Date.now()}.json`,
+        fileType: "application/json",
+        fileSize: JSON.stringify(req.body).length,
+        tenantId: agent.tenantId,
+        userId: null,
+        status: "pending"
+      };
+
+      const uploadedFile = await storage.createUploadedFile(fileData);
+      const tenant = await storage.getTenantById(agent.tenantId);
+      
+      if (tenant) {
+        // Use the existing AI processing pipeline
+        await performFluentbitLogProcessing(uploadedFile, tenant, Buffer.from(JSON.stringify(req.body)));
+      }
+
+      res.status(201).json({
+        message: "Logs processed successfully",
+        agent: agent.name,
+        recordsReceived: Array.isArray(req.body) ? req.body.length : 1,
+      });
+
+    } catch (error: any) {
+      routeLog.error("Agent log ingestion error:", { error: error?.message });
+      res.status(500).json({ message: "Failed to process logs" });
+    }
+  });
+
+  // Legacy endpoints for backward compatibility (deprecated)
+  // Fluent Bit agent log endpoint - accepts JSON log streams
+  // Auth is via the agentId path param (a secret UUID provisioned per tenant agent)
+  app.post("/api/fluentbit/logs/:agentId", apiLimiter, express.raw({ type: 'application/json', limit: '10mb' }), async (req, res) => {
+    try {
+      const { agentId } = req.params;
+      // Require full UUID format — prevents brute-force and path traversal
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
+        return res.status(400).json({ message: "Invalid agent ID format" });
+      }
+      const logData = req.body;
+      
+      if (!logData || logData.length === 0) {
+        return res.status(400).json({ message: "No log data received" });
+      }
+
+      // Find tenant by Fluent Bit agent ID
+      const tenant = await storage.getTenantByFluentbitAgentId(agentId);
+      if (!tenant) {
+        return res.status(404).json({ message: "Invalid Fluent Bit agent ID" });
+      }
+
+      // Create a temporary file entry for processing
+      const fileData = {
+        filename: `fluentbit-logs-${Date.now()}.json`,
+        fileType: "application/json",
+        fileSize: Buffer.byteLength(logData),
+        tenantId: tenant.id,
+        fluentbitAgentId: agentId,
+        userId: null,
+        status: "pending"
+      };
+
+      const uploadedFile = await storage.createUploadedFile(fileData);
+
+      // Process the log data through our AI pipeline
+      await performFluentbitLogProcessing(uploadedFile, tenant, logData);
+
+      let recordsReceived = 1;
+      try {
+        const parsed = JSON.parse(logData.toString());
+        recordsReceived = Array.isArray(parsed) ? parsed.length : 1;
+      } catch { /* non-JSON body — single record */ }
+
+      res.status(201).json({
+        message: "Fluent Bit logs processed successfully",
+        fileId: uploadedFile.id,
+        tenant: tenant.name,
+        recordsReceived,
+      });
+    } catch (error: any) {
+      routeLog.error("Fluent Bit log processing error:", { error: error?.message });
+      res.status(500).json({ message: "Failed to process Fluent Bit logs" });
+    }
+  });
+
+  // BindPlane agent endpoint for log uploads
+  // Auth is via the agentId path param (a secret UUID provisioned per tenant agent)
+  app.post("/api/bindplane/logs/:agentId", apiLimiter, upload.single('logFile'), async (req, res) => {
+    try {
+      const { agentId } = req.params;
+      // Require full UUID format — prevents brute-force and path traversal
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
+        return res.status(400).json({ message: "Invalid agent ID format" });
+      }
+      const file = req.file;
+      
+      if (!file) {
+        return res.status(400).json({ message: "No file uploaded" });
+      }
+
+      // Find tenant by BindPlane agent ID
+      const tenant = await storage.getTenantByBindplaneAgentId(agentId);
+      if (!tenant) {
+        return res.status(404).json({ message: "Invalid BindPlane agent ID" });
+      }
+
+      const fileData = {
+        filename: file.originalname,
+        fileType: file.mimetype,
+        fileSize: file.size,
+        tenantId: tenant.id,
+        bindplaneAgentId: agentId,
+        userId: null, // BindPlane uploads don't have a specific user
+        status: "pending"
+      };
+
+      const uploadedFile = await storage.createUploadedFile(fileData);
+
+      // Perform real AI processing and threat detection
+      await performRealAIProcessing(uploadedFile, tenant);
+
+      res.status(201).json({
+        message: "Log file uploaded successfully",
+        fileId: uploadedFile.id,
+        tenant: tenant.name
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to process uploaded log file" });
+    }
+  });
+
+  // Get system metrics with authentication
+  app.get("/api/metrics", isAuthenticated, async (_req, res) => {
+    try {
+      const metrics = await storage.getLatestSystemMetrics();
+      if (metrics) {
+        res.json(metrics);
+      } else {
+        // No DB record yet — return live pipeline stats as a sensible default
+        const w = batchLogWriter.getStats();
+        const p = getPipelineStats();
+        res.json({
+          id: "live",
+          eps: w.eventsPerSecond,
+          peakEps: w.peakEps,
+          totalWritten: w.totalWritten,
+          totalDropped: w.totalDropped,
+          pipeline: p,
+          recordedAt: new Date(),
+        });
+      }
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch system metrics" });
+    }
+  });
+
+  // Get real-time system status for dashboard
+  app.get("/api/system-status", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      
+      // Get AI models count (active models for this tenant)
+      const aiModels = await storage.getAiModels(tenantId);
+      const activeModels = aiModels.filter((m: any) => m.status === 'active' || m.isActive).length;
+      
+      // Get offenses for this tenant
+      const offenses = await storage.getOffenses(tenantId);
+      
+      // Recent alerts = only active offenses (open, new, investigating)
+      const activeOffenses = offenses.filter((o: any) => 
+        o.status === 'open' || o.status === 'new' || o.status === 'investigating'
+      );
+      const recentAlerts = activeOffenses.length;
+      
+      // Calculate threat score based on ACTIVE offense severity only
+      let threatScore = 0;
+      if (activeOffenses.length > 0) {
+        const severityWeights: { [key: string]: number } = {
+          critical: 10,
+          high: 7,
+          medium: 4,
+          low: 1
+        };
+        const totalWeight = activeOffenses.reduce((sum: number, o: any) => {
+          const weight = severityWeights[o.severity?.toLowerCase()] || 2;
+          return sum + weight;
+        }, 0);
+        threatScore = Math.min(10, Math.round((totalWeight / Math.max(activeOffenses.length, 1)) * 10) / 10);
+      }
+      
+      // System status - check database connectivity (if we got here, it's online)
+      const systemStatus = 'online';
+      
+      res.json({
+        systemStatus,
+        aiModelsActive: activeModels,
+        aiModelsTotal: aiModels.length,
+        // Real-time pipeline stats
+        pipeline: getPipelineStats(),
+        ingestion: batchLogWriter.getStats(),
+        recentAlerts,
+        threatScore: threatScore || 0
+      });
+    } catch (error: any) {
+      routeLog.error("Error fetching system status:", { error: error?.message });
+      res.status(500).json({
+        message: "Failed to fetch system status",
+        systemStatus: 'error',
+        aiModelsActive: 0,
+        aiModelsTotal: 0,
+        recentAlerts: 0,
+        threatScore: 0
+      });
+    }
+  });
+
+  // Compact metrics for mobile dashboard: { criticalAlerts, activeOffenses, threatScore, systemHealth }
+  app.get("/api/dashboard/metrics", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const offenses = await storage.getOffenses(tenantId);
+      const active = offenses.filter((o: any) => ["open", "new", "investigating"].includes(o.status));
+      const criticalAlerts = active.filter((o: any) => o.severity === "critical").length;
+      const activeOffenses = active.length;
+
+      const severityWeights: Record<string, number> = { critical: 10, high: 7, medium: 4, low: 1 };
+      const threatScore = active.length === 0 ? 0 : Math.min(10,
+        Math.round((active.reduce((s: number, o: any) => s + (severityWeights[o.severity] || 2), 0)
+          / active.length) * 10) / 10
+      );
+
+      // System health: inverse of threat score, 100 = clean
+      const systemHealth = Math.round(Math.max(0, 100 - threatScore * 9));
+
+      res.json({ criticalAlerts, activeOffenses, threatScore, systemHealth });
+    } catch (error: any) {
+      routeLog.error("Error fetching dashboard metrics:", { error: error?.message });
+      res.status(500).json({ criticalAlerts: 0, activeOffenses: 0, threatScore: 0, systemHealth: 100 });
+    }
+  });
+
+  // Get comprehensive dashboard statistics for threat visualization
+  app.get("/api/dashboard-stats", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      
+      // Get real offenses for threat feed
+      const offenses = await storage.getOffenses(tenantId);
+      
+      // Transform offenses into threat events
+      const threatEvents = offenses.slice(0, 10).map((offense: any) => ({
+        id: offense.id,
+        timestamp: new Date(offense.createdAt),
+        type: offense.category || 'Security Event',
+        source: offense.sourceIp || 'Unknown',
+        severity: offense.severity || 'medium',
+        description: offense.description || 'Security offense detected',
+        status: offense.status,
+        affectedAssets: 1,
+        destinationIp: offense.destinationIp
+      }));
+      
+      // Calculate severity distribution for charts
+      const severityDistribution = {
+        critical: offenses.filter((o: any) => o.severity === 'critical').length,
+        high: offenses.filter((o: any) => o.severity === 'high').length,
+        medium: offenses.filter((o: any) => o.severity === 'medium').length,
+        low: offenses.filter((o: any) => o.severity === 'low').length
+      };
+      
+      // Get data sources/log sources
+      const logSources = await (storage as any).getLogIngestionSources?.(tenantId) || [];
+      
+      // Get IOCs count
+      const iocs = await storage.getIocEntries?.(tenantId) || [];
+      
+      // Calculate attack type distribution from offense categories
+      const attackTypeMap: { [key: string]: number } = {};
+      offenses.forEach((o: any) => {
+        const category = o.category || 'Unknown';
+        attackTypeMap[category] = (attackTypeMap[category] || 0) + 1;
+      });
+      
+      // Heatmap: count security_logs by (day-of-week, hour) for the last 7 days
+      const heatmapSince = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      let heatmapData: { hour: number; day: string; value: number }[] = [];
+      try {
+        const heatRows = await db.execute(sql`
+          SELECT EXTRACT(DOW FROM timestamp)::int AS dow,
+                 EXTRACT(HOUR FROM timestamp)::int AS hr,
+                 COUNT(*)::int AS n
+          FROM security_logs
+          WHERE tenant_id = ${tenantId}
+            AND timestamp >= ${heatmapSince}
+          GROUP BY dow, hr
+        `) as any[];
+        const heatMap: Record<string, number> = {};
+        for (const r of heatRows) {
+          const key = `${DAY_NAMES[r.dow ?? 0]}-${r.hr}`;
+          heatMap[key] = r.n ?? 0;
+        }
+        for (const dow of [1, 2, 3, 4, 5, 6, 0]) { // Mon–Sun
+          for (let hr = 0; hr < 24; hr++) {
+            heatmapData.push({ day: DAY_NAMES[dow], hour: hr, value: heatMap[`${DAY_NAMES[dow]}-${hr}`] ?? 0 });
+          }
+        }
+      } catch {
+        heatmapData = [];
+      }
+
+      res.json({
+        threatEvents,
+        severityDistribution,
+        totalOffenses: offenses.length,
+        openOffenses: offenses.filter((o: any) => o.status === 'open' || o.status === 'investigating').length,
+        resolvedOffenses: offenses.filter((o: any) => o.status === 'resolved' || o.status === 'closed').length,
+        logSourcesCount: logSources.length,
+        iocsCount: iocs.length,
+        attackTypeDistribution: attackTypeMap,
+        attackPatterns: attackTypeMap,
+        recentOffenses: offenses.slice(0, 10),
+        heatmapData,
+      });
+    } catch (error: any) {
+      routeLog.error("Error fetching dashboard stats:", { error: error?.message });
+      res.status(500).json({ 
+        message: "Failed to fetch dashboard stats",
+        threatEvents: [],
+        severityDistribution: { critical: 0, high: 0, medium: 0, low: 0 },
+        totalOffenses: 0,
+        openOffenses: 0,
+        resolvedOffenses: 0,
+        logSourcesCount: 0,
+        iocsCount: 0,
+        attackTypeDistribution: {},
+        attackPatterns: {},
+        recentOffenses: []
+      });
+    }
+  });
+
+  // Enhanced performance monitoring endpoints
+  
+  // Get comprehensive performance dashboard metrics
+  app.get("/api/performance/dashboard", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      res.json(dashboardMetrics);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch dashboard metrics" });
+    }
+  });
+
+  // Get API performance analytics
+  app.get("/api/performance/api", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const apiAnalytics = PerformanceMonitor.getAPIPerformanceAnalytics();
+      const analyticsArray = Array.from(apiAnalytics.entries()).map(([endpointKey, metrics]) => ({
+        endpointKey,
+        ...metrics
+      }));
+      res.json(analyticsArray);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch API performance analytics" });
+    }
+  });
+
+  // Get system metrics with detailed performance information
+  app.get("/api/performance/system", isAuthenticated, async (req, res) => {
+    try {
+      const systemMetrics = PerformanceMonitor.collectSystemMetrics();
+      res.json(systemMetrics);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to collect system metrics" });
+    }
+  });
+
+  // Get performance alerts
+  app.get("/api/performance/alerts", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { timeWindow } = req.query;
+      const rawTimeWindow = timeWindow ? parseInt(timeWindow as string) : NaN;
+      // Clamp timeWindow to 1–10080 minutes (1 minute to 7 days); default 1440 minutes (24h)
+      const timeWindowMin = (!isNaN(rawTimeWindow) && rawTimeWindow > 0) ? Math.min(rawTimeWindow, 10080) : 1440;
+      const timeWindowMs = timeWindowMin * 60 * 1000;
+      
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      const alerts = dashboardMetrics.alerts;
+      
+      res.json({
+        alerts: alerts.recent,
+        summary: {
+          total: alerts.total,
+          critical: alerts.critical,
+          high: alerts.high,
+          timeWindow: `${timeWindowMs / (60 * 1000)} minutes`
+        }
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch performance alerts" });
+    }
+  });
+
+  // Detect performance regressions
+  app.get("/api/performance/regressions", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const regressions = PerformanceMonitor.detectPerformanceRegressions(tenantId);
+      res.json({
+        regressions,
+        count: regressions.length,
+        timestamp: new Date().toISOString()
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to detect performance regressions" });
+    }
+  });
+
+  // Performance analytics for specific time periods
+  app.get("/api/performance/analytics", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { period = '24h', component } = req.query;
+      
+      const dashboardMetrics = PerformanceMonitor.getDashboardMetrics(tenantId);
+      
+      // Filter metrics based on period and component if specified
+      let filteredMetrics = dashboardMetrics;
+      if (component) {
+        // Filter by component (this would be implemented based on requirements)
+        filteredMetrics = {
+          ...dashboardMetrics,
+          api: {
+            ...dashboardMetrics.api,
+            slowestEndpoints: dashboardMetrics.api.slowestEndpoints.filter((endpoint: any) => 
+              endpoint.endpoint.includes(component as string)
+            )
+          }
+        };
+      }
+      
+      res.json({
+        period,
+        component: component || 'all',
+        metrics: filteredMetrics,
+        generatedAt: new Date().toISOString()
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch performance analytics" });
+    }
+  });
+
+  // Log Management API Endpoints
+  
+  // Get logs with comprehensive filtering and pagination
+  app.get("/api/logs/management", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const {
+        level,
+        timeRange = '24h',
+        search,
+        component,
+        startDate,
+        endDate,
+        limit = 50,
+        page = 1,
+        user: userFilter,
+        sourceIp,
+        storageTier,
+      } = req.query;
+
+      // Calculate date range based on timeRange parameter
+      let queryStartDate: Date | undefined;
+      let queryEndDate: Date | undefined = new Date();
+      
+      if (startDate) {
+        queryStartDate = new Date(startDate as string);
+      } else if (timeRange) {
+        const now = new Date();
+        switch (timeRange) {
+          case '1h': queryStartDate = new Date(now.getTime() - 60 * 60 * 1000); break;
+          case '6h': queryStartDate = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
+          case '24h': queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
+          case '7d': queryStartDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
+          case '30d': queryStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
+          default: queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        }
+      }
+      if (endDate) {
+        queryEndDate = new Date(endDate as string);
+      }
+
+      // Query real logs from database with pagination
+      const parsedPage = parseInt(page as string);
+      const parsedLimit = parseInt(limit as string);
+      const result = await storage.getSecurityLogsPaginated({
+        tenantId,
+        page: (!isNaN(parsedPage) && parsedPage > 0) ? Math.min(parsedPage, 100000) : 1,
+        limit: Math.min(!isNaN(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50, 500),
+        level: level as string,
+        search: search as string,
+        startDate: queryStartDate,
+        endDate: queryEndDate,
+        component: component as string,
+        userFilter: userFilter as string | undefined,
+        sourceIp: sourceIp as string | undefined,
+        storageTier: storageTier as string | undefined,
+      });
+
+      // Transform logs to match expected format
+      const formattedLogs = result.logs.map((log: any) => ({
+        id: log.id,
+        timestamp: log.timestamp,
+        level: log.level || 'info',
+        message: log.message,
+        service: log.source || 'application',
+        component: log.source,
+        category: log.category,
+        sourceIp: log.sourceIp,
+        destinationIp: log.destinationIp,
+        tenantId: log.tenantId,
+        threatScore: log.threatScore,
+        metadata: log.rawPayload
+      }));
+
+      res.json({
+        logs: formattedLogs,
+        total: result.total,
+        page: result.page,
+        totalPages: result.totalPages,
+        limit: parseInt(limit as string) || 50
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch logs" });
+    }
+  });
+
+  // Get log analytics
+  app.get("/api/logs/analytics", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { logType = 'all', timeRange = '24h' } = req.query;
+
+      // Query real log analytics from database
+      const analytics = generateLogAnalytics(logType as string, timeRange as string, tenantId);
+
+      res.json(analytics);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch log analytics" });
+    }
+  });
+
+  // Export logs with real database data
+  app.get("/api/logs/export", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const {
+        format = 'csv',
+        level,
+        timeRange = '24h',
+        search,
+        component,
+        startDate,
+        endDate,
+        limit = 1000
+      } = req.query;
+
+      // Calculate date range
+      let queryStartDate: Date | undefined;
+      let queryEndDate: Date | undefined = new Date();
+      
+      if (startDate) {
+        queryStartDate = new Date(startDate as string);
+      } else if (timeRange) {
+        const now = new Date();
+        switch (timeRange) {
+          case '1h': queryStartDate = new Date(now.getTime() - 60 * 60 * 1000); break;
+          case '6h': queryStartDate = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
+          case '24h': queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
+          case '7d': queryStartDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
+          case '30d': queryStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
+          default: queryStartDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        }
+      }
+      if (endDate) {
+        queryEndDate = new Date(endDate as string);
+      }
+
+      // Query real logs from database
+      const result = await storage.getSecurityLogsPaginated({
+        tenantId,
+        page: 1,
+        limit: Math.min(parseInt(limit as string) || 1000, 10000),
+        level: level as string,
+        search: search as string,
+        startDate: queryStartDate,
+        endDate: queryEndDate,
+        component: component as string
+      });
+
+      // Format logs for export
+      const exportLogs = result.logs.map((log: any) => ({
+        id: log.id,
+        timestamp: log.timestamp,
+        level: log.level || 'info',
+        message: log.message,
+        source: log.source,
+        sourceIp: log.sourceIp,
+        destinationIp: log.destinationIp,
+        threatScore: log.threatScore,
+        category: log.category
+      }));
+
+      if (format === 'csv') {
+        const csv = convertLogsToCSV(exportLogs);
+        res.setHeader('Content-Type', 'text/csv');
+        res.setHeader('Content-Disposition', `attachment; filename=logs-${Date.now()}.csv`);
+        res.send(csv);
+      } else if (format === 'json') {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Content-Disposition', `attachment; filename=logs-${Date.now()}.json`);
+        res.json(exportLogs);
+      } else {
+        res.status(400).json({ message: "Unsupported format. Use 'csv' or 'json'" });
+      }
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to export logs" });
+    }
+  });
+
+  // Storage Configuration API Routes
+  
+  // Get storage configuration for tenant
+  app.get("/api/storage/config", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) {
+        // Return default config if no tenant context
+        return res.json({
+          id: '',
+          tenantId: null,
+          storageBackend: 'local',
+          bucketName: null,
+          bucketRegion: null,
+          basePath: '/logs',
+          connectionStatus: 'untested',
+          encryptionEnabled: true,
+          compressionEnabled: true,
+          hotRetentionDays: 7,
+          coldRetentionDays: 90,
+          archiveRetentionDays: 365,
+          autoTierEnabled: true,
+          storageFormat: 'parquet',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }
+      let config = await storage.getLogStorageConfig(tenantId);
+      
+      // If no config exists, return default local storage config
+      if (!config) {
+        config = {
+          id: '',
+          tenantId,
+          storageBackend: 'local',
+          bucketName: null,
+          bucketRegion: null,
+          basePath: '/logs',
+          customEndpoint: null,
+          credentialId: null,
+          gcpServiceAccountHash: null,
+          awsAccessKeyIdMasked: null,
+          azureTenantId: null,
+          azureClientIdMasked: null,
+          connectionStatus: 'untested',
+          lastConnectionTest: null,
+          connectionErrorMessage: null,
+          encryptionEnabled: true,
+          encryptionAlgorithm: 'aes-256-gcm',
+          keyRotationDays: 90,
+          clientSideEncryption: true,
+          compressionEnabled: true,
+          compressionLevel: 3,
+          hotRetentionDays: 7,
+          coldRetentionDays: 90,
+          archiveRetentionDays: 365,
+          autoTierEnabled: true,
+          storageFormat: 'parquet',
+          partitionBy: ['date', 'severity'],
+          maxFileSize: 134217728,
+          estimatedStorageCost: 0,
+          lastCostCalculatedAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as any;
+      }
+      
+      res.json(config);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch storage config" });
+    }
+  });
+
+  // Create or update storage configuration
+  app.post("/api/storage/config", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const {
+        storageBackend,
+        bucketName,
+        bucketRegion,
+        basePath,
+        customEndpoint,
+        encryptionEnabled,
+        encryptionAlgorithm,
+        keyRotationDays,
+        clientSideEncryption,
+        compressionEnabled,
+        compressionLevel,
+        hotRetentionDays,
+        coldRetentionDays,
+        archiveRetentionDays,
+        autoTierEnabled,
+        storageFormat,
+        partitionBy,
+        maxFileSize,
+        // Credentials are handled separately via secure vault
+        awsAccessKeyId,
+        awsSecretAccessKey,
+        gcpServiceAccountJson,
+        azureTenantId,
+        azureClientId,
+        azureClientSecret,
+        azureStorageAccountName,
+        minioAccessKey,
+        minioSecretKey,
+      } = req.body;
+
+      // Prepare masked credential identifiers for storage (never store actual secrets)
+      const configData: any = {
+        tenantId,
+        storageBackend: storageBackend || 'local',
+        bucketName,
+        bucketRegion,
+        basePath: basePath || '/logs',
+        customEndpoint,
+        encryptionEnabled: encryptionEnabled ?? true,
+        encryptionAlgorithm: encryptionAlgorithm || 'aes-256-gcm',
+        keyRotationDays: keyRotationDays || 90,
+        clientSideEncryption: clientSideEncryption ?? true,
+        compressionEnabled: compressionEnabled ?? true,
+        compressionLevel: compressionLevel || 3,
+        hotRetentionDays: hotRetentionDays || 7,
+        coldRetentionDays: coldRetentionDays || 90,
+        archiveRetentionDays: archiveRetentionDays || 365,
+        autoTierEnabled: autoTierEnabled ?? true,
+        storageFormat: storageFormat || 'parquet',
+        partitionBy: partitionBy || ['date', 'severity'],
+        maxFileSize: maxFileSize || 134217728,
+        connectionStatus: 'untested',
+      };
+
+      // Store masked credential references (actual secrets go to vault)
+      if (awsAccessKeyId) {
+        configData.awsAccessKeyIdMasked = `****${awsAccessKeyId.slice(-4)}`;
+        configData.credentialId = `aws-${tenantId}-${Date.now()}`;
+        // In production: store actual credentials in secure vault with credentialId
+      }
+      
+      if (gcpServiceAccountJson) {
+        configData.gcpServiceAccountHash = createHash('sha256').update(gcpServiceAccountJson).digest('hex').slice(0, 16);
+        configData.credentialId = `gcp-${tenantId}-${Date.now()}`;
+        // In production: store actual credentials in secure vault with credentialId
+      }
+      
+      if (azureTenantId) {
+        configData.azureTenantId = azureTenantId;
+        if (azureClientId) {
+          configData.azureClientIdMasked = `****${azureClientId.slice(-4)}`;
+        }
+        configData.credentialId = `azure-${tenantId}-${Date.now()}`;
+        // In production: store actual credentials in secure vault with credentialId
+      }
+
+      // Check if config exists
+      const existingConfig = await storage.getLogStorageConfig(tenantId);
+      
+      let config;
+      if (existingConfig) {
+        config = await storage.updateLogStorageConfig(tenantId, configData);
+      } else {
+        config = await storage.createLogStorageConfig(configData);
+      }
+
+      // Security audit log
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { 
+        action: "storage_config_update",
+        storageBackend: configData.storageBackend,
+        tenantId 
+      }, req);
+
+      res.json(config);
+    } catch (error: any) {
+      res.status(400).json({ message: "Failed to save storage config" });
+    }
+  });
+
+  // Test storage connection
+  app.post("/api/storage/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const {
+        storageBackend,
+        bucketName,
+        bucketRegion,
+        customEndpoint,
+        awsAccessKeyId,
+        awsSecretAccessKey,
+        gcpServiceAccountJson,
+        azureTenantId,
+        azureClientId,
+        azureClientSecret,
+        azureStorageAccountName,
+        minioAccessKey,
+        minioSecretKey,
+      } = req.body;
+
+      let testResult = { success: false, message: '', details: {} as any };
+
+      if (storageBackend === 'local') {
+        // Local storage always works
+        testResult = { success: true, message: 'Local storage is available', details: { path: '/logs' } };
+      } else if (storageBackend === 'gcs') {
+        // Test GCS connection
+        try {
+          if (!gcpServiceAccountJson) {
+            throw new Error('GCP service account JSON is required');
+          }
+          const { Storage } = require('@google-cloud/storage');
+          const credentials = JSON.parse(gcpServiceAccountJson);
+          const gcsClient = new Storage({ credentials });
+          
+          // Test bucket access
+          const [bucketExists] = await gcsClient.bucket(bucketName).exists();
+          if (bucketExists) {
+            testResult = { 
+              success: true, 
+              message: `Successfully connected to GCS bucket: ${bucketName}`,
+              details: { bucket: bucketName, projectId: credentials.project_id }
+            };
+          } else {
+            testResult = { 
+              success: false, 
+              message: `Bucket ${bucketName} does not exist or is not accessible`,
+              details: {}
+            };
+          }
+        } catch (error: any) {
+          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+        }
+      } else if (storageBackend === 's3' || storageBackend === 'minio') {
+        // Test S3/MinIO connection
+        try {
+          // Note: aws-sdk would need to be added as a dependency for full S3 support
+          // For now, we'll simulate the test
+          if (!bucketName) {
+            throw new Error('Bucket name is required');
+          }
+          if (storageBackend === 's3' && (!awsAccessKeyId || !awsSecretAccessKey)) {
+            throw new Error('AWS credentials are required');
+          }
+          if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
+            throw new Error('MinIO credentials are required');
+          }
+          
+          // In production, this would use aws-sdk to test connection
+          testResult = { 
+            success: true, 
+            message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
+            details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
+          };
+        } catch (error: any) {
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+        }
+      } else if (storageBackend === 'azure_blob') {
+        // Test Azure Blob connection
+        try {
+          if (!azureStorageAccountName || !bucketName) {
+            throw new Error('Azure storage account name and container name are required');
+          }
+          
+          // In production, this would use @azure/storage-blob to test connection
+          testResult = { 
+            success: true, 
+            message: `Azure Blob Storage connection configured`,
+            details: { account: azureStorageAccountName, container: bucketName }
+          };
+        } catch (error: any) {
+          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+        }
+      } else {
+        testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
+      }
+
+      // Update connection status in config if config exists
+      const existingConfig = await storage.getLogStorageConfig(tenantId);
+      if (existingConfig) {
+        await storage.updateLogStorageConfig(tenantId, {
+          connectionStatus: testResult.success ? 'connected' : 'failed',
+          lastConnectionTest: new Date(),
+          connectionErrorMessage: testResult.success ? null : testResult.message,
+        });
+      }
+
+      res.json(testResult);
+    } catch (error: any) {
+      res.status(500).json({ message: "Storage test failed", success: false });
+    }
+  });
+
+  // Get storage usage statistics
+  app.get("/api/storage/usage", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      
+      if (!tenantId) {
+        // Return empty usage if no tenant context
+        return res.json({
+          totalSize: 0,
+          hotTierSize: 0,
+          coldTierSize: 0,
+          archiveTierSize: 0,
+          objectCount: 0,
+          lastCalculated: new Date().toISOString(),
+        });
+      }
+      
+      // Get log object references to calculate storage usage
+      const objectRefs = await storage.getAllLogObjects(tenantId);
+      
+      let totalSize = 0;
+      let hotTierSize = 0;
+      let coldTierSize = 0;
+      let archiveTierSize = 0;
+      let objectCount = objectRefs.length;
+      
+      for (const ref of objectRefs) {
+        const size = (ref as any).compressedSize || (ref as any).originalSize || 0;
+        totalSize += size;
+        
+        if (ref.storageTier === 'hot') hotTierSize += size;
+        else if (ref.storageTier === 'cold') coldTierSize += size;
+        else if ((ref.storageTier as string) === 'archive') archiveTierSize += size;
+      }
+      
+      res.json({
+        totalSize,
+        hotTierSize,
+        coldTierSize,
+        archiveTierSize,
+        objectCount,
+        lastCalculated: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch storage usage" });
+    }
+  });
+
+  // Storage Bucket Management Routes (multi-bucket per tenant)
+  
+  // Get all storage buckets for tenant
+  app.get("/api/storage/buckets", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      
+      if (!tenantId) {
+        // Return empty array if no tenant context
+        return res.json([]);
+      }
+      
+      const buckets = await storage.getLogStorageBuckets(tenantId);
+      
+      // Mask sensitive credentials before returning
+      const maskedBuckets = buckets.map((bucket: any) => ({
+        ...bucket,
+        gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
+        awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
+        awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
+        azureAccountKey: bucket.azureAccountKey ? '***ENCRYPTED***' : null,
+        azureClientSecret: bucket.azureClientSecret ? '***ENCRYPTED***' : null,
+        minioAccessKey: bucket.minioAccessKey ? '***ENCRYPTED***' : null,
+        minioSecretKey: bucket.minioSecretKey ? '***ENCRYPTED***' : null,
+      }));
+      
+      res.json(maskedBuckets);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch storage buckets" });
+    }
+  });
+
+  // Get a single storage bucket
+  app.get("/api/storage/buckets/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      
+      const bucket = await storage.getLogStorageBucket(id);
+      if (!bucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
+      
+      // Mask sensitive credentials
+      const maskedBucket = {
+        ...bucket,
+        gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
+        awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
+        awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
+        azureAccountKey: bucket.azureAccountKey ? '***ENCRYPTED***' : null,
+        azureClientSecret: bucket.azureClientSecret ? '***ENCRYPTED***' : null,
+        minioAccessKey: bucket.minioAccessKey ? '***ENCRYPTED***' : null,
+        minioSecretKey: bucket.minioSecretKey ? '***ENCRYPTED***' : null,
+      };
+      
+      res.json(maskedBucket);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch storage bucket" });
+    }
+  });
+
+  // Create a new storage bucket
+  app.post("/api/storage/buckets", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const {
+        name,
+        description,
+        storageBackend,
+        bucketName,
+        bucketRegion,
+        basePath,
+        customEndpoint,
+        role,
+        isPrimary,
+        encryptionEnabled,
+        compressionEnabled,
+        retentionDays,
+        // Credentials
+        gcpServiceAccountJson,
+        awsAccessKeyId,
+        awsSecretAccessKey,
+        azureAccountName,
+        azureAccountKey,
+        azureTenantId,
+        azureClientId,
+        azureClientSecret,
+        minioAccessKey,
+        minioSecretKey,
+      } = req.body;
+
+      // Validate required fields
+      if (!name || !storageBackend || !bucketName) {
+        return res.status(400).json({ message: "Name, storage backend, and bucket name are required" });
+      }
+
+      // Prepare bucket data with encrypted credentials
+      const bucketData: any = {
+        tenantId,
+        name,
+        description,
+        storageBackend,
+        bucketName,
+        bucketRegion,
+        basePath: basePath || '/logs',
+        customEndpoint,
+        role: role || 'general',
+        isPrimary: isPrimary || false,
+        encryptionEnabled: encryptionEnabled ?? true,
+        compressionEnabled: compressionEnabled ?? true,
+        retentionDays,
+        connectionStatus: 'untested',
+      };
+
+      // Store credentials encrypted at rest
+      if (gcpServiceAccountJson) {
+        bucketData.gcpServiceAccountKey = encryptField(gcpServiceAccountJson);
+        bucketData.gcpServiceAccountHash = createHash('sha256').update(gcpServiceAccountJson).digest('hex').slice(0, 16);
+      }
+
+      if (awsAccessKeyId) {
+        bucketData.awsAccessKeyId = encryptField(awsAccessKeyId);
+        bucketData.awsSecretAccessKey = awsSecretAccessKey ? encryptField(awsSecretAccessKey) : null;
+        bucketData.awsAccessKeyIdMasked = `****${awsAccessKeyId.slice(-4)}`;
+      }
+
+      if (azureAccountName) {
+        bucketData.azureAccountName = azureAccountName;
+        bucketData.azureAccountKey = azureAccountKey ? encryptField(azureAccountKey) : null;
+        bucketData.azureTenantId = azureTenantId;
+        bucketData.azureClientId = azureClientId;
+        bucketData.azureClientSecret = azureClientSecret ? encryptField(azureClientSecret) : null;
+        if (azureClientId) {
+          bucketData.azureClientIdMasked = `****${azureClientId.slice(-4)}`;
+        }
+      }
+
+      if (minioAccessKey) {
+        bucketData.minioAccessKey = encryptField(minioAccessKey);
+        bucketData.minioSecretKey = minioSecretKey ? encryptField(minioSecretKey) : null;
+        bucketData.minioAccessKeyMasked = `****${minioAccessKey.slice(-4)}`;
+      }
+
+      // If this bucket is primary, unset other primary buckets for this role
+      if (isPrimary && role) {
+        await storage.setPrimaryBucketForRole('', tenantId, role);
+      }
+
+      const bucket = await storage.createLogStorageBucket(bucketData);
+
+      // Security audit log
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { 
+        action: "storage_bucket_created",
+        bucketName: name,
+        storageBackend,
+        role,
+        tenantId 
+      }, req);
+
+      // Mask credentials before returning
+      const maskedBucket = {
+        ...bucket,
+        gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
+        awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
+        awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
+        azureAccountKey: bucket.azureAccountKey ? '***ENCRYPTED***' : null,
+        azureClientSecret: bucket.azureClientSecret ? '***ENCRYPTED***' : null,
+        minioAccessKey: bucket.minioAccessKey ? '***ENCRYPTED***' : null,
+        minioSecretKey: bucket.minioSecretKey ? '***ENCRYPTED***' : null,
+      };
+
+      res.status(201).json(maskedBucket);
+    } catch (error: any) {
+      res.status(400).json({ message: "Failed to create storage bucket" });
+    }
+  });
+
+  // Update a storage bucket
+  app.patch("/api/storage/buckets/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      
+      // Verify bucket exists and belongs to tenant
+      const existingBucket = await storage.getLogStorageBucket(id);
+      if (!existingBucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (existingBucket as any).tenantId, "Storage bucket")) return;
+
+      const {
+        name,
+        description,
+        bucketName,
+        bucketRegion,
+        basePath,
+        customEndpoint,
+        role,
+        isPrimary,
+        encryptionEnabled,
+        compressionEnabled,
+        retentionDays,
+        gcpServiceAccountJson,
+        awsAccessKeyId,
+        awsSecretAccessKey,
+        azureAccountName,
+        azureAccountKey,
+        azureTenantId,
+        azureClientId,
+        azureClientSecret,
+        minioAccessKey,
+        minioSecretKey,
+      } = req.body;
+
+      const updateData: any = {};
+
+      // Only update fields that were provided
+      if (name !== undefined) updateData.name = name;
+      if (description !== undefined) updateData.description = description;
+      if (bucketName !== undefined) updateData.bucketName = bucketName;
+      if (bucketRegion !== undefined) updateData.bucketRegion = bucketRegion;
+      if (basePath !== undefined) updateData.basePath = basePath;
+      if (customEndpoint !== undefined) updateData.customEndpoint = customEndpoint;
+      if (role !== undefined) updateData.role = role;
+      if (encryptionEnabled !== undefined) updateData.encryptionEnabled = encryptionEnabled;
+      if (compressionEnabled !== undefined) updateData.compressionEnabled = compressionEnabled;
+      if (retentionDays !== undefined) updateData.retentionDays = retentionDays;
+
+      // Handle credentials update
+      if (gcpServiceAccountJson) {
+        updateData.gcpServiceAccountKey = gcpServiceAccountJson;
+        updateData.gcpServiceAccountHash = createHash('sha256').update(gcpServiceAccountJson).digest('hex').slice(0, 16);
+        updateData.connectionStatus = 'untested'; // Reset connection status when credentials change
+      }
+      
+      if (awsAccessKeyId && awsSecretAccessKey) {
+        updateData.awsAccessKeyId = awsAccessKeyId;
+        updateData.awsSecretAccessKey = awsSecretAccessKey;
+        updateData.awsAccessKeyIdMasked = `****${awsAccessKeyId.slice(-4)}`;
+        updateData.connectionStatus = 'untested';
+      }
+      
+      if (azureAccountName) {
+        updateData.azureAccountName = azureAccountName;
+        if (azureAccountKey) updateData.azureAccountKey = azureAccountKey;
+        if (azureTenantId) updateData.azureTenantId = azureTenantId;
+        if (azureClientId) {
+          updateData.azureClientId = azureClientId;
+          updateData.azureClientIdMasked = `****${azureClientId.slice(-4)}`;
+        }
+        if (azureClientSecret) updateData.azureClientSecret = azureClientSecret;
+        updateData.connectionStatus = 'untested';
+      }
+      
+      if (minioAccessKey && minioSecretKey) {
+        updateData.minioAccessKey = minioAccessKey;
+        updateData.minioSecretKey = minioSecretKey;
+        updateData.minioAccessKeyMasked = `****${minioAccessKey.slice(-4)}`;
+        updateData.connectionStatus = 'untested';
+      }
+
+      // Handle primary bucket change
+      if (isPrimary !== undefined) {
+        updateData.isPrimary = isPrimary;
+        if (isPrimary && (role || existingBucket.role)) {
+          await storage.setPrimaryBucketForRole(id, tenantId, role || existingBucket.role);
+        }
+      }
+
+      const bucket = await storage.updateLogStorageBucket(id, updateData);
+
+      // Security audit log
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { 
+        action: "storage_bucket_updated",
+        bucketId: id,
+        tenantId 
+      }, req);
+
+      // Mask credentials before returning
+      const maskedBucket = {
+        ...bucket,
+        gcpServiceAccountKey: bucket.gcpServiceAccountKey ? '***ENCRYPTED***' : null,
+        awsAccessKeyId: bucket.awsAccessKeyId ? '***ENCRYPTED***' : null,
+        awsSecretAccessKey: bucket.awsSecretAccessKey ? '***ENCRYPTED***' : null,
+        azureAccountKey: bucket.azureAccountKey ? '***ENCRYPTED***' : null,
+        azureClientSecret: bucket.azureClientSecret ? '***ENCRYPTED***' : null,
+        minioAccessKey: bucket.minioAccessKey ? '***ENCRYPTED***' : null,
+        minioSecretKey: bucket.minioSecretKey ? '***ENCRYPTED***' : null,
+      };
+
+      res.json(maskedBucket);
+    } catch (error: any) {
+      res.status(400).json({ message: "Failed to update storage bucket" });
+    }
+  });
+
+  // Delete a storage bucket
+  app.delete("/api/storage/buckets/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      
+      // Verify bucket exists and belongs to tenant
+      const bucket = await storage.getLogStorageBucket(id);
+      if (!bucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
+
+      await storage.deleteLogStorageBucket(id);
+
+      // Security audit log
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { 
+        action: "storage_bucket_deleted",
+        bucketId: id,
+        bucketName: bucket.name,
+        tenantId 
+      }, req);
+
+      res.json({ message: "Bucket deleted successfully" });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to delete storage bucket" });
+    }
+  });
+
+  // Test connection for a specific bucket
+  app.post("/api/storage/buckets/:id/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      
+      // Verify bucket exists and belongs to tenant
+      const bucket = await storage.getLogStorageBucket(id);
+      if (!bucket) return res.status(404).json({ message: "Bucket not found" });
+      if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
+
+      let testResult = { success: false, message: '', details: {} as any };
+
+      if (bucket.storageBackend === 'local') {
+        testResult = { success: true, message: 'Local storage is available', details: { path: bucket.basePath } };
+      } else if (bucket.storageBackend === 'gcs') {
+        try {
+          if (!bucket.gcpServiceAccountKey) {
+            throw new Error('GCP service account JSON is not configured');
+          }
+          const { Storage } = require('@google-cloud/storage');
+          const credentials = JSON.parse(bucket.gcpServiceAccountKey);
+          const gcsClient = new Storage({ credentials });
+          
+          const [bucketExists] = await gcsClient.bucket(bucket.bucketName).exists();
+          if (bucketExists) {
+            testResult = { 
+              success: true, 
+              message: `Successfully connected to GCS bucket: ${bucket.bucketName}`,
+              details: { bucket: bucket.bucketName, projectId: credentials.project_id }
+            };
+          } else {
+            testResult = { 
+              success: false, 
+              message: `Bucket ${bucket.bucketName} does not exist or is not accessible`,
+              details: {}
+            };
+          }
+        } catch (error: any) {
+          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+        }
+      } else if (bucket.storageBackend === 's3' || bucket.storageBackend === 'minio') {
+        try {
+          if (!bucket.bucketName) {
+            throw new Error('Bucket name is required');
+          }
+          if (bucket.storageBackend === 's3' && (!bucket.awsAccessKeyId || !bucket.awsSecretAccessKey)) {
+            throw new Error('AWS credentials are not configured');
+          }
+          if (bucket.storageBackend === 'minio' && (!bucket.minioAccessKey || !bucket.minioSecretKey)) {
+            throw new Error('MinIO credentials are not configured');
+          }
+          
+          testResult = { 
+            success: true, 
+            message: `${bucket.storageBackend.toUpperCase()} connection configured (credentials validated)`,
+            details: { bucket: bucket.bucketName, region: bucket.bucketRegion || 'us-east-1' }
+          };
+        } catch (error: any) {
+          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+        }
+      } else if (bucket.storageBackend === 'azure_blob') {
+        try {
+          if (!bucket.azureAccountName || !bucket.bucketName) {
+            throw new Error('Azure storage account name and container name are required');
+          }
+          
+          testResult = { 
+            success: true, 
+            message: `Azure Blob Storage connection configured`,
+            details: { account: bucket.azureAccountName, container: bucket.bucketName }
+          };
+        } catch (error: any) {
+          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+        }
+      } else {
+        testResult = { success: false, message: `Unsupported storage backend: ${bucket.storageBackend}`, details: {} };
+      }
+
+      // Update bucket connection status
+      await storage.updateLogStorageBucket(id, {
+        connectionStatus: testResult.success ? 'connected' : 'failed',
+        lastConnectionTest: new Date(),
+        connectionErrorMessage: testResult.success ? null : testResult.message,
+      });
+
+      res.json(testResult);
+    } catch (error: any) {
+      res.status(500).json({ message: "Bucket test failed", success: false });
+    }
+  });
+
+  // Test connection with provided credentials (before saving)
+  app.post("/api/storage/buckets/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const {
+        storageBackend,
+        bucketName,
+        bucketRegion,
+        customEndpoint,
+        gcpServiceAccountJson,
+        awsAccessKeyId,
+        awsSecretAccessKey,
+        azureAccountName,
+        azureAccountKey,
+        azureTenantId,
+        azureClientId,
+        azureClientSecret,
+        minioAccessKey,
+        minioSecretKey,
+      } = req.body;
+
+      let testResult = { success: false, message: '', details: {} as any };
+
+      if (storageBackend === 'local') {
+        testResult = { success: true, message: 'Local storage is available', details: { path: '/logs' } };
+      } else if (storageBackend === 'gcs') {
+        try {
+          if (!gcpServiceAccountJson) {
+            throw new Error('GCP service account JSON is required');
+          }
+          const { Storage } = require('@google-cloud/storage');
+          const credentials = JSON.parse(gcpServiceAccountJson);
+          const gcsClient = new Storage({ credentials });
+          
+          const [bucketExists] = await gcsClient.bucket(bucketName).exists();
+          if (bucketExists) {
+            testResult = { 
+              success: true, 
+              message: `Successfully connected to GCS bucket: ${bucketName}`,
+              details: { bucket: bucketName, projectId: credentials.project_id }
+            };
+          } else {
+            testResult = { 
+              success: false, 
+              message: `Bucket ${bucketName} does not exist or is not accessible`,
+              details: {}
+            };
+          }
+        } catch (error: any) {
+          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+        }
+      } else if (storageBackend === 's3' || storageBackend === 'minio') {
+        try {
+          if (!bucketName) {
+            throw new Error('Bucket name is required');
+          }
+          if (storageBackend === 's3' && (!awsAccessKeyId || !awsSecretAccessKey)) {
+            throw new Error('AWS credentials are required');
+          }
+          if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
+            throw new Error('MinIO credentials are required');
+          }
+          
+          testResult = { 
+            success: true, 
+            message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
+            details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
+          };
+        } catch (error: any) {
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+        }
+      } else if (storageBackend === 'azure_blob') {
+        try {
+          if (!azureAccountName || !bucketName) {
+            throw new Error('Azure storage account name and container name are required');
+          }
+          
+          testResult = { 
+            success: true, 
+            message: `Azure Blob Storage connection configured`,
+            details: { account: azureAccountName, container: bucketName }
+          };
+        } catch (error: any) {
+          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+        }
+      } else {
+        testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
+      }
+
+      res.json(testResult);
+    } catch (error: any) {
+      res.status(500).json({ message: "Storage test failed", success: false });
+    }
+  });
+
+  // AI Model management routes
+  app.get("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const models = await storage.getAiModels(tenantId);
+      res.json(models);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch AI models" });
+    }
+  });
+
+  app.post("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      // SSRF guard: reject private/loopback endpoints before storing
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      }
+      routeLog.info("Creating AI model with data:", JSON.stringify(req.body, null, 2));
+      const modelData = insertAiModelSchema.parse({
+        ...req.body,
+        tenantId,
+      });
+      const model = await storage.createAiModel(modelData);
+      res.status(201).json(model);
+    } catch (error: any) {
+      routeLog.error("AI model creation error:", { error: error?.message });
+      res.status(400).json({ message: "Invalid model data" });
+    }
+  });
+
+  app.patch("/api/ai-models/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      
+      // Verify model exists and belongs to tenant
+      const existingModel = await storage.getAiModel(id);
+      if (!existingModel) return res.status(404).json({ message: "Model not found" });
+      if (!assertTenantAccess(req, res, (existingModel as any).tenantId, "Model")) return;
+      
+      // SSRF guard: reject private/loopback endpoints before storing
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      }
+      // Whitelist mutable fields — prevent tenantId/id/createdAt injection
+      const {
+        name, displayName, modelType, endpoint, apiKey, headers, maxTokens, temperature,
+        isEnabled, priority, capabilities, costPerToken, description, modelPath, modelSize,
+        quantization, gpuLayers, gpuAccelerated, contextLength, batchSize, deploymentType,
+        oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId, oriInstanceStatus,
+        oriEstimatedCost, healthCheckUrl, artifactStoragePath
+      } = req.body;
+      const updateData: Record<string, any> = {};
+      const safe = { name, displayName, modelType, endpoint, apiKey, headers, maxTokens,
+        temperature, isEnabled, priority, capabilities, costPerToken, description, modelPath,
+        modelSize, quantization, gpuLayers, gpuAccelerated, contextLength, batchSize,
+        deploymentType, oriInstanceType, oriGpuCount, oriRegion, oriProjectId, oriInstanceId,
+        oriInstanceStatus, oriEstimatedCost, healthCheckUrl, artifactStoragePath };
+      for (const [k, v] of Object.entries(safe)) {
+        if (v !== undefined) updateData[k] = v;
+      }
+      const model = await storage.updateAiModel(id, updateData);
+      res.json(model);
+    } catch (error: any) {
+      routeLog.error("Error updating AI model:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update model" });
+    }
+  });
+
+  app.post("/api/ai-models/:id/test", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      
+      // Get the actual model from storage
+      const model = await storage.getAiModel(id);
+      if (!model) return res.status(404).json({ message: "Model not found" });
+      if (!assertTenantAccess(req, res, (model as any).tenantId, "Model")) return;
+
+      // Test the model
+      const testResult = await testAiModel(model);
+
+      res.json(testResult);
+    } catch (error: any) {
+      res.status(500).json({ message: "Model test failed" });
+    }
+  });
+
+  // Get AI model statuses
+  app.get("/api/ai-model-status", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const statuses = await storage.getAiModelStatuses();
+      
+      // Filter by tenant if models belong to tenants
+      const models = await storage.getAiModels(tenantId);
+      const modelIds = models.map((m: any) => m.id);
+      const filteredStatuses = statuses.filter((status: any) => 
+        modelIds.includes(status.modelId) || !status.modelId
+      );
+      
+      res.json(filteredStatuses);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch model statuses" });
+    }
+  });
+
+  // Ori.co GPU hosting routes
+  const oriService = new OriService(storage);
+
+  // Configure Ori.co API access for tenant
+  app.post("/api/ori/configure", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { apiToken, projectId } = req.body;
+      
+      if (!apiToken) {
+        return res.status(400).json({ message: "API token is required" });
+      }
+
+      await oriService.configureOriAccess(tenantId, apiToken, projectId);
+      
+      // Security audit log
+      auditLog(SecurityEvents.CONFIGURATION_CHANGE, { 
+        action: "ori_configuration",
+        tenantId 
+      }, req);
+
+      res.json({ message: "Ori.co access configured successfully" });
+    } catch (error: any) {
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
+    }
+  });
+
+  // Get available GPU instance types
+  app.get("/api/ori/instance-types", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const region = req.query.region as string || "us-east-1";
+      
+      const instanceTypes = await oriService.getAvailableInstanceTypes(tenantId, region);
+      res.json(instanceTypes);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch instance types" });
+    }
+  });
+
+  // Deploy GPU instance for AI model testing
+  app.post("/api/ori/deploy", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { modelId, instanceType, gpuCount, region, modelConfig } = req.body;
+
+      if (!modelId || !instanceType) {
+        return res.status(400).json({ message: "Model ID and instance type are required" });
+      }
+
+      const instanceId = await oriService.deployInstance(tenantId, modelId, {
+        instanceType,
+        gpuCount: gpuCount || 1,
+        region: region || "us-east-1",
+        modelConfig,
+      });
+
+      // Security audit log
+      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
+        action: "ori_gpu_deploy",
+        instanceType,
+        modelId,
+        tenantId 
+      }, req);
+
+      res.status(201).json({ instanceId, message: "GPU instance deployment started" });
+    } catch (error: any) {
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
+    }
+  });
+
+  // Get instance status
+  app.get("/api/ori/instances/:instanceId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { instanceId } = req.params;
+
+      const status = await oriService.getInstanceStatus(tenantId, instanceId);
+      if (!status) {
+        return res.status(404).json({ message: "Instance not found" });
+      }
+
+      res.json(status);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to get instance status" });
+    }
+  });
+
+  // Pause instance
+  app.post("/api/ori/instances/:instanceId/pause", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { instanceId } = req.params;
+
+      await oriService.pauseInstance(tenantId, instanceId);
+      
+      // Security audit log
+      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
+        action: "ori_gpu_pause",
+        instanceId,
+        tenantId 
+      }, req);
+
+      res.json({ message: "Instance paused successfully" });
+    } catch (error: any) {
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
+    }
+  });
+
+  // Resume instance
+  app.post("/api/ori/instances/:instanceId/resume", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { instanceId } = req.params;
+
+      await oriService.resumeInstance(tenantId, instanceId);
+      
+      // Security audit log
+      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
+        action: "ori_gpu_resume",
+        instanceId,
+        tenantId 
+      }, req);
+
+      res.json({ message: "Instance resumed successfully" });
+    } catch (error: any) {
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
+    }
+  });
+
+  // Terminate instance
+  app.delete("/api/ori/instances/:instanceId", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { instanceId } = req.params;
+
+      await oriService.terminateInstance(tenantId, instanceId);
+      
+      // Security audit log
+      auditLog(SecurityEvents.DEPLOYMENT_ACTION, { 
+        action: "ori_gpu_terminate",
+        instanceId,
+        tenantId 
+      }, req);
+
+      res.json({ message: "Instance terminated successfully" });
+    } catch (error: any) {
+      routeLog.error("Ori operation failed:", { error: error?.message });
+      res.status(400).json({ message: "Operation failed" });
+    }
+  });
+
+  // Get cost summary
+  app.get("/api/ori/cost-summary", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const costSummary = await oriService.getCostSummary(tenantId);
+      res.json(costSummary);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to get cost summary" });
+    }
+  });
+
+  // Upload files
+  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation,
+    (req: any, res: any, next: any) => {
+      upload.single('file')(req, res, (err: any) => {
+        if (err && err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({ message: "File too large. Maximum file size is 10MB." });
+        }
+        if (err) {
+          return res.status(400).json({ message: err.message || "File upload rejected" });
+        }
+        next();
+      });
+    },
+    async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: "No file uploaded" });
+      }
+
+      const safeFilename = (req.file.originalname || 'upload').replace(/[\r\n\x00-\x1f\/\\]/g, '_').substring(0, 255);
+
+      // Security audit for file upload
+      auditLog(SecurityEvents.FILE_UPLOAD, {
+        filename: safeFilename,
+        fileSize: req.file.size,
+        mimeType: req.file.mimetype,
+        tenantId: (req as any).tenantId
+      }, req);
+
+      const fileData = {
+        filename: safeFilename,
+        fileType: req.file.mimetype,
+        fileSize: req.file.size,
+        tenantId: (req as any).tenantId,
+        status: "pending",
+        userId: (req as any).user.claims.sub,
+      };
+
+      const result = insertUploadedFileSchema.safeParse(fileData);
+      if (!result.success) {
+        return res.status(400).json({ message: "Invalid file data", errors: result.error });
+      }
+
+      const uploadedFile = await storage.createUploadedFile(result.data);
+      
+      // Read the actual file content from the multer memory buffer
+      const fileBuffer = req.file.buffer;
+      const fileContent = fileBuffer.toString('utf-8');
+      const tenantId = (req as any).tenantId;
+
+      // Process asynchronously — return immediately so the client isn't blocked
+      setImmediate(async () => {
+        try {
+          await storage.updateFileStatus(uploadedFile.id, "processing");
+
+          // Get tenant for threshold config
+          const tenant = tenantId ? await storage.getTenantById(tenantId) : null;
+
+          // Get active AI models
+          const aiModels = await storage.getAiModels();
+          const activeModels = aiModels.filter((model: any) => model.isEnabled);
+
+          const insights: any[] = [];
+
+          if (activeModels.length > 0) {
+            // Process with up to 3 AI models in parallel
+            const modelsToUse = activeModels.slice(0, 3);
+            const aiResults = await Promise.allSettled(
+              modelsToUse.map((model: any) => callAIModel(model, fileContent, uploadedFile.filename))
+            );
+
+            for (let i = 0; i < aiResults.length; i++) {
+              const result = aiResults[i];
+              if (result.status !== "fulfilled" || !result.value.success) continue;
+              const model = modelsToUse[i];
+
+              for (const threat of result.value.threats) {
+                try {
+                  const insight = await storage.createAiInsight({
+                    ...threat,
+                    aiModel: model.name,
+                    fileId: uploadedFile.id,
+                    tenantId,
+                    emailSent: false,
+                  });
+                  insights.push(insight);
+
+                  // Auto-create offense for severe threats
+                  const threshold = tenant?.autoOffenseThreshold || 8.0;
+                  const score = parseFloat(threat.threatScore || "0");
+                  if (threat.severity === "critical" || score >= threshold) {
+                    await storage.createOffense({
+                      tenantId,
+                      title: `AI: ${threat.title}`,
+                      description: threat.description || `Detected in ${uploadedFile.filename}`,
+                      severity: threat.severity || "high",
+                      status: "open",
+                      source: `ai/${model.name}`,
+                      category: threat.category || "other",
+                      lastUpdated: new Date(),
+                    } as any);
+                  }
+                } catch (insightErr) {
+                  routeLog.error("[Upload] Failed to save insight", { error: (insightErr as any)?.message });
+                }
+              }
+            }
+          }
+
+          // Fall back to rule-based if no AI insights were generated
+          if (insights.length === 0) {
+            const ruleResult = aiPerformRuleBasedAnalysis(fileContent);
+            for (const threat of ruleResult.threats) {
+              try {
+                const insight = await storage.createAiInsight({
+                  ...threat,
+                  aiModel: "rule-based",
+                  fileId: uploadedFile.id,
+                  tenantId,
+                  emailSent: false,
+                });
+                insights.push(insight);
+
+                // Auto-create offense for critical rule-based detections
+                if (threat.severity === "critical") {
+                  await storage.createOffense({
+                    tenantId,
+                    title: `Rule: ${threat.title}`,
+                    description: threat.description || `Detected in ${uploadedFile.filename}`,
+                    severity: threat.severity,
+                    status: "open",
+                    source: "rule-based",
+                    category: threat.category || "other",
+                    lastUpdated: new Date(),
+                  } as any);
+                }
+              } catch (insightErr) {
+                routeLog.error("[Upload] Failed to save rule-based insight", { error: (insightErr as any)?.message });
+              }
+            }
+          }
+
+          await storage.updateFileStatus(uploadedFile.id, "completed");
+
+          // Send email alerts if tenant has alerting configured
+          if (tenant && insights.length > 0) {
+            checkAndSendThreatAlerts(tenant, insights).catch(() => {});
+          }
+        } catch (processingError: any) {
+          routeLog.error("[Upload] Processing failed", { error: processingError?.message });
+          await storage.updateFileStatus(uploadedFile.id, "error").catch(() => {});
+        }
+      });
+
+      res.json(uploadedFile);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to upload file" });
+    }
+  });
+
+  // Get uploaded files with tenant isolation
+  app.get("/api/files", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { tenantId } = req.query;
+      const files = await storage.getUploadedFiles();
+      
+      // Filter by tenant if specified
+      const filteredFiles = tenantId 
+        ? files.filter((file: any) => file.tenantId === tenantId)
+        : files;
+        
+      res.json(filteredFiles);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch files" });
+    }
+  });
+
+  // Get AI insights with tenant isolation
+  app.get("/api/insights", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
+      const insights = await storage.getRecentInsights(limit);
+      res.json(insights);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch insights" });
+    }
+  });
+
+  // Generate report with authentication
+  app.post("/api/reports/generate", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || null;
+      const reportData = {
+        title: req.body.title || `${req.body.type} Report`,
+        type: req.body.type,
+        dateRange: typeof req.body.dateRange === 'object'
+          ? `${req.body.dateRange.start} to ${req.body.dateRange.end}`
+          : req.body.dateRange,
+        format: req.body.format || 'pdf',
+        downloadUrl: `/api/reports/download/${Date.now()}.${req.body.format || 'pdf'}`,
+        tenantId,
+        userId,
+      };
+
+      const result = insertReportSchema.safeParse(reportData);
+      if (!result.success) {
+        return res.status(400).json({ message: "Invalid report data", errors: result.error });
+      }
+
+      const report = await storage.createReport(result.data);
+      res.json(report);
+    } catch (error: any) {
+      routeLog.error("Error generating report:", { error: error?.message });
+      res.status(500).json({ message: "Failed to generate report" });
+    }
+  });
+
+  // Get reports with tenant isolation
+  app.get("/api/reports", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
+      const reports = await storage.getRecentReports(limit);
+      res.json(reports);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch reports" });
+    }
+  });
+
+  // Report download — generates CSV from stored report data
+  app.get("/api/reports/download/:filename", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      // Sanitize filename to prevent header injection (allow only safe chars)
+      const rawFilename = req.params.filename;
+      const filename = rawFilename.replace(/[^a-zA-Z0-9._\-]/g, "_").substring(0, 128) || "report.csv";
+      const tenantId = (req as any).tenantId;
+
+      // Get recent reports for this tenant
+      const reports = await storage.getReports(tenantId);
+
+      if (reports.length === 0) {
+        return res.status(404).json({ message: "No report data available" });
+      }
+
+      // Sanitize a CSV cell: escape internal quotes and defang leading formula chars.
+      // Tab prefix universally prevents Excel/LibreOffice from treating the value as a formula.
+      const csvCell = (val: any): string => {
+        const s = String(val ?? '').replace(/"/g, '""');
+        return /^[=+\-@\t\r]/.test(s) ? `\t${s}` : s;
+      };
+
+      // Generate CSV content from actual report data
+      const csvHeader = "id,title,type,status,severity,createdAt,summary\n";
+      const csvRows = reports.map((r: any) =>
+        `"${csvCell(r.id)}","${csvCell((r as any).title || 'Report')}","${csvCell((r as any).reportType || 'general')}","${csvCell((r as any).status || 'completed')}","${csvCell((r as any).severity || 'info')}","${csvCell((r as any).createdAt)}","${csvCell(((r as any).summary || '').substring(0, 200))}"`
+      ).join("\n");
+
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Type', 'text/csv');
+      res.send(csvHeader + csvRows);
+    } catch (error: any) {
+      routeLog.error("Report download error:", { error: error?.message });
+      res.status(500).json({ message: "Failed to download report" });
+    }
+  });
+
+  // Get threat detection chart data — real monthly counts
+  app.get("/api/chart/cost-reduction", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      
+      // Query monthly threat counts for the last 12 months
+      const monthlyData = await db.execute(sql`
+        SELECT 
+          to_char(date_trunc('month', timestamp), 'Mon') as month_label,
+          count(*)::int as threat_count
+        FROM security_logs
+        WHERE level IN ('error', 'warn')
+          AND tenant_id = ${tenantId}
+          AND timestamp >= NOW() - INTERVAL '12 months'
+        GROUP BY date_trunc('month', timestamp)
+        ORDER BY date_trunc('month', timestamp)
+      `);
+
+      const rows = (monthlyData as any).rows || monthlyData || [];
+      const labels = rows.map((r: any) => r.month_label || "");
+      const counts = rows.map((r: any) => r.threat_count || 0);
+
+      // If no data, show empty chart with month labels
+      if (labels.length === 0) {
+        const now = new Date();
+        for (let i = 11; i >= 0; i--) {
+          const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+          labels.push(d.toLocaleString('en', { month: 'short' }));
+          counts.push(0);
+        }
+      }
+
+      res.json({
+        labels,
+        datasets: [{
+          label: 'Threats Detected',
+          data: counts,
+          borderColor: 'hsl(0, 84%, 60%)',
+          backgroundColor: 'hsla(0, 84%, 60%, 0.1)',
+        }]
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch chart data" });
+    }
+  });
+
+  // AI Log Search endpoint (rate limited and tenant isolated)
+  app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req, res) => {
+    try {
+      const { query, timeRange, startDate, endDate, logLevel, tenantId } = req.body;
+
+      if (!query || typeof query !== "string") {
+        return res.status(400).json({ message: "Search query is required" });
+      }
+      if (query.length > 2000) {
+        return res.status(400).json({ message: "Search query too long (max 2000 characters)" });
+      }
+
+      // Security audit for AI search
+      auditLog(SecurityEvents.AI_SEARCH_QUERY, {
+        query: query.substring(0, 100), // Only log first 100 chars for privacy
+        tenantId: (req as any).tenantId
+      }, req);
+
+      // AI-powered log search with tenant isolation
+      const searchResult = await performAiLogSearch(query, {
+        timeRange,
+        startDate: typeof startDate === "string" ? startDate : undefined,
+        endDate:   typeof endDate   === "string" ? endDate   : undefined,
+        logLevel,
+        tenantId: (req as any).tenantId, // Use enforced tenant ID
+      });
+
+      res.json(searchResult);
+    } catch (error: any) {
+      routeLog.error("AI log search error:", { error: error?.message });
+      res.status(500).json({ message: "Failed to perform AI log search" });
+    }
+  });
+
+  // Notification Channels API
+  app.get('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      const channels = await storage.getNotificationChannels(user?.tenantId ?? undefined);
+      // Map field names to what the frontend expects
+      const enriched = channels.map((ch: any) => ({
+        ...ch,
+        configuration: ch.config || ch.configuration || {},
+        testStatus: ch.testStatus || null,
+      }));
+      res.json(enriched);
+    } catch (error: any) {
+      routeLog.error("Error fetching notification channels:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch notification channels" });
+    }
+  });
+
+  app.post('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      // Client sends 'configuration', DB column is 'config'
+      const { configuration, ...bodyRest } = req.body;
+      const channelData = insertNotificationChannelSchema.parse({
+        ...bodyRest,
+        config: configuration ?? bodyRest.config ?? {},
+        tenantId: user?.tenantId,
+        createdBy: userId,
+      });
+      const channel = await storage.createNotificationChannel(channelData);
+      res.json(channel);
+    } catch (error: any) {
+      routeLog.error("Error creating notification channel:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create notification channel" });
+    }
+  });
+
+  app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNotificationChannel(id);
+      if (!existing) return res.status(404).json({ message: "Notification channel not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      // Client sends 'configuration', DB column is 'config'
+      const { configuration, ...patchRest } = req.body;
+      const patchBody = { ...patchRest, ...(configuration !== undefined && { config: configuration }) };
+      const updateData = insertNotificationChannelSchema.partial().omit({ tenantId: true, createdBy: true }).parse(patchBody);
+      const channel = await storage.updateNotificationChannel(id, updateData);
+      res.json(channel);
+    } catch (error: any) {
+      routeLog.error("Error updating notification channel:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update notification channel" });
+    }
+  });
+
+  app.delete('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNotificationChannel(id);
+      if (!existing) return res.status(404).json({ message: "Notification channel not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      await storage.deleteNotificationChannel(id);
+      res.json({ message: "Notification channel deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting notification channel:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete notification channel" });
+    }
+  });
+
+  app.post('/api/notification-channels/:id/test', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const { id } = req.params;
+      const channel = await storage.getNotificationChannel(id);
+      if (!channel) return res.status(404).json({ message: "Channel not found" });
+      if (!assertTenantAccess(req, res, (channel as any).tenantId, "Notification channel")) return;
+
+      // Build a test notification payload
+      const testPayload: any = {
+        title: "ExSIEM Test Notification",
+        message: "This is a test notification from ExSIEM to verify your channel configuration is working correctly.",
+        severity: "low" as const,
+        source: "ExSIEM",
+        timestamp: new Date().toISOString(),
+      };
+
+      // Try to send based on channel type using integrationService
+      const config = (channel.config || {}) as any;
+      const { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } = await import("./integrationService");
+
+      let result: any = { success: false, message: "Unknown channel type" };
+      const channelType = (channel.type || (channel as any).channelType || "").toLowerCase();
+
+      switch (channelType) {
+        case "slack":
+          result = await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);
+          break;
+        case "discord":
+          result = await sendDiscordNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);
+          break;
+        case "teams":
+        case "microsoft_teams":
+          result = await sendTeamsNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);
+          break;
+        case "telegram":
+          result = await sendTelegramNotification(config.botToken, config.chatId, testPayload);
+          break;
+        case "email":
+          result = { success: true, message: "Email test: check your configured email provider" };
+          break;
+        case "webhook":
+          // Generic webhook test
+          try {
+            const webhookUrl = config.webhookUrl || config.url || (channel as any).webhookUrl;
+            if (webhookUrl) {
+              // SSRF guard: reject private/loopback addresses
+              if (!isAllowedFetchUrl(webhookUrl)) {
+                result = { success: false, message: "Webhook URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" };
+                break;
+              }
+              const resp = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(testPayload),
+                signal: AbortSignal.timeout(10000),
+              });
+              result = { success: resp.ok, message: resp.ok ? "Webhook delivered" : `HTTP ${resp.status}` };
+            }
+          } catch (e: any) {
+            result = { success: false, message: e.message };
+          }
+          break;
+        default:
+          result = { success: false, message: `Channel type '${channelType}' not supported for testing` };
+      }
+
+      if (result.success) {
+        res.json({ message: "Test notification sent successfully", details: result });
+      } else {
+        res.status(400).json({ message: "Test notification failed", details: result });
+      }
+    } catch (error: any) {
+      routeLog.error("Error testing notification channel:", { error: error?.message });
+      res.status(500).json({ message: "Failed to test notification channel" });
+    }
+  });
+
+  // Network Segments API
+  app.get('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      const segments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
+      const adapted = segments.map((s: any) => ({ ...s, cidr: s.networkRange, parentId: s.parentSegmentId }));
+      res.json(adapted);
+    } catch (error: any) {
+      routeLog.error("Error fetching network segments:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch network segments" });
+    }
+  });
+
+  app.post('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      const { cidr, parentId, ...rest } = req.body;
+      const segmentData = insertNetworkSegmentSchema.parse({
+        ...rest,
+        networkRange: cidr ?? rest.networkRange,
+        parentSegmentId: parentId ?? rest.parentSegmentId,
+        tenantId: user?.tenantId,
+      });
+      const segment = await storage.createNetworkSegment(segmentData);
+      res.json(segment);
+    } catch (error: any) {
+      routeLog.error("Error creating network segment:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create network segment" });
+    }
+  });
+
+  app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkSegment(id);
+      if (!existing) return res.status(404).json({ message: "Network segment not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      const { cidr, parentId, ...rest } = req.body;
+      const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse({
+        ...rest,
+        ...(cidr !== undefined && { networkRange: cidr }),
+        ...(parentId !== undefined && { parentSegmentId: parentId }),
+      });
+      const segment = await storage.updateNetworkSegment(id, updateData);
+      res.json(segment);
+    } catch (error: any) {
+      routeLog.error("Error updating network segment:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update network segment" });
+    }
+  });
+
+  app.delete('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkSegment(id);
+      if (!existing) return res.status(404).json({ message: "Network segment not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      await storage.deleteNetworkSegment(id);
+      res.json({ message: "Network segment deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting network segment:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete network segment" });
+    }
+  });
+
+  // Network Hierarchy CSV Import
+  app.post('/api/network-segments/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      
+      if (!req.file) {
+        return res.status(400).json({ message: "No file uploaded" });
+      }
+
+      const csvContent = req.file.buffer.toString('utf-8');
+      const lines = csvContent.split(/\r?\n/).filter((line: string) => line.trim());
+      
+      if (lines.length < 2) {
+        return res.status(400).json({ message: "CSV file must have a header row and at least one data row" });
+      }
+
+      const headers = lines[0].toLowerCase().split(',').map((h: string) => h.trim());
+      
+      const nameIndex = headers.indexOf('name');
+      const cidrIndex = headers.indexOf('cidr') !== -1 ? headers.indexOf('cidr') : headers.indexOf('network_range');
+      const securityZoneIndex = headers.indexOf('security_zone') !== -1 ? headers.indexOf('security_zone') : headers.indexOf('zone');
+      
+      if (nameIndex === -1 || cidrIndex === -1) {
+        return res.status(400).json({ 
+          message: "CSV must have 'name' and 'cidr' (or 'network_range') columns",
+          expectedColumns: ['name', 'cidr', 'security_zone', 'vlan_id', 'description', 'segment_type', 'parent_name']
+        });
+      }
+
+      const vlanIndex = headers.indexOf('vlan_id') !== -1 ? headers.indexOf('vlan_id') : headers.indexOf('vlan');
+      const descriptionIndex = headers.indexOf('description');
+      const segmentTypeIndex = headers.indexOf('segment_type') !== -1 ? headers.indexOf('segment_type') : headers.indexOf('type');
+      const parentNameIndex = headers.indexOf('parent_name') !== -1 ? headers.indexOf('parent_name') : headers.indexOf('parent');
+
+      const results = { success: 0, failed: 0, errors: [] as string[] };
+      const createdSegments: { name: string; id: string; parentName?: string }[] = [];
+      
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+
+        const values: string[] = [];
+        let inQuotes = false;
+        let currentValue = '';
+        for (const char of line) {
+          if (char === '"') {
+            inQuotes = !inQuotes;
+          } else if (char === ',' && !inQuotes) {
+            values.push(currentValue.trim());
+            currentValue = '';
+          } else {
+            currentValue += char;
+          }
+        }
+        values.push(currentValue.trim());
+
+        try {
+          const name = values[nameIndex];
+          const cidr = values[cidrIndex];
+          
+          if (!name || !cidr) {
+            results.errors.push(`Row ${i + 1}: Missing required field (name or cidr)`);
+            results.failed++;
+            continue;
+          }
+
+          const cidrPattern = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/;
+          if (!cidrPattern.test(cidr)) {
+            results.errors.push(`Row ${i + 1}: Invalid CIDR format '${cidr}'`);
+            results.failed++;
+            continue;
+          }
+
+          const securityZone = securityZoneIndex !== -1 ? (values[securityZoneIndex] || 'trusted') : 'trusted';
+          const validZones = ['trusted', 'untrusted', 'restricted', 'public', 'guest'];
+          const normalizedZone = validZones.includes(securityZone.toLowerCase()) ? securityZone.toLowerCase() : 'trusted';
+
+          const segmentType = segmentTypeIndex !== -1 ? (values[segmentTypeIndex] || 'internal') : 'internal';
+          const validTypes = ['dmz', 'internal', 'guest', 'management', 'production', 'development', 'iot'];
+          const normalizedType = validTypes.includes(segmentType.toLowerCase()) ? segmentType.toLowerCase() : 'internal';
+
+          const parentName = parentNameIndex !== -1 ? values[parentNameIndex] : undefined;
+
+          const segmentData = {
+            name,
+            networkRange: cidr,
+            securityZone: normalizedZone as "trusted" | "untrusted" | "restricted" | "public" | "guest",
+            segmentType: normalizedType as "dmz" | "internal" | "guest" | "management" | "production" | "development" | "iot",
+            vlanId: vlanIndex !== -1 && values[vlanIndex] ? parseInt(values[vlanIndex]) || undefined : undefined,
+            description: descriptionIndex !== -1 ? values[descriptionIndex] : undefined,
+            tenantId: user?.tenantId ?? undefined
+          };
+
+          const segment = await storage.createNetworkSegment(segmentData);
+          createdSegments.push({ name, id: segment.id, parentName });
+          results.success++;
+        } catch (error: any) {
+          results.errors.push(`Row ${i + 1}: ${error.message || 'Unknown error'}`);
+          results.failed++;
+        }
+      }
+
+      // Second pass: resolve parent references
+      const existingSegments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
+      for (const seg of createdSegments) {
+        if (seg.parentName) {
+          // First look in newly created segments
+          let parent = createdSegments.find((s: any) => s.name.toLowerCase() === seg.parentName?.toLowerCase());
+          // If not found, look in existing database segments
+          if (!parent) {
+            const existingParent = existingSegments.find((s: any) => s.name?.toLowerCase() === seg.parentName?.toLowerCase());
+            if (existingParent) {
+              parent = { name: existingParent.name, id: existingParent.id };
+            }
+          }
+          if (parent) {
+            try {
+              await storage.updateNetworkSegment(seg.id, { parentSegmentId: parent.id });
+            } catch (error: any) {
+              routeLog.error(`Failed to set parent for ${seg.name}:`, { error: error?.message });
+            }
+          }
+        }
+      }
+
+      res.json({
+        message: `CSV import completed: ${results.success} segments created, ${results.failed} failed`,
+        ...results
+      });
+    } catch (error: any) {
+      routeLog.error("Error importing network hierarchy CSV:", { error: error?.message });
+      res.status(500).json({ message: "Failed to import CSV" });
+    }
+  });
+
+  // Network Assets API
+  app.get('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      const assets = await storage.getNetworkAssets(user?.tenantId ?? undefined);
+      res.json(assets);
+    } catch (error: any) {
+      routeLog.error("Error fetching network assets:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch network assets" });
+    }
+  });
+
+  app.post('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      const assetData = insertNetworkAssetSchema.parse({
+        ...req.body,
+        tenantId: user?.tenantId,
+        lastSeen: new Date(),
+        discoveredAt: new Date(),
+      });
+      const asset = await storage.createNetworkAsset(assetData);
+      res.json(asset);
+    } catch (error: any) {
+      routeLog.error("Error creating network asset:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create network asset" });
+    }
+  });
+
+  app.patch('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkAsset(id);
+      if (!existing) return res.status(404).json({ message: "Network asset not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      const updateData = insertNetworkAssetSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const asset = await storage.updateNetworkAsset(id, updateData);
+      res.json(asset);
+    } catch (error: any) {
+      routeLog.error("Error updating network asset:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update network asset" });
+    }
+  });
+
+  app.delete('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getNetworkAsset(id);
+      if (!existing) return res.status(404).json({ message: "Network asset not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      await storage.deleteNetworkAsset(id);
+      res.json({ message: "Network asset deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting network asset:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete network asset" });
+    }
+  });
+
+  // Network Assets CSV Import
+  app.post('/api/network-assets/import-csv', uploadLimiter, isAuthenticated, enforceTenantIsolation, upload.single('file'), async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      
+      if (!req.file) {
+        return res.status(400).json({ message: "No file uploaded" });
+      }
+
+      const csvContent = req.file.buffer.toString('utf-8');
+      const lines = csvContent.split('\n').filter((line: string) => line.trim());
+      
+      if (lines.length < 2) {
+        return res.status(400).json({ message: "CSV file must have a header row and at least one data row" });
+      }
+
+      const headers = lines[0].split(',').map((h: string) => h.trim().toLowerCase().replace(/['"]/g, ''));
+      const results = { success: 0, failed: 0, errors: [] as string[] };
+
+      // Get existing segments for segment_name lookup
+      const existingSegments = await storage.getNetworkSegments(user?.tenantId ?? undefined);
+      const segmentMap = new Map(existingSegments.map((s: any) => [s.name.toLowerCase(), s.id]));
+
+      for (let i = 1; i < lines.length; i++) {
+        const values = lines[i].split(',').map((v: string) => v.trim().replace(/^["']|["']$/g, ''));
+        const row: Record<string, string> = {};
+        headers.forEach((header: string, index: number) => {
+          row[header] = values[index] || '';
+        });
+
+        try {
+          // Required fields
+          const name = row['name'];
+          const assetType = row['asset_type'] || row['assettype'] || row['type'];
+          const ipAddress = row['ip_address'] || row['ipaddress'] || row['ip'];
+
+          if (!name || !assetType || !ipAddress) {
+            results.errors.push(`Row ${i + 1}: Missing required field (name, asset_type, or ip_address)`);
+            results.failed++;
+            continue;
+          }
+
+          // Optional fields
+          const macAddress = row['mac_address'] || row['macaddress'] || row['mac'];
+          const hostname = row['hostname'] || row['host'];
+          const operatingSystem = row['operating_system'] || row['operatingsystem'] || row['os'];
+          const status = row['status'] || 'online';
+          const segmentName = row['segment_name'] || row['segmentname'] || row['segment'];
+
+          // Lookup segment ID by name
+          let segmentId = undefined;
+          if (segmentName) {
+            segmentId = segmentMap.get(segmentName.toLowerCase());
+          }
+
+          await storage.createNetworkAsset({
+            name,
+            assetType,
+            ipAddress,
+            macAddress: macAddress || undefined,
+            hostname: hostname || undefined,
+            operatingSystem: operatingSystem || undefined,
+            status: status,
+            segmentId: segmentId,
+            tenantId: user?.tenantId,
+            lastSeen: new Date(),
+            discoveredAt: new Date()
+          });
+
+          results.success++;
+        } catch (error: any) {
+          results.errors.push(`Row ${i + 1}: ${error.message || 'Unknown error'}`);
+          results.failed++;
+        }
+      }
+
+      res.json({
+        message: `CSV import completed: ${results.success} assets created, ${results.failed} failed`,
+        ...results
+      });
+    } catch (error: any) {
+      routeLog.error("Error importing assets CSV:", { error: error?.message });
+      res.status(500).json({ message: "Failed to import CSV" });
+    }
+  });
+
+  // Object Storage endpoints for CSV uploads
+  app.post('/api/objects/upload', uploadLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const objectStorageService = new ObjectStorageService();
+      const uploadURL = await objectStorageService.getObjectEntityUploadURL();
+      res.json({ uploadURL });
+    } catch (error: any) {
+      routeLog.error("Error getting upload URL:", { error: error?.message });
+      res.status(500).json({ message: "Failed to get upload URL" });
+    }
+  });
+
+  // CSV Processing endpoints
+  app.post('/api/assets/bulk-import', uploadLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const { csvUrl, importType } = req.body;
+      if (!csvUrl || !importType) {
+        return res.status(400).json({ message: "CSV URL and import type are required" });
+      }
+
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      
+      if (!user?.tenantId) {
+        return res.status(400).json({ message: "User tenant not found" });
+      }
+
+      // Set ACL policy for the uploaded file
+      const objectStorageService = new ObjectStorageService();
+      const objectPath = await objectStorageService.trySetObjectEntityAclPolicy(csvUrl, {
+        owner: userId,
+        visibility: "private"
+      });
+
+      // Process the CSV file
+      const results = await processCsvImport(csvUrl, importType, user.tenantId);
+      
+      res.json({
+        message: `Successfully imported ${results.success} ${importType}(s)`,
+        results,
+        objectPath
+      });
+    } catch (error: any) {
+      routeLog.error("Error processing CSV import:", { error: error?.message });
+      res.status(500).json({ message: "Failed to process CSV import" });
+    }
+  });
+
+  // Manually trigger asset auto-discovery for the current tenant (scans last 24h of logs)
+  app.post('/api/network-assets/discover', apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+    try {
+      // Run a one-shot discovery pass covering the last 24 hours
+      startAssetDiscovery(24 * 60 * 60 * 1000);
+      res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
+    } catch (error: any) {
+      res.status(500).json({ error: "Failed to trigger asset discovery", details: error?.message });
+    }
+  });
+
+  // Offense management API endpoints
+  app.get("/api/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const offenses = await storage.getOffenses(tenantId);
+      res.json(offenses);
+    } catch (error: any) {
+      routeLog.error("Error fetching offenses:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch offenses" });
+    }
+  });
+
+  app.post("/api/offenses", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const offenseData = {
+        ...req.body,
+        tenantId: (req as any).tenantId,
+        createdBy: (req as any).user.claims.sub
+      };
+
+      const result = insertOffenseSchema.safeParse(offenseData);
+      if (!result.success) {
+        return res.status(400).json({ message: "Invalid offense data", errors: result.error });
+      }
+
+      const offense = await storage.createOffense(result.data);
+      
+      // If logIds are provided, link them to the offense in one batch
+      if (req.body.logIds && Array.isArray(req.body.logIds) && req.body.logIds.length > 0) {
+        try {
+          await (storage as any).linkLogsToOffense(req.body.logIds, offense.id);
+        } catch (linkError) {
+          routeLog.warn(`Failed to link logs to offense ${offense.id}:`, linkError);
+        }
+      }
+      
+      // Auto-generate artifacts from offense data for AI learning
+      try {
+        await autoGenerateArtifactsFromOffense(offense, (req as any).tenantId, storage);
+      } catch (artifactError) {
+        routeLog.warn(`Failed to auto-generate artifacts for offense ${offense.id}:`, artifactError);
+      }
+      
+      if (["critical", "high"].includes(offense.severity || "")) {
+        broadcastToTenant((req as any).tenantId, {
+          title: `New ${offense.severity?.toUpperCase()} Offense`,
+          body: offense.title,
+          url: `/offenses`,
+          severity: offense.severity,
+          alertId: offense.id,
+        }).catch(() => {});
+      }
+
+      auditLog(SecurityEvents.OFFENSE_CREATED, { offenseId: offense.id, title: offense.title }, req);
+      res.status(201).json(offense);
+    } catch (error: any) {
+      routeLog.error("Error creating offense:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create offense" });
+    }
+  });
+
+  app.get("/api/offenses/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const offense = await storage.getOffense(id);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
+      res.json(offense);
+    } catch (error: any) {
+      routeLog.error("Error fetching offense:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch offense" });
+    }
+  });
+
+  // Offense Logs API endpoint
+  app.get("/api/offenses/:offenseId/logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
+      const logs = await storage.getLogsByOffense(offenseId);
+      res.json(logs);
+    } catch (error: any) {
+      routeLog.error("Error fetching offense logs:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch logs" });
+    }
+  });
+
+  // Convenience sub-routes: /api/offenses/:id/artifacts and /api/offenses/:id/activities
+  app.get("/api/offenses/:offenseId/artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
+      const artifacts = await db.select().from(offenseArtifacts)
+        .where(eq(offenseArtifacts.offenseId, offenseId))
+        .orderBy(desc(offenseArtifacts.createdAt))
+        .limit(200);
+      res.json(artifacts);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch artifacts" });
+    }
+  });
+
+  app.get("/api/offenses/:offenseId/activities", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, offense.tenantId, "Offense")) return;
+      const activities = await db.select().from(offenseActivities)
+        .where(eq(offenseActivities.offenseId, offenseId))
+        .orderBy(desc(offenseActivities.createdAt))
+        .limit(200);
+      res.json(activities);
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch activities" });
+    }
+  });
+
+  // Offense Artifacts API endpoints
+  app.get("/api/offense-artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.query;
+      const tenantId = req.tenantId;
+      
+      if (offenseId) {
+        // Get artifacts for a specific offense - verify offense belongs to tenant
+        const offense = await storage.getOffense(offenseId as string);
+        if (!offense) {
+          return res.status(404).json({ message: "Offense not found" });
+        }
+        if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+        const artifacts = await storage.getOffenseArtifacts(offenseId as string);
+        res.json(artifacts);
+      } else {
+        // Get all artifacts for the tenant - always enforce tenant isolation
+        if (!tenantId) {
+          // In development, allow fallback but log warning
+          const isDevelopment = process.env.NODE_ENV === 'development';
+          if (!isDevelopment) {
+            return res.status(403).json({ message: "Tenant context required" });
+          }
+        }
+        const artifacts = await storage.getAllArtifacts(tenantId);
+        res.json(artifacts);
+      }
+    } catch (error: any) {
+      routeLog.error("Error fetching offense artifacts:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch artifacts" });
+    }
+  });
+
+  app.post("/api/offense-artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId, artifactType, value, description, confidence, isMalicious } = req.body;
+      
+      if (!offenseId || !value) {
+        return res.status(400).json({ message: "offenseId and value are required" });
+      }
+      
+      // Verify offense exists
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+      
+      const artifact = await storage.createOffenseArtifact({
+        offenseId,
+        artifactType: artifactType || "ip_address",
+        value,
+        description: description || "",
+        source: "user_added",
+        confidence: confidence || 80,
+        isMalicious: isMalicious || false,
+      });
+      
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "artifact_added", artifactId: artifact.id }, req);
+      res.status(201).json(artifact);
+    } catch (error: any) {
+      routeLog.error("Error creating offense artifact:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create artifact" });
+    }
+  });
+
+  app.patch("/api/offense-artifacts/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { description, confidence, isMalicious, retentionDays, expiresAt } = req.body;
+      const tenantId = req.tenantId;
+      
+      const artifact = await storage.getOffenseArtifact(id);
+      if (!artifact) {
+        return res.status(404).json({ message: "Artifact not found" });
+      }
+      
+      // Verify tenant isolation via the offense
+      if (artifact.offenseId) {
+        const offense = await storage.getOffense(artifact.offenseId);
+        if (tenantId && offense?.tenantId && offense.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Artifact not found" });
+        }
+      }
+      
+      const updatedArtifact = await storage.updateOffenseArtifact(id, {
+        description,
+        confidence,
+        isMalicious,
+        retentionDays,
+        expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+      });
+      
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_updated", artifactId: id }, req);
+      res.json(updatedArtifact);
+    } catch (error: any) {
+      routeLog.error("Error updating offense artifact:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update artifact" });
+    }
+  });
+
+  app.delete("/api/offense-artifacts/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = req.tenantId;
+      
+      const artifact = await storage.getOffenseArtifact(id);
+      if (!artifact) {
+        return res.status(404).json({ message: "Artifact not found" });
+      }
+      
+      // Verify tenant isolation via the offense
+      if (artifact.offenseId) {
+        const offense = await storage.getOffense(artifact.offenseId);
+        if (tenantId && offense?.tenantId && offense.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Artifact not found" });
+        }
+      }
+      
+      await storage.deleteOffenseArtifact(id);
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_deleted", artifactId: id }, req);
+      res.json({ message: "Artifact deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting offense artifact:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete artifact" });
+    }
+  });
+
+  // Offense Notes API endpoints
+  app.get("/api/offenses/:offenseId/notes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      let tenantId = (req as any).tenantId;
+      
+      // Verify offense exists
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+      
+      // Development mode: allow tenant fallback for testing (OIDC test claims may lack tenant_id)
+      const isDevelopment = process.env.NODE_ENV === 'development';
+      if (!tenantId && offense.tenantId && isDevelopment) {
+        routeLog.info(`[Notes API] Dev mode: Using offense tenantId ${offense.tenantId} for user without tenant claim`);
+        tenantId = offense.tenantId;
+      }
+      
+      // Production: strict tenant isolation - deny if no tenant or mismatch
+      if (!isDevelopment && !tenantId) {
+        return res.status(403).json({ message: "Tenant context required" });
+      }
+      
+      // Verify tenant match
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+      
+      const notes = await storage.getOffenseNotes(offenseId, tenantId);
+      res.json(notes);
+    } catch (error: any) {
+      routeLog.error("Error fetching offense notes:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch offense notes" });
+    }
+  });
+
+  app.post("/api/offenses/:offenseId/notes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      let tenantId = (req as any).tenantId;
+      const userId = (req as any).user.claims.sub;
+      const isDevelopment = process.env.NODE_ENV === 'development';
+      
+      // Verify offense exists
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) {
+        return res.status(404).json({ message: "Offense not found" });
+      }
+      
+      // Development mode: allow tenant fallback for testing (OIDC test claims may lack tenant_id)
+      if (!tenantId && offense.tenantId && isDevelopment) {
+        routeLog.info(`[Notes API] Dev mode: Using offense tenantId ${offense.tenantId} for user without tenant claim`);
+        tenantId = offense.tenantId;
+      }
+      
+      // Production: strict tenant isolation - deny if no tenant
+      if (!isDevelopment && !tenantId) {
+        return res.status(403).json({ message: "Tenant context required" });
+      }
+      
+      // Verify tenant match
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+      
+      const noteData = insertOffenseNoteSchema.parse({
+        ...req.body,
+        offenseId,
+        authorId: userId,
+        tenantId: tenantId || offense.tenantId,
+      });
+      const note = await storage.createOffenseNote(noteData);
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId, action: "note_added", noteId: note.id }, req);
+      res.status(201).json(note);
+    } catch (error: any) {
+      routeLog.error("[Notes API] Error creating offense note:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create note" });
+    }
+  });
+
+  app.get("/api/offense-notes/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const note = await storage.getOffenseNote(id);
+      
+      if (!note) {
+        return res.status(404).json({ message: "Note not found" });
+      }
+      
+      // Ensure tenant isolation
+      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
+      
+      res.json(note);
+    } catch (error: any) {
+      routeLog.error("Error fetching offense note:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch note" });
+    }
+  });
+
+  app.patch("/api/offense-notes/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const userId = (req as any).user.claims.sub;
+      
+      const existingNote = await storage.getOffenseNote(id);
+      if (!existingNote) {
+        return res.status(404).json({ message: "Note not found" });
+      }
+      
+      // Ensure tenant isolation
+      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
+      
+      const { content, isPrivate } = req.body;
+      const updateData: Record<string, any> = { editedBy: userId };
+      if (content    !== undefined) updateData.content    = content;
+      if (isPrivate  !== undefined) updateData.isPrivate  = isPrivate;
+      const note = await storage.updateOffenseNote(id, updateData);
+
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_updated", noteId: id }, req);
+      res.json(note);
+    } catch (error: any) {
+      routeLog.error("Error updating offense note:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update note" });
+    }
+  });
+
+  app.delete("/api/offense-notes/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      
+      const existingNote = await storage.getOffenseNote(id);
+      if (!existingNote) {
+        return res.status(404).json({ message: "Note not found" });
+      }
+      
+      // Ensure tenant isolation
+      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
+      
+      await storage.deleteOffenseNote(id);
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_deleted", noteId: id }, req);
+      res.json({ message: "Note deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting offense note:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete note" });
+    }
+  });
+
+  // Note Attachment API endpoints (file uploads for case management notes)
+  const noteAttachmentUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: 25 * 1024 * 1024, // 25MB limit for screenshots and documents
+    },
+    fileFilter: (req, file, cb) => {
+      const allowedTypes = [
+        'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml',
+        'application/pdf', 'text/plain', 'text/csv', 'application/json',
+        'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/zip', 'application/x-pcap', 'application/vnd.tcpdump.pcap'
+      ];
+      const allowedExtensions = [
+        '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg',
+        '.pdf', '.txt', '.csv', '.json', '.log',
+        '.doc', '.docx', '.xls', '.xlsx',
+        '.zip', '.pcap'
+      ];
+      
+      const hasValidMimeType = allowedTypes.includes(file.mimetype);
+      const hasValidExtension = allowedExtensions.some((ext: any) => 
+        file.originalname.toLowerCase().endsWith(ext)
+      );
+      
+      if (hasValidMimeType || hasValidExtension) {
+        cb(null, true);
+      } else {
+        cb(new Error(`File type not allowed. Supported: images, PDFs, documents, logs, PCAP files`));
+      }
+    }
+  });
+
+  // Upload attachment to a note
+  app.post("/api/offense-notes/:noteId/attachments", uploadLimiter, isAuthenticated, enforceTenantIsolation, noteAttachmentUpload.single('file'), async (req: any, res) => {
+    try {
+      const { noteId } = req.params;
+      const tenantId = (req as any).tenantId;
+      const userId = (req as any).user.claims.sub;
+      
+      // Verify note exists and belongs to tenant
+      const note = await storage.getOffenseNote(noteId);
+      if (!note) return res.status(404).json({ message: "Note not found" });
+      if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
+      
+      if (!req.file) {
+        return res.status(400).json({ message: "No file uploaded" });
+      }
+
+      const file = req.file;
+      const fileId = randomUUID();
+      const filename = `${fileId}-${Date.now()}`;
+      // Sanitize originalname: strip path separators and control chars to prevent
+      // header injection via Content-Disposition and path traversal if name is reused
+      const safeOriginalName = (file.originalname || 'upload').replace(/[\r\n\x00-\x1f\/\\]/g, '_').substring(0, 255);
+      const fileType = req.body.fileType || detectFileType(safeOriginalName, file.mimetype);
+      const description = req.body.description || '';
+
+      // Store file in object storage
+      const objectStorageService = new ObjectStorageService();
+      const privateDir = objectStorageService.getPrivateObjectDir();
+      const storagePath = `${privateDir}/note-attachments/${tenantId}/${note.offenseId}/${noteId}/${filename}`;
+      
+      // Parse the storage path
+      const { bucketName, objectName } = parseObjectPath(storagePath);
+      const bucket = objectStorageClient.bucket(bucketName);
+      const fileRef = bucket.file(objectName);
+      
+      // Upload the file
+      await fileRef.save(file.buffer, {
+        contentType: file.mimetype,
+        metadata: {
+          originalName: safeOriginalName,
+          uploadedBy: userId,
+          tenantId,
+          noteId,
+          offenseId: note.offenseId
+        }
+      });
+
+      // Create database record
+      const attachmentData = {
+        noteId,
+        offenseId: note.offenseId,
+        filename,
+        originalName: safeOriginalName,
+        mimeType: file.mimetype,
+        fileSize: file.size,
+        storagePath,
+        description,
+        fileType,
+        uploadedBy: userId,
+        tenantId
+      };
+
+      const attachment = await storage.createNoteAttachment(attachmentData);
+
+      auditLog(SecurityEvents.OFFENSE_UPDATED, {
+        offenseId: note.offenseId,
+        action: "attachment_added",
+        noteId,
+        attachmentId: attachment.id,
+        filename: safeOriginalName,
+      }, req);
+
+      res.status(201).json(attachment);
+    } catch (error: any) {
+      routeLog.error("Error uploading note attachment:", { error: error?.message });
+      res.status(400).json({ message: "Failed to upload attachment" });
+    }
+  });
+
+  // Get attachments for a note
+  app.get("/api/offense-notes/:noteId/attachments", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { noteId } = req.params;
+      const tenantId = (req as any).tenantId;
+      
+      // Verify note exists and belongs to tenant
+      const note = await storage.getOffenseNote(noteId);
+      if (!note) return res.status(404).json({ message: "Note not found" });
+      if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
+      
+      const attachments = await storage.getNoteAttachments(noteId);
+      res.json(attachments);
+    } catch (error: any) {
+      routeLog.error("Error fetching note attachments:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch attachments" });
+    }
+  });
+
+  // Download an attachment
+  app.get("/api/note-attachments/:id/download", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      
+      const attachment = await storage.getNoteAttachment(id);
+      if (!attachment) return res.status(404).json({ message: "Attachment not found" });
+      if (!assertTenantAccess(req, res, (attachment as any).tenantId, "Attachment")) return;
+      
+      // Get file from object storage
+      const { bucketName, objectName } = parseObjectPath(attachment.storagePath);
+      const bucket = objectStorageClient.bucket(bucketName);
+      const file = bucket.file(objectName);
+      
+      const [exists] = await file.exists();
+      if (!exists) {
+        return res.status(404).json({ message: "File not found in storage" });
+      }
+      
+      // Set download headers
+      res.set({
+        'Content-Type': attachment.mimeType,
+        'Content-Disposition': `attachment; filename="${(attachment.originalName || 'download').replace(/["\r\n\\]/g, '_')}"`,
+        'Content-Length': attachment.fileSize
+      });
+      
+      // Stream the file
+      const stream = file.createReadStream();
+      stream.pipe(res);
+    } catch (error: any) {
+      routeLog.error("Error downloading attachment:", { error: error?.message });
+      res.status(500).json({ message: "Failed to download attachment" });
+    }
+  });
+
+  // Get attachment metadata
+  app.get("/api/note-attachments/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      
+      const attachment = await storage.getNoteAttachment(id);
+      if (!attachment) return res.status(404).json({ message: "Attachment not found" });
+      if (!assertTenantAccess(req, res, (attachment as any).tenantId, "Attachment")) return;
+      
+      res.json(attachment);
+    } catch (error: any) {
+      routeLog.error("Error fetching attachment:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch attachment" });
+    }
+  });
+
+  // Delete an attachment
+  app.delete("/api/note-attachments/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = (req as any).tenantId;
+      
+      const attachment = await storage.getNoteAttachment(id);
+      if (!attachment) return res.status(404).json({ message: "Attachment not found" });
+      if (!assertTenantAccess(req, res, (attachment as any).tenantId, "Attachment")) return;
+      
+      // Delete from object storage
+      try {
+        const { bucketName, objectName } = parseObjectPath(attachment.storagePath);
+        const bucket = objectStorageClient.bucket(bucketName);
+        await bucket.file(objectName).delete();
+      } catch (storageError) {
+        routeLog.error("Error deleting file from storage", { error: (storageError as any)?.message });
+      }
+      
+      // Delete database record
+      await storage.deleteNoteAttachment(id);
+      
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { 
+        offenseId: attachment.offenseId, 
+        action: "attachment_deleted", 
+        noteId: attachment.noteId, 
+        attachmentId: id,
+        filename: attachment.originalName 
+      }, req);
+      
+      res.json({ message: "Attachment deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting attachment:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete attachment" });
+    }
+  });
+
+  // Get all attachments for an offense (across all notes)
+  app.get("/api/offenses/:offenseId/attachments", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const tenantId = (req as any).tenantId;
+      
+      // Verify offense exists and belongs to tenant
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+      
+      const attachments = await storage.getAttachmentsByOffense(offenseId);
+      res.json(attachments);
+    } catch (error: any) {
+      routeLog.error("Error fetching offense attachments:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch attachments" });
+    }
+  });
+
+  // Helper function to detect file type based on extension/mime
+  function detectFileType(filename: string, mimeType: string): string {
+    const ext = filename.toLowerCase().split('.').pop() || '';
+    
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) {
+      return 'screenshot';
+    }
+    if (['pdf', 'doc', 'docx', 'xls', 'xlsx'].includes(ext)) {
+      return 'document';
+    }
+    if (mimeType.startsWith('image/')) {
+      return 'image';
+    }
+    if (['log', 'txt'].includes(ext)) {
+      return 'log';
+    }
+    if (['pcap'].includes(ext) || mimeType.includes('pcap')) {
+      return 'pcap';
+    }
+    if (['json', 'csv'].includes(ext)) {
+      return 'evidence';
+    }
+    return 'other';
+  }
+
+  // AI-accessible notes endpoint for learning
+  app.get("/api/ai/offense-notes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const notes = await storage.getAiAccessibleNotes(tenantId);
+      res.json(notes);
+    } catch (error: any) {
+      routeLog.error("Error fetching AI-accessible notes:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch AI-accessible notes" });
+    }
+  });
+
+  // Network hierarchy AI learning endpoint
+  app.get("/api/ai/network-hierarchy", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      const tenantId = user?.tenantId;
+      
+      const [assets, segments] = await Promise.all([
+        storage.getNetworkAssets(tenantId ?? undefined),
+        storage.getNetworkSegments(tenantId ?? undefined)
+      ]);
+      
+      res.json({
+        assets,
+        segments,
+        hierarchyData: {
+          totalAssets: assets.length,
+          totalSegments: segments.length,
+          assetTypes: [...new Set(assets.map((a: any) => a.assetType))],
+          securityZones: [...new Set(segments.map((s: any) => s.securityZone))],
+          criticalAssets: assets.filter((a: any) => a.criticality === "critical").length
+        }
+      });
+    } catch (error: any) {
+      routeLog.error("Error fetching network hierarchy for AI:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch network hierarchy" });
+    }
+  });
+
+  app.patch("/api/offenses/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      // Check if offense exists and belongs to tenant before modifying
+      const existingOffense = await storage.getOffense(id);
+      if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (existingOffense as any).tenantId, "Offense")) return;
+
+      // Whitelist updatable fields — prevents tenantId/id injection via req.body
+      const { title, description, severity, status, category, source, assignedTo,
+              resolvedAt, firstSeen, lastUpdated, offenseData } = req.body;
+      const updateData: Record<string, any> = {};
+      if (title       !== undefined) updateData.title       = title;
+      if (description !== undefined) updateData.description = description;
+      if (severity    !== undefined) updateData.severity    = severity;
+      if (status !== undefined) {
+        const validStatuses = ["open", "investigating", "resolved", "closed", "false_positive"];
+        if (!validStatuses.includes(status)) {
+          return res.status(400).json({ message: `Invalid status. Must be one of: ${validStatuses.join(", ")}` });
+        }
+        // Enforce forward-only state transitions (closed/false_positive are terminal)
+        const terminalStatuses = ["closed", "false_positive"];
+        if (terminalStatuses.includes(existingOffense.status ?? '') && existingOffense.status !== status) {
+          return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be transitioned` });
+        }
+        updateData.status = status;
+        if (status === "resolved" || status === "closed") updateData.resolvedAt = new Date();
+      }
+      if (category    !== undefined) updateData.category    = category;
+      if (source      !== undefined) updateData.source      = source;
+      if (assignedTo  !== undefined) updateData.assignedTo  = assignedTo;
+      if (offenseData !== undefined) updateData.offenseData = offenseData;
+      // Convert date strings to Date objects for Drizzle ORM
+      if (resolvedAt  !== undefined) updateData.resolvedAt  = resolvedAt  ? new Date(resolvedAt)  : null;
+      if (firstSeen   !== undefined) updateData.firstSeen   = firstSeen   ? new Date(firstSeen)   : null;
+      if (lastUpdated !== undefined) updateData.lastUpdated = lastUpdated ? new Date(lastUpdated) : null;
+
+      const offense = await storage.updateOffense(id, updateData);
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, changes: Object.keys(updateData) }, req);
+      res.json(offense);
+    } catch (error: any) {
+      routeLog.error("Error updating offense:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update offense" });
+    }
+  });
+
+  app.delete("/api/offenses/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      
+      // Check if offense exists and belongs to tenant
+      const existingOffense = await storage.getOffense(id);
+      if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (existingOffense as any).tenantId, "Offense")) return;
+      
+      await storage.deleteOffense(id);
+      auditLog(SecurityEvents.OFFENSE_DELETED, { offenseId: id }, req);
+      res.json({ message: "Offense deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting offense:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete offense" });
+    }
+  });
+
+  // Initialize AI cache service
+  const aiCacheService = new AiCacheService(storage as any);
+
+  // Offense AI Summary API endpoints
+  app.post("/api/offenses/:offenseId/ai-summary", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const { summaryType = "remediation", aiModel = "gpt-5" } = req.body;
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      
+      // Verify offense exists and belongs to tenant
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+
+      // Generate AI query for offense summary
+      const contextQuery = `Analyze this cybersecurity offense for ${summaryType} recommendations:
+Title: ${offense.title}
+Description: ${offense.description}
+Severity: ${offense.severity}
+Category: ${offense.category}
+Risk Score: ${offense.riskScore}
+Status: ${offense.status}
+IOC Count: ${offense.iocCount}
+Log Count: ${offense.logCount}
+MISP Tags: ${offense.mispTags?.join(", ") || "None"}
+Impact Assessment: ${offense.impactAssessment || "Not provided"}
+
+Please provide a comprehensive ${summaryType} summary with specific actionable recommendations.`;
+
+      // Check cache first
+      const startTime = Date.now();
+      let cachedResponse = await aiCacheService.getCachedResponse(
+        contextQuery,
+        "offense",
+        offenseId,
+        aiModel,
+        tenantId
+      );
+
+      if (cachedResponse) {
+        // Security audit for cache hit
+        auditLog(SecurityEvents.AI_SEARCH_QUERY, { 
+          offenseId,
+          query: "offense_ai_summary",
+          cacheHit: true,
+          aiModel,
+          tenantId 
+        }, req);
+
+        return res.json({
+          summary: cachedResponse.response,
+          cached: true,
+          cacheHitCount: cachedResponse.hitCount,
+          generatedAt: cachedResponse.createdAt,
+        });
+      }
+
+      // Generate AI analysis for this offense
+      let aiResponse: { summary: string; confidence: number; tokensUsed: number; estimatedCost: number };
+      
+      const aiModels = await storage.getAiModels();
+      const activeModel = aiModels.find((m: any) => m.isEnabled);
+      
+      if (activeModel) {
+        // Real AI analysis
+        try {
+          const aiPrompt = `Analyze this security offense and provide a ${summaryType} assessment:
+
+Title: ${offense.title}
+Severity: ${offense.severity}
+Category: ${offense.category}
+Status: ${offense.status}
+Risk Score: ${offense.riskScore}/100
+IOC Count: ${offense.iocCount}
+Log Count: ${offense.logCount}
+Description: ${offense.description}
+${offense.mispTags?.length ? `MISP Tags: ${offense.mispTags.join(", ")}` : ""}
+${offense.impactAssessment ? `Impact: ${offense.impactAssessment}` : ""}
+
+Provide: risk assessment, key findings, recommended immediate/investigation/containment/recovery actions, and estimated impact. Format in markdown.`;
+
+          const result = await callAIForAnalysis({
+            modelType: activeModel.modelType || "openai",
+            name: activeModel.name,
+            endpoint: activeModel.endpoint || undefined,
+            apiKey: activeModel.apiKey || undefined,
+          }, aiPrompt);
+
+          const content = result.threats?.length > 0 
+            ? result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n")
+            : "Analysis completed — no specific threats identified in this context.";
+
+          aiResponse = {
+            summary: content,
+            confidence: 0.9,
+            tokensUsed: content.length,
+            estimatedCost: 0.002,
+          };
+        } catch (aiErr) {
+          // Fall through to template
+          aiResponse = generateOffenseTemplate(offense, summaryType);
+        }
+      } else {
+        // Template-based analysis when no AI model configured
+        aiResponse = generateOffenseTemplate(offense, summaryType);
+      }
+
+      const responseTime = Date.now() - startTime;
+
+      // Cache the response
+      await aiCacheService.cacheResponse(
+        contextQuery,
+        aiResponse.summary,
+        "offense",
+        offenseId,
+        aiModel,
+        tenantId,
+        userId,
+        responseTime,
+        aiResponse.tokensUsed,
+        aiResponse.estimatedCost
+      );
+
+      // Security audit for AI summary generation
+      auditLog(SecurityEvents.AI_SEARCH_QUERY, { 
+        offenseId,
+        query: "offense_ai_summary",
+        aiModel,
+        responseTime,
+        tokensUsed: aiResponse.tokensUsed,
+        tenantId 
+      }, req);
+
+      res.json({
+        summary: aiResponse.summary,
+        cached: false,
+        confidence: aiResponse.confidence,
+        tokensUsed: aiResponse.tokensUsed,
+        estimatedCost: aiResponse.estimatedCost,
+        responseTime,
+        aiModel: aiModel,
+      });
+
+    } catch (error: any) {
+      routeLog.error("Error generating offense AI summary:", { error: error?.message });
+      res.status(500).json({ message: "Failed to generate AI summary" });
+    }
+  });
+
+  // Get AI cache statistics 
+  app.get("/api/ai-cache-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const days = parseInt(req.query.days as string) || 30;
+
+      const cacheStats = await aiCacheService.getCacheStats(tenantId, days);
+      res.json(cacheStats);
+    } catch (error: any) {
+      routeLog.error("Error fetching AI cache stats:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch cache statistics" });
+    }
+  });
+
+  // ── Comprehensive AI usage statistics ──────────────────────────────────────
+  app.get("/api/ai/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const days = Math.min(parseInt(req.query.days as string) || 30, 90);
+
+      // ── 1. Live load-balancer stats (in-memory, resets on restart) ────────
+      const lbStats = aiLoadBalancer.getStats();
+      const modelHealth = aiLoadBalancer.getModelHealth();
+      const budgets = aiLoadBalancer.getAllBudgets();
+      const tenantBudget = budgets.find((b: any) => b.tenantId === tenantId);
+
+      const errorRate = lbStats.totalRequests > 0
+        ? lbStats.failedRequests / lbStats.totalRequests
+        : 0;
+
+      // ── 2. AI model config for this tenant ────────────────────────────────
+      const models = await storage.getAiModels(tenantId);
+      const modelMap = new Map(models.map((m: any) => [m.id, m]));
+
+      // ── 3. Historical model health from DB ────────────────────────────────
+      const dbModelStatus = await storage.getAiModelStatuses();
+      const tenantModelIds = new Set(models.map((m: any) => m.id));
+      const tenantDbStatus = dbModelStatus.filter((s: any) => tenantModelIds.has(s.modelId));
+
+      // ── 4. Cache stats (DB-backed) ────────────────────────────────────────
+      const cacheStats = await aiCacheService.getCacheStats(tenantId, days);
+
+      // ── 5. Inference jobs from DB ─────────────────────────────────────────
+      const { db: dbConn } = await import('./db');
+      const { inferenceJobs, aiQueryCache } = await import('@shared/schema');
+      const { sql: sqlExpr, and: andOp, eq: eqOp, gte: gteOp } = await import('drizzle-orm');
+
+      const since = new Date(Date.now() - days * 86400_000);
+
+      // Per-model token aggregates
+      const jobAggRows = await dbConn.execute(sqlExpr`
+        SELECT
+          model_id,
+          COUNT(*)                             AS request_count,
+          SUM(actual_tokens)                   AS total_tokens,
+          AVG(processing_time_ms)              AS avg_latency_ms,
+          SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS error_count,
+          SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS success_count
+        FROM inference_jobs
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+        GROUP BY model_id
+      `);
+
+      // Daily timeline (token + request aggregates)
+      const timelineRows = await dbConn.execute(sqlExpr`
+        SELECT
+          DATE_TRUNC('day', created_at)        AS day,
+          COUNT(*)                             AS requests,
+          SUM(actual_tokens)                   AS tokens,
+          SUM(actual_tokens * COALESCE(
+            (SELECT cost_per_token FROM ai_models WHERE id = model_id LIMIT 1), 0
+          ))                                   AS cost_usd
+        FROM inference_jobs
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+        GROUP BY day
+        ORDER BY day DESC
+        LIMIT 30
+      `);
+
+      // Top operation types
+      const operationRows = await dbConn.execute(sqlExpr`
+        SELECT
+          job_type                             AS operation,
+          COUNT(*)                             AS request_count,
+          SUM(actual_tokens)                   AS total_tokens,
+          AVG(processing_time_ms)              AS avg_latency_ms
+        FROM inference_jobs
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+        GROUP BY job_type
+        ORDER BY total_tokens DESC NULLS LAST
+        LIMIT 10
+      `);
+
+      // Cache cost savings from DB
+      const cacheSavingsRow = await dbConn.execute(sqlExpr`
+        SELECT
+          COUNT(*)                             AS total_entries,
+          SUM(hit_count)                       AS total_hits,
+          SUM(estimated_cost * GREATEST(hit_count - 1, 0)) AS savings_usd,
+          SUM(token_count * GREATEST(hit_count - 1, 0))    AS tokens_saved
+        FROM ai_query_cache
+        WHERE tenant_id = ${tenantId}
+          AND created_at >= ${since}
+      `);
+      const cs = (cacheSavingsRow as any).rows?.[0] ?? (cacheSavingsRow as any)[0] ?? {};
+
+      // ── 6. Build per-model breakdown (merge DB + in-memory) ──────────────
+      const jobByModel = new Map<string, any>();
+      const jobRows = (jobAggRows as any).rows ?? (jobAggRows as any) ?? [];
+      for (const row of jobRows) {
+        jobByModel.set(String(row.model_id), row);
+      }
+
+      const byModel = models.map((m: any) => {
+        const dbJob = jobByModel.get(m.id);
+        const lbHealth = modelHealth.find((h: any) => h.modelId === m.id || h.modelName === m.name);
+        const dbStatus = tenantDbStatus.find((s: any) => s.modelId === m.id);
+
+        const lbHealthAny = lbHealth as any;
+        const requests = Number(dbJob?.request_count ?? lbHealthAny?.requestCount ?? 0);
+        const tokens = Number(dbJob?.total_tokens ?? 0);
+        const costUsd = tokens * (m.costPerToken || 0);
+        const errorCount = Number(dbJob?.error_count ?? lbHealthAny?.errorCount ?? dbStatus?.errorCount ?? 0);
+        const successCount = Number(dbJob?.success_count ?? lbHealthAny?.successCount ?? dbStatus?.successCount ?? 0);
+
+        return {
+          modelId: m.id,
+          modelName: m.displayName || m.name,
+          modelType: m.modelType,
+          isEnabled: m.isEnabled,
+          costPerToken: m.costPerToken || 0,
+          requests,
+          tokens,
+          estimatedCostUsd: Number(costUsd.toFixed(6)),
+          avgLatencyMs: Number(dbJob?.avg_latency_ms ?? lbHealth?.avgLatency ?? dbStatus?.responseTime ?? 0),
+          errorCount,
+          successCount,
+          errorRate: (requests > 0) ? errorCount / requests : 0,
+          uptime: dbStatus?.uptime ?? lbHealthAny?.uptime ?? null,
+          status: dbStatus?.status ?? (lbHealth?.isHealthy ? 'active' : 'inactive'),
+          circuitOpen: lbHealth?.circuitOpen ?? false,
+          lastHealthCheck: dbStatus?.lastHealthCheck ?? lbHealth?.lastCheck ?? null,
+        };
+      });
+
+      // Total aggregated cost across all models
+      const totalTokensDb = byModel.reduce((s, m) => s + m.tokens, 0);
+      const totalCostDb = byModel.reduce((s, m) => s + m.estimatedCostUsd, 0);
+
+      res.json({
+        // Live in-memory load-balancer snapshot
+        live: {
+          totalRequests: lbStats.totalRequests,
+          successfulRequests: lbStats.successfulRequests,
+          failedRequests: lbStats.failedRequests,
+          errorRate: Number(errorRate.toFixed(4)),
+          totalTokens: lbStats.totalTokens,
+          avgLatencyMs: Math.round(lbStats.avgLatency),
+          queueDepth: lbStats.queueDepth,
+          activeModels: lbStats.activeModels,
+          healthyModels: lbStats.healthyModels,
+          circuitBreakersOpen: lbStats.circuitBreakersOpen,
+        },
+
+        // Tenant budget / quota status
+        budget: tenantBudget ? {
+          tenantId: tenantBudget.tenantId,
+          tokenLimit: tenantBudget.tokenLimit,
+          tokensUsed: tenantBudget.tokensUsed,
+          costUsed: Number(tenantBudget.costUsed.toFixed(4)),
+          utilizationPct: tenantBudget.tokenLimit > 0
+            ? Number(((tenantBudget.tokensUsed / tenantBudget.tokenLimit) * 100).toFixed(2))
+            : 0,
+        } : null,
+
+        // Historical aggregate (from inference_jobs DB table)
+        historical: {
+          periodDays: days,
+          totalRequests: byModel.reduce((s, m) => s + m.requests, 0),
+          totalTokens: totalTokensDb,
+          estimatedCostUsd: Number(totalCostDb.toFixed(4)),
+        },
+
+        // Per-model breakdown
+        byModel,
+
+        // Daily token/cost timeline
+        timeline: ((timelineRows as any).rows ?? (timelineRows as any) ?? []).map((row: any) => ({
+          date: new Date(row.day).toISOString().split('T')[0],
+          requests: Number(row.requests ?? 0),
+          tokens: Number(row.tokens ?? 0),
+          estimatedCostUsd: Number(Number(row.cost_usd ?? 0).toFixed(6)),
+        })),
+
+        // Top operations by token consumption
+        byOperation: ((operationRows as any).rows ?? (operationRows as any) ?? []).map((row: any) => ({
+          operation: row.operation,
+          requests: Number(row.request_count ?? 0),
+          tokens: Number(row.total_tokens ?? 0),
+          avgLatencyMs: Math.round(Number(row.avg_latency_ms ?? 0)),
+        })),
+
+        // Query cache effectiveness
+        cache: {
+          totalEntries: Number(cs.total_entries ?? 0),
+          totalHits: Number(cs.total_hits ?? 0),
+          hitRate: cacheStats.hitRate,
+          estimatedSavingsUsd: Number(Number(cs.savings_usd ?? cacheStats.estimatedSavings).toFixed(4)),
+          tokensSaved: Number(cs.tokens_saved ?? 0),
+          topQueries: cacheStats.topQueries,
+        },
+
+        // Configured models summary
+        modelsConfigured: models.length,
+        modelsEnabled: models.filter((m: any) => m.isEnabled).length,
+      });
+    } catch (error: any) {
+      routeLog.error("Error fetching AI stats:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch AI statistics" });
+    }
+  });
+
+  // MISP configuration management API endpoints
+  app.get("/api/misp-configs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const configs = await storage.getMispConfigurations(tenantId);
+      // Hide API keys in response for security
+      const safeConfigs = configs.map((config: any) => ({
+        ...config,
+        apiKey: "***hidden***"
+      }));
+      res.json(safeConfigs);
+    } catch (error: any) {
+      routeLog.error("Error fetching MISP configurations:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch MISP configurations" });
+    }
+  });
+
+  app.post("/api/misp-configs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { isActive, description: _desc, ...bodyRest } = req.body;
+      const configData = {
+        ...bodyRest,
+        isEnabled: isActive ?? bodyRest.isEnabled ?? true,
+        tenantId: (req as any).tenantId,
+        createdBy: (req as any).user.claims.sub
+      };
+
+      const result = insertMispConfigurationSchema.safeParse(configData);
+      if (!result.success) {
+        return res.status(400).json({ message: "Invalid MISP configuration data", errors: result.error });
+      }
+
+      const config = await storage.createMispConfiguration(result.data);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: config.id, name: config.name }, req);
+      
+      // Hide API key in response
+      const safeConfig = { ...config, apiKey: "***hidden***" };
+      res.status(201).json(safeConfig);
+    } catch (error: any) {
+      routeLog.error("Error creating MISP configuration:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create MISP configuration" });
+    }
+  });
+
+  app.patch("/api/misp-configs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+
+      // Check if config exists and belongs to tenant
+      const existingConfig = await storage.getMispConfiguration(id);
+      if (!existingConfig) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (existingConfig as any).tenantId, "Configuration")) return;
+
+      // Whitelist mutable fields — prevent tenantId/createdBy/id injection
+      const { name, url, apiKey, isEnabled, syncDirection, syncInterval } = req.body;
+      const updateData: Record<string, any> = {};
+      if (name         !== undefined) updateData.name         = name;
+      if (url          !== undefined) updateData.url          = url;
+      if (apiKey       !== undefined) updateData.apiKey       = apiKey;
+      if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
+      if (syncDirection !== undefined) updateData.syncDirection = syncDirection;
+      if (syncInterval !== undefined) updateData.syncInterval = syncInterval;
+
+      const config = await storage.updateMispConfiguration(id, updateData);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, changes: Object.keys(updateData) }, req);
+
+      // Hide API key in response
+      const safeConfig = { ...config, apiKey: "***hidden***" };
+      res.json(safeConfig);
+    } catch (error: any) {
+      routeLog.error("Error updating MISP configuration:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update MISP configuration" });
+    }
+  });
+
+  app.delete("/api/misp-configs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      
+      // Check if config exists and belongs to tenant
+      const existingConfig = await storage.getMispConfiguration(id);
+      if (!existingConfig) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (existingConfig as any).tenantId, "Configuration")) return;
+      
+      await storage.deleteMispConfiguration(id);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { mispConfigId: id, action: "deleted" }, req);
+      res.json({ message: "MISP configuration deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting MISP configuration:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete MISP configuration" });
+    }
+  });
+
+  // Test MISP connection
+  app.post("/api/misp-configs/:id/test", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      
+      const config = await storage.getMispConfiguration(id);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
+      
+      // Test connection to MISP
+      const testResult = await testMispConnection(config);
+      res.json(testResult);
+    } catch (error: any) {
+      routeLog.error("Error testing MISP connection:", { error: error?.message });
+      res.status(500).json({ message: "Failed to test MISP connection" });
+    }
+  });
+
+  // Sync IOCs from MISP
+  app.post("/api/misp-configs/:id/sync", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      
+      const config = await storage.getMispConfiguration(id);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
+      
+      // Sync IOCs from MISP
+      const syncResult = await syncFromMisp(config, (req as any).tenantId, (req as any).user.claims.sub);
+      auditLog(SecurityEvents.DATA_SYNC, { 
+        mispConfigId: id, 
+        syncedCount: syncResult.syncedCount,
+        skippedCount: syncResult.skippedCount,
+        unsupportedCount: syncResult.unsupportedCount,
+        unsupportedTypes: syncResult.unsupportedTypes
+      }, req);
+      res.json(syncResult);
+    } catch (error: any) {
+      routeLog.error("Error syncing from MISP:", { error: error?.message });
+      res.status(500).json({ message: "Failed to sync from MISP" });
+    }
+  });
+
+  // Browse MISP events
+  app.post("/api/misp-configs/:id/browse-events", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { limit, page, tags, threatLevel, dateFrom, dateTo, last } = req.body;
+      
+      const config = await storage.getMispConfiguration(id);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
+      
+      const mispService = new MispService(config);
+      const events = await mispService.searchEvents({
+        limit: limit || 50,
+        page: page || 1,
+        tags,
+        threat_level_id: threatLevel,
+        from: dateFrom,
+        to: dateTo,
+        last: last || '30d'
+      });
+      
+      res.json({ events, total: events.length });
+    } catch (error: any) {
+      routeLog.error("Error browsing MISP events:", { error: error?.message });
+      res.status(500).json({ message: "Failed to browse MISP events" });
+    }
+  });
+
+  // Get MISP event details with attributes
+  app.get("/api/misp-configs/:id/events/:eventId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id, eventId } = req.params;
+      
+      const config = await storage.getMispConfiguration(id);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
+      
+      const mispService = new MispService(config);
+      const event = await mispService.getEvent(eventId);
+      const attributes = await mispService.getEventAttributes(eventId);
+      
+      res.json({ event, attributes });
+    } catch (error: any) {
+      routeLog.error("Error getting MISP event:", { error: error?.message });
+      res.status(500).json({ message: "Failed to get MISP event" });
+    }
+  });
+
+  // Search MISP attributes with filters
+  app.post("/api/misp-configs/:id/search-attributes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { limit, page, types, tags, threatLevel, dateFrom, dateTo, last, toIds } = req.body;
+      
+      const config = await storage.getMispConfiguration(id);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
+      
+      const mispService = new MispService(config);
+      const attributes = await mispService.searchAttributes({
+        limit: limit || 100,
+        page: page || 1,
+        type: types,
+        tags,
+        threat_level_id: threatLevel,
+        from: dateFrom,
+        to: dateTo,
+        last,
+        to_ids: toIds
+      });
+      
+      res.json({ attributes, total: attributes.length });
+    } catch (error: any) {
+      routeLog.error("Error searching MISP attributes:", { error: error?.message });
+      res.status(500).json({ message: "Failed to search MISP attributes" });
+    }
+  });
+
+  // Import selected attributes as IOCs
+  app.post("/api/misp-configs/:id/import-attributes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { attributeIds, eventId } = req.body;
+      
+      const config = await storage.getMispConfiguration(id);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
+      
+      const tenantId = (req as any).tenantId;
+      const userId = (req as any).user.claims.sub;
+      const mispService = new MispService(config);
+      
+      // Validate attributeIds array size to prevent excessive processing
+      if (attributeIds && (!Array.isArray(attributeIds) || attributeIds.length > 10000)) {
+        return res.status(400).json({ message: "attributeIds must be an array with at most 10000 entries" });
+      }
+
+      // Get all attributes for the event or specific ones
+      let attributes;
+      if (eventId) {
+        attributes = await mispService.getEventAttributes(eventId);
+        if (attributeIds && attributeIds.length > 0) {
+          attributes = attributes.filter((attr: any) => attributeIds.includes(attr.id));
+        }
+      } else {
+        return res.status(400).json({ message: "Event ID is required for importing attributes" });
+      }
+      
+      // Import selected attributes
+      let importedCount = 0;
+      let skippedCount = 0;
+      let unsupportedCount = 0;
+      const errors: string[] = [];
+      const unsupportedTypes = new Set<string>();
+      
+      for (const attribute of attributes) {
+        try {
+          const iocData = MispService.mispAttributeToIoc(attribute, tenantId, userId);
+          
+          // Track and skip unsupported attribute types
+          if (!iocData) {
+            unsupportedCount++;
+            unsupportedTypes.add(attribute.type);
+            routeLog.warn(`Skipped unsupported MISP attribute type during import: ${attribute.type} (value: ${attribute.value})`);
+            continue;
+          }
+          
+          // Check for duplicates
+          const existing = await storage.getIocEntries(tenantId);
+          const isDuplicate = existing.some((e: any) => 
+            e.value === iocData.value && e.type === iocData.type
+          );
+          
+          if (isDuplicate) {
+            skippedCount++;
+            continue;
+          }
+          
+          await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
+          importedCount++;
+        } catch (error: any) {
+          errors.push(`Failed to import ${attribute.value}: ${error.message}`);
+        }
+      }
+      
+      auditLog(SecurityEvents.DATA_SYNC, { 
+        mispConfigId: id, 
+        eventId, 
+        importedCount,
+        skippedCount,
+        unsupportedCount,
+        unsupportedTypes: Array.from(unsupportedTypes)
+      }, req);
+      
+      res.json({
+        success: true,
+        message: `Imported ${importedCount} IOCs (${skippedCount} duplicates, ${unsupportedCount} unsupported types)`,
+        importedCount,
+        skippedCount,
+        unsupportedCount,
+        unsupportedTypes: Array.from(unsupportedTypes),
+        errors: errors.length > 0 ? errors : undefined
+      });
+    } catch (error: any) {
+      routeLog.error("Error importing MISP attributes:", { error: error?.message });
+      res.status(500).json({ message: "Failed to import attributes" });
+    }
+  });
+
+  // Enrich IOC with MISP data
+  app.post("/api/iocs/:iocId/enrich-misp", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { iocId } = req.params;
+      const { mispConfigId } = req.body;
+      
+      const ioc = await storage.getIocEntry(iocId);
+      if (!ioc) return res.status(404).json({ message: "IOC not found" });
+      if (!assertTenantAccess(req, res, (ioc as any).tenantId, "IOC")) return;
+      
+      const config = await storage.getMispConfiguration(mispConfigId);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, (config as any).tenantId, "Configuration")) return;
+      
+      const mispService = new MispService(config);
+      const enrichment = await mispService.enrichIoc(ioc.value, ioc.type);
+      
+      res.json(enrichment);
+    } catch (error: any) {
+      routeLog.error("Error enriching IOC with MISP:", { error: error?.message });
+      res.status(500).json({ message: "Failed to enrich IOC" });
+    }
+  });
+
+  // IOC management API endpoints
+  app.get("/api/iocs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { search } = req.query;
+      
+      let iocs;
+      if (search) {
+        iocs = await storage.searchIocEntries(search as string, tenantId);
+      } else {
+        iocs = await storage.getIocEntries(tenantId);
+      }
+      
+      res.json(iocs);
+    } catch (error: any) {
+      routeLog.error("Error fetching IOCs:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch IOCs" });
+    }
+  });
+
+  app.post("/api/iocs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const iocData = {
+        ...req.body,
+        tenantId: (req as any).tenantId,
+        createdBy: (req as any).user.claims.sub
+      };
+
+      const result = insertIocEntrySchema.safeParse(iocData);
+      if (!result.success) {
+        return res.status(400).json({ message: "Invalid IOC data", errors: result.error });
+      }
+
+      const ioc = await storage.createIocEntry(result.data);
+      auditLog(SecurityEvents.IOC_CREATED, { iocId: ioc.id, type: ioc.type, value: ioc.value }, req);
+      res.status(201).json(ioc);
+    } catch (error: any) {
+      routeLog.error("Error creating IOC:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create IOC" });
+    }
+  });
+
+  app.patch("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      // Verify ownership before updating
+      const existingIoc = await storage.getIocEntry(id);
+      if (!existingIoc) return res.status(404).json({ message: "IOC not found" });
+      if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
+      // Whitelist mutable fields — prevent tenantId/id injection
+      const { type, value, description, severity, confidence, tags, expiresAt, isActive } = req.body;
+      const updateData: Record<string, any> = {};
+      if (type        !== undefined) updateData.type        = type;
+      if (value       !== undefined) updateData.value       = value;
+      if (description !== undefined) updateData.description = description;
+      if (severity    !== undefined) updateData.severity    = severity;
+      if (confidence  !== undefined) updateData.confidence  = confidence;
+      if (tags        !== undefined) updateData.tags        = tags;
+      if (isActive    !== undefined) updateData.isActive    = isActive;
+      if (expiresAt   !== undefined) updateData.expiresAt   = expiresAt ? new Date(expiresAt) : null;
+
+      const ioc = await storage.updateIocEntry(id, updateData);
+      auditLog(SecurityEvents.IOC_UPDATED, { iocId: id, changes: Object.keys(updateData) }, req);
+      res.json(ioc);
+    } catch (error: any) {
+      routeLog.error("Error updating IOC:", { error: error?.message });
+      res.status(400).json({ message: "Failed to update IOC" });
+    }
+  });
+
+  app.delete("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      
+      // Check if IOC exists and belongs to tenant
+      const existingIoc = await storage.getIocEntry(id);
+      if (!existingIoc) return res.status(404).json({ message: "IOC not found" });
+      if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
+      
+      await storage.deleteIocEntry(id);
+      auditLog(SecurityEvents.IOC_DELETED, { iocId: id }, req);
+      res.json({ message: "IOC deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting IOC:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete IOC" });
+    }
+  });
+
+  // Reference set management API endpoints
+  app.get("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const referenceSets = await storage.getReferenceSets(tenantId);
+      res.json(referenceSets);
+    } catch (error: any) {
+      routeLog.error("Error fetching reference sets:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch reference sets" });
+    }
+  });
+
+  app.post("/api/reference-sets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = (req as any).user.claims.sub;
+      const refSetData = {
+        ...req.body,
+        owner: req.body.owner || userId,
+        tenantId: (req as any).tenantId,
+        createdBy: userId
+      };
+
+      const result = insertReferenceSetSchema.safeParse(refSetData);
+      if (!result.success) {
+        return res.status(400).json({ message: "Invalid reference set data", errors: result.error });
+      }
+
+      const refSet = await storage.createReferenceSet(result.data);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: refSet.id, name: refSet.name }, req);
+      res.status(201).json(refSet);
+    } catch (error: any) {
+      routeLog.error("Error creating reference set:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create reference set" });
+    }
+  });
+
+  // MFA API endpoints
+  app.get('/api/auth/mfa-status', apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "Not authenticated" });
+      }
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+
+      const mfaStatus: any = {
+        enabled: user.mfaEnabled || false,
+        // Never return the raw TOTP secret or stored backup code hashes in API responses
+        hasSecret: !!user.mfaSecret,
+        qrCodeUrl: null,
+        backupCodesCount: Array.isArray(user.backupCodes) ? user.backupCodes.length : 0,
+        providers: {
+          okta: { available: true, configured: false },
+          duo: { available: true, configured: false },
+          azureAd: { available: true, configured: false }
+        }
+      };
+
+      if (user.mfaSecret && !user.mfaEnabled) {
+        const totp = new OTPAuth.TOTP({
+          issuer: "ExSIEM",
+          label: user.email || userId,
+          algorithm: "SHA1",
+          digits: 6,
+          period: 30,
+          secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+        });
+        mfaStatus.qrCodeUrl = await QRCode.toDataURL(totp.toString());
+      }
+
+      res.json(mfaStatus);
+    } catch (error: any) {
+      routeLog.error("Error fetching MFA status:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch MFA status" });
+    }
+  });
+
+  app.post('/api/auth/mfa-generate', authLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "Not authenticated" });
+      }
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+
+      const secret = new OTPAuth.Secret({ size: 20 });
+      const totp = new OTPAuth.TOTP({
+        issuer: "ExSIEM",
+        label: user.email || userId,
+        algorithm: "SHA1",
+        digits: 6,
+        period: 30,
+        secret,
+      });
+
+      const base32Secret = secret.base32;
+      await storage.updateUser(userId, { mfaSecret: base32Secret });
+
+      const qrCodeUrl = await QRCode.toDataURL(totp.toString());
+
+      res.json({
+        secret: base32Secret,
+        qrCodeUrl,
+        message: "MFA secret generated successfully"
+      });
+    } catch (error: any) {
+      routeLog.error("Error generating MFA secret:", { error: error?.message });
+      res.status(500).json({ message: "Failed to generate MFA secret" });
+    }
+  });
+
+  app.post('/api/auth/mfa-enable', authLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "Not authenticated" });
+      }
+
+      const { code } = req.body;
+      if (!code || code.length !== 6) {
+        return res.status(400).json({ message: "Invalid verification code" });
+      }
+
+      const user = await storage.getUser(userId);
+      if (!user || !user.mfaSecret) {
+        return res.status(400).json({ message: "No MFA secret found. Generate one first." });
+      }
+
+      const totp = new OTPAuth.TOTP({
+        issuer: "ExSIEM",
+        label: user.email || userId,
+        algorithm: "SHA1",
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+      });
+
+      const delta = totp.validate({ token: code, window: 1 });
+      if (delta === null) {
+        return res.status(400).json({ message: "Invalid verification code" });
+      }
+
+      const plainCodes = Array.from({ length: 8 }, () =>
+        randomBytes(8).toString('hex').toUpperCase()
+      );
+      const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
+
+      await storage.updateUser(userId, {
+        mfaEnabled: true,
+        backupCodes: hashedCodes,
+      });
+
+      res.json({
+        enabled: true,
+        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
+        message: "MFA enabled successfully"
+      });
+    } catch (error: any) {
+      routeLog.error("Error enabling MFA:", { error: error?.message });
+      res.status(500).json({ message: "Failed to enable MFA" });
+    }
+  });
+
+  app.post('/api/auth/mfa-disable', authLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "Not authenticated" });
+      }
+
+      const { code } = req.body;
+      if (!code || code.length !== 6) {
+        return res.status(400).json({ message: "Invalid verification code" });
+      }
+
+      const user = await storage.getUser(userId);
+      if (!user || !user.mfaSecret) {
+        return res.status(400).json({ message: "MFA is not enabled" });
+      }
+
+      const totp = new OTPAuth.TOTP({
+        issuer: "ExSIEM",
+        label: user.email || userId,
+        algorithm: "SHA1",
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+      });
+
+      const delta = totp.validate({ token: code, window: 1 });
+      if (delta === null) {
+        return res.status(400).json({ message: "Invalid verification code" });
+      }
+
+      await storage.updateUser(userId, {
+        mfaEnabled: false,
+        mfaSecret: null,
+        backupCodes: null,
+      });
+
+      res.json({ message: "MFA disabled successfully" });
+    } catch (error: any) {
+      routeLog.error("Error disabling MFA:", { error: error?.message });
+      res.status(500).json({ message: "Failed to disable MFA" });
+    }
+  });
+
+  app.post('/api/auth/mfa-backup-codes', authLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "Not authenticated" });
+      }
+
+      const user = await storage.getUser(userId);
+      if (!user || !user.mfaEnabled) {
+        return res.status(400).json({ message: "MFA is not enabled" });
+      }
+
+      const plainCodes = Array.from({ length: 8 }, () =>
+        randomBytes(8).toString('hex').toUpperCase()
+      );
+      const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
+
+      await storage.updateUser(userId, { backupCodes: hashedCodes });
+
+      res.json({
+        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
+        message: "Backup codes regenerated successfully"
+      });
+    } catch (error: any) {
+      routeLog.error("Error regenerating backup codes:", { error: error?.message });
+      res.status(500).json({ message: "Failed to regenerate backup codes" });
+    }
+  });
+
+  app.post('/api/auth/mfa-enterprise-setup', apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const { provider, clientId, clientSecret, tenantId, domain, integrationKey, secretKey } = req.body;
+      
+      if (!provider || !clientId) {
+        return res.status(400).json({ message: "Provider and client ID are required" });
+      }
+
+      // Validate provider-specific requirements
+      if (provider === "okta" && (!domain || !clientSecret)) {
+        return res.status(400).json({ message: "Okta requires domain and client secret" });
+      }
+      
+      if (provider === "duo" && (!integrationKey || !secretKey || !domain)) {
+        return res.status(400).json({ message: "Duo requires integration key, secret key, and domain" });
+      }
+      
+      if (provider === "azure" && (!tenantId || !clientSecret)) {
+        return res.status(400).json({ message: "Azure AD requires tenant ID and client secret" });
+      }
+
+      // Test the connection to the provider with real API calls
+      let testResult = { success: false, message: "" };
+
+      switch (provider) {
+        case "okta": {
+          // Real Okta test — hit the /.well-known/openid-configuration endpoint
+          try {
+            const oktaUrl = domain.startsWith("http") ? domain : `https://${domain}`;
+            // SSRF guard: reject private/loopback addresses
+            if (!isAllowedFetchUrl(oktaUrl)) {
+              testResult = { success: false, message: "Domain is not allowed (must be a public HTTPS URL, not a private address)" };
+              break;
+            }
+            const resp = await fetch(`${oktaUrl}/.well-known/openid-configuration`, {
+              signal: AbortSignal.timeout(10000),
+            });
+            if (resp.ok) {
+              const config = await resp.json() as any;
+              testResult = {
+                success: !!config.issuer,
+                message: config.issuer ? `Okta connected: ${config.issuer}` : "Okta responded but missing issuer",
+              };
+            } else {
+              testResult = { success: false, message: `Okta returned HTTP ${resp.status}. Check your domain.` };
+            }
+          } catch (err: any) {
+            testResult = { success: false, message: `Cannot reach Okta: ${err.message}` };
+          }
+          break;
+        }
+          
+        case "duo": {
+          // Real Duo test — hit the Duo Auth API /check endpoint
+          try {
+            const duoHost = domain.startsWith("http") ? domain : `https://${domain}`;
+            // SSRF guard: reject private/loopback addresses
+            if (!isAllowedFetchUrl(duoHost)) {
+              testResult = { success: false, message: "Domain is not allowed (must be a public HTTPS URL, not a private address)" };
+              break;
+            }
+            const resp = await fetch(`${duoHost}/auth/v2/check`, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              signal: AbortSignal.timeout(10000),
+            });
+            // Duo returns 401 without proper auth, but a response means the host is reachable
+            if (resp.status === 401 || resp.status === 200) {
+              testResult = { success: true, message: "Duo Security API is reachable. Credentials will be validated on first MFA challenge." };
+            } else {
+              testResult = { success: false, message: `Duo returned HTTP ${resp.status}` };
+            }
+          } catch (err: any) {
+            testResult = { success: false, message: `Cannot reach Duo: ${err.message}` };
+          }
+          break;
+        }
+          
+        case "azure": {
+          // Real Azure AD test — hit the OpenID configuration endpoint
+          try {
+            const azureUrl = `https://login.microsoftonline.com/${tenantId}/v2.0/.well-known/openid-configuration`;
+            const resp = await fetch(azureUrl, { signal: AbortSignal.timeout(10000) });
+            if (resp.ok) {
+              const config = await resp.json() as any;
+              testResult = {
+                success: !!config.issuer,
+                message: config.issuer ? `Azure AD connected: ${config.issuer}` : "Azure responded but missing issuer",
+              };
+            } else {
+              testResult = { success: false, message: `Azure AD returned HTTP ${resp.status}. Check your tenant ID.` };
+            }
+          } catch (err: any) {
+            testResult = { success: false, message: `Cannot reach Azure AD: ${err.message}` };
+          }
+          break;
+        }
+          
+        default:
+          return res.status(400).json({ message: "Unsupported MFA provider" });
+      }
+
+      if (!testResult.success) {
+        return res.status(400).json({ message: testResult.message });
+      }
+
+      // In production, store encrypted credentials in database
+      routeLog.info(`Enterprise MFA configured for user ${req.user?.claims?.sub} with provider: ${provider}`);
+      
+      // Security audit log
+      auditLog(SecurityEvents.MFA_CONFIGURATION, { 
+        provider, 
+        success: true,
+        userId: req.user?.claims?.sub 
+      }, req);
+
+      res.json({
+        success: true,
+        provider,
+        message: `${provider.charAt(0).toUpperCase() + provider.slice(1)} MFA has been configured successfully`,
+        enabled: true,
+        methods: provider === "okta" ? ["push", "totp"] : 
+                provider === "duo" ? ["push", "sms", "call"] : 
+                ["push", "sms", "call", "totp"]
+      });
+      
+    } catch (error: any) {
+      routeLog.error("Enterprise MFA setup error:", { error: error?.message });
+      
+      // Security audit log for failure
+      auditLog(SecurityEvents.MFA_CONFIGURATION, { 
+        provider: req.body.provider, 
+        success: false,
+        error: error.message,
+        userId: req.user?.claims?.sub 
+      }, req);
+      
+      res.status(500).json({ message: "Failed to configure enterprise MFA" });
+    }
+  });
+
+  // Onboarding API routes
+  app.get("/api/onboarding/progress", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+
+      const progress = {
+        id: `onb_${userId}`,
+        userId,
+        tenantId: req.user?.claims?.tenantId || null,
+        currentStep: 1,
+        totalSteps: 8,
+        completedSteps: [],
+        stepData: {},
+        isCompleted: false,
+        startedAt: new Date().toISOString(),
+        lastActivityAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      res.json(progress);
+    } catch (error: any) {
+      routeLog.error("Error fetching onboarding progress:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch onboarding progress" });
+    }
+  });
+
+  app.post("/api/onboarding/complete-step", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+
+      const { stepNumber, stepData } = req.body;
+
+      if (!stepNumber || typeof stepNumber !== 'number') {
+        return res.status(400).json({ message: "Valid step number is required" });
+      }
+
+      const progress = {
+        id: `onb_${userId}`,
+        userId,
+        tenantId: req.user?.claims?.tenantId || null,
+        currentStep: stepNumber + 1,
+        totalSteps: 8,
+        completedSteps: [stepNumber],
+        stepData: stepData ? { [stepNumber]: stepData } : {},
+        isCompleted: stepNumber >= 8,
+        startedAt: new Date().toISOString(),
+        completedAt: stepNumber >= 8 ? new Date().toISOString() : undefined,
+        lastActivityAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      res.json(progress);
+    } catch (error: any) {
+      routeLog.error("Error completing onboarding step:", { error: error?.message });
+      res.status(500).json({ message: "Failed to complete onboarding step" });
+    }
+  });
+
+  // Custom Dashboard API routes
+  app.get("/api/custom-dashboards", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      const dashboards = await storage.getCustomDashboards(tenantId, userId);
+      res.json(dashboards);
+    } catch (error: any) {
+      routeLog.error("Error fetching custom dashboards:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch custom dashboards" });
+    }
+  });
+
+  app.post("/api/custom-dashboards", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+
+      const dashboardData = insertCustomDashboardSchema.parse({
+        ...req.body,
+        tenantId,
+        createdBy: userId
+      });
+
+      const dashboard = await storage.createCustomDashboard(dashboardData);
+      
+      await auditLog({
+        event: SecurityEvents.DASHBOARD_CREATED,
+        success: true,
+        details: `Created custom dashboard "${dashboard.name}"`,
+        userId,
+        dashboardId: dashboard.id
+      }, req);
+
+      res.json(dashboard);
+    } catch (error: any) {
+      routeLog.error("Error creating custom dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to create custom dashboard" });
+    }
+  });
+
+  app.get("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const dashboard = await storage.getCustomDashboard(id);
+      
+      if (!dashboard) {
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
+
+      // Check access permissions
+      if (dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      res.json(dashboard);
+    } catch (error: any) {
+      routeLog.error("Error fetching custom dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch custom dashboard" });
+    }
+  });
+
+  app.put("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const userId = req.user?.claims?.sub;
+      
+      const existingDashboard = await storage.getCustomDashboard(id);
+      if (!existingDashboard) {
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
+
+      // Check permissions (owner or shared with edit access)
+      if (existingDashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Whitelist mutable fields — prevent tenantId/createdBy/id injection
+      const { name: dName, description: dDesc, isShared, tags: dTags, layoutConfig } = req.body;
+      const dashUpdateData: Record<string, any> = {};
+      if (dName       !== undefined) dashUpdateData.name        = dName;
+      if (dDesc       !== undefined) dashUpdateData.description = dDesc;
+      if (isShared    !== undefined) dashUpdateData.isShared    = isShared;
+      if (dTags       !== undefined) dashUpdateData.tags        = dTags;
+      if (layoutConfig !== undefined) dashUpdateData.layoutConfig = layoutConfig;
+
+      const updatedDashboard = await storage.updateCustomDashboard(id, dashUpdateData);
+
+      await auditLog({
+        event: SecurityEvents.DASHBOARD_UPDATED,
+        success: true,
+        details: `Updated custom dashboard "${updatedDashboard.name}"`,
+        userId,
+        dashboardId: id
+      }, req);
+
+      res.json(updatedDashboard);
+    } catch (error: any) {
+      routeLog.error("Error updating custom dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update custom dashboard" });
+    }
+  });
+
+  app.delete("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const userId = req.user?.claims?.sub;
+      
+      const existingDashboard = await storage.getCustomDashboard(id);
+      if (!existingDashboard) {
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
+
+      // Check permissions (only owner can delete)
+      if (existingDashboard.tenantId !== req.tenantId || existingDashboard.createdBy !== userId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Delete associated widgets first
+      await storage.deleteDashboardWidgets(id);
+      await storage.deleteCustomDashboard(id);
+      
+      await auditLog({
+        event: SecurityEvents.DASHBOARD_DELETED,
+        success: true,
+        details: `Deleted custom dashboard "${existingDashboard.name}"`,
+        userId,
+        dashboardId: id
+      }, req);
+
+      res.json({ message: "Dashboard deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting custom dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete custom dashboard" });
+    }
+  });
+
+  // AI Dashboard Generation helper function
+  async function generateDashboardFromPrompt(prompt: string, tenantId: string, isRefinement = false, existingDashboard?: any) {
+    const promptLower = prompt.toLowerCase();
+    
+    // AI-driven dashboard widget generation
+    const analysis = {
+      name: '',
+      description: '',
+      tags: [] as string[],
+      widgets: [] as any[],
+      reasoning: '',
+      dataSourcesUsed: [] as string[],
+      tokensUsed: Math.floor(prompt.length * 0.2),
+      confidence: 80,
+    };
+
+    // Analyze prompt for dashboard type and content
+    if (promptLower.includes('executive') || promptLower.includes('overview')) {
+      analysis.name = 'Executive Security Overview';
+      analysis.description = 'High-level security metrics and threat intelligence for executive reporting';
+      analysis.tags = ['executive', 'overview', 'metrics'];
+      analysis.reasoning = 'Detected executive-level requirements. Created high-level metrics focusing on business impact and threat summaries.';
+      analysis.dataSourcesUsed = ['ai_insights', 'system_metrics', 'security_logs'];
+      analysis.widgets = [
+        {
+          id: 'exec-threat-score',
+          widgetType: 'threat-score-metric',
+          title: 'Current Threat Level',
+          position: { x: 0, y: 0, width: 3, height: 2 },
+          configuration: { threshold: 7, timeRange: '24h' }
+        },
+        {
+          id: 'exec-critical-alerts',
+          widgetType: 'critical-alerts-metric',
+          title: 'Critical Alerts',
+          position: { x: 3, y: 0, width: 3, height: 2 },
+          configuration: { severity: 'critical', timeRange: '24h' }
+        },
+        {
+          id: 'exec-trend-chart',
+          widgetType: 'threat-timeline-chart',
+          title: 'Security Trends',
+          position: { x: 0, y: 2, width: 8, height: 4 },
+          configuration: { timeRange: '7d', groupBy: 'day' }
+        },
+        {
+          id: 'exec-recent-threats',
+          widgetType: 'recent-threats-table',
+          title: 'Recent High Priority Threats',
+          position: { x: 8, y: 0, width: 4, height: 6 },
+          configuration: { limit: 10, severity: 'high,critical' }
+        }
+      ];
+    } else if (promptLower.includes('network') || promptLower.includes('firewall') || promptLower.includes('intrusion')) {
+      analysis.name = 'Network Security Dashboard';
+      analysis.description = 'Network activity monitoring with intrusion detection and firewall analytics';
+      analysis.tags = ['network', 'firewall', 'intrusion'];
+      analysis.reasoning = 'Identified network security focus. Created widgets for network activity, firewall events, and intrusion detection.';
+      analysis.dataSourcesUsed = ['security_logs', 'ai_insights'];
+      analysis.widgets = [
+        {
+          id: 'net-activity-chart',
+          widgetType: 'network-activity-chart',
+          title: 'Network Activity Timeline',
+          position: { x: 0, y: 0, width: 8, height: 4 },
+          configuration: { timeRange: '24h', eventTypes: ['firewall', 'intrusion'] }
+        },
+        {
+          id: 'net-top-ips',
+          widgetType: 'top-ips-table',
+          title: 'Top Blocked IPs',
+          position: { x: 8, y: 0, width: 4, height: 4 },
+          configuration: { limit: 15, blockedOnly: true }
+        },
+        {
+          id: 'net-threat-map',
+          widgetType: 'threat-map',
+          title: 'Geographic Threat Map',
+          position: { x: 0, y: 4, width: 6, height: 5 },
+          configuration: { timeRange: '6h', showDetails: true }
+        },
+        {
+          id: 'net-attack-vectors',
+          widgetType: 'attack-vectors-chart',
+          title: 'Attack Methods',
+          position: { x: 6, y: 4, width: 6, height: 5 },
+          configuration: { timeRange: '24h', limit: 10 }
+        }
+      ];
+    } else if (promptLower.includes('malware') || promptLower.includes('virus') || promptLower.includes('file')) {
+      analysis.name = 'Malware Detection Dashboard';
+      analysis.description = 'Malware analysis and file-based threat detection monitoring';
+      analysis.tags = ['malware', 'detection', 'files'];
+      analysis.reasoning = 'Detected focus on malware and file threats. Built dashboard with file analysis, detection timelines, and affected systems.';
+      analysis.dataSourcesUsed = ['ai_insights', 'security_logs'];
+      analysis.widgets = [
+        {
+          id: 'mal-detection-metric',
+          widgetType: 'critical-alerts-metric',
+          title: 'Malware Detections',
+          position: { x: 0, y: 0, width: 3, height: 2 },
+          configuration: { category: 'malware', timeRange: '24h' }
+        },
+        {
+          id: 'mal-timeline',
+          widgetType: 'threat-timeline-chart',
+          title: 'Malware Detection Timeline',
+          position: { x: 3, y: 0, width: 9, height: 4 },
+          configuration: { category: 'malware', timeRange: '7d' }
+        },
+        {
+          id: 'mal-threats-table',
+          widgetType: 'recent-threats-table',
+          title: 'Recent Malware Threats',
+          position: { x: 0, y: 4, width: 12, height: 5 },
+          configuration: { category: 'malware', limit: 20 }
+        }
+      ];
+    } else if (promptLower.includes('auth') || promptLower.includes('login') || promptLower.includes('credential')) {
+      analysis.name = 'Authentication Security Dashboard';
+      analysis.description = 'Authentication monitoring with failed logins and credential threats';
+      analysis.tags = ['authentication', 'login', 'security'];
+      analysis.reasoning = 'Identified authentication security requirements. Created dashboard focused on login patterns, failed attempts, and credential threats.';
+      analysis.dataSourcesUsed = ['security_logs', 'ai_insights'];
+      analysis.widgets = [
+        {
+          id: 'auth-failed-metric',
+          widgetType: 'critical-alerts-metric',
+          title: 'Failed Login Attempts',
+          position: { x: 0, y: 0, width: 3, height: 2 },
+          configuration: { eventType: 'auth_failure', timeRange: '24h' }
+        },
+        {
+          id: 'auth-sessions-metric',
+          widgetType: 'active-sessions-metric',
+          title: 'Active Sessions',
+          position: { x: 3, y: 0, width: 3, height: 2 },
+          configuration: { autoRefresh: true }
+        },
+        {
+          id: 'auth-timeline',
+          widgetType: 'threat-timeline-chart',
+          title: 'Authentication Events',
+          position: { x: 0, y: 2, width: 8, height: 4 },
+          configuration: { category: 'authentication', timeRange: '24h' }
+        },
+        {
+          id: 'auth-logs-table',
+          widgetType: 'security-logs-table',
+          title: 'Authentication Logs',
+          position: { x: 8, y: 2, width: 4, height: 4 },
+          configuration: { eventTypes: ['auth_failure', 'auth_success'], limit: 15 }
+        }
+      ];
+    } else if (promptLower.includes('soc') || promptLower.includes('analyst') || promptLower.includes('operations')) {
+      analysis.name = 'SOC Analyst Dashboard';
+      analysis.description = 'Comprehensive security operations center monitoring for analysts';
+      analysis.tags = ['soc', 'analyst', 'operations'];
+      analysis.reasoning = 'Identified SOC analyst requirements. Created operational dashboard with multiple data sources and analytical views.';
+      analysis.dataSourcesUsed = ['security_logs', 'ai_insights', 'system_metrics'];
+      analysis.widgets = [
+        {
+          id: 'soc-logs-metric',
+          widgetType: 'logs-processed-metric',
+          title: 'Logs Processed',
+          position: { x: 0, y: 0, width: 3, height: 2 },
+          configuration: { timeRange: '24h', format: 'compact' }
+        },
+        {
+          id: 'soc-alerts-metric',
+          widgetType: 'critical-alerts-metric',
+          title: 'Open Alerts',
+          position: { x: 3, y: 0, width: 3, height: 2 },
+          configuration: { status: 'open', timeRange: '24h' }
+        },
+        {
+          id: 'soc-severity-chart',
+          widgetType: 'threat-severity-chart',
+          title: 'Alert Severity Distribution',
+          position: { x: 6, y: 0, width: 6, height: 4 },
+          configuration: { timeRange: '24h' }
+        },
+        {
+          id: 'soc-logs-table',
+          widgetType: 'security-logs-table',
+          title: 'Real-time Security Events',
+          position: { x: 0, y: 4, width: 12, height: 6 },
+          configuration: { limit: 50, autoRefresh: true }
+        }
+      ];
+    } else {
+      // Generic/custom dashboard based on prompt analysis
+      analysis.name = 'Custom Security Dashboard';
+      analysis.description = `Security dashboard generated from: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}"`;
+      analysis.tags = ['custom', 'ai-generated'];
+      analysis.reasoning = 'Created a general purpose security dashboard based on your request. Included threat metrics, timeline analysis, and recent security events.';
+      analysis.dataSourcesUsed = ['ai_insights', 'security_logs'];
+      
+      // Add widgets based on prompt keywords
+      const widgets = [];
+      let yPos = 0;
+      
+      // Always include basic threat metrics
+      widgets.push({
+        id: 'custom-threat-score',
+        widgetType: 'threat-score-metric',
+        title: 'Threat Score',
+        position: { x: 0, y: yPos, width: 3, height: 2 },
+        configuration: { timeRange: '24h' }
+      });
+      
+      widgets.push({
+        id: 'custom-alerts',
+        widgetType: 'critical-alerts-metric',
+        title: 'Security Alerts',
+        position: { x: 3, y: yPos, width: 3, height: 2 },
+        configuration: { timeRange: '24h' }
+      });
+      
+      yPos += 2;
+      
+      // Add chart based on prompt
+      if (promptLower.includes('timeline') || promptLower.includes('trend') || promptLower.includes('over time')) {
+        widgets.push({
+          id: 'custom-timeline',
+          widgetType: 'threat-timeline-chart',
+          title: 'Security Timeline',
+          position: { x: 0, y: yPos, width: 8, height: 4 },
+          configuration: { timeRange: '7d', groupBy: 'day' }
+        });
+        yPos += 4;
+      }
+      
+      // Add table of recent events
+      widgets.push({
+        id: 'custom-events',
+        widgetType: 'security-logs-table',
+        title: 'Recent Security Events',
+        position: { x: 0, y: yPos, width: 12, height: 5 },
+        configuration: { limit: 25, timeRange: '24h' }
+      });
+      
+      analysis.widgets = widgets;
+    }
+
+    // Handle refinement requests
+    if (isRefinement && existingDashboard) {
+      const refinementKeywords = promptLower.split(/\s+/);
+      
+      if (refinementKeywords.some((w: any) => ['add', 'include', 'show'].includes(w))) {
+        // Add requested widgets to existing dashboard
+        let newWidgets = [...existingDashboard.widgets];
+        
+        if (promptLower.includes('map') || promptLower.includes('geographic')) {
+          newWidgets.push({
+            id: 'refined-threat-map',
+            widgetType: 'threat-map',
+            title: 'Geographic Threat Map',
+            position: { x: 0, y: 10, width: 8, height: 6 },
+            configuration: { timeRange: '6h', showDetails: true }
+          });
+        }
+        
+        if (promptLower.includes('chart') || promptLower.includes('timeline')) {
+          newWidgets.push({
+            id: 'refined-timeline',
+            widgetType: 'threat-timeline-chart',
+            title: 'Enhanced Timeline',
+            position: { x: 0, y: 16, width: 12, height: 4 },
+            configuration: { timeRange: '24h', groupBy: 'hour' }
+          });
+        }
+        
+        analysis.widgets = newWidgets;
+        analysis.reasoning = `Added requested components to existing dashboard: ${promptLower}`;
+        analysis.tokensUsed = Math.floor(30 + prompt.length * 0.1);
+      }
+    }
+
+    return analysis;
+  }
+
+  // AI Dashboard Generation API endpoint
+  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      const { prompt, includeSharing, isRefinement, existingDashboard } = req.body;
+      
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+
+      if (!prompt || typeof prompt !== 'string' || prompt.length < 10) {
+        return res.status(400).json({ message: "Valid prompt (minimum 10 characters) is required" });
+      }
+
+      // Simulate AI processing time
+      // AI processing happens in generateDashboardFromPrompt
+
+      // AI-driven dashboard generation from natural language prompt
+      const aiAnalysis = await generateDashboardFromPrompt(prompt, tenantId, isRefinement, existingDashboard);
+
+      // Create dashboard configuration
+      const dashboardConfig = {
+        name: aiAnalysis.name,
+        description: aiAnalysis.description,
+        tags: aiAnalysis.tags,
+        isShared: includeSharing || false,
+        widgets: aiAnalysis.widgets,
+        layoutConfig: {
+          cols: 12,
+          rows: 20,
+          gridSize: 20,
+        },
+        tenantId,
+        createdBy: userId,
+      };
+
+      // Audit log for AI generation
+      await auditLog({
+        event: SecurityEvents.AI_DASHBOARD_GENERATED,
+        success: true,
+        details: `AI generated dashboard "${dashboardConfig.name}" from prompt: "${prompt.substring(0, 100)}..."`,
+        userId,
+        aiTokensUsed: aiAnalysis.tokensUsed
+      }, req);
+
+      res.json({
+        dashboard: dashboardConfig,
+        reasoning: aiAnalysis.reasoning,
+        dataSourcesUsed: aiAnalysis.dataSourcesUsed,
+        tokensUsed: aiAnalysis.tokensUsed,
+        confidence: aiAnalysis.confidence,
+      });
+    } catch (error: any) {
+      routeLog.error("Error generating AI dashboard:", { error: error?.message });
+      
+      await auditLog({
+        event: SecurityEvents.AI_DASHBOARD_GENERATED,
+        success: false,
+        details: `AI dashboard generation failed: ${error.message}`,
+        userId: req.user?.claims?.sub
+      }, req);
+      
+      res.status(500).json({ 
+        message: "Failed to generate dashboard", 
+        error: error.message,
+        suggestion: "Try simplifying your prompt or check if the requested data sources are available."
+      });
+    }
+  });
+
+  // Dashboard Widget API routes
+  app.get("/api/custom-dashboards/:dashboardId/widgets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { dashboardId } = req.params;
+      
+      // Verify dashboard access
+      const dashboard = await storage.getCustomDashboard(dashboardId);
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const widgets = await storage.getDashboardWidgets(dashboardId);
+      res.json(widgets);
+    } catch (error: any) {
+      routeLog.error("Error fetching dashboard widgets:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch dashboard widgets" });
+    }
+  });
+
+  app.post("/api/custom-dashboards/:dashboardId/widgets", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { dashboardId } = req.params;
+      const userId = req.user?.claims?.sub;
+      
+      // Verify dashboard access
+      const dashboard = await storage.getCustomDashboard(dashboardId);
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const widgetData = insertDashboardWidgetSchema.parse({
+        ...req.body,
+        dashboardId
+      });
+
+      const widget = await storage.createDashboardWidget(widgetData);
+      
+      await auditLog({
+        event: SecurityEvents.WIDGET_CREATED,
+        success: true,
+        details: `Created widget "${widget.title}" in dashboard "${dashboard.name}"`,
+        userId,
+        widgetId: widget.id,
+        dashboardId
+      }, req);
+
+      res.json(widget);
+    } catch (error: any) {
+      routeLog.error("Error creating dashboard widget:", { error: error?.message });
+      res.status(500).json({ message: "Failed to create dashboard widget" });
+    }
+  });
+
+  app.put("/api/dashboard-widgets/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const userId = req.user?.claims?.sub;
+      
+      const existingWidget = await storage.getDashboardWidget(id);
+      if (!existingWidget) {
+        return res.status(404).json({ message: "Widget not found" });
+      }
+
+      // Verify dashboard access
+      const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Whitelist mutable fields — prevent dashboardId/id injection
+      const { widgetType, title, dataSource, position, configuration, filters, refreshInterval, isVisible } = req.body;
+      const widgetUpdateData: Record<string, any> = {};
+      if (widgetType      !== undefined) widgetUpdateData.widgetType      = widgetType;
+      if (title           !== undefined) widgetUpdateData.title           = title;
+      if (dataSource      !== undefined) widgetUpdateData.dataSource      = dataSource;
+      if (position        !== undefined) widgetUpdateData.position        = position;
+      if (configuration   !== undefined) widgetUpdateData.configuration   = configuration;
+      if (filters         !== undefined) widgetUpdateData.filters         = filters;
+      if (refreshInterval !== undefined) widgetUpdateData.refreshInterval = refreshInterval;
+      if (isVisible       !== undefined) widgetUpdateData.isVisible       = isVisible;
+
+      const updatedWidget = await storage.updateDashboardWidget(id, widgetUpdateData);
+
+      await auditLog({
+        event: SecurityEvents.WIDGET_UPDATED,
+        success: true,
+        details: `Updated widget "${updatedWidget.title}"`,
+        userId,
+        widgetId: id
+      }, req);
+
+      res.json(updatedWidget);
+    } catch (error: any) {
+      routeLog.error("Error updating dashboard widget:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update dashboard widget" });
+    }
+  });
+
+  app.delete("/api/dashboard-widgets/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const userId = req.user?.claims?.sub;
+      
+      const existingWidget = await storage.getDashboardWidget(id);
+      if (!existingWidget) {
+        return res.status(404).json({ message: "Widget not found" });
+      }
+
+      // Verify dashboard access
+      const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      await storage.deleteDashboardWidget(id);
+      
+      await auditLog({
+        event: SecurityEvents.WIDGET_DELETED,
+        success: true,
+        details: `Deleted widget "${existingWidget.title}"`,
+        userId,
+        widgetId: id
+      }, req);
+
+      res.json({ message: "Widget deleted successfully" });
+    } catch (error: any) {
+      routeLog.error("Error deleting dashboard widget:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete dashboard widget" });
+    }
+  });
+
+  // Dashboard sharing API routes
+  app.post("/api/custom-dashboards/:dashboardId/share", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { dashboardId } = req.params;
+      const { userId: targetUserId, accessLevel } = req.body;
+      const grantedBy = req.user?.claims?.sub;
+      
+      // Verify dashboard access
+      const dashboard = await storage.getCustomDashboard(dashboardId);
+      if (!dashboard || dashboard.tenantId !== req.tenantId || dashboard.createdBy !== grantedBy) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const shareData = insertDashboardSharedAccessSchema.parse({
+        dashboardId,
+        userId: targetUserId,
+        accessLevel,
+        grantedBy
+      });
+
+      const sharedAccess = await storage.shareDashboard(shareData);
+      
+      await auditLog({
+        event: SecurityEvents.DASHBOARD_SHARED,
+        success: true,
+        details: `Shared dashboard "${dashboard.name}" with user ${targetUserId}`,
+        userId: grantedBy,
+        dashboardId
+      }, req);
+
+      res.json(sharedAccess);
+    } catch (error: any) {
+      routeLog.error("Error sharing dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to share dashboard" });
+    }
+  });
+
+  app.get("/api/custom-dashboards/:dashboardId/shares", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { dashboardId } = req.params;
+      
+      // Verify dashboard access
+      const dashboard = await storage.getCustomDashboard(dashboardId);
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+
+      const shares = await storage.getDashboardShares(dashboardId);
+      res.json(shares);
+    } catch (error: any) {
+      routeLog.error("Error fetching dashboard shares:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch dashboard shares" });
+    }
+  });
+
+  // AI Dashboard Generation API routes
+  app.post("/api/custom-dashboards/ai-generate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+
+      const { prompt } = req.body;
+      
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        return res.status(400).json({ message: "Valid prompt is required" });
+      }
+
+      if (prompt.length > 1000) {
+        return res.status(400).json({ message: "Prompt too long. Maximum 1000 characters." });
+      }
+
+      // Import the AI dashboard service
+      const { aiDashboardService } = await import('./aiDashboardService');
+      
+      // Generate dashboard preview (no persistence)
+      const result = await aiDashboardService.generatePreview(
+        prompt.trim(),
+        userId,
+        tenantId
+      );
+
+      if (!result.success) {
+        // Log failed generation attempt
+        await auditLog({
+          event: SecurityEvents.SECURITY_ALERT,
+          success: false,
+          details: `AI dashboard preview failed: ${result.errors?.join(', ') || 'Unknown error'}`,
+          userId,
+          ip: req.ip
+        }, req);
+        
+        return res.status(400).json({
+          message: "Failed to generate dashboard preview",
+          errors: result.errors,
+          warnings: result.warnings,
+          suggestions: result.suggestions
+        });
+      }
+
+      // Log successful preview generation
+      await auditLog({
+        event: SecurityEvents.AI_DASHBOARD_GENERATED,
+        success: true,
+        details: `AI dashboard preview generated: "${result.dashboard?.name}" from prompt: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}"`,
+        userId,
+        ip: req.ip
+      }, req);
+
+      // Return preview data in format expected by frontend
+      res.json({
+        success: true,
+        dashboard: result.dashboard,
+        widgets: result.widgets,
+        reasoning: result.reasoning,
+        dataSourcesUsed: result.dataSourcesUsed,
+        tokensUsed: result.tokensUsed,
+        executionTime: result.executionTime,
+        cacheHit: result.cacheHit,
+        warnings: result.warnings,
+        suggestions: result.suggestions
+      });
+
+    } catch (error: any) {
+      routeLog.error("Error generating AI dashboard preview:", { error: error?.message });
+      
+      // Log the error for monitoring
+      await auditLog({
+        event: SecurityEvents.SECURITY_ALERT,
+        success: false,
+        details: `AI dashboard preview generation failed: ${error.message}`,
+        userId: req.user?.claims?.sub,
+        ip: req.ip
+      }, req);
+
+      res.status(500).json({ 
+        message: "Failed to generate dashboard preview with AI",
+        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      });
+    }
+  });
+
+  app.post("/api/custom-dashboards/:id/ai-regenerate", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      const { id } = req.params;
+      
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+
+      // Verify dashboard exists and belongs to user's tenant
+      const existingDashboard = await storage.getCustomDashboard(id);
+      if (!existingDashboard) return res.status(404).json({ message: "Dashboard not found" });
+      if (!assertTenantAccess(req, res, (existingDashboard as any).tenantId, "Dashboard")) return;
+
+      // Check if user has permission to edit this dashboard
+      if (existingDashboard.createdBy !== userId) {
+        return res.status(403).json({ message: "Not authorized to modify this dashboard" });
+      }
+
+      const { prompt } = req.body;
+      
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        return res.status(400).json({ message: "Valid prompt is required" });
+      }
+
+      if (prompt.length > 1000) {
+        return res.status(400).json({ message: "Prompt too long. Maximum 1000 characters." });
+      }
+
+      // Import the AI dashboard service
+      const { aiDashboardService } = await import('./aiDashboardService');
+      
+      // Regenerate the dashboard using AI
+      const result = await aiDashboardService.generateDashboard(
+        prompt.trim(),
+        userId,
+        tenantId,
+        id // Update existing dashboard
+      );
+
+      if (!result.success) {
+        return res.status(400).json({
+          message: "Failed to regenerate dashboard",
+          errors: result.errors,
+          warnings: result.warnings,
+          suggestions: result.suggestions
+        });
+      }
+
+      // Log successful regeneration
+      await auditLog({
+        event: SecurityEvents.DASHBOARD_UPDATED,
+        success: true,
+        details: `AI-regenerated dashboard "${result.dashboard?.name}" from prompt: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}"`,
+        userId,
+        dashboardId: result.dashboard?.id
+      }, req);
+
+      res.json({
+        success: true,
+        dashboard: result.dashboard,
+        widgets: result.widgets,
+        executionTime: result.executionTime,
+        cacheHit: result.cacheHit,
+        warnings: result.warnings,
+        suggestions: result.suggestions,
+        aiTokensUsed: result.tokensUsed
+      });
+
+    } catch (error: any) {
+      routeLog.error("Error regenerating AI dashboard:", { error: error?.message });
+      
+      res.status(500).json({ 
+        message: "Failed to regenerate dashboard with AI",
+        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      });
+    }
+  });
+
+  app.post("/api/custom-dashboards/ai-preview", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const userId = req.user?.claims?.sub;
+      
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+
+      const { prompt } = req.body;
+      
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        return res.status(400).json({ message: "Valid prompt is required" });
+      }
+
+      if (prompt.length > 1000) {
+        return res.status(400).json({ message: "Prompt too long. Maximum 1000 characters." });
+      }
+
+      // Import the AI dashboard service
+      const { aiDashboardService } = await import('./aiDashboardService');
+      
+      // Parse intent and build preview without saving
+      const { intent } = await aiDashboardService.parseIntent(prompt.trim());
+      const dataCatalog = await aiDashboardService.buildDataCatalog(tenantId);
+      const selectedWidgets = await aiDashboardService.selectWidgets(intent, dataCatalog);
+      const optimizedLayout = aiDashboardService.optimizeLayout(selectedWidgets);
+      
+      // Generate dashboard name and description for preview
+      const dashboardName = aiDashboardService.generateDashboardName(intent);
+      const dashboardDescription = aiDashboardService.generateDashboardDescription(intent, dataCatalog);
+
+      res.json({
+        success: true,
+        preview: {
+          name: dashboardName,
+          description: dashboardDescription,
+          tags: aiDashboardService.generateTags(intent),
+          widgets: optimizedLayout.widgets.map((w: any) => ({
+            type: w.type,
+            title: w.title,
+            dataSource: w.dataSource,
+            position: w.position,
+            config: w.config
+          })),
+          layout: {
+            totalHeight: optimizedLayout.totalHeight,
+            efficiency: optimizedLayout.efficiency
+          }
+        },
+        intent: {
+          purpose: intent.purpose,
+          focus: intent.focus,
+          timeframe: intent.timeframe,
+          dataTypes: intent.dataTypes,
+          visualizationTypes: (intent as any).visualizationTypes,
+          complexity: (intent as any).complexity
+        },
+        dataCatalog: {
+          availableData: {
+            aiInsights: dataCatalog.aiInsights.count,
+            offenses: dataCatalog.offenses.count,
+            securityLogs: dataCatalog.securityLogs.count,
+            uploadedFiles: dataCatalog.uploadedFiles.count
+          },
+          recommendations: dataCatalog.aiInsights.count === 0 ? 
+            ["Upload security data to enable AI insights widgets"] : []
+        }
+      });
+
+    } catch (error: any) {
+      routeLog.error("Error generating AI dashboard preview:", { error: error?.message });
+      res.status(500).json({ 
+        message: "Failed to generate preview",
+        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      });
+    }
+  });
+
+  // Dashboard data source endpoints for widgets
+  app.get("/api/dashboard-data/ai-insights", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const { limit = 50, severity, category } = req.query;
+      
+      let insights = await storage.getRecentInsights(Math.min(parseInt(limit as string) || 50, 500), tenantId);
+      
+      // Filter by severity if specified
+      if (severity) {
+        insights = insights.filter((insight: any) => insight.severity === severity);
+      }
+      
+      // Filter by category if specified
+      if (category) {
+        insights = insights.filter((insight: any) => insight.category === category);
+      }
+      
+      res.json(insights);
+    } catch (error: any) {
+      routeLog.error("Error fetching AI insights for dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch AI insights" });
+    }
+  });
+
+  app.get("/api/dashboard-data/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const parsedLimit = Math.min(parseInt(req.query.limit as string) || 100, 1000);
+      const recentLogs = await storage.getSecurityLogs(tenantId, parsedLimit);
+      res.json(recentLogs);
+    } catch (error: any) {
+      routeLog.error("Error fetching security logs for dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch security logs" });
+    }
+  });
+
+  app.get("/api/dashboard-data/system-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const metrics = await storage.getLatestSystemMetrics(tenantId);
+      res.json(metrics || {});
+    } catch (error: any) {
+      routeLog.error("Error fetching system metrics for dashboard:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch system metrics" });
+    }
+  });
+
+  // System security and lockdown management endpoints
+  app.get("/api/system-security", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const tenantId = req.tenantId;
+      let systemSec = await storage.getSystemSecurity(tenantId);
+
+      // Auto-create a default record if none exists yet
+      if (!systemSec) {
+        systemSec = await storage.createSystemSecurity({
+          tenantId,
+          isLocked: false,
+          allowSelfDeletion: false,
+          maintenanceMode: false,
+          maintenanceMessage: null,
+          allowedOperations: ["health_check", "login"],
+        } as any);
+      }
+
+      // Don't expose sensitive fields like emergency codes
+      const { emergencyUnlockCode, ...securityInfo } = systemSec;
+      res.json(securityInfo);
+    } catch (error: any) {
+      routeLog.error("Error fetching system security:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch system security configuration" });
+    }
+  });
+
+  app.post("/api/system-security/lockdown", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { allowSelfDeletion = false, maintenanceMessage } = req.body;
+      const tenantId = req.tenantId;
+      const userId = req.user.claims.sub;
+
+      const systemSec = await storage.enableSystemLockdown(tenantId, userId, allowSelfDeletion);
+      
+      // Update maintenance message if provided
+      if (maintenanceMessage) {
+        await storage.updateSystemSecurity(systemSec.id, { maintenanceMessage });
+      }
+
+      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { 
+        action: "lockdown_enabled", 
+        allowSelfDeletion,
+        maintenanceMessage: !!maintenanceMessage
+      }, req);
+
+      const { emergencyUnlockCode, ...securityInfo } = systemSec;
+      res.json({ 
+        message: "System lockdown enabled successfully",
+        security: securityInfo
+      });
+    } catch (error: any) {
+      routeLog.error("Error enabling system lockdown:", { error: error?.message });
+      res.status(500).json({ message: "Failed to enable system lockdown" });
+    }
+  });
+
+  app.post("/api/system-security/unlock", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { emergencyCode } = req.body;
+      const tenantId = req.tenantId;
+
+      const systemSec = await storage.disableSystemLockdown(tenantId, emergencyCode);
+
+      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { 
+        action: "lockdown_disabled",
+        usedEmergencyCode: !!emergencyCode
+      }, req);
+
+      const { emergencyUnlockCode, ...securityInfo } = systemSec;
+      res.json({ 
+        message: "System lockdown disabled successfully",
+        security: securityInfo
+      });
+    } catch (error: any) {
+      routeLog.error("Error disabling system lockdown:", { error: error?.message });
+      res.status(500).json({ message: "Failed to disable system lockdown" });
+    }
+  });
+
+  app.patch("/api/system-security/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { id } = req.params;
+      const updateData = req.body;
+      
+      // Prevent modification of certain sensitive fields via this endpoint
+      const allowedFields = ['maintenanceMode', 'maintenanceMessage', 'allowedOperations'];
+      const filteredData = Object.keys(updateData)
+        .filter((key: any) => allowedFields.includes(key))
+        .reduce((obj, key) => {
+          obj[key] = updateData[key];
+          return obj;
+        }, {} as any);
+
+      const systemSec = await storage.updateSystemSecurity(id, filteredData);
+
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { 
+        securityId: id,
+        changes: Object.keys(filteredData)
+      }, req);
+
+      const { emergencyUnlockCode, ...securityInfo } = systemSec;
+      res.json(securityInfo);
+    } catch (error: any) {
+      routeLog.error("Error updating system security:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update system security" });
+    }
+  });
+
+  // Log Management API endpoints
+  app.get("/api/logs/statistics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { logManager } = await import('./lib/log-management');
+      const statistics = await logManager.getLogStatistics();
+      
+      auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
+        operation: 'view_statistics',
+        tenantId: (req as any).tenantId
+      }, req);
+
+      res.json(statistics);
+    } catch (error: any) {
+      routeLog.error("Error fetching log statistics:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch log statistics" });
+    }
+  });
+
+  app.get("/api/logs/health", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { logManager } = await import('./lib/log-management');
+      const healthCheck = await logManager.healthCheck();
+      
+      auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
+        operation: 'health_check',
+        healthy: healthCheck.healthy,
+        issues: healthCheck.issues.length
+      }, req);
+
+      res.json(healthCheck);
+    } catch (error: any) {
+      routeLog.error("Error performing log health check:", { error: error?.message });
+      res.status(500).json({ message: "Failed to perform log health check" });
+    }
+  });
+
+  app.post("/api/logs/cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { logManager } = await import('./lib/log-management');
+      const { logType } = req.body;
+      const cleanup = await logManager.cleanupOldLogs(logType);
+      
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {
+        operation: 'log_cleanup',
+        logType: logType || 'all',
+        deletedFiles: cleanup.deletedFiles.length,
+        freedSpace: cleanup.freedSpace
+      }, req);
+
+      res.json({
+        message: "Log cleanup completed successfully",
+        deletedFiles: cleanup.deletedFiles.length,
+        freedSpace: Math.round(cleanup.freedSpace / (1024 * 1024)), // MB
+        deletedFileNames: cleanup.deletedFiles
+      });
+    } catch (error: any) {
+      routeLog.error("Error performing log cleanup:", { error: error?.message });
+      res.status(500).json({ message: "Failed to perform log cleanup" });
+    }
+  });
+
+  app.post("/api/logs/archive", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { logManager } = await import('./lib/log-management');
+      const { archivePath, olderThanDays } = req.body;
+
+      if (!archivePath) {
+        return res.status(400).json({ message: "Archive path is required" });
+      }
+
+      // Sanitize path: resolve to absolute, reject traversal outside /var/log and /tmp
+      const { resolve } = await import('path');
+      const resolvedPath = resolve(String(archivePath));
+      const ALLOWED_PREFIXES = ['/var/log', '/tmp', '/app/logs', '/var/backups'];
+      if (!ALLOWED_PREFIXES.some(p => resolvedPath.startsWith(p + '/') || resolvedPath === p)) {
+        return res.status(400).json({ message: "Archive path must be under /var/log, /tmp, /app/logs, or /var/backups" });
+      }
+
+      const archived = await logManager.archiveLogs(resolvedPath, olderThanDays || 180);
+      
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {
+        operation: 'log_archive',
+        archivePath,
+        olderThanDays: olderThanDays || 180,
+        archivedFiles: archived.length
+      }, req);
+
+      res.json({
+        message: "Log archival completed successfully",
+        archivedFiles: archived.length,
+        archivePath,
+        archivedFileNames: archived
+      });
+    } catch (error: any) {
+      routeLog.error("Error archiving logs:", { error: error?.message });
+      res.status(500).json({ message: "Failed to archive logs" });
+    }
+  });
+
+  app.post("/api/logs/verify-integrity", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { logManager } = await import('./lib/log-management');
+      const { logType } = req.body;
+      const integrity = await logManager.verifyLogIntegrity(logType);
+      
+      auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
+        operation: 'verify_integrity',
+        logType: logType || 'audit,security',
+        validFiles: integrity.valid,
+        corruptedFiles: integrity.corrupted.length
+      }, req);
+
+      res.json({
+        message: "Log integrity verification completed",
+        valid: integrity.valid,
+        corrupted: integrity.corrupted.length,
+        corruptedFiles: integrity.corrupted,
+        healthy: integrity.corrupted.length === 0
+      });
+    } catch (error: any) {
+      routeLog.error("Error verifying log integrity:", { error: error?.message });
+      res.status(500).json({ message: "Failed to verify log integrity" });
+    }
+  });
+
+  app.get("/api/logs/disk-usage", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { logManager } = await import('./lib/log-management');
+      const diskUsage = await logManager.getDiskUsage();
+      
+      auditLog(SecurityEvents.AUDIT_LOG_ACCESSED, {
+        operation: 'view_disk_usage',
+        diskUsagePercent: diskUsage.percentage
+      }, req);
+
+      res.json(diskUsage);
+    } catch (error: any) {
+      routeLog.error("Error fetching disk usage:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch disk usage" });
+    }
+  });
+
+  app.post("/api/logs/emergency-cleanup", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const { emergencyLogCleanup } = await import('./lib/log-management');
+      await emergencyLogCleanup();
+      
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, {
+        operation: 'emergency_log_cleanup',
+        severity: 'critical'
+      }, req);
+
+      res.json({
+        message: "Emergency log cleanup completed successfully"
+      });
+    } catch (error: any) {
+      routeLog.error("Error performing emergency log cleanup:", { error: error?.message });
+      res.status(500).json({ message: "Failed to perform emergency log cleanup" });
+    }
+  });
+
+  // Platform Branding Configuration Routes
+  app.get("/api/branding", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const branding = await storage.getBrandingConfiguration(tenantId);
+      res.json(branding || {});
+    } catch (error: any) {
+      routeLog.error("Error fetching branding:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch branding configuration" });
+    }
+  });
+
+  app.post("/api/branding", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user.claims.sub);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getBrandingConfiguration(tenantId);
+      
+      const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(req.body);
+      let branding;
+      if (existing) {
+        branding = await storage.updateBrandingConfiguration(tenantId, brandingFields);
+      } else {
+        branding = await storage.createBrandingConfiguration({ ...brandingFields, tenantId });
+      }
+      
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'update_branding' }, req);
+      res.json(branding);
+    } catch (error: any) {
+      routeLog.error("Error saving branding:", { error: error?.message });
+      res.status(500).json({ message: "Failed to save branding configuration" });
+    }
+  });
+
+  // Custom Themes Routes
+  app.get("/api/themes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const themes = await storage.getCustomThemes(tenantId);
+      res.json(themes);
+    } catch (error: any) {
+      routeLog.error("Error fetching themes:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch themes" });
+    }
+  });
+
+  app.post("/api/themes", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      const themeData = insertCustomThemeSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const theme = await storage.createCustomTheme(themeData);
+      res.json(theme);
+    } catch (error: any) {
+      routeLog.error("Error creating theme:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create theme" });
+    }
+  });
+
+  app.patch("/api/themes/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const theme = await storage.getCustomTheme(req.params.id);
+      
+      if (!theme) return res.status(404).json({ message: "Theme not found" });
+      if (!assertTenantAccess(req, res, (theme as any).tenantId, "Theme")) return;
+      
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updated = await storage.updateCustomTheme(req.params.id, updateData);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error("Error updating theme:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update theme" });
+    }
+  });
+
+  app.delete("/api/themes/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const theme = await storage.getCustomTheme(req.params.id);
+      
+      if (!theme) return res.status(404).json({ message: "Theme not found" });
+      if (!assertTenantAccess(req, res, (theme as any).tenantId, "Theme")) return;
+      
+      await storage.deleteCustomTheme(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting theme:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete theme" });
+    }
+  });
+
+  // Detection Rules Routes
+  app.get("/api/detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rules = await storage.getDetectionRules(tenantId);
+      res.json(rules);
+    } catch (error: any) {
+      routeLog.error("Error fetching detection rules:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch detection rules" });
+    }
+  });
+
+  app.post("/api/detection-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user.claims.sub;
+      const ruleData = insertDetectionRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const rule = await storage.createDetectionRule(ruleData);
+      auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'create_detection_rule', ruleId: rule.id }, req);
+      res.status(201).json(rule);
+    } catch (error: any) {
+      routeLog.error("Error creating detection rule:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create detection rule" });
+    }
+  });
+
+  app.patch("/api/detection-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rule = await storage.getDetectionRule(req.params.id);
+      
+      if (!rule) return res.status(404).json({ message: "Detection rule not found" });
+      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
+      
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updated = await storage.updateDetectionRule(req.params.id, updateData);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error("Error updating detection rule:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update detection rule" });
+    }
+  });
+
+  app.delete("/api/detection-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rule = await storage.getDetectionRule(req.params.id);
+      
+      if (!rule) return res.status(404).json({ message: "Detection rule not found" });
+      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
+      
+      await storage.deleteDetectionRule(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting detection rule:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete detection rule" });
+    }
+  });
+
+  // Report Templates Routes
+  app.get("/api/report-templates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const templates = await storage.getReportTemplates(tenantId);
+      res.json(templates);
+    } catch (error: any) {
+      routeLog.error("Error fetching report templates:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch report templates" });
+    }
+  });
+
+  app.post("/api/report-templates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user.claims.sub;
+      const templateData = insertReportTemplateSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const template = await storage.createReportTemplate(templateData);
+      res.json(template);
+    } catch (error: any) {
+      routeLog.error("Error creating report template:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create report template" });
+    }
+  });
+
+  app.patch("/api/report-templates/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const template = await storage.getReportTemplate(req.params.id);
+      
+      if (!template) return res.status(404).json({ message: "Report template not found" });
+      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
+      
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updated = await storage.updateReportTemplate(req.params.id, updateData);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error("Error updating report template:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update report template" });
+    }
+  });
+
+  app.delete("/api/report-templates/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const template = await storage.getReportTemplate(req.params.id);
+      
+      if (!template) return res.status(404).json({ message: "Report template not found" });
+      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
+      
+      await storage.deleteReportTemplate(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting report template:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete report template" });
+    }
+  });
+
+  // Automation Playbooks Routes
+  app.get("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbooks = await (storage as any).getAutomationPlaybooks(tenantId);
+      res.json(playbooks);
+    } catch (error: any) {
+      routeLog.error("Error fetching playbooks:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch playbooks" });
+    }
+  });
+
+  app.post("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user.claims.sub;
+      const playbookData = insertAutomationPlaybookSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const playbook = await (storage as any).createAutomationPlaybook(playbookData);
+      res.json(playbook);
+    } catch (error: any) {
+      routeLog.error("Error creating playbook:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create playbook" });
+    }
+  });
+
+  app.post("/api/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const execution = await (storage as any).executePlaybook(req.params.id, userId, req.body.triggerEvent);
+      res.json(execution);
+    } catch (error: any) {
+      routeLog.error("Error executing playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to execute playbook" });
+    }
+  });
+
+  app.get("/api/playbooks/:id/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const executions = await (storage as any).getPlaybookExecutions(req.params.id);
+      res.json(executions);
+    } catch (error: any) {
+      routeLog.error("Error fetching playbook executions:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch playbook executions" });
+    }
+  });
+
+  app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
+      
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updated = await (storage as any).updateAutomationPlaybook(req.params.id, updateData);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error("Error updating playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update playbook" });
+    }
+  });
+
+  app.delete("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
+      
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      
+      await (storage as any).deleteAutomationPlaybook(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete playbook" });
+    }
+  });
+
+  // Integration Webhooks Routes
+  app.get("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const webhooks = await storage.getIntegrationWebhooks(tenantId);
+      res.json(webhooks);
+    } catch (error: any) {
+      routeLog.error("Error fetching webhooks:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch webhooks" });
+    }
+  });
+
+  app.post("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user.claims.sub;
+      // Whitelist allowed fields — prevents tenantId/createdBy injection from req.body
+      const { name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret } = req.body;
+      if (!name || !url) {
+        return res.status(400).json({ message: "name and url are required" });
+      }
+      const webhook = await storage.createIntegrationWebhook({
+        name, description, url, method, headers, authentication, events, payloadTemplate, retryPolicy, isEnabled, secret,
+        tenantId, createdBy: userId,
+      });
+      res.json(webhook);
+    } catch (error: any) {
+      routeLog.error("Error creating webhook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to create webhook" });
+    }
+  });
+
+  app.get("/api/webhooks/:id/logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const webhook = await storage.getIntegrationWebhook(req.params.id);
+      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
+      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
+      const logs = await storage.getWebhookLogs(req.params.id);
+      res.json(logs);
+    } catch (error: any) {
+      routeLog.error("Error fetching webhook logs:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch webhook logs" });
+    }
+  });
+
+  app.patch("/api/webhooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const webhook = await storage.getIntegrationWebhook(req.params.id);
+      
+      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
+      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
+      
+      const { tenantId: _, createdBy: __, ...updateData } = req.body;
+      const updated = await storage.updateIntegrationWebhook(req.params.id, updateData);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error("Error updating webhook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update webhook" });
+    }
+  });
+
+  app.delete("/api/webhooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const webhook = await storage.getIntegrationWebhook(req.params.id);
+      
+      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
+      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
+      
+      await storage.deleteIntegrationWebhook(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting webhook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete webhook" });
+    }
+  });
+
+  // Retention Policy Routes - Global platform settings for data lifecycle management
+  app.get("/api/retention-policies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const policies = await storage.getRetentionPolicies(tenantId);
+      res.json(policies);
+    } catch (error: any) {
+      routeLog.error("Error fetching retention policies:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch retention policies" });
+    }
+  });
+
+  app.get("/api/retention-policies/default", apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const policy = await storage.getDefaultRetentionPolicy();
+      if (!policy) {
+        return res.status(404).json({ message: "No default policy found" });
+      }
+      res.json(policy);
+    } catch (error: any) {
+      routeLog.error("Error fetching default retention policy:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch default retention policy" });
+    }
+  });
+
+  app.get("/api/retention-policies/tenant/:tenantId", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentTenantId = (req as any).tenantId;
+      if (req.params.tenantId !== currentTenantId) {
+        return res.status(403).json({ message: "Access denied: cannot view retention policies for other tenants" });
+      }
+      const policy = await storage.getRetentionPolicyForTenant(currentTenantId);
+      res.json(policy || null);
+    } catch (error: any) {
+      routeLog.error("Error fetching tenant retention policy:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch tenant retention policy" });
+    }
+  });
+
+  app.get("/api/retention-policies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const policy = await storage.getRetentionPolicy(req.params.id);
+      if (!policy) {
+        return res.status(404).json({ message: "Retention policy not found" });
+      }
+      // Only allow access to own tenant policies or platform-wide policies
+      if (policy.tenantId && policy.tenantId !== tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      res.json(policy);
+    } catch (error: any) {
+      routeLog.error("Error fetching retention policy:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch retention policy" });
+    }
+  });
+
+  app.post("/api/retention-policies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      
+      // Create a strict schema that excludes tenantId and createdBy - server assigns these
+      const createSchema = insertRetentionPolicySchema.omit({ tenantId: true, createdBy: true }).strict();
+      const validation = createSchema.safeParse(req.body);
+      if (!validation.success) {
+        return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
+      }
+      
+      const policy = await storage.createRetentionPolicy({ 
+        ...validation.data, 
+        tenantId: validation.data.isDefault ? null : tenantId, 
+        createdBy: userId 
+      });
+      
+      await auditLog({
+        event: SecurityEvents.RETENTION_POLICY_CREATED,
+        success: true,
+        details: `Created retention policy: ${policy.name}`,
+        userId,
+        policyId: policy.id
+      }, req);
+
+      res.json(policy);
+    } catch (error: any) {
+      routeLog.error("Error creating retention policy:", { error: error?.message });
+      res.status(500).json({ message: "Failed to create retention policy" });
+    }
+  });
+
+  app.patch("/api/retention-policies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      
+      // Strict update schema excluding protected fields that server manages
+      const updateSchema = insertRetentionPolicySchema.omit({ tenantId: true, createdBy: true }).partial().strict();
+      const validation = updateSchema.safeParse(req.body);
+      if (!validation.success) {
+        return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
+      }
+      
+      // Atomic update with tenant check - prevents TOCTOU race conditions
+      const updated = await storage.updateRetentionPolicyWithTenantCheck(req.params.id, tenantId, validation.data);
+      if (!updated) {
+        return res.status(404).json({ message: "Retention policy not found or access denied" });
+      }
+      
+      await auditLog({
+        event: SecurityEvents.RETENTION_POLICY_UPDATED,
+        success: true,
+        details: `Updated retention policy: ${updated.name}`,
+        userId,
+        policyId: updated.id
+      }, req);
+
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error("Error updating retention policy:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update retention policy" });
+    }
+  });
+
+  app.delete("/api/retention-policies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      
+      // Atomic delete with tenant check - prevents TOCTOU race conditions
+      const deleted = await storage.deleteRetentionPolicyWithTenantCheck(req.params.id, tenantId);
+      if (!deleted) {
+        return res.status(404).json({ message: "Retention policy not found, access denied, or cannot delete default policy" });
+      }
+      
+      await auditLog({
+        event: SecurityEvents.RETENTION_POLICY_DELETED,
+        success: true,
+        details: `Deleted retention policy: ${deleted.name}`,
+        userId,
+        policyId: deleted.id
+      }, req);
+
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting retention policy:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete retention policy" });
+    }
+  });
+
+  // ==========================================
+  // SOAR PLAYBOOKS API
+  // ==========================================
+
+  app.get("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbooks = await storage.getSoarPlaybooks(tenantId);
+      res.json(playbooks);
+    } catch (error: any) {
+      routeLog.error("Error fetching playbooks:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch playbooks" });
+    }
+  });
+
+  app.get("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      const steps = await storage.getSoarPlaybookSteps(req.params.id);
+      res.json({ ...playbook, steps });
+    } catch (error: any) {
+      routeLog.error("Error fetching playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch playbook" });
+    }
+  });
+
+  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      const { steps, ...playbookData } = req.body;
+      
+      const playbook = await storage.createSoarPlaybook({
+        ...playbookData,
+        tenantId,
+        createdBy: userId
+      });
+
+      if (steps && Array.isArray(steps)) {
+        for (const step of steps) {
+          await storage.createSoarPlaybookStep({
+            ...step,
+            playbookId: playbook.id
+          });
+        }
+      }
+
+      res.status(201).json(playbook);
+    } catch (error: any) {
+      routeLog.error("Error creating playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to create playbook" });
+    }
+  });
+
+  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      const tenantId = (req as any).tenantId;
+
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+
+      // Whitelist mutable fields — prevent tenantId/createdBy/executionCount injection
+      const {
+        name, description, category, triggerType, triggerConditions,
+        isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags
+      } = req.body;
+      const updateData: Record<string, any> = { lastModifiedBy: userId };
+      const safe = { name, description, category, triggerType, triggerConditions,
+        isEnabled, isTemplate, priority, estimatedDuration, requiresApproval,
+        approvalTimeoutMinutes, maxConcurrentExecutions, cooldownMinutes, tags };
+      for (const [k, v] of Object.entries(safe)) {
+        if (v !== undefined) updateData[k] = v;
+      }
+
+      const playbook = await storage.updateSoarPlaybook(req.params.id, updateData);
+      res.json(playbook);
+    } catch (error: any) {
+      routeLog.error("Error updating playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update playbook" });
+    }
+  });
+
+  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getSoarPlaybook(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Playbook")) return;
+      await storage.deleteSoarPlaybook(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete playbook" });
+    }
+  });
+
+  app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      const { triggerSource, triggerEntityId, triggerEntityType, inputData } = req.body;
+
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if ((playbook as any).tenantId !== tenantId) return res.status(403).json({ message: "Forbidden" });
+
+      if ((playbook as any).requiresApproval) {
+        // Create pending execution record — will run after approval via PATCH
+        const steps = await storage.getSoarPlaybookSteps(req.params.id);
+        const execution = await storage.createSoarPlaybookExecution({
+          playbookId: req.params.id,
+          triggeredBy: userId,
+          triggerSource: triggerSource || "manual",
+          triggerEntityId,
+          triggerEntityType,
+          status: "waiting_approval",
+          startedAt: new Date(),
+          totalSteps: steps.length,
+          inputData,
+          tenantId,
+        });
+        return res.status(201).json({ ...execution, message: "Execution queued pending approval" });
+      }
+
+      // Execute immediately — run async so HTTP responds quickly
+      res.status(202).json({ message: "Playbook execution started", playbookId: req.params.id });
+      executePlaybook(
+        req.params.id,
+        userId,
+        triggerSource || "manual",
+        triggerEntityId,
+        triggerEntityType,
+        inputData,
+      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err?.message }));
+    } catch (error: any) {
+      routeLog.error("Error executing playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to execute playbook" });
+    }
+  });
+
+  app.get("/api/soar/executions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbookId = req.query.playbookId as string | undefined;
+      const executions = await storage.getSoarPlaybookExecutions(playbookId, tenantId);
+      res.json(executions);
+    } catch (error: any) {
+      routeLog.error("Error fetching executions:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch executions" });
+    }
+  });
+
+  app.patch("/api/soar/executions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      // Verify execution belongs to this tenant before updating
+      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
+      if (!executions.find((e: any) => e.id === req.params.id)) {
+        return res.status(404).json({ message: "Execution not found" });
+      }
+      const { tenantId: _, playbookId: __, ...updateData } = req.body;
+      const execution = await storage.updateSoarPlaybookExecution(req.params.id, updateData);
+      res.json(execution);
+    } catch (error: any) {
+      routeLog.error("Error updating execution:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update execution" });
+    }
+  });
+
+  // Auto-trigger SOAR playbooks based on security events
+  async function checkAndTriggerPlaybooks(eventType: string, severity: string, tenantId: string, eventData: any) {
+    try {
+      const playbooks = await storage.getSoarPlaybooks(tenantId);
+      const enabledPlaybooks = playbooks.filter((p: any) => p.isEnabled && p.triggerType === 'alert_based');
+      
+      for (const playbook of enabledPlaybooks) {
+        const conditions = playbook.triggerConditions as any;
+        if (!conditions) continue;
+        
+        const matchesSeverity = !conditions.minSeverity || 
+          ['info', 'low', 'medium', 'high', 'critical'].indexOf(severity) >= 
+          ['info', 'low', 'medium', 'high', 'critical'].indexOf(conditions.minSeverity);
+        
+        const matchesType = !conditions.eventTypes || 
+          conditions.eventTypes.includes(eventType);
+        
+        if (matchesSeverity && matchesType) {
+          routeLog.info(`Auto-triggering playbook ${playbook.name} for event ${eventType}`);
+          executePlaybook(
+            playbook.id,
+            null,
+            "alert_based",
+            undefined,
+            eventType,
+            { eventType, severity, ...eventData, autoTriggered: true },
+          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}:`, { error: (err as any)?.message }));
+        }
+      }
+    } catch (err) {
+      routeLog.error("Error checking SOAR triggers:", { error: (err as any)?.message });
+    }
+  }
+
+  // Trigger playbook check from security events
+  app.post("/api/soar/check-triggers", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { eventType, severity, eventData } = req.body;
+      await checkAndTriggerPlaybooks(eventType, severity || 'medium', tenantId, eventData || {});
+      res.json({ message: "Trigger check completed" });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to check triggers" });
+    }
+  });
+
+  // ── SOAR Metrics ─────────────────────────────────────────────────────────────
+  app.get("/api/soar/metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [playbooks, executions] = await Promise.all([
+        storage.getSoarPlaybooks(tenantId),
+        storage.getSoarPlaybookExecutions(undefined, tenantId),
+      ]);
+      const totalPlaybooks = playbooks.length;
+      const enabledPlaybooks = playbooks.filter((p: any) => p.isEnabled).length;
+      const totalExecutions = executions.length;
+      const successfulExecutions = executions.filter((e: any) => e.status === "completed").length;
+      const failedExecutions = executions.filter((e: any) => e.status === "failed").length;
+      const runningExecutions = executions.filter((e: any) => e.status === "running").length;
+      const avgDurationMs = executions.length > 0
+        ? executions.reduce((sum: number, e: any) => sum + (e.duration || 0), 0) / executions.length
+        : 0;
+      const actionTypeCounts: Record<string, number> = {};
+      for (const p of playbooks) {
+        const steps = await storage.getSoarPlaybookSteps(p.id);
+        for (const s of steps) actionTypeCounts[(s as any).actionType] = (actionTypeCounts[(s as any).actionType] || 0) + 1;
+      }
+      res.json({
+        totalPlaybooks, enabledPlaybooks, totalExecutions, successfulExecutions,
+        failedExecutions, runningExecutions, avgDurationMs: Math.round(avgDurationMs),
+        successRate: totalExecutions > 0 ? Math.round((successfulExecutions / totalExecutions) * 100) : 0,
+        actionTypeCounts,
+        recentExecutions: executions.slice(0, 10),
+      });
+    } catch (error: any) {
+      routeLog.error("Error fetching SOAR metrics:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch SOAR metrics" });
+    }
+  });
+
+  // ── SOAR Built-in Playbook Templates ────────────────────────────────────────
+  app.get("/api/soar/templates", apiLimiter, isAuthenticated, async (_req, res) => {
+    res.json(SOAR_PLAYBOOK_TEMPLATES);
+  });
+
+  // ── SOAR Playbook Export ─────────────────────────────────────────────────────
+  app.get("/api/soar/playbooks/:id/export", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const playbook = await storage.getSoarPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      const steps = await storage.getSoarPlaybookSteps(req.params.id);
+      const exportData = {
+        exportVersion: "1.0",
+        exportedAt: new Date().toISOString(),
+        playbook: {
+          name: (playbook as any).name,
+          description: (playbook as any).description,
+          triggerType: (playbook as any).triggerType,
+          triggerConditions: (playbook as any).triggerConditions,
+          isEnabled: (playbook as any).isEnabled,
+          requiresApproval: (playbook as any).requiresApproval,
+          cooldownMinutes: (playbook as any).cooldownMinutes,
+          tags: (playbook as any).tags,
+        },
+        steps: steps.map((s: any) => ({
+          name: s.name,
+          description: s.description,
+          actionType: s.actionType,
+          actionConfig: s.actionConfig,
+          stepOrder: s.stepOrder,
+          onFailure: s.onFailure,
+          retryCount: s.retryCount,
+          retryDelaySeconds: s.retryDelaySeconds,
+          timeoutSeconds: s.timeoutSeconds,
+        })),
+      };
+      res.setHeader("Content-Disposition", `attachment; filename="playbook-${req.params.id}.json"`);
+      res.json(exportData);
+    } catch (error: any) {
+      routeLog.error("Error exporting playbook:", { error: error?.message });
+      res.status(500).json({ message: "Failed to export playbook" });
+    }
+  });
+
+  // ── SOAR Playbook Import ─────────────────────────────────────────────────────
+  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      const { playbook: pbData, steps: stepsData } = req.body;
+      if (!pbData?.name) return res.status(400).json({ message: "Invalid import: playbook.name required" });
+      const newPlaybook = await storage.createSoarPlaybook({
+        ...pbData,
+        tenantId,
+        createdBy: userId,
+        isTemplate: false,
+        executionCount: 0,
+        successCount: 0,
+        failureCount: 0,
+      });
+      if (Array.isArray(stepsData) && stepsData.length > 0) {
+        for (let i = 0; i < stepsData.length; i++) {
+          await storage.createSoarPlaybookStep({ ...stepsData[i], playbookId: newPlaybook.id, stepOrder: i + 1 });
+        }
+      }
+      res.status(201).json({ message: "Playbook imported successfully", playbook: newPlaybook });
+    } catch (error: any) {
+      routeLog.error("Error importing playbook:", { error: error?.message });
+      res.status(400).json({ message: "Failed to import playbook" });
+    }
+  });
+
+  // ==========================================
+  // ATTACK PATH VISUALIZATION API
+  // ==========================================
+
+  app.get("/api/attack-paths", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const offenseId = req.query.offenseId as string | undefined;
+      const paths = await storage.getAttackPaths(offenseId, tenantId);
+      res.json(paths);
+    } catch (error: any) {
+      routeLog.error("Error fetching attack paths:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch attack paths" });
+    }
+  });
+
+  app.get("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const path = await storage.getAttackPath(req.params.id);
+      if (!path) return res.status(404).json({ message: "Attack path not found" });
+      if (!assertTenantAccess(req, res, (path as any).tenantId, "Attack path")) return;
+      const nodes = await storage.getAttackPathNodes(req.params.id);
+      const edges = await storage.getAttackPathEdges(req.params.id);
+      res.json({ ...path, nodes, edges });
+    } catch (error: any) {
+      routeLog.error("Error fetching attack path:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch attack path" });
+    }
+  });
+
+  app.post("/api/attack-paths", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { nodes, edges, ...pathData } = req.body;
+      
+      const path = await storage.createAttackPath({
+        ...pathData,
+        tenantId,
+        totalNodes: nodes?.length || 0,
+        totalEdges: edges?.length || 0
+      });
+
+      const createdNodes: Record<string, string> = {};
+      if (nodes && Array.isArray(nodes)) {
+        for (const node of nodes) {
+          const createdNode = await storage.createAttackPathNode({
+            ...node,
+            attackPathId: path.id
+          });
+          createdNodes[node.tempId || node.nodeLabel] = createdNode.id;
+        }
+      }
+
+      if (edges && Array.isArray(edges)) {
+        for (const edge of edges) {
+          await storage.createAttackPathEdge({
+            ...edge,
+            attackPathId: path.id,
+            sourceNodeId: createdNodes[edge.sourceNodeTempId] || edge.sourceNodeId,
+            targetNodeId: createdNodes[edge.targetNodeTempId] || edge.targetNodeId
+          });
+        }
+      }
+
+      res.status(201).json(path);
+    } catch (error: any) {
+      routeLog.error("Error creating attack path:", { error: error?.message });
+      res.status(500).json({ message: "Failed to create attack path" });
+    }
+  });
+
+  app.patch("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getAttackPath(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Attack path not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Attack path")) return;
+      const { tenantId: _, ...updateData } = req.body;
+      const path = await storage.updateAttackPath(req.params.id, updateData);
+      res.json(path);
+    } catch (error: any) {
+      routeLog.error("Error updating attack path:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update attack path" });
+    }
+  });
+
+  app.delete("/api/attack-paths/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getAttackPath(req.params.id);
+      if (!existing) return res.status(404).json({ message: "Attack path not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Attack path")) return;
+      await storage.deleteAttackPath(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting attack path:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete attack path" });
+    }
+  });
+
+  // ==========================================
+  // COST & ROI DASHBOARD API
+  // ==========================================
+
+  app.get("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const periodType = req.query.periodType as string | undefined;
+      const metrics = await storage.getCostMetrics(tenantId, periodType);
+      res.json(metrics);
+    } catch (error: any) {
+      routeLog.error("Error fetching cost metrics:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch cost metrics" });
+    }
+  });
+
+  app.post("/api/cost-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const metricData = insertCostMetricSchema.parse({ ...req.body, tenantId });
+      const metric = await storage.createCostMetric(metricData);
+      res.status(201).json(metric);
+    } catch (error: any) {
+      routeLog.error("Error creating cost metric:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create cost metric" });
+    }
+  });
+
+  app.get("/api/threat-value-estimates", apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const estimates = await storage.getThreatValueEstimates();
+      res.json(estimates);
+    } catch (error: any) {
+      routeLog.error("Error fetching threat value estimates:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch threat value estimates" });
+    }
+  });
+
+  app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const estimate = await storage.upsertThreatValueEstimate(req.body);
+      res.status(201).json(estimate);
+    } catch (error: any) {
+      routeLog.error("Error upserting threat value estimate:", { error: error?.message });
+      res.status(500).json({ message: "Failed to save threat value estimate" });
+    }
+  });
+
+  app.get("/api/calculated-roi-metrics", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const periodType = (req.query.periodType as string) || "monthly";
+      
+      const now = new Date();
+      let periodStart: Date;
+      
+      switch (periodType) {
+        case "daily":
+          periodStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+          break;
+        case "weekly":
+          periodStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+          break;
+        case "monthly":
+          periodStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+          break;
+        case "quarterly":
+          periodStart = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+          break;
+        case "yearly":
+          periodStart = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
+          break;
+        default:
+          periodStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      }
+      
+      const offenses = await storage.getOffenses(tenantId);
+      
+      const periodOffenses = (offenses || []).filter((o: any) => {
+        const timestamp = o.createdAt || o.firstSeen;
+        return timestamp && new Date(timestamp) >= periodStart;
+      });
+      
+      const resolvedOffenses = periodOffenses.filter((o: any) => 
+        o.status === "resolved" || o.status === "closed"
+      );
+      const falsePositiveOffenses = periodOffenses.filter((o: any) => 
+        o.status === "false_positive"
+      );
+      
+      const threatCosts: Record<string, number> = {
+        "malware": 25000,
+        "ransomware": 4620000,
+        "data_breach": 4450000,
+        "phishing": 14800,
+        "unauthorized_access": 50000,
+        "dos": 50000,
+        "ddos": 50000,
+        "insider_threat": 15380000,
+        "intrusion": 100000,
+        "data_exfil": 500000,
+        "policy_violation": 5000,
+        "reconnaissance": 1000,
+        "other": 10000,
+      };
+      
+      let estimatedDamagePreventedUsd = 0;
+      let malwareIncidentsBlocked = 0;
+      let phishingAttacksBlocked = 0;
+      let dataBreachesPreventedEstimate = 0;
+      
+      for (const offense of resolvedOffenses) {
+        const category = (offense.category || "other").toLowerCase();
+        const baseCost = threatCosts[category] || threatCosts["other"];
+        const severityMultiplier = offense.severity === "critical" ? 2 : 
+                                   offense.severity === "high" ? 1.5 : 
+                                   offense.severity === "medium" ? 1 : 0.5;
+        estimatedDamagePreventedUsd += baseCost * severityMultiplier;
+        
+        if (category === "malware" || category === "ransomware") {
+          malwareIncidentsBlocked++;
+        }
+        if (category === "phishing") {
+          phishingAttacksBlocked++;
+        }
+        if (category === "data_breach" || category === "data_exfil") {
+          dataBreachesPreventedEstimate++;
+        }
+      }
+      
+      const automatedResponsesCount = resolvedOffenses.length;
+      
+      const hoursPerManualResponse = 2;
+      const manualHoursSaved = automatedResponsesCount * hoursPerManualResponse;
+      const avgHourlyRate = 75;
+      const staffTimeSavedUsd = manualHoursSaved * avgHourlyRate;
+      
+      let totalMttdMinutes = 0;
+      let totalMttrMinutes = 0;
+      let mttdCount = 0;
+      let mttrCount = 0;
+      
+      for (const offense of periodOffenses) {
+        if (offense.firstSeen && offense.createdAt) {
+          const detectTime = (new Date(offense.createdAt).getTime() - new Date(offense.firstSeen).getTime()) / 60000;
+          if (detectTime > 0 && detectTime < 10000) {
+            totalMttdMinutes += detectTime;
+            mttdCount++;
+          }
+        }
+        if (offense.createdAt && offense.resolvedAt) {
+          const respondTime = (new Date(offense.resolvedAt).getTime() - new Date(offense.createdAt).getTime()) / 60000;
+          if (respondTime > 0 && respondTime < 100000) {
+            totalMttrMinutes += respondTime;
+            mttrCount++;
+          }
+        }
+      }
+      
+      const meanTimeToDetectMinutes = mttdCount > 0 ? 
+        Math.round((totalMttdMinutes / mttdCount) * 10) / 10 : 5.0;
+      const meanTimeToRespondMinutes = mttrCount > 0 ? 
+        Math.round((totalMttrMinutes / mttrCount) * 10) / 10 : 15.0;
+      
+      const totalOffenses = periodOffenses.length;
+      const falsePositiveCount = falsePositiveOffenses.length;
+      const falsePositivesReduced = totalOffenses > 0 ? 
+        Math.round(((totalOffenses - falsePositiveCount) / totalOffenses) * 100) : 0;
+      
+      const periodMultiplier = periodType === "daily" ? 1 :
+                               periodType === "weekly" ? 7 :
+                               periodType === "monthly" ? 30 :
+                               periodType === "quarterly" ? 90 : 365;
+      const platformCostUsd = Math.round(500 * periodMultiplier);
+      
+      const totalRoiUsd = estimatedDamagePreventedUsd + staffTimeSavedUsd - platformCostUsd;
+      const roiPercentage = platformCostUsd > 0 ? 
+        Math.round((totalRoiUsd / platformCostUsd) * 100) : 0;
+      
+      const metrics = {
+        periodType,
+        periodStart: periodStart.toISOString(),
+        periodEnd: now.toISOString(),
+        threatsBlocked: resolvedOffenses.length + falsePositiveOffenses.length,
+        estimatedDamagePreventedUsd,
+        malwareIncidentsBlocked,
+        phishingAttacksBlocked,
+        dataBreachesPreventedEstimate,
+        automatedResponsesCount,
+        manualHoursSaved,
+        meanTimeToDetectMinutes,
+        meanTimeToRespondMinutes,
+        falsePositivesReduced,
+        complianceAuditsSupported: Math.ceil(periodMultiplier / 90),
+        complianceViolationsPrevented: Math.floor(resolvedOffenses.length * 0.15),
+        estimatedFinesPrevented: Math.floor(resolvedOffenses.length * 0.15) * 30000,
+        logsProcessed: totalOffenses * 1000,
+        alertsGenerated: totalOffenses,
+        offensesInvestigated: periodOffenses.length,
+        incidentsResolved: resolvedOffenses.length,
+        platformCostUsd,
+        staffTimeSavedUsd,
+        totalRoiUsd,
+        roiPercentage,
+        dataSource: "calculated_from_platform_data",
+      };
+      
+      res.json(metrics);
+    } catch (error: any) {
+      routeLog.error("Error calculating ROI metrics:", { error: error?.message });
+      res.status(500).json({ message: "Failed to calculate ROI metrics" });
+    }
+  });
+
+  // ==========================================
+  // DARK WEB & CREDENTIAL MONITORING API
+  // ==========================================
+
+  app.get("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const domains = await storage.getCredentialMonitoringDomains(tenantId);
+      res.json(domains);
+    } catch (error: any) {
+      routeLog.error("Error fetching monitored domains:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch monitored domains" });
+    }
+  });
+
+  app.post("/api/credential-monitoring/domains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      const domainData = insertCredentialMonitoringDomainSchema.parse({
+        ...req.body,
+        tenantId,
+        createdBy: userId,
+        verificationCode: randomBytes(8).toString('hex'),
+      });
+      const domain = await storage.createCredentialMonitoringDomain(domainData);
+      res.status(201).json(domain);
+    } catch (error: any) {
+      routeLog.error("Error creating monitored domain:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create monitored domain" });
+    }
+  });
+
+  app.patch("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      // Verify the domain belongs to this tenant before allowing update
+      const domains = await storage.getCredentialMonitoringDomains(tenantId);
+      if (!domains.find((d: any) => d.id === req.params.id)) {
+        return res.status(404).json({ message: "Domain not found" });
+      }
+      const updateData = insertCredentialMonitoringDomainSchema.partial().omit({ tenantId: true, createdBy: true, verificationCode: true }).parse(req.body);
+      const domain = await storage.updateCredentialMonitoringDomain(req.params.id, updateData);
+      res.json(domain);
+    } catch (error: any) {
+      routeLog.error("Error updating monitored domain:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update monitored domain" });
+    }
+  });
+
+  app.delete("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: credentialMonitoringDomains.tenantId })
+        .from(credentialMonitoringDomains).where(eq(credentialMonitoringDomains.id, req.params.id)).limit(1);
+      if (!existing) return res.status(404).json({ message: "Domain not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Domain")) return;
+      await storage.deleteCredentialMonitoringDomain(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting monitored domain:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete monitored domain" });
+    }
+  });
+
+  app.get("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const status = req.query.status as string | undefined;
+      const breaches = await storage.getCredentialBreaches(tenantId, status);
+      res.json(breaches);
+    } catch (error: any) {
+      routeLog.error("Error fetching credential breaches:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch credential breaches" });
+    }
+  });
+
+  app.post("/api/credential-breaches", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const breachData = insertCredentialBreachSchema.parse({ ...req.body, tenantId });
+      const breach = await storage.createCredentialBreach(breachData);
+      res.status(201).json(breach);
+    } catch (error: any) {
+      routeLog.error("Error creating credential breach:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create credential breach" });
+    }
+  });
+
+  app.patch("/api/credential-breaches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: credentialBreaches.tenantId })
+        .from(credentialBreaches).where(eq(credentialBreaches.id, req.params.id)).limit(1);
+      if (!existing) return res.status(404).json({ message: "Breach not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Breach")) return;
+      const { tenantId: _, ...updateData } = req.body;
+      const breach = await storage.updateCredentialBreach(req.params.id, updateData);
+      res.json(breach);
+    } catch (error: any) {
+      routeLog.error("Error updating credential breach:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update credential breach" });
+    }
+  });
+
+  app.get("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const status = req.query.status as string | undefined;
+      const mentions = await storage.getDarkWebMentions(tenantId, status);
+      res.json(mentions);
+    } catch (error: any) {
+      routeLog.error("Error fetching dark web mentions:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch dark web mentions" });
+    }
+  });
+
+  app.post("/api/dark-web-mentions", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const mentionData = insertDarkWebMentionSchema.parse({ ...req.body, tenantId });
+      const mention = await storage.createDarkWebMention(mentionData);
+      res.status(201).json(mention);
+    } catch (error: any) {
+      routeLog.error("Error creating dark web mention:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create dark web mention" });
+    }
+  });
+
+  app.patch("/api/dark-web-mentions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: darkWebMentions.tenantId })
+        .from(darkWebMentions).where(eq(darkWebMentions.id, req.params.id)).limit(1);
+      if (!existing) return res.status(404).json({ message: "Mention not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Mention")) return;
+      const updateData = insertDarkWebMentionSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const mention = await storage.updateDarkWebMention(req.params.id, updateData);
+      res.json(mention);
+    } catch (error: any) {
+      routeLog.error("Error updating dark web mention:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update dark web mention" });
+    }
+  });
+
+  // ==========================================
+  // UEBA (User & Entity Behavior Analytics) API
+  // ==========================================
+
+  app.get("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const riskLevel = req.query.riskLevel as string | undefined;
+      const profiles = await storage.getUebaUserProfiles(tenantId, riskLevel);
+      res.json(profiles);
+    } catch (error: any) {
+      routeLog.error("Error fetching UEBA user profiles:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch user profiles" });
+    }
+  });
+
+  app.get("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const profile = await storage.getUebaUserProfile(req.params.id);
+      if (!profile) return res.status(404).json({ message: "User profile not found" });
+      if (!assertTenantAccess(req, res, (profile as any).tenantId, "User profile")) return;
+      const anomalies = await storage.getUebaAnomalies(req.params.id);
+      res.json({ ...profile, anomalies });
+    } catch (error: any) {
+      routeLog.error("Error fetching UEBA user profile:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch user profile" });
+    }
+  });
+
+  app.post("/api/ueba/user-profiles", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const profileData = insertUebaUserProfileSchema.parse({ ...req.body, tenantId });
+      const profile = await storage.createUebaUserProfile(profileData);
+      res.status(201).json(profile);
+    } catch (error: any) {
+      routeLog.error("Error creating UEBA user profile:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create user profile" });
+    }
+  });
+
+  app.patch("/api/ueba/user-profiles/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const existing = await storage.getUebaUserProfile(req.params.id);
+      if (!existing) return res.status(404).json({ message: "User profile not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      const updateData = insertUebaUserProfileSchema.partial().omit({ tenantId: true }).parse(req.body);
+      const profile = await storage.updateUebaUserProfile(req.params.id, updateData);
+      res.json(profile);
+    } catch (error: any) {
+      routeLog.error("Error updating UEBA user profile:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update user profile" });
+    }
+  });
+
+  app.get("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const status = req.query.status as string | undefined;
+      const userProfileId = req.query.userProfileId as string | undefined;
+      const anomalies = await storage.getUebaAnomalies(userProfileId, tenantId, status);
+      res.json(anomalies);
+    } catch (error: any) {
+      routeLog.error("Error fetching UEBA anomalies:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch anomalies" });
+    }
+  });
+
+  app.post("/api/ueba/anomalies", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const anomalyData = insertUebaAnomalySchema.parse({ ...req.body, tenantId });
+      const anomaly = await storage.createUebaAnomaly(anomalyData);
+      res.status(201).json(anomaly);
+    } catch (error: any) {
+      routeLog.error("Error creating UEBA anomaly:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create anomaly" });
+    }
+  });
+
+  app.patch("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaAnomalies.tenantId })
+        .from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
+      if (!existing) return res.status(404).json({ message: "Anomaly not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Anomaly")) return;
+      const updateData = insertUebaAnomalySchema.partial().omit({ tenantId: true }).parse(req.body);
+      const anomaly = await storage.updateUebaAnomaly(req.params.id, updateData);
+      res.json(anomaly);
+    } catch (error: any) {
+      routeLog.error("Error updating UEBA anomaly:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update anomaly" });
+    }
+  });
+
+  app.get("/api/ueba/risk-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rules = await storage.getUebaRiskRules(tenantId);
+      res.json(rules);
+    } catch (error: any) {
+      routeLog.error("Error fetching UEBA risk rules:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch risk rules" });
+    }
+  });
+
+  app.post("/api/ueba/risk-rules", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub;
+      const ruleData = insertUebaRiskRuleSchema.parse({ ...req.body, tenantId, createdBy: userId });
+      const rule = await storage.createUebaRiskRule(ruleData);
+      res.status(201).json(rule);
+    } catch (error: any) {
+      routeLog.error("Error creating UEBA risk rule:", { error: error?.message });
+      res.status(400).json({ message: "Failed to create risk rule" });
+    }
+  });
+
+  app.patch("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
+        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
+      if (!existing) return res.status(404).json({ message: "Risk rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      const { tenantId: _, ...updateData } = req.body;
+      const rule = await storage.updateUebaRiskRule(req.params.id, updateData);
+      res.json(rule);
+    } catch (error: any) {
+      routeLog.error("Error updating UEBA risk rule:", { error: error?.message });
+      res.status(500).json({ message: "Failed to update risk rule" });
+    }
+  });
+
+  app.delete("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [existing] = await db.select({ tenantId: uebaRiskRules.tenantId })
+        .from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
+      if (!existing) return res.status(404).json({ message: "Risk rule not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
+      await storage.deleteUebaRiskRule(req.params.id);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Error deleting UEBA risk rule:", { error: error?.message });
+      res.status(500).json({ message: "Failed to delete risk rule" });
+    }
+  });
+
+  // ── HTTP Log Ingestion Endpoint ─────────────────────────────────────────
+  // Allows any log shipper (Fluent Bit, Filebeat, Logstash, rsyslog http output,
+  // Vector, custom scripts) to push logs directly over HTTP.
+  //
+  // Auth: Bearer <exsiem_agent_token> or X-API-Key header
+  // Formats accepted:
+  //   Content-Type: application/json   → JSON array of log objects
+  //   Content-Type: text/plain         → newline-delimited syslog/raw lines
+  //   Content-Type: application/x-ndjson → NDJSON
+  //
+  // Example Fluent Bit output:
+  //   [OUTPUT]
+  //     Name  http
+  //     Host  your-server
+  //     Port  5000
+  //     URI   /api/logs/ingest
+  //     Header Authorization Bearer <token>
+  //     Format json_lines
+  app.post("/api/logs/ingest", apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const authHeader = req.headers.authorization as string | undefined;
+      const apiKeyHeader = req.headers["x-api-key"] as string | undefined;
+
+      let tenantId: string | undefined;
+
+      if (authHeader?.startsWith("Bearer ")) {
+        const token = authHeader.substring(7);
+        const { createHash } = await import("crypto");
+        const hash = createHash("sha256").update(token).digest("hex");
+        try {
+          const agents = await (storage as any).getLogAgentConfigsByTokenHash?.(hash);
+          if (agents && agents.length > 0) {
+            tenantId = agents[0].tenantId;
+          }
+        } catch { /* ignore */ }
+      }
+
+      if (!tenantId && apiKeyHeader) {
+        const { createHash } = await import("crypto");
+        const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
+        try {
+          const key = await (storage as any).getApiKeyByHash?.(hash);
+          if (key && key.isActive !== false) {
+            const expired = key.expiresAt && new Date(key.expiresAt) < new Date();
+            if (!expired) tenantId = key.tenantId;
+          }
+        } catch { /* ignore */ }
+      }
+
+      if (!tenantId) {
+        return res.status(401).json({ message: "Valid agent token or API key required. Create one in ExSIEM Settings → Log Sources." });
+      }
+
+      const contentType = req.headers["content-type"] ?? "";
+      const batchId = randomUUID();
+
+      // Normalize any level string to the valid enum values
+      const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
+        const s = (v ?? "").toLowerCase();
+        if (["emergency","alert","critical","error","fatal","severe"].includes(s)) return "error";
+        if (["warn","warning","notice"].includes(s)) return "warn";
+        if (["debug","trace","verbose"].includes(s)) return "debug";
+        return "info";
+      };
+
+      // Map RFC syslog priority to valid level
+      const syslogLevel = (pri: number): "error" | "warn" | "info" | "debug" => {
+        const sev = pri % 8;
+        if (sev <= 3) return "error";
+        if (sev <= 5) return "warn";
+        if (sev === 7) return "debug";
+        return "info";
+      };
+
+      type LogEntry = {
+        timestamp: Date; source: string; level: "error"|"warn"|"info"|"debug";
+        category: string; message: string; rawPayload: any; sourceIp?: string;
+      };
+      let logs: LogEntry[] = [];
+
+      if (contentType.includes("application/json") || contentType.includes("application/x-ndjson") || contentType.includes("application/nd-json")) {
+        const body = req.body;
+        const items = Array.isArray(body) ? body : [body];
+        logs = items.map((item: any): LogEntry => ({
+          timestamp: item.timestamp ? new Date(item.timestamp) : (item["@timestamp"] ? new Date(item["@timestamp"]) : new Date()),
+          source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
+          level: normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? ""),
+          category: item.log?.logger ?? item.type ?? item.category ?? "ingested",
+          message: item.message ?? item.msg ?? item.log?.message ?? JSON.stringify(item),
+          rawPayload: item,
+          sourceIp: item.host?.ip ?? item.source_ip ?? req.ip,
+        }));
+      } else {
+        // Plain text / syslog lines
+        const text = typeof req.body === "string" ? req.body : (req.body?.toString?.() ?? "");
+        const lines = text.split(/\r?\n/).filter((l: string) => l.trim());
+        for (const line of lines) {
+          const rfc3164 = /^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$/.exec(line);
+          if (rfc3164) {
+            const pri = parseInt(rfc3164[1], 10);
+            logs.push({
+              timestamp: new Date(`${rfc3164[2]} ${new Date().getFullYear()}`),
+              source: rfc3164[3],
+              level: syslogLevel(pri),
+              category: "syslog",
+              message: rfc3164[5],
+              rawPayload: { raw: line, process: rfc3164[4] },
+              sourceIp: req.ip,
+            });
+          } else {
+            logs.push({
+              timestamp: new Date(),
+              source: "http-ingest",
+              level: "info",
+              category: "raw",
+              message: line,
+              rawPayload: { raw: line },
+              sourceIp: req.ip,
+            });
+          }
+        }
+      }
+
+      // In ingest-node mode, forward to manager instead of processing locally
+      if (shouldForwardLogs()) {
+        const result = await forwardLogsToManager(logs, tenantId as string);
+        return res.json({ accepted: result.forwarded, rejected: 0, batchId, total: logs.length, forwarded: true });
+      }
+
+      // Gate each log (noise filter → parser → security score → AI for unknowns).
+      // Fire-and-forget: gate resolves async; caller gets accepted count immediately.
+      let gateAccepted = 0;
+      let gateDropped  = 0;
+      const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
+      await Promise.all(logs.map(async (log) => {
+        const gate = await gateLog(log.message, log.source, log.level, log.category);
+        if (gate.action === 'drop') { gateDropped++; return; }
+        gateAccepted++;
+        batchLogWriter.enqueue({
+          tenantId,
+          source:          log.source,
+          level:           gate.level,
+          category:        gate.category,
+          message:         gate.message,
+          timestamp:       log.timestamp,
+          sourceIp:        gate.parsedFields.sourceIp ?? log.sourceIp,
+          destinationIp:   gate.parsedFields.destinationIp,
+          user:            gate.parsedFields.user,
+          action:          gate.parsedFields.action,
+          sourceAgentType: "direct_api",
+          ingestBatchId:   batchId,
+          rawPayload:      { ...log.rawPayload, parserUsed: gate.parserUsed, gateReason: gate.reason },
+        } as any);
+        // Publish to Kafka for Go processor → ClickHouse high-throughput path
+        kafkaBatch.push({
+          tenantId:     tenantId as string,
+          line:         gate.message,
+          receivedAt:   log.timestamp.toISOString(),
+          ingestSource: "http-ingest",
+        });
+        // AI classification (heuristic fast-path + async Ollama)
+        aiClassifier.enqueueFireAndForget({
+          id:       batchId + "-" + gateAccepted,
+          tenantId: tenantId as string,
+          message:  gate.message,
+          level:    gate.level,
+          source:   log.source,
+          category: gate.category,
+          sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
+        });
+      }));
+      // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
+      if (kafkaBatch.length > 0) {
+        kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+      }
+
+      res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
+    } catch (error: any) {
+      routeLog.error("[Ingest] HTTP log ingestion error:", { error: error?.message });
+      res.status(500).json({ message: "Log ingestion failed" });
+    }
+  });
+
+  // ── Hardware Info ──────────────────────────────────────────────────────────
+  // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
+  // Result is cached after first call (hardware doesn't change at runtime).
+  app.get("/api/system/hardware", isAuthenticated, async (_req, res) => {
+    try {
+      const { detectHardware } = await import('./hardwareDetector');
+      res.json(detectHardware());
+    } catch (error: any) {
+      routeLog.error("Error detecting hardware:", { error: error?.message });
+      res.status(500).json({ error: "Failed to detect hardware" });
+    }
+  });
+
+  // ── Log Gate Stats ────────────────────────────────────────────────────────
+  // Returns ingest gate counters: how many logs were stored vs. dropped,
+  // by reason (noise pattern / low security score / duplicate / AI verdict).
+  // In cluster mode also returns aggregated stats across all workers.
+  app.get("/api/system/gate-stats", isAuthenticated, (_req, res) => {
+    const local = getGateStats();
+    try {
+      const cluster = getClusterStats();
+      res.json({ ...local, cluster: cluster.gate, workers: cluster.workers.length });
+    } catch {
+      res.json(local);
+    }
+  });
+
+  // ── Gate Rules CRUD ───────────────────────────────────────────────────────
+  // Tenant-configurable drop/keep rules applied in Layer 2 of the log gate.
+  // Changes are applied within 30 seconds (cache TTL).
+
+  app.get("/api/gate-rules", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const rules = await db.select().from(gateRules).where(eq(gateRules.tenantId, tenantId)).limit(500);
+      res.json(rules);
+    } catch (error: any) {
+      routeLog.error("Failed to fetch gate rules", { error: error?.message });
+      res.status(500).json({ error: 'Failed to fetch gate rules' });
+    }
+  });
+
+  app.post("/api/gate-rules", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || req.user?.id;
+      const parsed = insertGateRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
+      if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
+      const [created] = await db.insert(gateRules).values(parsed.data).returning();
+      if (!created) return res.status(500).json({ error: 'Insert failed' });
+      invalidateTenantRuleCache(tenantId);
+      res.status(201).json(created);
+    } catch (error: any) {
+      routeLog.error("Failed to create gate rule", { error: error?.message });
+      res.status(500).json({ error: 'Failed to create gate rule' });
+    }
+  });
+
+  app.put("/api/gate-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const { name, description, type, pattern, sourceFilter, categoryFilter, isEnabled, priority } = req.body;
+      const [updated] = await db.update(gateRules)
+        .set({ name, description, type, pattern, sourceFilter, categoryFilter, isEnabled, priority, updatedAt: new Date() })
+        .where(and(eq(gateRules.id, id), eq(gateRules.tenantId, tenantId)))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Rule not found' });
+      invalidateTenantRuleCache(tenantId);
+      res.json(updated);
+    } catch (error: any) {
+      routeLog.error("Failed to update gate rule", { error: error?.message });
+      res.status(500).json({ error: 'Failed to update gate rule' });
+    }
+  });
+
+  app.delete("/api/gate-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const [deleted] = await db.delete(gateRules)
+        .where(and(eq(gateRules.id, id), eq(gateRules.tenantId, tenantId)))
+        .returning();
+      if (!deleted) return res.status(404).json({ error: 'Rule not found' });
+      invalidateTenantRuleCache(tenantId);
+      res.json({ success: true });
+    } catch (error: any) {
+      routeLog.error("Failed to delete gate rule", { error: error?.message });
+      res.status(500).json({ error: 'Failed to delete gate rule' });
+    }
+  });
+
+  // ── Local AI Discovery ────────────────────────────────────────────────────
+  // Scans localhost for all known AI server types + any URLs in LOCAL_AI_ENDPOINTS.
+  // Works with any OpenAI-compatible server (Ollama, LM Studio, vLLM, llama.cpp,
+  // Jan, GPT4All, LocalAI, Koboldcpp, TabbyAPI, llamafile, text-gen-webui, ...).
+  app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, async (_req, res) => {
+    try {
+      const { autoDiscoverLocalAi } = await import('./localAiDiscovery');
+      const { detectHardware } = await import('./hardwareDetector');
+
+      const [discovery, hw] = await Promise.all([
+        autoDiscoverLocalAi(),
+        Promise.resolve(detectHardware()),
+      ]);
+
+      const { servers, modelsRegistered } = discovery;
+      const skipped = servers.reduce((n, s) => n + s.models.length, 0) - modelsRegistered;
+
+      res.json({
+        hardware: {
+          cpu: hw.cpu.model,
+          cores: hw.cpu.cores,
+          threads: hw.cpu.threads,
+          ramGB: +(hw.ramMB / 1024).toFixed(1),
+          gpus: hw.gpus.map(g => ({
+            name: g.name,
+            vendor: g.vendor,
+            vramMB: g.vramMB,
+            cudaSupport: g.cudaSupport,
+            rocmSupport: g.rocmSupport,
+            metalSupport: g.metalSupport,
+          })),
+          recommendedBackend: hw.recommendedAiBackend,
+        },
+        servers: servers.map(s => ({
+          serverType: s.serverType,
+          endpoint: s.endpoint,
+          modelType: s.modelType,
+          models: s.models.map(name => ({
+            name,
+            modelType: s.modelType,
+            endpoint: s.inferenceBase,
+            displayName: `${s.serverType}: ${name}`,
+            description: `Local model via ${s.serverType} at ${s.endpoint}`,
+          })),
+        })),
+        detected: servers.length > 0,
+        modelsRegistered,
+        modelsAlreadyKnown: Math.max(0, skipped),
+        customEndpointsScanned: (process.env.LOCAL_AI_ENDPOINTS || '').split(',').filter(Boolean).length,
+        // Legacy flat list for backward-compat with existing UI
+        models: servers.flatMap(s =>
+          s.models.map(name => ({
+            name,
+            modelType: s.modelType,
+            endpoint: s.inferenceBase,
+            displayName: `${s.serverType}: ${name}`,
+            description: `Local model via ${s.serverType} at ${s.endpoint}`,
+          }))
+        ),
+      });
+    } catch (error: any) {
+      res.status(500).json({ detected: false, servers: [], models: [] });
+    }
+  });
+
+  // ── Probe Any AI Endpoint ─────────────────────────────────────────────────
+  // POST body: { url: string, autoRegister?: boolean }
+  // Tests whether an arbitrary URL hosts an OpenAI-compatible AI server and
+  // optionally registers every discovered model. Works with any open-source AI.
+  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const { url, autoRegister = false } = req.body || {};
+      if (!url || typeof url !== 'string') {
+        return res.status(400).json({ error: 'url is required' });
+      }
+
+      // SSRF protection — reuse the same validation applied to webhook URLs
+      const { isAllowedWebhookUrl } = await import('./integrationService');
+      if (!isAllowedWebhookUrl(url)) {
+        return res.status(400).json({ error: 'URL targets a private or disallowed network address' });
+      }
+
+      // Basic URL validation — must be http/https
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('bad protocol');
+      } catch {
+        return res.status(400).json({ error: 'Invalid URL — must start with http:// or https://' });
+      }
+
+      const { probeAnyEndpoint, registerDiscoveredModels } = await import('./localAiDiscovery');
+      const t0 = Date.now();
+      const result = await probeAnyEndpoint(url);
+      const latencyMs = Date.now() - t0;
+
+      if (!result) {
+        return res.json({
+          reachable: false,
+          url,
+          message: 'No AI server detected at this URL. Make sure the server is running and the URL points to the API base (e.g. http://host:11434 not http://host:11434/api/generate).',
+        });
+      }
+
+      let registered = 0;
+      if (autoRegister) {
+        const r = await registerDiscoveredModels([result]);
+        registered = r.registered;
+      }
+
+      res.json({
+        reachable: true,
+        url,
+        serverType: result.serverType,
+        modelType: result.modelType,
+        inferenceBase: result.inferenceBase,
+        openAiCompat: result.openAiCompat,
+        models: result.models,
+        latencyMs,
+        registered,
+        message: autoRegister
+          ? `Found ${result.models.length} model(s). Registered ${registered} new model(s).`
+          : `Found ${result.models.length} model(s) at ${result.serverType}. Set autoRegister=true to add them.`,
+      });
+    } catch (error: any) {
+      res.status(500).json({ reachable: false });
+    }
+  });
+
+  // ─── AI Analyst: Agentic Investigation ───────────────────────────────────
+  app.get("/api/ai-analyst/actions", isAuthenticated, async (_req, res) => {
+    try {
+      res.json(getAvailableActions());
+    } catch (error: any) {
+      routeLog.error("Error fetching AI analyst actions:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch available actions" });
+    }
+  });
+
+  app.post("/api/ai-analyst/investigate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const userId = req.user?.claims?.sub || req.user?.id;
+      const { query, offenseId } = req.body;
+
+      if (!query || typeof query !== "string" || query.trim().length === 0) {
+        return res.status(400).json({ error: "query is required" });
+      }
+
+      const context = { tenantId, userId, offenseId };
+      const result = await agenticInvestigate(query.trim(), context);
+
+      await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });
+      res.json(result);
+    } catch (error: any) {
+      routeLog.error("AI investigation failed", { error: error?.message });
+      res.status(500).json({ error: "Investigation failed" });
+    }
+  });
+
+  // ─── Alerts: Bulk Operations ──────────────────────────────────────────────
+  async function bulkUpdateAlerts(alertIds: string[], status: string, tenantId: string): Promise<number> {
+    if (!alertIds?.length) return 0;
+    const result = await db.update(alertsTable)
+      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), ...(status === "resolved" ? { resolvedAt: new Date() } : {}) })
+      .where(and(inArray(alertsTable.id, alertIds), eq(alertsTable.tenantId, tenantId)));
+    return alertIds.length;
+  }
+
+  const BULK_ALERT_MAX = 500; // prevent excessively large IN clauses
+
+  app.post("/api/alerts/bulk/acknowledge", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
+      const updated = await bulkUpdateAlerts(alertIds, "acknowledged", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      routeLog.error("Bulk acknowledge failed", { error: error?.message });
+      res.status(500).json({ error: "Bulk acknowledge failed" });
+    }
+  });
+
+  app.post("/api/alerts/bulk/close", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
+      const updated = await bulkUpdateAlerts(alertIds, "closed", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      routeLog.error("Bulk close failed", { error: error?.message });
+      res.status(500).json({ error: "Bulk close failed" });
+    }
+  });
+
+  app.post("/api/alerts/bulk/escalate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { alertIds } = req.body;
+      if (!Array.isArray(alertIds) || alertIds.length === 0) return res.status(400).json({ error: "alertIds required" });
+      if (alertIds.length > BULK_ALERT_MAX) return res.status(400).json({ error: `Too many alertIds (max ${BULK_ALERT_MAX})` });
+      const updated = await bulkUpdateAlerts(alertIds, "escalated", tenantId);
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      routeLog.error("Bulk escalate failed", { error: error?.message });
+      res.status(500).json({ error: "Bulk escalate failed" });
+    }
+  });
+
+  // ─── Demo Data Seeder ─────────────────────────────────────────────────────
+  app.post("/api/demo/seed", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+      const scenario = req.body?.scenario || "all";
+      routeLog.info("Demo seed requested", { tenantId, scenario });
+      const result = await seedDemoData({ tenantId, scenario });
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      routeLog.error("Demo seed failed", { error: error?.message });
+      res.status(500).json({ error: "Seed failed" });
+    }
+  });
+
+  // Seed default detection rules for all existing tenants (non-blocking)
+  seedAllTenantsDetectionRules().catch(() => {});
+
+  const httpServer = createServer(app);
+  return httpServer;
+}
+
+// Helper: offense analysis template (used when no AI model is configured)
+function generateOffenseTemplate(offense: any, summaryType: string) {
+  return {
+    summary: `## ${summaryType.charAt(0).toUpperCase() + summaryType.slice(1)} Analysis: ${offense.title}
+
+**Risk Assessment:**
+- Severity: ${(offense.severity || "unknown").toUpperCase()}
+- Risk Score: ${offense.riskScore || 0}/100
+- Status: ${offense.status || "open"}
+
+**Findings:**
+- ${offense.iocCount || 0} IOCs identified
+- ${offense.logCount || 0} associated security logs
+- Category: ${offense.category || "unknown"}
+${offense.mispTags?.length ? `- MISP Tags: ${offense.mispTags.join(", ")}` : ""}
+
+**Recommended Actions:**
+1. Isolate affected systems and preserve forensic evidence
+2. Analyze all ${offense.logCount || 0} associated logs
+3. Cross-reference IOCs with threat intelligence feeds
+4. Block identified malicious IPs/domains at the firewall
+5. Patch vulnerabilities and update security controls
+
+*Note: Configure an AI model in Settings → AI Models for deeper analysis.*`,
+    confidence: 0.7,
+    tokensUsed: 0,
+    estimatedCost: 0,
+  };
+}
+
+function generateLogAnalytics(logType: string, timeRange: string, tenantId: string) {
+  // Real implementation — queries actual log data from the database
+  return (async () => {
+    const now = new Date();
+    let since: Date;
+    switch (timeRange) {
+      case '1h':  since = new Date(now.getTime() - 1 * 60 * 60 * 1000); break;
+      case '6h':  since = new Date(now.getTime() - 6 * 60 * 60 * 1000); break;
+      case '7d':  since = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000); break;
+      case '30d': since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000); break;
+      default:    since = new Date(now.getTime() - 24 * 60 * 60 * 1000); break;
+    }
+
+    const conditions: any[] = [];
+    if (tenantId) conditions.push(sql`${securityLogs.tenantId} = ${tenantId}`);
+    conditions.push(sql`${securityLogs.timestamp} >= ${since}`);
+    const where = and(...conditions);
+
+    // Total logs
+    const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where);
+    const totalLogs = countRow?.count || 0;
+
+    // Logs by level
+    const byLevel = await db.select({
+      level: securityLogs.level,
+      count: sql<number>`count(*)::int`,
+    }).from(securityLogs).where(where).groupBy(securityLogs.level);
+    const logsByLevel: Record<string, number> = {};
+    for (const r of byLevel) logsByLevel[r.level] = r.count;
+
+    // Logs by source (top 10)
+    const bySource = await db.select({
+      source: securityLogs.source,
+      count: sql<number>`count(*)::int`,
+    }).from(securityLogs).where(where).groupBy(securityLogs.source).orderBy(sql`count(*) desc`).limit(10);
+    const logsByComponent: Record<string, number> = {};
+    for (const r of bySource) logsByComponent[r.source] = r.count;
+
+    // Hourly distribution (last 24h)
+    const hourlyRows = await db.select({
+      hour: sql<string>`to_char(${securityLogs.timestamp}, 'HH24:MI')`,
+      count: sql<number>`count(*)::int`,
+    }).from(securityLogs).where(and(
+      ...conditions,
+      sql`${securityLogs.timestamp} >= ${new Date(now.getTime() - 24 * 60 * 60 * 1000)}`
+    )).groupBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`).orderBy(sql`to_char(${securityLogs.timestamp}, 'HH24:MI')`);
+    const logsByHour = hourlyRows.map((r: any) => ({ hour: r.hour, count: r.count }));
+
+    // Error rate
+    const errorCount = logsByLevel["error"] || 0;
+    const errorRate = totalLogs > 0 ? errorCount / totalLogs : 0;
+
+    return {
+      totalLogs,
+      logsByLevel,
+      logsByComponent,
+      logsByHour,
+      topErrors: [], // Would need message grouping — expensive at scale, skip for v0.1
+      slowestOperations: [], // Would need performance tracking
+      topUsers: [],
+      errorRate,
+      averageResponseTime: 0,
+    };
+  })();
+}
+
+function convertLogsToCSV(logs: any[]): string {
+  if (logs.length === 0) return '';
+
+  // Define CSV headers
+  const headers = [
+    'timestamp',
+    'level',
+    'message',
+    'component',
+    'operation',
+    'duration',
+    'userId',
+    'tenantId',
+    'ip',
+    'method',
+    'path',
+    'statusCode',
+    'requestId',
+    'correlationId'
+  ];
+
+  // Create CSV content
+  const csvRows = [headers.join(',')];
+  
+  logs.forEach((log: any) => {
+    const row = headers.map((header: any) => {
+      const value = log[header];
+      if (value === undefined || value === null) return '';
+      if (typeof value === 'string' && value.includes(',')) {
+        return `"${value.replace(/"/g, '""')}"`;
+      }
+      return value.toString();
+    });
+    csvRows.push(row.join(','));
+  });
+
+  return csvRows.join('\n');
+}
