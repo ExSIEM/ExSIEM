@@ -379,8 +379,6 @@ router.post("/ai-analyst/investigate", isAuthenticated, enforceTenantIsolation, 
     if (!parsed.success) {
       return res.status(400).json({ error: "Validation failed", details: parsed.error.errors });
     }
-    if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-
     const result = await investigate(parsed.data.query, {
       tenantId,
       userId,
