@@ -391,7 +391,7 @@ reg({
     const result = await executeExQL(params.query, ctx.tenantId);
     return {
       actionName: "exql_query", success: result.success, duration: Date.now() - t0,
-      summary: result.success ? `ExQL: ${result.totalCount} results (${result.executionMs}ms)${result.aggregation ? `, grouped by ${result.aggregation.groupBy}` : ""}` : `ExQL error: ${result.error}`,
+      summary: result.success ? `ExQL: ${result.totalCount} results (${result.executionMs}ms)${result.aggregation ? `, grouped by ${result.aggregation.groupBy}` : ""}` : `ExQL issue: ${result.error}`,
       data: { total: result.totalCount, rows: result.rows.slice(0, 50), columns: result.columns, aggregation: result.aggregation },
     };
   },
@@ -417,7 +417,7 @@ reg({
     }, "low");
     return {
       actionName: "check_threat_intel", success: true, duration: Date.now() - t0,
-      summary: isKnownThreat ? `⚠️ ${value} matches ${iocs.length} threat intel entries (highest: ${highestThreat})` : `${value}: no threat intel matches`,
+      summary: isKnownThreat ? `${value} matches ${iocs.length} threat intel entries (highest: ${highestThreat})` : `${value}: no threat intel matches`,
       data: { indicator: value, isKnownThreat, matchCount: iocs.length, highestThreatLevel: highestThreat,
         matches: iocs.map((i: any) => ({ type: i.type, threatLevel: i.threatLevel, source: i.source, description: i.description?.substring(0, 200) })) },
     };
@@ -498,7 +498,7 @@ export async function investigate(query: string, context: InvestigationContext):
         await db.insert(offenseActivities).values({ offenseId: context.offenseId, activityType: "comment_added", description: `AI: ${result.summary}`, userId: context.userId, metadata: { action: step.action, params: step.params } } as any).catch(() => {});
       }
     } catch (err: any) {
-      results.push({ actionName: step.action, success: false, summary: `Error: ${err.message}`, data: null, duration: 0 });
+      results.push({ actionName: step.action, success: false, summary: `Action did not complete: ${err.message}`, data: null, duration: 0 });
     }
   }
 
