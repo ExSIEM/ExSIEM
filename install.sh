@@ -110,7 +110,9 @@ on_error() {
 trap 'on_error $LINENO' ERR
 
 # Service helpers — work with systemd (real Ubuntu) and without (containers/CI)
-_has_systemd() { command -v systemctl &>/dev/null && systemctl is-system-running 2>/dev/null | grep -qE "running|degraded|starting"; }
+# Check for the systemd runtime directory — more reliable than is-system-running,
+# which can hang or return "offline" in restricted VMs and containers.
+_has_systemd() { command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; }
 
 svc_start() {
     if _has_systemd; then
@@ -466,8 +468,8 @@ setup_database_node() {
     svc_start postgresql
     svc_enable postgresql
 
-    # Generate a DB password
-    DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
+    # hex-only: safe in SQL without quoting, no chars need escaping
+    DB_PASSWORD=$(openssl rand -hex 32)
 
     # Terminate existing connections and clean up
     sudo -u postgres psql -c \
@@ -615,7 +617,8 @@ create_system_user() {
 setup_database() {
     print_step "Database"
 
-    DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
+    # hex-only: safe in SQL without quoting, no chars need escaping
+    DB_PASSWORD=$(openssl rand -hex 32)
 
     # Terminate any live connections so DROP ROLE succeeds on reinstall
     sudo -u postgres psql -c \
@@ -647,7 +650,7 @@ SQL
     # Write .pgpass so subsequent psql/pg_dump calls don't need -W
     # Format: hostname:port:database:username:password
     local pgpass_file
-    pgpass_file=$(eval echo "~${SERVICE_USER}/.pgpass")
+    pgpass_file="${INSTALL_DIR}/.pgpass"  # service user home == INSTALL_DIR
     mkdir -p "$(dirname "$pgpass_file")" 2>/dev/null || true
     printf 'localhost:5432:%s:%s:%s\n' "${DB_NAME}" "${DB_USER}" "${DB_PASSWORD}" \
         > "$pgpass_file"
@@ -869,7 +872,7 @@ EXSIEM_MODE=ingest
 EXSIEM_MANAGER_URL=http://${MANAGER_IP}:${MANAGER_PORT}
 EXSIEM_NODE_NAME=${NODE_NAME}
 CLUSTER_KEY=${CLUSTER_KEY}
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/exsiem_db
+DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}

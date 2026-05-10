@@ -140,10 +140,11 @@ detect_installed_config() {
         local db_url
         db_url=$(grep '^DATABASE_URL=' "$env_file" 2>/dev/null | cut -d= -f2-)
         if [[ -n "$db_url" ]]; then
-            # postgresql://user:password@host:port/dbname
+            # postgresql://user:password@host:port/dbname?params
+            # Handle both user:pass@host and user@host formats
             local detected_user detected_db
-            detected_user=$(echo "$db_url" | sed 's|postgresql://||' | cut -d: -f1)
-            detected_db=$(echo "$db_url" | sed 's|.*/||' | cut -d? -f1)
+            detected_user=$(echo "$db_url" | sed 's|postgresql://||' | sed 's|:.*||' | sed 's|@.*||')
+            detected_db=$(echo "$db_url" | sed 's|.*://[^/]*/||' | cut -d? -f1)
             [[ -n "$detected_user" ]] && DB_USER="$detected_user"
             [[ -n "$detected_db"   ]] && DB_NAME="$detected_db"
             print_info "Detected from .env: DB_USER=$DB_USER  DB_NAME=$DB_NAME"
@@ -538,9 +539,19 @@ remove_application() {
     print_step "Removing application files..."
 
     if [[ -d "$INSTALL_DIR" ]]; then
-        print_info "Removing application directory: $INSTALL_DIR"
-        rm -rf "$INSTALL_DIR"
-        print_success "Application directory removed"
+        # Safety guard: refuse to rm -rf critical system paths.
+        local _safe=true
+        [[ -z "$INSTALL_DIR" || "$INSTALL_DIR" == "/" ]] && _safe=false
+        for _bad in /etc /usr /var /bin /sbin /boot /proc /sys /dev /tmp /home /root /run /snap; do
+            [[ "$INSTALL_DIR" == "$_bad" ]] && _safe=false && break
+        done
+        if [[ "$_safe" != "true" ]]; then
+            print_warning "Refusing to remove '$INSTALL_DIR' — looks like a system path. Remove manually."
+        else
+            print_info "Removing application directory: $INSTALL_DIR"
+            rm -rf "$INSTALL_DIR"
+            print_success "Application directory removed"
+        fi
     else
         print_info "Application directory not found"
     fi
@@ -576,7 +587,8 @@ remove_application() {
 
     # Remove fd limits added to /etc/security/limits.conf
     if grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
-        sed -i '/# ExSIEM SIEM high-throughput limits/,/^exsiem hard nproc.*65536/d' \
+        cp /etc/security/limits.conf /etc/security/limits.conf.exsiem-bak 2>/dev/null || true
+        sed -i '/# ExSIEM SIEM high-throughput limits/,/^exsiem hard nproc.*65536$/d' \
             /etc/security/limits.conf
         print_info "Removed ExSIEM limits from /etc/security/limits.conf"
     fi
@@ -649,14 +661,16 @@ remove_database() {
     fi
 
     # Remove legacy inline sysctl entries if they were added by old installer
-    if [[ -f /etc/sysctl.conf ]] && grep -q "GPU/AI workload optimizations\|ExSIEM" /etc/sysctl.conf 2>/dev/null; then
+    if [[ -f /etc/sysctl.conf ]] && grep -qE "GPU/AI workload optimizations|ExSIEM" /etc/sysctl.conf 2>/dev/null; then
         print_info "Removing ExSIEM sysctl entries from /etc/sysctl.conf..."
+        cp /etc/sysctl.conf /etc/sysctl.conf.exsiem-bak 2>/dev/null || true
         sed -i '/# GPU\/AI workload optimizations/,/^$/d;/# ExSIEM/,/^$/d' /etc/sysctl.conf
         sysctl -p 2>/dev/null || true
     fi
 
-    # Remove ExSIEM limits.conf entries
+    # Remove ExSIEM limits.conf entries (second location — from database removal path)
     if [[ -f /etc/security/limits.conf ]] && grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
+        cp /etc/security/limits.conf /etc/security/limits.conf.exsiem-bak 2>/dev/null || true
         sed -i '/# ExSIEM SIEM/,/^$/d' /etc/security/limits.conf
         print_info "Removed ExSIEM limits from /etc/security/limits.conf"
     fi
@@ -978,7 +992,7 @@ verify_removal() {
     # Only check for processes that have the install directory in their cmdline.
     # This avoids false positives from journald, cron logs, or the uninstaller itself.
     check_removed "Running processes from $INSTALL_DIR" \
-        "pgrep -f 'node[[:space:]].*${INSTALL_DIR}/dist\|tsx[[:space:]].*${INSTALL_DIR}' >/dev/null 2>&1"
+        "pgrep -Ef 'node[[:space:]].*${INSTALL_DIR}/dist|tsx[[:space:]].*${INSTALL_DIR}' >/dev/null 2>&1"
 
     # ── Log directory ─────────────────────────────────────────────────────────────────
     check_removed "Application log dir (/var/log/exsiem)" "test -d /var/log/exsiem"
