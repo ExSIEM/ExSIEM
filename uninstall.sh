@@ -352,7 +352,7 @@ kill_exsiem_processes() {
 stop_services() {
     print_step "Stopping ExSIEM services..."
 
-    # ── systemd service ───────────────────────────────────────────────────────
+    # ── systemd service ────────────────────────────────────────────────────────────────────
     if systemctl is-active --quiet exsiem 2>/dev/null; then
         print_info "Stopping ExSIEM systemd service..."
         systemctl stop exsiem 2>/dev/null
@@ -377,7 +377,7 @@ stop_services() {
         print_success "ExSIEM systemd service disabled"
     fi
 
-    # ── Kill any remaining Node.js / tsx processes from the install dir ───────
+    # ── Kill any remaining Node.js / tsx processes from the install dir ───────────
     print_info "Terminating any remaining ExSIEM processes..."
     kill_exsiem_processes
 
@@ -674,19 +674,19 @@ remove_logs() {
 remove_scheduled_tasks() {
     print_step "Removing scheduled tasks..."
 
-    # ── Per-user crontab for the service account ──────────────────────────────
+    # ── Per-user crontab for the service account ─────────────────────────────────────
     if id "$SERVICE_USER" &>/dev/null; then
         crontab -u "$SERVICE_USER" -r 2>/dev/null
         print_info "Removed crontab for user: $SERVICE_USER"
     fi
 
-    # ── Dedicated cron file (e.g. /etc/cron.d/exsiem) ────────────────────────
+    # ── Dedicated cron file (e.g. /etc/cron.d/exsiem) ────────────────────────────
     if [[ -f /etc/cron.d/exsiem ]]; then
         rm -f /etc/cron.d/exsiem
         print_info "Removed /etc/cron.d/exsiem"
     fi
 
-    # ── /etc/crontab inline entries added by the installer ────────────────────
+    # ── /etc/crontab inline entries added by the installer ────────────────────────
     # The installer appended: "0 2 * * * exsiem /opt/exsiem/scripts/backup.sh"
     if [[ -f /etc/crontab ]] && grep -q "exsiem\|$INSTALL_DIR" /etc/crontab 2>/dev/null; then
         print_info "Removing ExSIEM entries from /etc/crontab..."
@@ -695,7 +695,7 @@ remove_scheduled_tasks() {
         print_success "ExSIEM entries removed from /etc/crontab"
     fi
 
-    # ── /etc/cron.daily, /etc/cron.weekly ────────────────────────────────────
+    # ── /etc/cron.daily, /etc/cron.weekly ─────────────────────────────────────────
     for crondir in /etc/cron.daily /etc/cron.weekly /etc/cron.monthly; do
         if [[ -f "$crondir/exsiem" ]]; then
             rm -f "$crondir/exsiem"
@@ -703,7 +703,7 @@ remove_scheduled_tasks() {
         fi
     done
 
-    # ── systemd timers named 'exsiem*' ────────────────────────────────────────
+    # ── systemd timers named 'exsiem*' ────────────────────────────────────────────
     while IFS= read -r timer; do
         [[ -z "$timer" ]] && continue
         systemctl stop    "$timer" 2>/dev/null
@@ -722,7 +722,7 @@ remove_scheduled_tasks() {
 remove_firewall_rules() {
     print_step "Removing firewall rules..."
 
-    # ── UFW ───────────────────────────────────────────────────────────────────
+    # ── UFW ────────────────────────────────────────────────────────────────────
     if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
         print_info "Removing ExSIEM UFW rules..."
 
@@ -754,7 +754,7 @@ remove_firewall_rules() {
         print_info "UFW is installed but not active — no rules to remove"
     fi
 
-    # ── fail2ban ──────────────────────────────────────────────────────────────
+    # ── fail2ban ────────────────────────────────────────────────────────────────
     if command -v fail2ban-client &>/dev/null; then
         # Remove ExSIEM-specific jail if present
         if [[ -f /etc/fail2ban/jail.d/exsiem.conf ]]; then
@@ -929,38 +929,38 @@ verify_removal() {
     echo -e "${CYAN}  Checking removal status...${NC}"
     echo ""
 
-    # ── Application directory ─────────────────────────────────────────────────
+    # ── Application directory ────────────────────────────────────────────────────────────
     check_removed "Install dir ($INSTALL_DIR)" "test -d '$INSTALL_DIR'"
 
-    # ── systemd service files ─────────────────────────────────────────────────
+    # ── systemd service files ───────────────────────────────────────────────────────────
     check_removed "systemd service file" "test -f /etc/systemd/system/exsiem.service"
     check_removed "systemd service active" "systemctl is-active --quiet exsiem 2>/dev/null"
 
-    # ── Nginx configuration ───────────────────────────────────────────────────
+    # ── Nginx configuration ───────────────────────────────────────────────────────────────
     check_removed "Nginx site config" \
         "test -f /etc/nginx/sites-available/exsiem -o -f /etc/nginx/sites-enabled/exsiem"
 
-    # ── Service user ──────────────────────────────────────────────────────────
+    # ── Service user ────────────────────────────────────────────────────────────────────
     check_removed "Service user ($SERVICE_USER)" "id '$SERVICE_USER' 2>/dev/null"
 
-    # ── Database (only if we were supposed to remove it) ──────────────────────
+    # ── Database (only if we were supposed to remove it) ────────────────────────────
     if [[ "$KEEP_DATA" == false ]] && command -v psql &>/dev/null; then
         check_removed "PostgreSQL database ($DB_NAME)" \
             "sudo -u postgres psql -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw '$DB_NAME'"
     fi
 
-    # ── Cron entries ──────────────────────────────────────────────────────────
+    # ── Cron entries ──────────────────────────────────────────────────────────────────
     check_removed "Cron entries in /etc/crontab" \
         "grep -q 'exsiem' /etc/crontab 2>/dev/null"
     check_removed "Cron file /etc/cron.d/exsiem" "test -f /etc/cron.d/exsiem"
 
-    # ── Processes ─────────────────────────────────────────────────────────────
+    # ── Processes ───────────────────────────────────────────────────────────────────────
     # Only check for processes that have the install directory in their cmdline.
     # This avoids false positives from journald, cron logs, or the uninstaller itself.
     check_removed "Running processes from $INSTALL_DIR" \
         "pgrep -f '$INSTALL_DIR' >/dev/null 2>&1"
 
-    # ── Log directory ─────────────────────────────────────────────────────────
+    # ── Log directory ─────────────────────────────────────────────────────────────────
     check_removed "Application log dir (/var/log/exsiem)" "test -d /var/log/exsiem"
 
     echo ""
@@ -991,10 +991,10 @@ display_uninstall_completion() {
     echo "╚══════════════════════════════════════════════════════════════╝"
     echo -e "${NC}"
 
-    # ── What was removed ──────────────────────────────────────────────────────
-    echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+    # ── What was removed ───────────────────────────────────────────────────────────────
+    echo -e "${CYAN}┌───────────────────────────────────────────────────────────────┐${NC}"
     echo -e "${CYAN}│                    Removal Summary                          │${NC}"
-    echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+    echo -e "${CYAN}├───────────────────────────────────────────────────────────────┤${NC}"
     printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Install directory:"   "${GREEN}removed${NC}"
     printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "systemd service:"     "${GREEN}stopped + removed${NC}"
     printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Nginx site config:"   "${GREEN}removed${NC}"
@@ -1009,18 +1009,18 @@ display_uninstall_completion() {
     printf "${CYAN}│${NC}  %-28s %-30b ${CYAN}│${NC}\n" "Backups:"             "$backup_status"
     printf "${CYAN}│${NC}  %-28s %-30b ${CYAN}│${NC}\n" "System dependencies:" "$deps_status"
     printf "${CYAN}│${NC}  %-28s ${GREEN}%-30s${NC} ${CYAN}│${NC}\n" "Duration:"            "${dur_min}m ${dur_sec}s"
-    echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+    echo -e "${CYAN}└───────────────────────────────────────────────────────────────┘${NC}"
 
     echo ""
 
-    # ── Preserved data info ───────────────────────────────────────────────────
+    # ── Preserved data info ───────────────────────────────────────────────────────────────
     if [[ "$KEEP_BACKUPS" == true ]] && [[ -d "$BACKUP_DIR" ]]; then
-        echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+        echo -e "${CYAN}┌───────────────────────────────────────────────────────────────┐${NC}"
         echo -e "${CYAN}│                    Preserved Backups                        │${NC}"
-        echo -e "${CYAN}├─────────────────────────────────────────────────────────────┤${NC}"
+        echo -e "${CYAN}├───────────────────────────────────────────────────────────────┤${NC}"
         printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Location:" "$BACKUP_DIR"
         printf "${CYAN}│${NC}  %-28s %-30s ${CYAN}│${NC}\n" "Items:" "$(ls -1 "$BACKUP_DIR" 2>/dev/null | wc -l)"
-        echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+        echo -e "${CYAN}└───────────────────────────────────────────────────────────────┘${NC}"
         echo ""
     fi
 
@@ -1032,11 +1032,11 @@ display_uninstall_completion() {
         echo ""
     fi
 
-    # ── Post-uninstall checklist ──────────────────────────────────────────────
+    # ── Post-uninstall checklist ────────────────────────────────────────────────────────────
     if [[ "$REMOVE_DEPENDENCIES" == false ]]; then
-        echo -e "${CYAN}┌─────────────────────────────────────────────────────────────┐${NC}"
+        echo -e "${CYAN}┌───────────────────────────────────────────────────────────────┐${NC}"
         echo -e "${CYAN}│               Post-Uninstall Checklist                      │${NC}"
-        echo -e "${CYAN}└─────────────────────────────────────────────────────────────┘${NC}"
+        echo -e "${CYAN}└───────────────────────────────────────────────────────────────┘${NC}"
         echo ""
         echo "  System packages (Node.js, PostgreSQL, Docker, Nginx) were kept."
         echo "  To remove them as well:"
@@ -1048,7 +1048,7 @@ display_uninstall_completion() {
         echo ""
     fi
 
-    # ── Log file ──────────────────────────────────────────────────────────────
+    # ── Log file ───────────────────────────────────────────────────────────────────────
     echo -e "  Uninstall log: ${CYAN}$UNINSTALL_LOG${NC}"
     echo ""
     echo -e "${GREEN}ExSIEM has been removed from this system.${NC}"
@@ -1065,13 +1065,14 @@ main() {
         fi
     done
     
+    check_root
+
     setup_uninstall_logging
-    
+
     print_banner
     log_message "INIT" "ExSIEM uninstaller started with PID $$"
-    
+
     parse_uninstall_args "$@"
-    check_root
     detect_installed_config
     confirm_uninstall
     
