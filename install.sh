@@ -677,7 +677,15 @@ setup_application() {
 
     chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
 
-    if [[ ! -d "$INSTALL_DIR/node_modules" ]]; then
+    # Always regenerate node_modules/.bin symlinks — rsync can copy the package
+    # dirs but nested node_modules (e.g. vite's own esbuild) may lack bin/ dirs,
+    # making symlinks in .bin dangle. npm install --prefer-offline rebuilds .bin
+    # correctly from the already-present packages without hitting the network.
+    if [[ -d "$INSTALL_DIR/node_modules" ]]; then
+        print_status "Rebuilding node_modules/.bin symlinks..."
+        sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm install --prefer-offline --ignore-scripts 2>/dev/null || \
+            print_warning "Could not rebuild .bin symlinks — build may fail if tools are missing"
+    else
         print_status "Installing dependencies (this may take a few minutes)..."
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci 2>&1; then
             print_error "npm ci failed — check npm output above."
@@ -688,8 +696,6 @@ setup_application() {
         [[ -d "$INSTALL_DIR/node_modules" ]] || \
             { print_error "npm ci reported success but node_modules is missing."; exit 1; }
         print_success "Dependencies installed"
-    else
-        print_status "Dependencies already present — skipping npm install"
     fi
 
     if [[ ! -f "$INSTALL_DIR/dist/index.js" ]]; then
@@ -905,7 +911,7 @@ init_database() {
 setup_mock_ai() {
     # Ensure log dir exists before anything tries to write to it
     mkdir -p /var/log/exsiem
-    chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem 2>/dev/null || true
+    chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem 2>/dev/null || true
     chmod 755 /var/log/exsiem
 
     # Only install if no real AI key is configured
@@ -1192,7 +1198,7 @@ NGINX
 # ── Log rotation ───────────────────────────────────────────────────────────────
 setup_log_rotation() {
     mkdir -p /var/log/exsiem
-    chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
+    chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
     mkdir -p /var/log/exsiem-installer
     chmod 755 /var/log/exsiem-installer
 
@@ -1309,6 +1315,14 @@ echo "$TIMESTAMP" > /tmp/exsiem-last-update-timestamp
 log "Fetching latest ExSIEM code..."
 cd "$INSTALL_DIR"
 
+# If installed from local source (rsync), the .git dir won't be present.
+# Initialize the repo and set the remote so git-based updates work.
+if [[ ! -d "$INSTALL_DIR/.git" ]]; then
+    warn "No git repo found in $INSTALL_DIR — initializing from GitHub..."
+    git init 2>/dev/null
+    git remote add origin "https://github.com/Arkus626/ExSIEM-fixed.git" 2>/dev/null || true
+fi
+
 # Stash any local modifications (customer may have edited files)
 STASHED=0
 if ! git diff --quiet HEAD 2>/dev/null; then
@@ -1339,9 +1353,28 @@ fi
 
 # ── Step 3: Install dependencies (only what changed) ──────────────────────────
 log "Updating dependencies..."
+# npm ci deletes and reinstalls node_modules from scratch. If the registry is
+# unreachable (air-gapped, proxy with self-signed cert, etc.) it leaves
+# node_modules in a broken state. We back up node_modules, run npm, and
+# restore if the result is broken (missing build tools like vite/esbuild).
+_nm="$INSTALL_DIR/node_modules"
+_nm_bak="/tmp/exsiem-nm-backup"
+if [[ -d "$_nm" ]]; then
+    log "Snapshotting node_modules before npm..."
+    rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
+fi
 sudo -u exsiem HOME="$INSTALL_DIR" npm ci --prefer-offline 2>/dev/null || \
-    sudo -u exsiem HOME="$INSTALL_DIR" npm install 2>/dev/null || \
-    die "npm install failed — check disk space and network"
+    sudo -u exsiem HOME="$INSTALL_DIR" npm install 2>/dev/null || true
+# Validate: vite and esbuild must be present for the build to succeed
+if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
+    if [[ -d "$_nm_bak" ]]; then
+        warn "npm left build tools missing — restoring node_modules from snapshot"
+        rm -rf "$_nm" && cp -a "$_nm_bak" "$_nm" 2>/dev/null || true
+        chown -R exsiem:exsiem "$_nm" 2>/dev/null || true
+    fi
+fi
+rm -rf "$_nm_bak" 2>/dev/null || true
+unset _nm _nm_bak
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
@@ -1434,7 +1467,7 @@ ROLLBACKEOF
 
     chmod +x /usr/local/bin/exsiem-update
     chmod +x /usr/local/bin/exsiem-rollback
-    log "Update and rollback scripts created"
+    print_success "Update and rollback scripts created"
 }
 
 # ── Final summary ──────────────────────────────────────────────────────────────

@@ -317,21 +317,41 @@ EOF
     fi
 }
 
-# Kill all processes whose command line references the install directory
+# Kill ExSIEM server processes running from the install directory.
+# We match only node/tsx/pm2 processes that are EXECUTING files inside $INSTALL_DIR
+# (e.g. node dist/index.js, tsx server/index.ts) to avoid accidentally killing
+# shells, monitoring tools, or parent processes that merely reference the path
+# in their environment or shell snapshots.
 kill_exsiem_processes() {
     local timeout_secs=15
     local waited=0
 
-    # Send SIGTERM to any process running from the install dir
-    pkill -TERM -f "$INSTALL_DIR" 2>/dev/null
-    # Also catch any process explicitly named 'exsiem' (systemd exec wrapper etc.)
-    pkill -TERM -x exsiem 2>/dev/null
+    local _patterns=(
+        "node[[:space:]].*${INSTALL_DIR}/dist"
+        "node[[:space:]].*${INSTALL_DIR}/server"
+        "tsx[[:space:]].*${INSTALL_DIR}"
+        "pm2.*${INSTALL_DIR}"
+    )
+    for _pat in "${_patterns[@]}"; do
+        pkill -TERM -f "$_pat" 2>/dev/null || true
+    done
+    pkill -TERM -x exsiem 2>/dev/null || true
 
-    # Wait up to $timeout_secs for them to exit cleanly
-    while pgrep -f "$INSTALL_DIR" >/dev/null 2>&1; do
+    _exsiem_procs_running() {
+        for _pat in "${_patterns[@]}"; do
+            pgrep -f "$_pat" >/dev/null 2>&1 && return 0
+        done
+        pgrep -x exsiem >/dev/null 2>&1 && return 0
+        return 1
+    }
+
+    while _exsiem_procs_running; do
         if [[ $waited -ge $timeout_secs ]]; then
             print_warning "Processes did not exit after ${timeout_secs}s — sending SIGKILL"
-            pkill -KILL -f "$INSTALL_DIR" 2>/dev/null
+            for _pat in "${_patterns[@]}"; do
+                pkill -KILL -f "$_pat" 2>/dev/null || true
+            done
+            pkill -KILL -x exsiem 2>/dev/null || true
             sleep 1
             break
         fi
@@ -339,13 +359,13 @@ kill_exsiem_processes() {
         ((waited++))
     done
 
-    # Final check
-    if pgrep -f "$INSTALL_DIR" >/dev/null 2>&1; then
-        print_warning "Some processes may still be alive (PID: $(pgrep -f "$INSTALL_DIR" | tr '\n' ' '))"
+    if _exsiem_procs_running; then
+        print_warning "Some processes may still be alive"
         log_message "WARNING" "Processes still running after kill attempt"
     else
         log_message "INFO" "All ExSIEM processes terminated"
     fi
+    unset -f _exsiem_procs_running
 }
 
 # Stop all ExSIEM services
@@ -958,7 +978,7 @@ verify_removal() {
     # Only check for processes that have the install directory in their cmdline.
     # This avoids false positives from journald, cron logs, or the uninstaller itself.
     check_removed "Running processes from $INSTALL_DIR" \
-        "pgrep -f '$INSTALL_DIR' >/dev/null 2>&1"
+        "pgrep -f 'node[[:space:]].*${INSTALL_DIR}/dist\|tsx[[:space:]].*${INSTALL_DIR}' >/dev/null 2>&1"
 
     # ── Log directory ─────────────────────────────────────────────────────────────────
     check_removed "Application log dir (/var/log/exsiem)" "test -d /var/log/exsiem"
