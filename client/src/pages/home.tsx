@@ -485,6 +485,12 @@ export default function Home() {
                     <Lock className="mr-2 h-4 w-4" />
                     Change Password
                   </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link href="/mfa-setup" className="flex items-center cursor-pointer">
+                      <KeyRound className="mr-2 h-4 w-4" />
+                      Two-Factor Auth (2FA)
+                    </Link>
+                  </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => window.location.href = '/api/logout'} className="text-red-600 dark:text-red-400">
                     <LogOut className="mr-2 h-4 w-4" />
