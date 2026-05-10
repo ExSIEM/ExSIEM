@@ -894,6 +894,170 @@ if [[ "$S" == "200" ]]; then ok "Security logs queryable (HTTP 200)"
 else fail "Security logs unavailable (HTTP $S)"; fi
 S=$(GET /api/tenants); chk_count "Tenants managed" 1
 
+# ─── 20. Two-Factor Authentication (TOTP) ────────────────────────────────────
+hdr "20. Two-Factor Authentication (TOTP / 2FA)"
+MFA_JAR=/tmp/e2e_mfa_${TS}.txt
+MFA_EMAIL="mfa.testuser.${TS}@redteamco.test"
+
+# Create a dedicated 2FA test user under the tenant
+S=$(POST /api/users "{
+  \"email\":\"${MFA_EMAIL}\",
+  \"firstName\":\"MFA\",\"lastName\":\"Tester\",
+  \"password\":\"MfaTest1234!\",
+  \"role\":\"analyst\",
+  \"tenantId\":\"${TENANT_ID}\"
+}")
+chk_http "Create 2FA test user" 201 "$S"
+MFA_USER_ID=$(id)
+
+# Login as that user to get their session
+login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_JAR"
+MFA_STATUS=$(curl -sb "$MFA_JAR" -s -o "$RESP" -w '%{http_code}' "${BASE}/api/auth/mfa-status")
+chk_http "MFA status endpoint (pre-enable)" 200 "$MFA_STATUS"
+MFA_ENABLED=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('enabled',False))" 2>/dev/null)
+if [[ "$MFA_ENABLED" == "False" ]]; then ok "MFA disabled by default for new user"
+else fail "Expected MFA disabled for new user, got: $MFA_ENABLED"; fi
+
+# Generate TOTP secret
+S=$(curl -sb "$MFA_JAR" -s -o "$RESP" -w '%{http_code}' -X POST "${BASE}/api/auth/mfa-generate" \
+  -H "Content-Type: application/json")
+chk_http "Generate MFA secret" 200 "$S"
+MFA_SECRET=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('secret',''))" 2>/dev/null)
+MFA_HAS_QR=$(body | python3 -c "import sys,json; d=json.load(sys.stdin); print('yes' if d.get('qrCodeUrl') else 'no')" 2>/dev/null)
+if [[ -n "$MFA_SECRET" ]]; then ok "MFA secret generated (base32)"
+else fail "MFA secret missing from response"; fi
+if [[ "$MFA_HAS_QR" == "yes" ]]; then ok "QR code URL generated"
+else fail "QR code URL missing"; fi
+
+# Compute TOTP code from secret and enable MFA
+TOTP_CODE=$(python3 -c "
+import hmac, hashlib, time, base64, struct
+s = '$MFA_SECRET'
+pad = len(s) % 8
+if pad: s += '=' * (8 - pad)
+key = base64.b32decode(s.upper())
+t = int(time.time()) // 30
+msg = struct.pack('>Q', t)
+h = hmac.new(key, msg, hashlib.sha1).digest()
+offset = h[-1] & 0xf
+code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
+print(f'{code:06d}')
+" 2>/dev/null)
+S=$(curl -sb "$MFA_JAR" -s -o "$RESP" -w '%{http_code}' -X POST "${BASE}/api/auth/mfa-enable" \
+  -H "Content-Type: application/json" -d "{\"code\":\"${TOTP_CODE}\"}") 
+chk_http "Enable MFA with valid TOTP code" 200 "$S"
+MFA_BACKUP=$(body | python3 -c "import sys,json; d=json.load(sys.stdin); codes=d.get('backupCodes',[]); print(len(codes))" 2>/dev/null)
+if [[ "$MFA_BACKUP" == "8" ]]; then ok "8 backup codes returned on enable"
+else fail "Expected 8 backup codes, got: $MFA_BACKUP"; fi
+FIRST_BACKUP=$(body | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('backupCodes',[''])[0])" 2>/dev/null)
+
+# Confirm MFA is now enabled in status
+S=$(curl -sb "$MFA_JAR" -s -o "$RESP" -w '%{http_code}' "${BASE}/api/auth/mfa-status")
+MFA_NOW=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('enabled',False))" 2>/dev/null)
+if [[ "$MFA_NOW" == "True" ]]; then ok "MFA status shows enabled after setup"
+else fail "MFA status not showing enabled"; fi
+
+# Test that login now requires MFA code (returns mfaRequired: true)
+MFA_LOGIN_JAR=/tmp/e2e_mfalogin_${TS}.txt
+S=$(login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_LOGIN_JAR")
+MFA_REQ=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('mfaRequired',False))" 2>/dev/null)
+if [[ "$MFA_REQ" == "True" ]]; then ok "Login returns mfaRequired:true when MFA enabled"
+else fail "Login should require MFA but got: $(body)"; fi
+
+# Verify with valid TOTP code → completes login
+TOTP2=$(python3 -c "
+import hmac, hashlib, time, base64, struct
+s = '$MFA_SECRET'
+pad = len(s) % 8
+if pad: s += '=' * (8 - pad)
+key = base64.b32decode(s.upper())
+t = int(time.time()) // 30
+msg = struct.pack('>Q', t)
+h = hmac.new(key, msg, hashlib.sha1).digest()
+offset = h[-1] & 0xf
+code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
+print(f'{code:06d}')
+" 2>/dev/null)
+S=$(curl -sc "$MFA_LOGIN_JAR" -sb "$MFA_LOGIN_JAR" -s -o "$RESP" -w '%{http_code}' \
+  -X POST "${BASE}/api/auth/mfa-login-verify" \
+  -H "Content-Type: application/json" -d "{\"code\":\"${TOTP2}\"}") 
+chk_http "MFA login verify with TOTP code" 200 "$S"
+MFA_SUCCESS=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('success',False))" 2>/dev/null)
+if [[ "$MFA_SUCCESS" == "True" ]]; then ok "Login completed after TOTP verification"
+else fail "TOTP verification failed: $(body)"; fi
+
+# Test backup code login
+MFA_BC_JAR=/tmp/e2e_mfabc_${TS}.txt
+login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_BC_JAR"
+S=$(curl -sc "$MFA_BC_JAR" -sb "$MFA_BC_JAR" -s -o "$RESP" -w '%{http_code}' \
+  -X POST "${BASE}/api/auth/mfa-login-verify" \
+  -H "Content-Type: application/json" -d "{\"code\":\"${FIRST_BACKUP}\"}") 
+chk_http "Backup code login" 200 "$S"
+BC_USED=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('backupCodeUsed',False))" 2>/dev/null)
+if [[ "$BC_USED" == "True" ]]; then ok "Backup code accepted and consumed"
+else fail "Backup code login failed: $(body)"; fi
+
+# Test invalid TOTP is rejected
+MFA_INV_JAR=/tmp/e2e_mfainv_${TS}.txt
+login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_INV_JAR"
+S=$(curl -sc "$MFA_INV_JAR" -sb "$MFA_INV_JAR" -s -o "$RESP" -w '%{http_code}' \
+  -X POST "${BASE}/api/auth/mfa-login-verify" \
+  -H "Content-Type: application/json" -d '{"code":"000000"}')
+if [[ "$S" == "401" ]]; then ok "Invalid TOTP code rejected (HTTP 401)"
+else fail "Invalid TOTP should return 401, got $S"; fi
+
+# Re-login as MFA user via TOTP to get a fresh authenticated session for manage operations
+MFA_MGMT_JAR=/tmp/e2e_mfamgmt_${TS}.txt
+login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_MGMT_JAR"
+TOTP_MGMT=$(python3 -c "
+import hmac, hashlib, time, base64, struct
+s = '$MFA_SECRET'
+pad = len(s) % 8
+if pad: s += '=' * (8 - pad)
+key = base64.b32decode(s.upper())
+t = int(time.time()) // 30
+msg = struct.pack('>Q', t)
+h = hmac.new(key, msg, hashlib.sha1).digest()
+offset = h[-1] & 0xf
+code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
+print(f'{code:06d}')
+" 2>/dev/null)
+curl -sc "$MFA_MGMT_JAR" -sb "$MFA_MGMT_JAR" -s -o /dev/null -X POST "${BASE}/api/auth/mfa-login-verify" \
+  -H "Content-Type: application/json" -d "{\"code\":\"${TOTP_MGMT}\"}"
+
+# Regenerate backup codes
+S=$(curl -sb "$MFA_MGMT_JAR" -s -o "$RESP" -w '%{http_code}' -X POST "${BASE}/api/auth/mfa-backup-codes" \
+  -H "Content-Type: application/json")
+chk_http "Regenerate backup codes" 200 "$S"
+NEW_CODES=$(body | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d.get('backupCodes',[])))" 2>/dev/null)
+if [[ "$NEW_CODES" == "8" ]]; then ok "8 fresh backup codes generated"
+else fail "Expected 8 new backup codes, got: $NEW_CODES"; fi
+
+# Disable MFA (use fresh MGMT session, wait for new TOTP window if needed)
+sleep 2
+TOTP3=$(python3 -c "
+import hmac, hashlib, time, base64, struct
+s = '$MFA_SECRET'
+pad = len(s) % 8
+if pad: s += '=' * (8 - pad)
+key = base64.b32decode(s.upper())
+t = int(time.time()) // 30
+msg = struct.pack('>Q', t)
+h = hmac.new(key, msg, hashlib.sha1).digest()
+offset = h[-1] & 0xf
+code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
+print(f'{code:06d}')
+" 2>/dev/null)
+S=$(curl -sb "$MFA_MGMT_JAR" -s -o "$RESP" -w '%{http_code}' -X POST "${BASE}/api/auth/mfa-disable" \
+  -H "Content-Type: application/json" -d "{\"code\":\"${TOTP3}\"}") 
+chk_http "Disable MFA with valid TOTP" 200 "$S"
+S=$(curl -sb "$MFA_MGMT_JAR" -s -o "$RESP" -w '%{http_code}' "${BASE}/api/auth/mfa-status")
+MFA_AFTER=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('enabled',True))" 2>/dev/null)
+if [[ "$MFA_AFTER" == "False" ]]; then ok "MFA disabled successfully"
+else fail "MFA should be disabled after disable call"; fi
+
+rm -f "$MFA_JAR" "$MFA_LOGIN_JAR" "$MFA_BC_JAR" "$MFA_INV_JAR" "$MFA_MGMT_JAR" 2>/dev/null
+
 # ─── Summary ─────────────────────────────────────────────────────────────────
 echo
 bold "══════════════════════════════════════════════════════════════════════"
@@ -901,7 +1065,7 @@ bold "  ExSIEM Full E2E Test Suite Complete"
 green "  ✓ Passed:  $PASS"
 if [[ $FAIL -gt 0 ]]; then red "  ✗ Failed:  $FAIL"
 else echo "  ✗ Failed:  $FAIL"; fi
-if [[ $SKIP -gt 0 ]]; then echo "  - Skipped: $SKIP  (AI API limits / not configured)"; fi
+if [[ $SKIP -gt 0 ]]; then echo "  - Skipped: $SKIP"; fi
 echo "  Total:    $((PASS+FAIL+SKIP))"
 bold "══════════════════════════════════════════════════════════════════════"
 echo
