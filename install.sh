@@ -349,6 +349,13 @@ install_nodejs() {
                 local node_dir
                 node_dir=$(dirname "$node_candidate")
                 export PATH="$node_dir:$PATH"
+                # If node is in a non-standard path (e.g. /opt/node22/bin), symlink into
+                # /usr/local/bin so sudo's secure_path can find node/npm/npx
+                if [[ "$node_dir" != /usr/bin && "$node_dir" != /usr/local/bin && "$node_dir" != /snap/bin ]]; then
+                    ln -sf "$node_dir/node" /usr/local/bin/node 2>/dev/null || true
+                    ln -sf "$node_dir/npm"  /usr/local/bin/npm  2>/dev/null || true
+                    ln -sf "$node_dir/npx"  /usr/local/bin/npx  2>/dev/null || true
+                fi
                 # Install pm2 via the found npm (skip if already installed)
                 local node_dir_local
                 node_dir_local=$(dirname "$node_candidate")
@@ -398,6 +405,10 @@ install_nodejs() {
                 rm -f "$node_tar"
                 if [[ -x /opt/node22/bin/node ]]; then
                     export PATH="/opt/node22/bin:$PATH"
+                    # Symlink into /usr/local/bin so sudo's secure_path can find node/npm/npx
+                    ln -sf /opt/node22/bin/node /usr/local/bin/node 2>/dev/null || true
+                    ln -sf /opt/node22/bin/npm  /usr/local/bin/npm  2>/dev/null || true
+                    ln -sf /opt/node22/bin/npx  /usr/local/bin/npx  2>/dev/null || true
                     installed=true
                 fi
             fi
@@ -585,12 +596,19 @@ install_nginx() {
 create_system_user() {
     print_step "Service user"
     if ! id "$SERVICE_USER" &>/dev/null; then
-        useradd --system --shell /bin/bash \
+        # --no-log-init avoids lastlog/wtmp init failures common in containers/VMs
+        useradd --system --no-log-init --shell /bin/bash \
                 --home-dir "$INSTALL_DIR" --create-home "$SERVICE_USER"
         print_success "User '$SERVICE_USER' created"
     else
         print_success "User '$SERVICE_USER' already exists"
     fi
+    # Always ensure the install directory exists with correct ownership.
+    # useradd skips home creation if the directory already exists (reinstall case),
+    # so we enforce it explicitly.
+    mkdir -p "$INSTALL_DIR"
+    chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
+    chmod 750 "$INSTALL_DIR"
 }
 
 # ── Database ───────────────────────────────────────────────────────────────────
@@ -1027,6 +1045,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /tmp
+LimitNOFILE=1048576
+LimitNPROC=65536
 
 [Install]
 WantedBy=multi-user.target
@@ -1199,7 +1219,9 @@ NGINX
 setup_log_rotation() {
     mkdir -p /var/log/exsiem
     chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
+    chmod 755 /var/log/exsiem
     mkdir -p /var/log/exsiem-installer
+    chown root:root /var/log/exsiem-installer
     chmod 755 /var/log/exsiem-installer
 
     cat > /etc/logrotate.d/exsiem <<EOF
@@ -1232,18 +1254,25 @@ EOF
 # ── Daily backup ───────────────────────────────────────────────────────────────
 setup_backup() {
     mkdir -p /opt/exsiem-backup
+    # Root-only: backup dir contains DB dumps and .env copies
+    chown root:root /opt/exsiem-backup
+    chmod 750 /opt/exsiem-backup
 
-    # Use an unquoted heredoc so DB_NAME / INSTALL_DIR expand into the script
+    # Use an unquoted heredoc so DB_NAME / INSTALL_DIR / SERVICE_USER expand into the script
     cat > /opt/exsiem-backup/backup.sh <<EOF
 #!/bin/bash
 set -e
 DIR="/opt/exsiem-backup"
 NAME="exsiem_\$(date +%Y%m%d_%H%M%S)"
 DB_NAME="${DB_NAME}"
+DB_USER="${DB_USER}"
 INSTALL_DIR="${INSTALL_DIR}"
+SVC_USER="${SERVICE_USER}"
 mkdir -p "\$DIR/\$NAME"
-# Use .pgpass if available so pg_dump doesn't prompt for a password
-PGPASSFILE="\$INSTALL_DIR/.pgpass" pg_dump -U ${DB_USER} -h localhost "\$DB_NAME" \
+# pg_dump runs as the service user so it can use its ~/.pgpass (mode 600, correct owner).
+# Root cannot use a .pgpass owned by another user — libpq rejects it.
+sudo -u "\$SVC_USER" PGPASSFILE="\$INSTALL_DIR/.pgpass" \
+    pg_dump -U "\$DB_USER" -h localhost "\$DB_NAME" \
     > "\$DIR/\$NAME/database.sql" 2>/dev/null || \
     sudo -u postgres pg_dump "\$DB_NAME" > "\$DIR/\$NAME/database.sql"
 cp "\$INSTALL_DIR/.env" "\$DIR/\$NAME/" 2>/dev/null || true
@@ -1259,15 +1288,20 @@ EOF
 
 # ── exsiem-update helper ───────────────────────────────────────────────────────
 create_update_script() {
-    cat > /usr/local/bin/exsiem-update <<'UPDATEEOF'
+    # Write the service user as a constant at the top (expand at install time),
+    # then append the rest of the script without expansion.
+    cat > /usr/local/bin/exsiem-update <<EOF
 #!/bin/bash
 # ExSIEM Safe Update Script
 # Preserves: .env, DB data, custom rules/parsers/playbooks, all user configurations
 # Never wipes customer data. Always creates a rollback point before updating.
 set -euo pipefail
 
-INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
+SVC_USER="${SERVICE_USER}"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
 SERVICE="exsiem"
+EOF
+    cat >> /usr/local/bin/exsiem-update <<'UPDATEEOF'
 BACKUP_ROOT="/opt/exsiem-backups"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BACKUP_DIR="${BACKUP_ROOT}/pre-update-${TIMESTAMP}"
@@ -1363,14 +1397,14 @@ if [[ -d "$_nm" ]]; then
     log "Snapshotting node_modules before npm..."
     rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
 fi
-sudo -u exsiem HOME="$INSTALL_DIR" npm ci --prefer-offline 2>/dev/null || \
-    sudo -u exsiem HOME="$INSTALL_DIR" npm install 2>/dev/null || true
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm ci --prefer-offline 2>/dev/null || \
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm install 2>/dev/null || true
 # Validate: vite and esbuild must be present for the build to succeed
 if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
     if [[ -d "$_nm_bak" ]]; then
         warn "npm left build tools missing — restoring node_modules from snapshot"
         rm -rf "$_nm" && cp -a "$_nm_bak" "$_nm" 2>/dev/null || true
-        chown -R exsiem:exsiem "$_nm" 2>/dev/null || true
+        chown -R "$SVC_USER":"$SVC_USER" "$_nm" 2>/dev/null || true
     fi
 fi
 rm -rf "$_nm_bak" 2>/dev/null || true
@@ -1378,12 +1412,12 @@ unset _nm _nm_bak
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
-sudo -u exsiem HOME="$INSTALL_DIR" npm run build || die "Build failed — rolled back to previous version"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed — rolled back to previous version"
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────
 log "Running database migrations (additive only — no data loss)..."
 # drizzle-kit push without --force = safe: only adds new tables/columns, never drops
-sudo -u exsiem HOME="$INSTALL_DIR" npx drizzle-kit push 2>/dev/null || \
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npx drizzle-kit push 2>/dev/null || \
     warn "Migration skipped or had warnings — service will still start"
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
@@ -1425,12 +1459,15 @@ fi
 UPDATEEOF
 
     # ── Rollback script ────────────────────────────────────────────────────
-    cat > /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
+    cat > /usr/local/bin/exsiem-rollback <<EOF
 #!/bin/bash
 # ExSIEM Rollback — restores a previous version without touching DB data
 set -euo pipefail
-INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
+SVC_USER="${SERVICE_USER}"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
 BACKUP_ROOT="/opt/exsiem-backups"
+EOF
+    cat >> /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; BOLD='\033[1m'; NC='\033[0m'
 
 [[ $EUID -ne 0 ]] && { echo "Run as root: sudo exsiem-rollback <timestamp>"; exit 1; }
@@ -1456,8 +1493,8 @@ fi
 cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 
 # Rebuild from old code
-sudo -u exsiem HOME="$INSTALL_DIR" npm ci 2>/dev/null || true
-sudo -u exsiem HOME="$INSTALL_DIR" npm run build 2>/dev/null || true
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm ci 2>/dev/null || true
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build 2>/dev/null || true
 
 systemctl start exsiem 2>/dev/null || true
 sleep 5
