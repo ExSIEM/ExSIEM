@@ -27,7 +27,7 @@ import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
 export default function MFASetup() {
-  const { user } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [verificationCode, setVerificationCode] = useState("");
@@ -46,15 +46,15 @@ export default function MFASetup() {
     secretKey: ""
   });
 
-  // Redirect if not authenticated
+  // Redirect if not authenticated (wait for auth check to complete first)
   useEffect(() => {
-    if (!user) {
+    if (!authLoading && !user) {
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = "/";
       }, 500);
       return;
     }
-  }, [user]);
+  }, [authLoading, user]);
 
   const { data: mfaStatus, isLoading } = useQuery({
     queryKey: ["/api/auth/mfa-status"],
@@ -81,7 +81,7 @@ export default function MFASetup() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = "/";
         }, 500);
         return;
       }
@@ -115,7 +115,7 @@ export default function MFASetup() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = "/";
         }, 500);
         return;
       }
@@ -146,7 +146,7 @@ export default function MFASetup() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = "/";
         }, 500);
         return;
       }
