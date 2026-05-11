@@ -343,13 +343,21 @@ Navigate to **AI Analyst** and type a natural language query:
                     │                                             │
                     │  Background Engines:                        │
                     │    ├─ Alert Stitching + SmartScore (60s)    │
-                    │    ├─ Artifact Lifecycle (5min/hourly)      │
-                    │    ├─ BLADE Anomaly Detection (5min)        │
+                    │    ├─ UEBA / BLADE Anomaly Detection (5min) │
+                    │    ├─ Causality + Attack Chain Analyzer      │
+                    │    ├─ Artifact Lifecycle (5min / hourly)     │
                     │    ├─ Dark Web Monitor (15min)              │
+                    │    ├─ Threat Intel Hub (feed polling)        │
+                    │    ├─ Community Sync Cycle                   │
                     │    ├─ Storage Tiering (hourly)              │
                     │    ├─ Retention Enforcement (hourly)        │
                     │    ├─ SOAR Playbook Execution (on trigger)  │
-                    │    └─ AI Resource Manager (adaptive)        │
+                    │    ├─ AI Resource Manager (adaptive)        │
+                    │    ├─ Source Health Monitor (continuous)     │
+                    │    ├─ Asset Discovery + Fleet Monitor        │
+                    │    ├─ Supply Chain + Zero Trust Scheduler    │
+                    │    ├─ Saved Search + Custom Parser Refresh   │
+                    │    └─ DB Partition Scheduler                 │
                     │                                             │
                     │  Storage:                                   │
                     │    ├─ PostgreSQL (hot + warm)               │
@@ -364,17 +372,31 @@ Navigate to **AI Analyst** and type a natural language query:
 
 | Page | What It Does |
 |------|-------------|
-| **Dashboard** | Live alert counts, event timeline, threat heatmap |
-| **SIEM Alerts** | Alert triage, bulk acknowledge/close/escalate |
-| **Offenses** | Grouped incidents with timeline, notes, artifacts |
-| **AI Analyst** | Agentic natural language investigation |
-| **Log Search (ExQL)** | Splunk-style query language |
-| **Threat Intel** | IOC management, STIX/TAXII feeds |
-| **BLADE / UEBA** | 22 behavioral anomaly detectors (Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access) |
-| **Network Hierarchy** | Asset and segment management |
-| **SOAR** | Playbook automation, 16 action types, 400+ templates, import/export, real execution engine |
-| **Reports** | Compliance and executive reports |
-| **Settings** | AI models, notification channels, API keys, retention |
+| **Dashboard** | Live alert counts, event timeline, threat heatmap, EPS gauge |
+| **SIEM Alerts** | Alert triage, SLA tracking, bulk acknowledge/close/escalate |
+| **Offenses** | Grouped incidents with SmartScore risk ranking, timeline, notes, AI summary |
+| **AI Analyst** | Agentic natural language investigation — ask questions, get structured findings |
+| **Log Search (ExQL)** | ExQL query language (similar to Splunk SPL / QRadar AQL), saved searches |
+| **Threat Intel** | IOC management, STIX/TAXII feeds, MISP integration |
+| **BLADE / UEBA** | 22 behavioral anomaly detectors: Z-score baselines, impossible travel, lateral hopping, data staging, off-hours privileged access, mass file access |
+| **Threat Hunting** | Hypothesis-driven hunt management, query tracking, AI-assisted analysis, escalation |
+| **MITRE ATT&CK** | Live coverage heatmap across all 14 tactics, gap analysis, recommended rules |
+| **Cases** | Full incident management: evidence upload, activity timeline, offense linking |
+| **Network Hierarchy** | Asset and network segment management, attack path visualization |
+| **NetFlow** | Layer-3 flow analysis, top talkers, traffic timeline (NetFlow v5/v9/IPFIX) |
+| **Deception** | Honeypot deployment, honey token management, attacker intelligence |
+| **Entity Profiling** | Behavioral profiles for hosts, users, and IPs; sighting history |
+| **SOAR** | Playbook automation, 16 action types, 400+ templates, import/export, real async execution engine |
+| **Community Threat Network** | Anonymized threat sharing, community IOC feed, trending threats |
+| **Compliance** | SOC 2, PCI-DSS, HIPAA, ISO 27001 framework tracking and report generation |
+| **Executive & Risk** | Risk score summary, breach impact assessments, board-ready reports |
+| **Zero Trust** | Posture assessment, gap identification, remediation roadmap |
+| **Supply Chain** | Software dependency risk scanning, allowlist management |
+| **SOC Gamification** | Analyst performance scoring, achievements, leaderboard |
+| **Federated Search** | Cross-instance search across multiple ExSIEM deployments |
+| **Fleet** | Multi-node health monitoring, EPS trends, storage status |
+| **Reports** | Scheduled and on-demand reporting (PDF, CSV, JSON) |
+| **Settings** | AI models, notification channels, API keys, retention policies, branding |
 | **Support** | Installation ID, registration status, support tier |
 
 ---
@@ -1100,6 +1122,20 @@ Gate rules filter/drop logs before they hit the database — used to reduce nois
 
 ---
 
+### Notification Channels
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/notification-channels` | List all configured notification channels |
+| `POST` | `/api/notification-channels` | Create channel `{"type":"slack\|teams\|discord\|pagerduty\|webhook\|email","name","config":{...}}` |
+| `PATCH` | `/api/notification-channels/:id` | Update channel configuration |
+| `DELETE` | `/api/notification-channels/:id` | Delete channel |
+| `POST` | `/api/notification-channels/:id/test` | Send a test notification through the channel |
+
+Configure in **Settings → Notification Channels**. All outbound webhook targets enforce SSRF protection.
+
+---
+
 ### Integrations & Webhooks
 
 #### Integrations (`/api/integrations/...`)
@@ -1453,10 +1489,12 @@ Error responses:
 
 | Tier | Limit |
 |------|-------|
-| Standard API | 100 requests / 15 minutes per IP |
-| Auth endpoints | 10 requests / 15 minutes per IP |
-| Log ingest | 10,000 events / minute (per agent) |
-| Batch ingest | 10 MB max payload |
+| Standard API (`apiLimiter`) | 100 requests / 15 minutes per IP |
+| Auth endpoints (`authLimiter`) | 5 requests / 15 minutes per IP |
+| AI search (`aiSearchLimiter`) | 10 requests / 5 minutes per IP |
+| File upload (`uploadLimiter`) | 20 uploads / hour per IP |
+| Batch ingest payload | 10 MB max per request |
+| Loopback / localhost | Exempt from all rate limits (CI, monitoring) |
 
 ---
 
