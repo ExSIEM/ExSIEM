@@ -11,6 +11,7 @@ import { eq, count, sql } from 'drizzle-orm';
 import { authLimiter as authRateLimiter } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
+import { scheduleRegistrationPing } from './registrationPing';
 
 const SALT_ROUNDS = 12;
 
@@ -47,7 +48,7 @@ export function setupLocalAuth(app: Express) {
 
   app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Response) => {
     try {
-      const { email, password, firstName, lastName } = req.body;
+      const { email, password, firstName, lastName, companyName } = req.body;
       if (!email || !password) {
         return res.status(400).json({ message: 'Email and password are required' });
       }
@@ -72,6 +73,7 @@ export function setupLocalAuth(app: Express) {
           email,
           firstName: firstName || null,
           lastName: lastName || null,
+          companyName: companyName || null,
           passwordHash,
           role: 'admin',
         } as any);
@@ -84,6 +86,10 @@ export function setupLocalAuth(app: Express) {
       // Seed out-of-box correlation rules and SOAR playbooks for the new tenant
       seedOutOfBoxRules().catch((e: any) => authLog.warn("Rule seeding skipped", { error: e?.message }));
       seedOutOfBoxPlaybooks().catch((e: any) => authLog.warn("Playbook seeding skipped", { error: e?.message }));
+
+      // Non-blocking phone-home: records the registration in the DB and POSTs to
+      // EXSIEM_REGISTRATION_URL (if configured). No-ops when EXSIEM_OFFLINE=true.
+      scheduleRegistrationPing({ email, firstName, lastName, companyName }).catch(() => {});
 
       res.json({
         success: true,

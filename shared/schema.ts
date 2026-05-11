@@ -177,6 +177,7 @@ export const users = pgTable("users", {
   email: varchar("email").unique(),
   firstName: varchar("first_name"),
   lastName: varchar("last_name"),
+  companyName: varchar("company_name"),
   profileImageUrl: varchar("profile_image_url"),
   tenantId: varchar("tenant_id").references(() => tenants.id),
   roleId: varchar("role_id").references(() => roles.id),
@@ -194,6 +195,22 @@ export const users = pgTable("users", {
   index("idx_users_tenant").on(table.tenantId),
   index("idx_users_email").on(table.email),
 ]);
+
+// Installation registration — tracks phone-home attempts for support/lead capture
+export const installationRegistrations = pgTable("installation_registrations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()::text`),
+  installId: varchar("install_id").notNull(),
+  status: varchar("status").default("pending"),  // pending | sent | failed
+  email: varchar("email").notNull(),
+  firstName: varchar("first_name"),
+  lastName: varchar("last_name"),
+  companyName: varchar("company_name"),
+  version: varchar("version"),
+  mode: varchar("mode"),                           // standalone | manager | ingest
+  sentAt: timestamp("sent_at"),
+  error: text("error"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
 
 export const uploadedFiles = pgTable("uploaded_files", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

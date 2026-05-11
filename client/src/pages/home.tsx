@@ -51,7 +51,8 @@ import {
   Server,
   Globe,
   Smartphone,
-  Lock
+  Lock,
+  LifeBuoy
 } from "lucide-react";
 
 interface SystemStatus {
@@ -303,6 +304,13 @@ export default function Home() {
       icon: Smartphone,
       href: "/mobile-install",
       color: "bg-rose-100 text-rose-600 dark:bg-rose-900/20"
+    },
+    {
+      title: "Support",
+      description: "Register your installation for support access and view your support tier",
+      icon: LifeBuoy,
+      href: "/support",
+      color: "bg-sky-100 text-sky-600 dark:bg-sky-900/20"
     },
     {
       title: "Federated Search",

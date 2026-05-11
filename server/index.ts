@@ -62,6 +62,8 @@ import { registerFleetRoutes } from "./fleetRoutes";
 import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
 import { registerPushRoutes, initPushSchema } from "./pushRoutes";
+import { registerSupportRoutes } from "./supportRoutes";
+import { retryPendingPings } from "./registrationPing";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -112,6 +114,9 @@ async function startServer(): Promise<void> {
 
   // Register push notification routes early (VAPID public key endpoint has no auth)
   registerPushRoutes(app);
+
+  // Registration / support routes
+  registerSupportRoutes(app);
 
   // Register deception traps before main routes so honeypot paths fire first
   initDeceptionEngine(app);
@@ -287,6 +292,10 @@ async function startServer(): Promise<void> {
       // Initialize Web Push (VAPID key setup)
       initWebPush();
       initPushSchema().catch(() => {});
+
+      // Retry any registration pings that failed during a previous startup
+      // (e.g. install done offline, internet restored later)
+      retryPendingPings().catch(() => {});
 
       // Start cluster node health monitor (marks stale ingest nodes offline)
       startNodeHealthMonitor();
