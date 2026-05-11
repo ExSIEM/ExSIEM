@@ -14,45 +14,190 @@ ExSIEM is a fully open-source Security Information and Event Management platform
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 ```
 
-Or from a downloaded ZIP:
+Or from a downloaded copy:
 ```bash
 cd ExSIEM-fixed-main
 sudo bash install.sh
 ```
 
-Installs everything automatically: Node.js 22, PostgreSQL 16, Nginx, systemd service. Takes ~5 minutes. When done, open your server's IP in a browser and register your admin account.
+The installer automatically sets up everything: **Node.js 22**, **PostgreSQL 16** (+ optional TimescaleDB), **Nginx** reverse proxy, **PM2** process manager, and a **systemd** service. It takes ~5 minutes on a clean server. When done, open your server's IP in a browser and register your admin account.
 
-### Install options
+The installer is **safe to re-run** — it detects an existing install, preserves the database and all secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`), and only updates the application code.
 
-| Flag | Description |
-|------|-------------|
-| `--mode standalone` | Default — all services on one server |
-| `--mode manager` | Manager node in a multi-server cluster |
-| `--mode ingest` | Ingest-only worker (requires `--manager-ip` and `--cluster-key`) |
-| `--offline` | Disable all outbound phone-home (air-gapped / no-internet installs) |
-| `--dir /path` | Override install directory (default `/opt/exsiem`) |
-| `--user exsiem` | Override service account name |
+---
+
+### Install Modes
+
+ExSIEM supports four deployment modes selectable with `--mode`. The installer will prompt interactively if `--mode` is not provided.
+
+| Mode | What it installs | When to use |
+|------|-----------------|-------------|
+| `standalone` | Full stack: app + PostgreSQL + Nginx on one server | Default — single-server deployments, home labs, pilots |
+| `manager` | App + PostgreSQL + Nginx; accepts connections from ingest nodes | Head node in a multi-server cluster |
+| `ingest` | App only (no database, no Nginx); forwards logs to the manager | High-throughput edge nodes / log collectors |
+| `database` | PostgreSQL only with ExSIEM tuning; no app process | Dedicated DB server for large deployments |
 
 ```bash
-# Air-gapped / no-internet install
-sudo bash install.sh --offline
+# Standalone (default — prompts interactively if --mode omitted)
+sudo bash install.sh --mode standalone
 
-# Multi-node cluster
+# Manager node
 sudo bash install.sh --mode manager
+
+# Ingest node (must have manager running first)
+sudo bash install.sh --mode ingest \
+  --manager-ip 10.0.0.1 \
+  --cluster-key YOUR_CLUSTER_KEY \
+  --node-name ingest-dc1
+
+# Dedicated database server
+sudo bash install.sh --mode database
+
+# Air-gapped / no-internet (disables all outbound phone-home)
+sudo bash install.sh --offline
+```
+
+---
+
+### All Install Flags
+
+```
+sudo bash install.sh [OPTIONS]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--mode <mode>` | `standalone` | Deployment mode: `standalone`, `manager`, `ingest`, `database` |
+| `--offline` | `false` | Disable phone-home / registration ping (air-gapped installs) |
+| `--dir <path>` | `/opt/exsiem` | Installation directory |
+| `--port <n>` | `5000` | App port (Nginx proxies to this) |
+| `--service-user <u>` | `exsiem` | System service account name |
+| `--db-name <name>` | `exsiem_db` | PostgreSQL database name |
+| `--db-user <user>` | `exsiem_user` | PostgreSQL user name |
+| `--db-host <host>` | `localhost` | Remote database host (for `ingest` connecting to `database` node) |
+| `--manager-ip <ip>` | — | Manager node IP address (required for `ingest` mode) |
+| `--manager-port <port>` | `5000` | Manager node port (for `ingest` mode) |
+| `--node-name <name>` | `ingest-<hostname>` | Ingest node name shown in cluster view |
+| `--cluster-key <key>` | — | Shared cluster secret from manager's `.env` (required for `ingest` mode) |
+
+**Examples:**
+
+```bash
+# Custom directory and port
+sudo bash install.sh --dir /srv/exsiem --port 8080
+
+# Ingest node with all flags specified (fully non-interactive)
+sudo bash install.sh --mode ingest \
+  --manager-ip 10.0.1.50 \
+  --manager-port 5000 \
+  --cluster-key abc123secret \
+  --node-name ingest-eu-west-1 \
+  --dir /opt/exsiem
+
+# Dedicated DB node for a large deployment
+sudo bash install.sh --mode database \
+  --db-name exsiem_prod \
+  --db-user exsiem_svc
+```
+
+---
+
+### What the Installer Does
+
+1. Checks Ubuntu version (22.04 or 24.04 required) and root access
+2. Installs system packages: `curl`, `git`, `jq`, `ufw`, `certbot`, `nginx`
+3. Installs **Node.js 22** via NodeSource APT, falls back to Snap, then binary download for air-gapped
+4. Installs **PM2** globally for process management
+5. Installs **PostgreSQL 16** and attempts **TimescaleDB** (non-fatal if unavailable)
+6. Creates PostgreSQL user and database; applies performance tuning to `postgresql.conf`
+7. Creates a dedicated `exsiem` system user and sets up `/opt/exsiem`
+8. Copies app files, runs `npm install --production`, runs `npm run db:push`
+9. Writes `.env` with generated secrets (`SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, `EXSIEM_INSTALL_ID`)
+10. Configures **Nginx** reverse proxy on port 80
+11. Configures **UFW** firewall (opens ports 22, 80, 443, 5514)
+12. Creates and enables a **systemd** service (`exsiem.service`)
+13. Sets kernel parameters (`sysctl`) for high-throughput log ingestion
+14. Seeds out-of-box detection rules and SOAR playbooks
+
+**On reinstall:** Steps 8–14 update the app; steps 3–7 are skipped if already done. Database and secrets are preserved.
+
+**Install log:** `/var/log/exsiem-installer/install.log`
+
+---
+
+### Updating ExSIEM
+
+Run the installer again — it detects the existing installation, preserves all data and secrets, and updates only the app:
+
+```bash
+sudo bash install.sh
+```
+
+Or update from the UI: **Settings → System → Check for Updates**.
+
+For a cluster, update the manager first, then each ingest node:
+
+```bash
+# On manager
+sudo bash install.sh --mode manager
+
+# On each ingest node
 sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
 ```
 
-**To update** (preserves all data and secrets):
-```bash
-sudo bash install.sh    # run install again — reinstall is safe and data is preserved
-```
+---
 
-**To uninstall:**
+### Uninstalling ExSIEM
+
 ```bash
 sudo bash uninstall.sh
 ```
 
-Uninstall removes all ExSIEM files, services, the PostgreSQL database, and system configuration. It is compatible with both current and older ExSIEM versions.
+The uninstaller auto-detects your installation settings from the existing `.env` file. It will prompt for confirmation before removing anything.
+
+**What gets removed:**
+- ExSIEM application files and directory (`/opt/exsiem`)
+- systemd service and PM2 process
+- Nginx site configuration
+- PostgreSQL database and user (unless `--keep-data`)
+- UFW firewall rules added by the installer
+- `sysctl.conf` kernel tuning entries
+- `/etc/security/limits.conf` entries
+- `/var/log/exsiem*` log directories
+- SysV init scripts (for old-version compatibility)
+
+**Uninstall flags:**
+
+```
+sudo bash uninstall.sh [OPTIONS]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--keep-data` / `-d` | Keep the PostgreSQL database and all data — only removes app files and services |
+| `--force` / `-f` | Skip interactive confirmation prompts |
+| `--remove-deps` | Also remove Node.js, PM2, PostgreSQL, and Nginx packages from the system |
+| `--remove-backups` | Also delete any ExSIEM backups found on disk |
+| `--dir <path>` | Override install directory if it differs from `/opt/exsiem` |
+
+```bash
+# Interactive uninstall (recommended — prompts before each step)
+sudo bash uninstall.sh
+
+# Remove everything including the database (no prompts)
+sudo bash uninstall.sh --force
+
+# Keep the database, remove everything else
+sudo bash uninstall.sh --force --keep-data
+
+# Remove app files and all system packages (Node.js, PostgreSQL, Nginx)
+sudo bash uninstall.sh --force --remove-deps
+
+# Non-standard install location
+sudo bash uninstall.sh --dir /srv/exsiem --force
+```
+
+The uninstaller creates a final database backup before removing data (unless `--force` is used without confirmation). It is compatible with both current and older ExSIEM versions.
 
 ---
 
