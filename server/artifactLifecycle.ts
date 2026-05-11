@@ -266,8 +266,8 @@ async function runArtifactLifecycle(): Promise<void> {
 
 // ── Periodic Runners ─────────────────────────────────────────────────────────
 
-let correlationTimer: NodeJS.Timeout | null;
-let lifecycleTimer: NodeJS.Timeout | null;
+let correlationTimer: NodeJS.Timeout | null = null;
+let lifecycleTimer: NodeJS.Timeout | null = null;
 
 export function startArtifactLifecycle(): void {
   // Cross-case correlation: every 5 minutes

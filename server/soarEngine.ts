@@ -550,13 +550,18 @@ export async function executePlaybook(
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const stepPromise = executeStep(step, context);
-      const timeoutPromise = new Promise<StepResult>((_, reject) =>
-        setTimeout(() => reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`)), stepTimeoutMs)
-      );
-      result = await Promise.race([stepPromise, timeoutPromise]).catch((err: any) => ({
-        stepId: step.id, stepName: step.name, status: "failed" as const,
-        output: { error: err?.message || "Step timeout" }, durationMs: stepTimeoutMs,
-      }));
+      let timeoutHandle: NodeJS.Timeout;
+      const timeoutPromise = new Promise<StepResult>((_, reject) => {
+        timeoutHandle = setTimeout(() => reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`)), stepTimeoutMs);
+      });
+      try {
+        result = await Promise.race([stepPromise, timeoutPromise]).catch((err: any) => ({
+          stepId: step.id, stepName: step.name, status: "failed" as const,
+          output: { error: err?.message || "Step timeout" }, durationMs: stepTimeoutMs,
+        }));
+      } finally {
+        clearTimeout(timeoutHandle!);
+      }
       if (result.status === "success") break;
 
       if (attempt < maxRetries) {

@@ -435,7 +435,7 @@ async function updateSmartScores(): Promise<number> {
 
       // Time compression: how many alerts per minute
       const timeSpanMs = relatedAlerts.length > 1
-        ? Math.max(1, new Date(relatedAlerts[0].createdAt!).getTime() - new Date(relatedAlerts[relatedAlerts.length - 1].createdAt!).getTime())
+        ? Math.max(1, Math.abs(new Date(relatedAlerts[0].createdAt!).getTime() - new Date(relatedAlerts[relatedAlerts.length - 1].createdAt!).getTime()))
         : STITCH_WINDOW_MS;
       const alertsPerMinute = relatedAlerts.length / (timeSpanMs / 60000);
 

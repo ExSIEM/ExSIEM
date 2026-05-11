@@ -95,6 +95,24 @@ export default function Users() {
   if (usersError) {
     if (isUnauthorizedError(usersError as Error)) {
       setTimeout(() => { window.location.href = "/api/login"; }, 500);
+    } else {
+      return (
+        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+          <Card className="max-w-md w-full">
+            <CardHeader>
+              <CardTitle className="text-red-600">Failed to Load Users</CardTitle>
+              <CardDescription>
+                {(usersError as Error)?.message || "An unexpected error occurred while fetching users."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button onClick={() => window.location.reload()} className="w-full">
+                Retry
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      );
     }
   }
 

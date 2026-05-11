@@ -279,7 +279,7 @@ class BatchLogWriter {
         setImmediate(() => this.onFlushCallback!(batch, priority));
       }
     } catch (err: any) {
-      writerLog.error(`[BatchWriter] Flush error (${priority}):`, { error: (err.message as any)?.message });
+      writerLog.error(`[BatchWriter] Flush error (${priority}):`, { error: err instanceof Error ? err.message : String(err) });
       // Re-queue failed batch (best-effort, capped to prevent memory explosion)
       const requeued = Math.min(batch.length, lane.maxSize - lane.buffer.length);
       if (requeued > 0) {
