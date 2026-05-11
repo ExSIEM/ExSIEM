@@ -325,7 +325,7 @@ export async function setupAuth(app: Express) {
 
       req.logIn(user, async (loginErr) => {
         if (loginErr) {
-          await recordLoginEvent(user?.claims || {}, false, req, loginErr.message);
+          await recordLoginEvent(user?.claims || {}, false, req, loginErr instanceof Error ? loginErr.message : String(loginErr));
           return res.redirect("/api/login");
         }
 

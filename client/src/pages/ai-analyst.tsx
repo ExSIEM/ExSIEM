@@ -121,7 +121,7 @@ export default function AIAnalystPage() {
       for (const action of successful) {
         findings.push(`[${action.actionName}] ${action.summary}`);
         // Collect IOCs from enrichment results
-        if (action.data?.recentLogs) {
+        if (Array.isArray(action.data?.recentLogs)) {
           const ips = action.data.recentLogs.map((l: any) => l.sourceIp).filter(Boolean);
           iocs.push(...ips);
         }
@@ -134,7 +134,7 @@ export default function AIAnalystPage() {
       }
 
       // Determine severity from action results
-      const maxRisk = Math.max(0, ...actionResults.filter(a => a.data?.riskScore).map(a => a.data.riskScore));
+      const maxRisk = Math.max(0, ...actionResults.filter(a => typeof a.data?.riskScore === 'number').map(a => a.data.riskScore));
       const totalAnomalies = actionResults.filter(a => a.data?.anomalies).reduce((s: number, a: any) => s + a.data.anomalies.length, 0);
       const severity = maxRisk >= 80 || totalAnomalies >= 10 ? 'critical'
         : maxRisk >= 60 || totalAnomalies >= 5 ? 'high'

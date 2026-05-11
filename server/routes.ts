@@ -8293,7 +8293,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         triggerEntityId,
         triggerEntityType,
         inputData,
-      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err?.message }));
+      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err instanceof Error ? err.message : String(err) }));
     } catch (error: any) {
       routeLog.error("Error executing playbook:", { error: error?.message });
       res.status(500).json({ message: "Failed to execute playbook" });
@@ -8355,7 +8355,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             undefined,
             eventType,
             { eventType, severity, ...eventData, autoTriggered: true },
-          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}:`, { error: (err as any)?.message }));
+          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}:`, { error: err instanceof Error ? err.message : String(err) }));
         }
       }
     } catch (err) {

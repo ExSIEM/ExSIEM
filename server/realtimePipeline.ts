@@ -438,8 +438,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
           )
           ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
           DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
-        `).catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
-        pipelineStats.alertsCreated++;
+        `)
+          .then(() => { pipelineStats.alertsCreated++; })
+          .catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
       }
     }
   }
