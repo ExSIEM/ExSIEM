@@ -1,0 +1,393 @@
+#!/bin/bash
+# ExSIEM Installer/Uninstaller Correctness Test
+#
+# Tests every bug that has been fixed in install.sh and uninstall.sh.
+# Run as root on Ubuntu 22.04/24.04.
+#
+# Usage: sudo bash installer_test.sh
+# Exit:  0 = all pass, non-zero = failures found
+set -euo pipefail
+
+INSTALL_SH="/home/user/ExSIEM-fixed/install.sh"
+UNINSTALL_SH="/home/user/ExSIEM-fixed/uninstall.sh"
+PASS=0
+FAIL=0
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
+
+log()  { echo -e "${BLUE}[INFO]${NC}  $*"; }
+pass() { echo -e "${GREEN}[PASS]${NC}  $*"; PASS=$(( PASS + 1 )); }
+fail() { echo -e "${RED}[FAIL]${NC}  $*"; FAIL=$(( FAIL + 1 )); }
+step() { echo -e "\n${BOLD}━━━  $*  ━━━${NC}"; }
+
+[[ $EUID -eq 0 ]] || { echo "Run as root: sudo bash $0"; exit 1; }
+
+step "Section 1 — install.sh static analysis"
+
+# ── 1.1  drizzle-kit exit code: must use || pattern, not ; pattern ─────────
+if grep -qP 'npx drizzle-kit push.*;\s*_dk_rc=\$\?' "$INSTALL_SH"; then
+    fail "drizzle-kit: still uses 'cmd; rc=\$?' (broken under set -e)"
+elif grep -q 'npx drizzle-kit push.*|| _dk_rc' "$INSTALL_SH"; then
+    pass "drizzle-kit: uses '|| _dk_rc=\$?' (safe under set -e)"
+else
+    fail "drizzle-kit: exit code capture not found — check init_database()"
+fi
+
+# ── 1.2  git pull → git fetch + reset ────────────────────────────────────
+if grep -qP '^\s+git pull origin main$' "$INSTALL_SH"; then
+    fail "setup_application: still uses 'git pull origin main' (fails on local mods)"
+elif grep -q 'git fetch.*origin main' "$INSTALL_SH" && grep -q 'git reset --hard origin/main' "$INSTALL_SH"; then
+    pass "setup_application: uses git fetch + reset --hard (safe reinstall)"
+else
+    fail "setup_application: expected git fetch + reset --hard not found"
+fi
+
+# ── 1.3  CIDR validation before pg_hba write ─────────────────────────────
+if grep -q 'Skipping invalid CIDR' "$INSTALL_SH"; then
+    pass "setup_database_node: validates CIDR before writing pg_hba.conf"
+else
+    fail "setup_database_node: no CIDR validation — bad input corrupts pg_hba.conf"
+fi
+
+# ── 1.4  SERVICE_USER name validation ─────────────────────────────────────
+if grep -q 'Invalid SERVICE_USER' "$INSTALL_SH"; then
+    pass "create_system_user: validates SERVICE_USER name with regex"
+else
+    fail "create_system_user: no SERVICE_USER name validation"
+fi
+
+# ── 1.5  init.d stop(): safe PIDFILE kill ─────────────────────────────────
+# Old bad pattern: kill $(cat "$PIDFILE")  — dangerous if PIDFILE is empty
+# New safe pattern: read PID, validate non-empty before kill
+if grep -A5 'stop()' "$INSTALL_SH" | grep -q 'kill.*\$(cat.*PIDFILE)'; then
+    fail "init.d stop(): still uses unsafe 'kill \$(cat \$PIDFILE)' — can kill process group"
+else
+    pass "init.d stop(): uses safe PID validation before kill"
+fi
+
+# ── 1.6  init.d stop(): PIDFILE removal is unconditional (always runs) ────
+if grep -A15 'stop()' "$INSTALL_SH" | grep -q 'rm -f.*PIDFILE'; then
+    pass "init.d stop(): PIDFILE cleanup is present"
+else
+    fail "init.d stop(): PIDFILE not cleaned up on stop"
+fi
+
+# ── 1.7  DB_NAME extraction in update script: robust URL parsing ──────────
+# Old: sed 's/.*\/\([^?]*\).*/\1/'  — breaks when password contains '/'
+# New: sed 's|.*@[^/]*/||' | cut -d'?' -f1  — splits on @ to skip user:pass
+if grep -q "sed 's/\.\*\\/\\([^\?]\*\\)\.\*/\\1/'" "$INSTALL_SH"; then
+    fail "exsiem-update: still uses fragile s/.*\\/regex/ for DB_NAME extraction"
+elif grep -F "sed 's|.*@[^/]*/||'" "$INSTALL_SH"; then
+    pass "exsiem-update: uses robust URL parser for DB_NAME"
+elif grep -F "sed 's|.*://[^/]*/||'" "$INSTALL_SH"; then
+    fail "exsiem-update: uses ://[^/]*/ which breaks when password contains '/'"
+else
+    fail "exsiem-update: DB_NAME extraction pattern not found — check manually"
+fi
+
+# ── 1.8  _has_systemd() uses /run/systemd/system ─────────────────────────
+if grep -q '/run/systemd/system' "$INSTALL_SH"; then
+    pass "_has_systemd(): uses /run/systemd/system directory check"
+else
+    fail "_has_systemd(): not using directory check (may hang in restricted VMs)"
+fi
+
+# ── 1.9  DB_PASSWORD is hex-only ──────────────────────────────────────────
+if grep -q 'openssl rand -hex 32' "$INSTALL_SH"; then
+    pass "DB_PASSWORD: generated with openssl rand -hex 32 (SQL-safe)"
+else
+    fail "DB_PASSWORD: not using hex generation — may have special chars that break SQL"
+fi
+
+# ── 1.10  Systemd service has fd limits ───────────────────────────────────
+if grep -q 'LimitNOFILE=1048576' "$INSTALL_SH"; then
+    pass "systemd service: LimitNOFILE=1048576 present"
+else
+    fail "systemd service: missing LimitNOFILE (high-throughput SIEM needs open files)"
+fi
+
+# ── 1.11  .pgpass stored in INSTALL_DIR (not ~/ which may not exist) ──────
+if grep -q 'pgpass_file.*INSTALL_DIR' "$INSTALL_SH"; then
+    pass ".pgpass: stored in \$INSTALL_DIR (service user home)"
+else
+    fail ".pgpass: not in INSTALL_DIR — may fail if home dir doesn't exist"
+fi
+
+# ── 1.12  Node.js symlinks into /usr/local/bin for sudo secure_path ───────
+if grep -q 'ln -sf.*node22.*usr/local/bin/node' "$INSTALL_SH"; then
+    pass "Node.js: symlinks created in /usr/local/bin (sudo secure_path)"
+else
+    fail "Node.js: no /usr/local/bin symlinks — sudo may not find node"
+fi
+
+# ── 1.13  create_system_user has --no-log-init ────────────────────────────
+if grep -q 'no-log-init' "$INSTALL_SH"; then
+    pass "useradd: --no-log-init prevents lastlog failures in containers"
+else
+    fail "useradd: missing --no-log-init"
+fi
+
+# ── 1.14  setup_backup runs pg_dump as service user, not root ─────────────
+# SVC_USER appears on the line *before* pg_dump, so check B5 (before) as well
+if grep -B5 'pg_dump.*-U.*DB_USER' "$INSTALL_SH" | grep -q 'SVC_USER\|SERVICE_USER'; then
+    pass "setup_backup: pg_dump runs as service user (libpq accepts .pgpass)"
+else
+    fail "setup_backup: pg_dump may run as root (libpq rejects other-user .pgpass)"
+fi
+
+# ── 1.15  exsiem-update embeds SERVICE_USER at install time ───────────────
+if grep -q 'SVC_USER=".*SERVICE_USER.*"' "$INSTALL_SH"; then
+    # Should be  SVC_USER="${SERVICE_USER}"  embedded via expanding heredoc
+    pass "exsiem-update: SERVICE_USER embedded at install time"
+elif grep -q 'SVC_USER="\${SERVICE_USER}"' "$INSTALL_SH"; then
+    pass "exsiem-update: SERVICE_USER embedded at install time"
+else
+    fail "exsiem-update: SERVICE_USER may be hardcoded or missing"
+fi
+
+step "Section 2 — uninstall.sh static analysis"
+
+# ── 2.1  rm -rf safety guard ──────────────────────────────────────────────
+if grep -q 'Refusing to remove.*system path' "$UNINSTALL_SH"; then
+    pass "uninstall: rm -rf has safety guard against system paths"
+else
+    fail "uninstall: no safety guard for rm -rf INSTALL_DIR"
+fi
+
+# ── 2.2  limits.conf open-ended sed fixed ────────────────────────────────
+# Old bad: '/# ExSIEM SIEM/,/^$/d'  — deletes everything after the ExSIEM block too
+# New: uses explicit end pattern
+if grep -q "'/# ExSIEM SIEM/,/\^\\$/d'" "$UNINSTALL_SH" 2>/dev/null || \
+   grep -qF "'/# ExSIEM SIEM/,/^\$/d'" "$UNINSTALL_SH" 2>/dev/null; then
+    fail "uninstall: limits.conf sed still uses open-ended /^\$/ — deletes user content"
+else
+    pass "uninstall: limits.conf sed uses explicit end-of-block pattern"
+fi
+
+# ── 2.3  sed has .bak before editing system files ────────────────────────
+if grep -c 'cp /etc/security/limits.conf.*exsiem-bak' "$UNINSTALL_SH" | grep -q '^[2-9]'; then
+    pass "uninstall: limits.conf backed up before sed edit"
+elif [[ $(grep -c 'cp /etc/security/limits.conf.*exsiem-bak' "$UNINSTALL_SH") -ge 2 ]]; then
+    pass "uninstall: limits.conf backed up before sed edit (both locations)"
+else
+    fail "uninstall: limits.conf not backed up before sed edit"
+fi
+
+if grep -q 'cp /etc/sysctl.conf.*exsiem-bak' "$UNINSTALL_SH"; then
+    pass "uninstall: sysctl.conf backed up before sed edit"
+else
+    fail "uninstall: sysctl.conf not backed up before sed edit"
+fi
+
+# ── 2.4  pgrep uses -Ef for ERE alternation ──────────────────────────────
+if grep -q 'pgrep -Ef' "$UNINSTALL_SH"; then
+    pass "uninstall: pgrep uses -Ef for ERE alternation"
+else
+    fail "uninstall: pgrep may not use -Ef (| alternation needs ERE)"
+fi
+
+# ── 2.5  DATABASE_URL parsing handles user:pass@host format ──────────────
+if grep -q "sed 's|postgresql://||'.*sed 's|:.\*||'.*sed 's|@.\*||'" "$UNINSTALL_SH" 2>/dev/null || \
+   grep -q "sed 's|postgresql://||'" "$UNINSTALL_SH"; then
+    pass "uninstall: DATABASE_URL parsing uses multi-sed chain (handles :pass@host)"
+else
+    fail "uninstall: DATABASE_URL parsing may be fragile"
+fi
+
+# ── 2.6  userdel without -r (home dir managed separately) ────────────────
+if grep -q 'userdel "$SERVICE_USER"' "$UNINSTALL_SH" && \
+   ! grep -q 'userdel -r' "$UNINSTALL_SH"; then
+    pass "uninstall: userdel without -r (home/install dir removed separately)"
+else
+    fail "uninstall: userdel may use -r (dangerous if install dir is important)"
+fi
+
+step "Section 3 — runtime behaviour tests"
+
+# ── 3.1  --help exits cleanly ─────────────────────────────────────────────
+set +e
+bash "$INSTALL_SH" --help >/dev/null 2>&1; _rc=$?
+set -e
+if [[ $_rc -eq 0 ]]; then
+    pass "install.sh --help exits 0"
+else
+    fail "install.sh --help exits $_rc (expected 0)"
+fi
+
+set +e
+bash "$UNINSTALL_SH" --help >/dev/null 2>&1; _rc=$?
+set -e
+if [[ $_rc -eq 0 ]]; then
+    pass "uninstall.sh --help exits 0"
+else
+    fail "uninstall.sh --help exits $_rc (expected 0)"
+fi
+
+# ── 3.2  install.sh rejects invalid --mode ────────────────────────────────
+set +e
+timeout 30 bash "$INSTALL_SH" --mode invalid_mode >/dev/null 2>&1; _rc=$?
+set -e
+if [[ $_rc -ne 0 ]]; then
+    pass "install.sh --mode invalid_mode exits non-zero (validation works)"
+else
+    fail "install.sh --mode invalid_mode returned 0 (no validation)"
+fi
+
+# ── 3.3  install.sh ingest mode requires --manager-ip ────────────────────
+set +e
+timeout 30 bash "$INSTALL_SH" --mode ingest --cluster-key testkey999 >/dev/null 2>&1; _rc=$?
+set -e
+if [[ $_rc -ne 0 ]]; then
+    pass "install.sh ingest mode requires --manager-ip"
+else
+    fail "install.sh ingest mode did not enforce --manager-ip requirement"
+fi
+
+# ── 3.4  install.sh ingest mode requires --cluster-key ───────────────────
+set +e
+timeout 30 bash "$INSTALL_SH" --mode ingest --manager-ip 10.0.0.1 >/dev/null 2>&1; _rc=$?
+set -e
+if [[ $_rc -ne 0 ]]; then
+    pass "install.sh ingest mode requires --cluster-key"
+else
+    fail "install.sh ingest mode did not enforce --cluster-key requirement"
+fi
+
+# ── 3.5  CIDR validation: rejects garbage ─────────────────────────────────
+# Test the CIDR regex in isolation (same regex used in install.sh)
+cidr_valid() { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; }
+if cidr_valid "192.168.1.0/24" && cidr_valid "10.0.0.1/32"; then
+    pass "CIDR validation: accepts valid CIDR notation"
+else
+    fail "CIDR validation: rejected valid CIDR"
+fi
+if ! cidr_valid "not-an-ip" && ! cidr_valid "192.168.1.0" && ! cidr_valid "'; DROP TABLE; --"; then
+    pass "CIDR validation: rejects invalid/malicious input"
+else
+    fail "CIDR validation: let invalid input through"
+fi
+
+# ── 3.6  SERVICE_USER validation: rejects bad names ──────────────────────
+svc_valid() { [[ "$1" =~ ^[a-z_][a-z0-9_-]*$ ]]; }
+if svc_valid "exsiem" && svc_valid "my-service" && svc_valid "_svc1"; then
+    pass "SERVICE_USER validation: accepts valid names"
+else
+    fail "SERVICE_USER validation: rejected a valid name"
+fi
+if ! svc_valid "Root" && ! svc_valid "1user" && ! svc_valid "" && ! svc_valid "../etc"; then
+    pass "SERVICE_USER validation: rejects invalid names"
+else
+    fail "SERVICE_USER validation: accepted an invalid name"
+fi
+
+# ── 3.7  DB_NAME URL extraction: handles passwords with slashes ──────────
+extract_dbname() {
+    # Use @-based split: skip past user:pass@host:port/ to get just the dbname.
+    # This handles passwords that contain '/', which breaks ://[^/]*/ matching.
+    echo "$1" | sed 's|.*@[^/]*/||' | cut -d'?' -f1
+}
+if [[ "$(extract_dbname 'postgresql://user:pass@host:5432/mydb')" == "mydb" ]]; then
+    pass "DB_NAME extraction: basic URL"
+else
+    fail "DB_NAME extraction: failed on basic URL"
+fi
+if [[ "$(extract_dbname 'postgresql://user:p/ass@host:5432/mydb?sslmode=require')" == "mydb" ]]; then
+    pass "DB_NAME extraction: password with slash"
+else
+    fail "DB_NAME extraction: failed when password contains '/'"
+fi
+if [[ "$(extract_dbname 'postgresql://user:pass@host:5432/mydb?sslmode=require')" == "mydb" ]]; then
+    pass "DB_NAME extraction: URL with query params"
+else
+    fail "DB_NAME extraction: failed with ?params suffix"
+fi
+
+# ── 3.8  limits.conf sed: explicit end-of-block (not open-ended /^$/) ────
+# Simulate limits.conf cleanup on a scratch file
+tmpconf=$(mktemp)
+cat > "$tmpconf" << 'EOF'
+# System limits
+* soft nofile 1024
+* hard nofile 4096
+
+# ExSIEM SIEM high-throughput limits
+exsiem soft nofile 1048576
+exsiem hard nofile 1048576
+exsiem soft nproc  65536
+exsiem hard nproc  65536
+# User content after ExSIEM block
+myapp soft nofile 65536
+EOF
+
+sed -i '/# ExSIEM SIEM high-throughput limits/,/^exsiem hard nproc.*65536$/d' "$tmpconf"
+
+# Check that the ExSIEM config LINES are gone (not just the word "ExSIEM",
+# which may appear in preserved user comments too).
+if grep -q "^exsiem " "$tmpconf" || grep -q "# ExSIEM SIEM high-throughput limits" "$tmpconf"; then
+    fail "limits.conf cleanup: ExSIEM entries remain after sed"
+elif grep -q "myapp" "$tmpconf"; then
+    pass "limits.conf cleanup: user content after block preserved"
+else
+    fail "limits.conf cleanup: user content was deleted (open-ended sed)"
+fi
+rm -f "$tmpconf"
+
+# ── 3.9  uninstall.sh --force --no-interactive exits cleanly (no service) ─
+# Simulate: uninstall when ExSIEM isn't installed — should exit 0
+set +e
+EXSIEM_INSTALL_DIR="/tmp/exsiem-nonexistent-$$" \
+    bash "$UNINSTALL_SH" --force --no-interactive >/dev/null 2>&1; _rc=$?
+set -e
+if [[ $_rc -eq 0 ]]; then
+    pass "uninstall.sh: exits 0 when ExSIEM is not installed"
+else
+    fail "uninstall.sh: exits $_rc when ExSIEM is not installed (expected 0)"
+fi
+
+# ── 3.10  Bash syntax check ───────────────────────────────────────────────
+if bash -n "$INSTALL_SH" 2>/dev/null; then
+    pass "install.sh: bash syntax check passes"
+else
+    fail "install.sh: bash syntax error detected"
+fi
+if bash -n "$UNINSTALL_SH" 2>/dev/null; then
+    pass "uninstall.sh: bash syntax check passes"
+else
+    fail "uninstall.sh: bash syntax error detected"
+fi
+
+# ── 3.11  ShellCheck (if available) ──────────────────────────────────────
+if command -v shellcheck &>/dev/null; then
+    if shellcheck -S warning "$INSTALL_SH" >/dev/null 2>&1; then
+        pass "install.sh: shellcheck passes (no warnings at warning level)"
+    else
+        sc_count=$(shellcheck -S warning "$INSTALL_SH" 2>&1 | grep -c '^In ' || true)
+        fail "install.sh: shellcheck reports $sc_count issue(s)"
+    fi
+    if shellcheck -S warning "$UNINSTALL_SH" >/dev/null 2>&1; then
+        pass "uninstall.sh: shellcheck passes (no warnings at warning level)"
+    else
+        sc_count=$(shellcheck -S warning "$UNINSTALL_SH" 2>&1 | grep -c '^In ' || true)
+        fail "uninstall.sh: shellcheck reports $sc_count issue(s)"
+    fi
+else
+    echo -e "${YELLOW}[SKIP]${NC}  shellcheck not installed — skipping lint (apt install shellcheck)"
+fi
+
+# ── Summary ───────────────────────────────────────────────────────────────
+echo ""
+echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo -e "${BOLD}  Installer/Uninstaller Test Results${NC}"
+echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo ""
+echo -e "  ${GREEN}PASSED${NC}: $PASS"
+echo -e "  ${RED}FAILED${NC}: $FAIL"
+echo ""
+if [[ $FAIL -eq 0 ]]; then
+    echo -e "  ${GREEN}${BOLD}ALL $PASS CHECKS PASSED${NC}"
+else
+    echo -e "  ${RED}${BOLD}${FAIL} CHECK(S) FAILED${NC}"
+fi
+echo ""
+[[ $FAIL -eq 0 ]]

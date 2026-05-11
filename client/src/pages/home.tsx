@@ -51,7 +51,8 @@ import {
   Server,
   Globe,
   Smartphone,
-  Lock
+  Lock,
+  LifeBuoy
 } from "lucide-react";
 
 interface SystemStatus {
@@ -305,6 +306,13 @@ export default function Home() {
       color: "bg-rose-100 text-rose-600 dark:bg-rose-900/20"
     },
     {
+      title: "Support",
+      description: "Register your installation for support access and view your support tier",
+      icon: LifeBuoy,
+      href: "/support",
+      color: "bg-sky-100 text-sky-600 dark:bg-sky-900/20"
+    },
+    {
       title: "Federated Search",
       description: "Search across multiple ExSIEM instances simultaneously",
       icon: Search,
@@ -484,6 +492,12 @@ export default function Home() {
                   <DropdownMenuItem onClick={() => setShowChangePassword(true)}>
                     <Lock className="mr-2 h-4 w-4" />
                     Change Password
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link href="/mfa-setup" className="flex items-center cursor-pointer">
+                      <KeyRound className="mr-2 h-4 w-4" />
+                      Two-Factor Auth (2FA)
+                    </Link>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => window.location.href = '/api/logout'} className="text-red-600 dark:text-red-400">

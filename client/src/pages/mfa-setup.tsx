@@ -27,12 +27,14 @@ import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
 export default function MFASetup() {
-  const { user } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [verificationCode, setVerificationCode] = useState("");
   const [showBackupCodes, setShowBackupCodes] = useState(false);
   const [copiedCodes, setCopiedCodes] = useState(false);
+  const [generatedSecret, setGeneratedSecret] = useState<{ secret: string; qrCodeUrl: string } | null>(null);
+  const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
   const [showEnterpriseSetup, setShowEnterpriseSetup] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState("");
   const [enterpriseConfig, setEnterpriseConfig] = useState({
@@ -44,26 +46,27 @@ export default function MFASetup() {
     secretKey: ""
   });
 
-  // Redirect if not authenticated
+  // Redirect if not authenticated (wait for auth check to complete first)
   useEffect(() => {
-    if (!user) {
+    if (!authLoading && !user) {
       setTimeout(() => {
-        window.location.href = "/api/login";
+        window.location.href = "/";
       }, 500);
       return;
     }
-  }, [user]);
+  }, [authLoading, user]);
 
   const { data: mfaStatus, isLoading } = useQuery({
     queryKey: ["/api/auth/mfa-status"],
     retry: false,
-  }) as { data?: { enabled?: boolean; secret?: string; qrCodeUrl?: string; backupCodes?: string[] } | null; isLoading: boolean };
+  }) as { data?: { enabled?: boolean; hasSecret?: boolean; qrCodeUrl?: string; backupCodesCount?: number; providers?: any } | null; isLoading: boolean };
 
   const generateSecretMutation = useMutation({
     mutationFn: async () => {
       return apiJson("/api/auth/mfa-generate", "POST");
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
+      setGeneratedSecret({ secret: data.secret, qrCodeUrl: data.qrCodeUrl });
       queryClient.invalidateQueries({ queryKey: ["/api/auth/mfa-status"] });
       toast({
         title: "MFA Secret Generated",
@@ -78,7 +81,7 @@ export default function MFASetup() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = "/";
         }, 500);
         return;
       }
@@ -94,9 +97,11 @@ export default function MFASetup() {
     mutationFn: async (code: string) => {
       return apiJson("/api/auth/mfa-enable", "POST", { code });
     },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/auth/mfa-status"] });
+    onSuccess: (data: any) => {
+      setBackupCodes(data.backupCodes || null);
+      setGeneratedSecret(null);
       setShowBackupCodes(true);
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/mfa-status"] });
       toast({
         title: "MFA Enabled",
         description: "Two-factor authentication has been enabled for your account",
@@ -110,7 +115,7 @@ export default function MFASetup() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = "/";
         }, 500);
         return;
       }
@@ -141,7 +146,7 @@ export default function MFASetup() {
           variant: "destructive",
         });
         setTimeout(() => {
-          window.location.href = "/api/login";
+          window.location.href = "/";
         }, 500);
         return;
       }
@@ -157,7 +162,8 @@ export default function MFASetup() {
     mutationFn: async () => {
       return apiJson("/api/auth/mfa-backup-codes", "POST");
     },
-    onSuccess: (data) => {
+    onSuccess: (data: any) => {
+      setBackupCodes(data.backupCodes || null);
       setShowBackupCodes(true);
       toast({
         title: "Backup Codes Regenerated",
@@ -217,8 +223,8 @@ export default function MFASetup() {
   };
 
   const copyBackupCodes = () => {
-    if (mfaStatus?.backupCodes) {
-      navigator.clipboard.writeText(mfaStatus.backupCodes.join('\n'));
+    if (backupCodes) {
+      navigator.clipboard.writeText(backupCodes.join('\n'));
       setCopiedCodes(true);
       setTimeout(() => setCopiedCodes(false), 2000);
       toast({
@@ -392,7 +398,7 @@ export default function MFASetup() {
               </CardContent>
             </Card>
 
-            {!mfaStatus?.secret ? (
+            {!mfaStatus?.hasSecret && !generatedSecret ? (
               /* Step 1: Generate Secret */
               <Card>
                 <CardHeader>
@@ -465,11 +471,11 @@ export default function MFASetup() {
                   </CardHeader>
                   <CardContent>
                     <div className="text-center space-y-4">
-                      {mfaStatus.qrCodeUrl && (
+                      {(generatedSecret?.qrCodeUrl || mfaStatus?.qrCodeUrl) && (
                         <div className="bg-white p-4 rounded-lg inline-block">
-                          <img 
-                            src={mfaStatus.qrCodeUrl} 
-                            alt="MFA QR Code" 
+                          <img
+                            src={generatedSecret?.qrCodeUrl || mfaStatus?.qrCodeUrl}
+                            alt="MFA QR Code"
                             className="w-48 h-48 mx-auto"
                           />
                         </div>
@@ -478,8 +484,8 @@ export default function MFASetup() {
                         <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
                           Manual Entry Code:
                         </p>
-                        <code className="text-sm font-mono bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded">
-                          {mfaStatus.secret}
+                        <code className="text-sm font-mono bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded break-all">
+                          {generatedSecret?.secret || "—"}
                         </code>
                       </div>
                     </div>
@@ -787,15 +793,15 @@ export default function MFASetup() {
         </Dialog>
 
         {/* Backup Codes */}
-        {(showBackupCodes || mfaStatus?.enabled) && mfaStatus?.backupCodes && (
-          <Card>
+        {backupCodes && backupCodes.length > 0 && (
+          <Card className="mt-6">
             <CardHeader>
               <CardTitle className="flex items-center space-x-2">
                 <Key className="h-5 w-5" />
                 <span>Backup Codes</span>
               </CardTitle>
               <CardDescription>
-                Save these codes in a secure location. You can use them to access your account if you lose your device.
+                Save these codes in a secure location. Each can only be used once if you lose your device.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -805,10 +811,10 @@ export default function MFASetup() {
                     <AlertTriangle className="h-5 w-5 text-yellow-600 mt-0.5" />
                     <div>
                       <h4 className="font-medium text-yellow-800 dark:text-yellow-200">
-                        Important Security Notice
+                        Important — Save These Now
                       </h4>
                       <p className="text-sm text-yellow-700 dark:text-yellow-300 mt-1">
-                        Each backup code can only be used once. Store them securely and don't share them with anyone.
+                        These codes will not be shown again. Each backup code can only be used once.
                       </p>
                     </div>
                   </div>
@@ -828,14 +834,14 @@ export default function MFASetup() {
                       ) : (
                         <Copy className="h-4 w-4" />
                       )}
-                      <span>{copiedCodes ? 'Copied' : 'Copy'}</span>
+                      <span>{copiedCodes ? 'Copied' : 'Copy All'}</span>
                     </Button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {mfaStatus.backupCodes.map((code: string, index: number) => (
+                    {backupCodes.map((code: string, index: number) => (
                       <code
                         key={index}
-                        className="block bg-white dark:bg-gray-700 p-2 rounded border text-center font-mono text-sm"
+                        className="block bg-white dark:bg-gray-700 p-2 rounded border text-center font-mono text-sm tracking-widest"
                       >
                         {code}
                       </code>

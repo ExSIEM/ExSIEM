@@ -71,6 +71,7 @@ import ZeroTrust from "@/pages/zero-trust";
 import ClusterManagement from "@/pages/cluster-management";
 import FleetDashboard from "@/pages/fleet-dashboard";
 import UpdateCenter from "@/pages/update-center";
+import SupportPage from "@/pages/support";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -172,6 +173,7 @@ function Router() {
       <Route path="/network-flow" component={NetworkFlow} />
       <Route path="/deception" component={Deception} />
       <Route path="/federated-search" component={FederatedSearch} />
+      <Route path="/support" component={SupportPage} />
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
       <Route path="/attack-chains" component={AttackChains} />

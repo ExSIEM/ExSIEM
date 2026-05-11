@@ -39,6 +39,7 @@ DB_PORT_REMOTE="5432"
 AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
+OFFLINE_MODE=false      # --offline disables phone-home for air-gapped installs
 
 # ── Argument parser ────────────────────────────────────────────────────────────
 parse_args() {
@@ -50,6 +51,7 @@ parse_args() {
             --db-user)       DB_USER="$2";           shift 2 ;;
             --service-user)  SERVICE_USER="$2";      shift 2 ;;
             --mode)          DEPLOY_MODE="$2";       shift 2 ;;
+            --offline)       OFFLINE_MODE=true;  shift ;;  # disable phone-home
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
             --manager-port)  MANAGER_PORT="$2";      shift 2 ;;
             --node-name)     NODE_NAME="$2";         shift 2 ;;
@@ -65,6 +67,8 @@ parse_args() {
                 echo "  --db-name <name>          Database name         (default: exsiem_db)"
                 echo "  --db-user <user>          DB user               (default: exsiem_user)"
                 echo "  --service-user <u>        System user           (default: exsiem)"
+                echo "  --offline                 Disable phone-home / registration ping"
+                echo "                            (use for air-gapped / no-internet installs)"
                 echo ""
                 echo "Deployment mode options:"
                 echo "  --mode <mode>             standalone | manager | ingest | database"
@@ -110,7 +114,9 @@ on_error() {
 trap 'on_error $LINENO' ERR
 
 # Service helpers — work with systemd (real Ubuntu) and without (containers/CI)
-_has_systemd() { command -v systemctl &>/dev/null && systemctl is-system-running 2>/dev/null | grep -qE "running|degraded|starting"; }
+# Check for the systemd runtime directory — more reliable than is-system-running,
+# which can hang or return "offline" in restricted VMs and containers.
+_has_systemd() { command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; }
 
 svc_start() {
     if _has_systemd; then
@@ -349,6 +355,13 @@ install_nodejs() {
                 local node_dir
                 node_dir=$(dirname "$node_candidate")
                 export PATH="$node_dir:$PATH"
+                # If node is in a non-standard path (e.g. /opt/node22/bin), symlink into
+                # /usr/local/bin so sudo's secure_path can find node/npm/npx
+                if [[ "$node_dir" != /usr/bin && "$node_dir" != /usr/local/bin && "$node_dir" != /snap/bin ]]; then
+                    ln -sf "$node_dir/node" /usr/local/bin/node 2>/dev/null || true
+                    ln -sf "$node_dir/npm"  /usr/local/bin/npm  2>/dev/null || true
+                    ln -sf "$node_dir/npx"  /usr/local/bin/npx  2>/dev/null || true
+                fi
                 # Install pm2 via the found npm (skip if already installed)
                 local node_dir_local
                 node_dir_local=$(dirname "$node_candidate")
@@ -398,6 +411,10 @@ install_nodejs() {
                 rm -f "$node_tar"
                 if [[ -x /opt/node22/bin/node ]]; then
                     export PATH="/opt/node22/bin:$PATH"
+                    # Symlink into /usr/local/bin so sudo's secure_path can find node/npm/npx
+                    ln -sf /opt/node22/bin/node /usr/local/bin/node 2>/dev/null || true
+                    ln -sf /opt/node22/bin/npm  /usr/local/bin/npm  2>/dev/null || true
+                    ln -sf /opt/node22/bin/npx  /usr/local/bin/npx  2>/dev/null || true
                     installed=true
                 fi
             fi
@@ -455,8 +472,8 @@ setup_database_node() {
     svc_start postgresql
     svc_enable postgresql
 
-    # Generate a DB password
-    DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
+    # hex-only: safe in SQL without quoting, no chars need escaping
+    DB_PASSWORD=$(openssl rand -hex 32)
 
     # Terminate existing connections and clean up
     sudo -u postgres psql -c \
@@ -493,6 +510,12 @@ SQL
             client_ip="${client_ip// /}"   # trim whitespace
             # Append /32 if no CIDR suffix
             [[ "$client_ip" != */* ]] && client_ip="${client_ip}/32"
+            # Validate the IP/CIDR before writing to pg_hba — malformed entries
+            # break PostgreSQL startup (the file is parsed at reload/restart).
+            if [[ ! "$client_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; then
+                print_warning "Skipping invalid CIDR '${client_ip}' in ALLOWED_DB_CLIENTS"
+                continue
+            fi
             # Idempotent — only add if not already present
             if ! grep -q "$client_ip" "$pg_hba" 2>/dev/null; then
                 echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
@@ -584,20 +607,31 @@ install_nginx() {
 # ── Service user ───────────────────────────────────────────────────────────────
 create_system_user() {
     print_step "Service user"
+    # Validate name: lowercase letters, digits, underscore, hyphen; must start with letter or _
+    [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || \
+        { print_error "Invalid SERVICE_USER '${SERVICE_USER}': use lowercase letters, digits, _ or -"; exit 1; }
     if ! id "$SERVICE_USER" &>/dev/null; then
-        useradd --system --shell /bin/bash \
+        # --no-log-init avoids lastlog/wtmp init failures common in containers/VMs
+        useradd --system --no-log-init --shell /bin/bash \
                 --home-dir "$INSTALL_DIR" --create-home "$SERVICE_USER"
         print_success "User '$SERVICE_USER' created"
     else
         print_success "User '$SERVICE_USER' already exists"
     fi
+    # Always ensure the install directory exists with correct ownership.
+    # useradd skips home creation if the directory already exists (reinstall case),
+    # so we enforce it explicitly.
+    mkdir -p "$INSTALL_DIR"
+    chown "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
+    chmod 750 "$INSTALL_DIR"
 }
 
 # ── Database ───────────────────────────────────────────────────────────────────
 setup_database() {
     print_step "Database"
 
-    DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/\n')
+    # hex-only: safe in SQL without quoting, no chars need escaping
+    DB_PASSWORD=$(openssl rand -hex 32)
 
     # Terminate any live connections so DROP ROLE succeeds on reinstall
     sudo -u postgres psql -c \
@@ -629,7 +663,7 @@ SQL
     # Write .pgpass so subsequent psql/pg_dump calls don't need -W
     # Format: hostname:port:database:username:password
     local pgpass_file
-    pgpass_file=$(eval echo "~${SERVICE_USER}/.pgpass")
+    pgpass_file="${INSTALL_DIR}/.pgpass"  # service user home == INSTALL_DIR
     mkdir -p "$(dirname "$pgpass_file")" 2>/dev/null || true
     printf 'localhost:5432:%s:%s:%s\n' "${DB_NAME}" "${DB_USER}" "${DB_PASSWORD}" \
         > "$pgpass_file"
@@ -659,7 +693,9 @@ setup_application() {
     if [[ -d "$INSTALL_DIR/.git" ]]; then
         print_status "Updating existing installation..."
         cd "$INSTALL_DIR"
-        git pull origin main
+        # reset --hard avoids merge-conflict failures when local files differ
+        git fetch --depth=1 origin main
+        git reset --hard origin/main
     elif [[ -f "$repo_root/package.json" ]] && \
          grep -q '"exsiem"' "$repo_root/package.json" 2>/dev/null; then
         print_status "Installing from downloaded source..."
@@ -677,7 +713,15 @@ setup_application() {
 
     chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
 
-    if [[ ! -d "$INSTALL_DIR/node_modules" ]]; then
+    # Always regenerate node_modules/.bin symlinks — rsync can copy the package
+    # dirs but nested node_modules (e.g. vite's own esbuild) may lack bin/ dirs,
+    # making symlinks in .bin dangle. npm install --prefer-offline rebuilds .bin
+    # correctly from the already-present packages without hitting the network.
+    if [[ -d "$INSTALL_DIR/node_modules" ]]; then
+        print_status "Rebuilding node_modules/.bin symlinks..."
+        sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm install --prefer-offline --ignore-scripts 2>/dev/null || \
+            print_warning "Could not rebuild .bin symlinks — build may fail if tools are missing"
+    else
         print_status "Installing dependencies (this may take a few minutes)..."
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" npm ci 2>&1; then
             print_error "npm ci failed — check npm output above."
@@ -688,8 +732,6 @@ setup_application() {
         [[ -d "$INSTALL_DIR/node_modules" ]] || \
             { print_error "npm ci reported success but node_modules is missing."; exit 1; }
         print_success "Dependencies installed"
-    else
-        print_status "Dependencies already present — skipping npm install"
     fi
 
     if [[ ! -f "$INSTALL_DIR/dist/index.js" ]]; then
@@ -712,9 +754,11 @@ setup_application() {
 create_env_config() {
     print_step "Configuration"
 
-    local session_secret field_enc_key cpu_count db_pool_max
+    local session_secret field_enc_key cpu_count db_pool_max install_id
     session_secret=$(openssl rand -base64 64 | tr -d '\n')
     field_enc_key=$(openssl rand -base64 32 | tr -d '\n')
+    # Stable UUID that identifies this installation (used for support registration)
+    install_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null || openssl rand -hex 16)
     cpu_count=$(nproc 2>/dev/null || echo 4)
     # 12 pool connections per worker; minimum 40
     db_pool_max=$(( cpu_count * 12 > 40 ? cpu_count * 12 : 40 ))
@@ -735,6 +779,14 @@ HOST=0.0.0.0
 COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+
+# ── Registration & phone-home ─────────────────────────────────────────────────
+# EXSIEM_OFFLINE=true disables all outbound registration pings (air-gapped mode).
+EXSIEM_OFFLINE=${OFFLINE_MODE}
+EXSIEM_INSTALL_ID=${install_id}
+# Set EXSIEM_REGISTRATION_URL to your webhook/CRM endpoint to receive install registrations.
+# Example: https://hooks.zapier.com/hooks/catch/XXXXX/YYYYY/
+EXSIEM_REGISTRATION_URL=
 
 # ── Distributed cluster (unused in standalone) ────────────────────────────────
 # AI_ENDPOINTS=http://ai1:11434/v1,http://ai2:11434/v1
@@ -797,6 +849,9 @@ COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 CLUSTER_KEY=${CLUSTER_KEY}
+EXSIEM_OFFLINE=${OFFLINE_MODE}
+EXSIEM_INSTALL_ID=${install_id}
+EXSIEM_REGISTRATION_URL=
 EOF
 
             if [[ -n "$AI_ENDPOINTS" ]]; then
@@ -845,7 +900,7 @@ EXSIEM_MODE=ingest
 EXSIEM_MANAGER_URL=http://${MANAGER_IP}:${MANAGER_PORT}
 EXSIEM_NODE_NAME=${NODE_NAME}
 CLUSTER_KEY=${CLUSTER_KEY}
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/exsiem_db
+DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${db_host}:${db_port}/${DB_NAME}
 SESSION_SECRET=${session_secret}
 FIELD_ENCRYPTION_KEY=${field_enc_key}
 PORT=${APP_PORT}
@@ -853,6 +908,9 @@ HOST=0.0.0.0
 COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+EXSIEM_OFFLINE=${OFFLINE_MODE}
+EXSIEM_INSTALL_ID=${install_id}
+EXSIEM_REGISTRATION_URL=
 EOF
             ;;
 
@@ -889,10 +947,12 @@ init_database() {
 
     # --force auto-approves sequence/table drop-recreate statements that drizzle-kit
     # flags as destructive when pushing to a partially-initialized or re-used database.
+    # Use || to capture exit code — "cmd; rc=$?" silently drops rc under set -e.
+    local _dk_rc=0
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
-        npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1; _dk_rc=$?
+        npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
     cat /tmp/drizzle-push.log
     if [[ $_dk_rc -ne 0 ]]; then
         print_error "drizzle-kit push failed (exit $_dk_rc) — see /tmp/drizzle-push.log"
@@ -905,7 +965,7 @@ init_database() {
 setup_mock_ai() {
     # Ensure log dir exists before anything tries to write to it
     mkdir -p /var/log/exsiem
-    chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem 2>/dev/null || true
+    chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem 2>/dev/null || true
     chmod 755 /var/log/exsiem
 
     # Only install if no real AI key is configured
@@ -1021,6 +1081,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=${INSTALL_DIR} /var/log/exsiem /tmp
+LimitNOFILE=1048576
+LimitNPROC=65536
 
 [Install]
 WantedBy=multi-user.target
@@ -1089,8 +1151,19 @@ start() {
 }
 
 stop() {
-    [[ -f "\$PIDFILE" ]] && kill \$(cat "\$PIDFILE") 2>/dev/null; rm -f "\$PIDFILE"
-    [[ -f "\$MOCK_PIDFILE" ]] && kill \$(cat "\$MOCK_PIDFILE") 2>/dev/null; rm -f "\$MOCK_PIDFILE"
+    # Read PID before killing — an empty PIDFILE passed to kill sends SIGTERM
+    # to the shell's entire process group, which can kill unrelated processes.
+    local _p
+    if [[ -f "\$PIDFILE" ]]; then
+        _p=\$(cat "\$PIDFILE" 2>/dev/null)
+        [[ -n "\$_p" ]] && kill "\$_p" 2>/dev/null || true
+        rm -f "\$PIDFILE"
+    fi
+    if [[ -f "\$MOCK_PIDFILE" ]]; then
+        _p=\$(cat "\$MOCK_PIDFILE" 2>/dev/null)
+        [[ -n "\$_p" ]] && kill "\$_p" 2>/dev/null || true
+        rm -f "\$MOCK_PIDFILE"
+    fi
     pkill -f "node.*dist/index.js" 2>/dev/null || true
     pkill -f "node.*mock-ai-server.js" 2>/dev/null || true
 }
@@ -1192,8 +1265,10 @@ NGINX
 # ── Log rotation ───────────────────────────────────────────────────────────────
 setup_log_rotation() {
     mkdir -p /var/log/exsiem
-    chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
+    chown -R "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem
+    chmod 755 /var/log/exsiem
     mkdir -p /var/log/exsiem-installer
+    chown root:root /var/log/exsiem-installer
     chmod 755 /var/log/exsiem-installer
 
     cat > /etc/logrotate.d/exsiem <<EOF
@@ -1226,18 +1301,25 @@ EOF
 # ── Daily backup ───────────────────────────────────────────────────────────────
 setup_backup() {
     mkdir -p /opt/exsiem-backup
+    # Root-only: backup dir contains DB dumps and .env copies
+    chown root:root /opt/exsiem-backup
+    chmod 750 /opt/exsiem-backup
 
-    # Use an unquoted heredoc so DB_NAME / INSTALL_DIR expand into the script
+    # Use an unquoted heredoc so DB_NAME / INSTALL_DIR / SERVICE_USER expand into the script
     cat > /opt/exsiem-backup/backup.sh <<EOF
 #!/bin/bash
 set -e
 DIR="/opt/exsiem-backup"
 NAME="exsiem_\$(date +%Y%m%d_%H%M%S)"
 DB_NAME="${DB_NAME}"
+DB_USER="${DB_USER}"
 INSTALL_DIR="${INSTALL_DIR}"
+SVC_USER="${SERVICE_USER}"
 mkdir -p "\$DIR/\$NAME"
-# Use .pgpass if available so pg_dump doesn't prompt for a password
-PGPASSFILE="\$INSTALL_DIR/.pgpass" pg_dump -U ${DB_USER} -h localhost "\$DB_NAME" \
+# pg_dump runs as the service user so it can use its ~/.pgpass (mode 600, correct owner).
+# Root cannot use a .pgpass owned by another user — libpq rejects it.
+sudo -u "\$SVC_USER" PGPASSFILE="\$INSTALL_DIR/.pgpass" \
+    pg_dump -U "\$DB_USER" -h localhost "\$DB_NAME" \
     > "\$DIR/\$NAME/database.sql" 2>/dev/null || \
     sudo -u postgres pg_dump "\$DB_NAME" > "\$DIR/\$NAME/database.sql"
 cp "\$INSTALL_DIR/.env" "\$DIR/\$NAME/" 2>/dev/null || true
@@ -1253,15 +1335,20 @@ EOF
 
 # ── exsiem-update helper ───────────────────────────────────────────────────────
 create_update_script() {
-    cat > /usr/local/bin/exsiem-update <<'UPDATEEOF'
+    # Write the service user as a constant at the top (expand at install time),
+    # then append the rest of the script without expansion.
+    cat > /usr/local/bin/exsiem-update <<EOF
 #!/bin/bash
 # ExSIEM Safe Update Script
 # Preserves: .env, DB data, custom rules/parsers/playbooks, all user configurations
 # Never wipes customer data. Always creates a rollback point before updating.
 set -euo pipefail
 
-INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
+SVC_USER="${SERVICE_USER}"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
 SERVICE="exsiem"
+EOF
+    cat >> /usr/local/bin/exsiem-update <<'UPDATEEOF'
 BACKUP_ROOT="/opt/exsiem-backups"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BACKUP_DIR="${BACKUP_ROOT}/pre-update-${TIMESTAMP}"
@@ -1295,7 +1382,10 @@ git rev-parse HEAD > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
 git log --oneline -1 > "$BACKUP_DIR/git-log.txt" 2>/dev/null || true
 
 # DB dump (schema only — data stays in PostgreSQL, no wipe risk)
-DB_NAME=$(grep "^DATABASE_URL" "$INSTALL_DIR/.env" 2>/dev/null | sed 's/.*\/\([^?]*\).*/\1/' | head -1)
+# Strip scheme://user:pass@host:port/ then drop any ?params — handles passwords
+# that contain '/', which breaks the simpler s/.*\/// regex.
+DB_NAME=$(grep "^DATABASE_URL=" "$INSTALL_DIR/.env" 2>/dev/null \
+    | sed 's|.*@[^/]*/||' | cut -d'?' -f1 | head -1)
 if [[ -n "$DB_NAME" ]]; then
     log "Backing up DB schema to $BACKUP_DIR/schema.sql..."
     sudo -u postgres pg_dump --schema-only "$DB_NAME" > "$BACKUP_DIR/schema.sql" 2>/dev/null || \
@@ -1308,6 +1398,14 @@ echo "$TIMESTAMP" > /tmp/exsiem-last-update-timestamp
 # ── Step 2: Fetch new code without touching customer files ─────────────────────
 log "Fetching latest ExSIEM code..."
 cd "$INSTALL_DIR"
+
+# If installed from local source (rsync), the .git dir won't be present.
+# Initialize the repo and set the remote so git-based updates work.
+if [[ ! -d "$INSTALL_DIR/.git" ]]; then
+    warn "No git repo found in $INSTALL_DIR — initializing from GitHub..."
+    git init 2>/dev/null
+    git remote add origin "https://github.com/Arkus626/ExSIEM-fixed.git" 2>/dev/null || true
+fi
 
 # Stash any local modifications (customer may have edited files)
 STASHED=0
@@ -1339,18 +1437,37 @@ fi
 
 # ── Step 3: Install dependencies (only what changed) ──────────────────────────
 log "Updating dependencies..."
-sudo -u exsiem HOME="$INSTALL_DIR" npm ci --prefer-offline 2>/dev/null || \
-    sudo -u exsiem HOME="$INSTALL_DIR" npm install 2>/dev/null || \
-    die "npm install failed — check disk space and network"
+# npm ci deletes and reinstalls node_modules from scratch. If the registry is
+# unreachable (air-gapped, proxy with self-signed cert, etc.) it leaves
+# node_modules in a broken state. We back up node_modules, run npm, and
+# restore if the result is broken (missing build tools like vite/esbuild).
+_nm="$INSTALL_DIR/node_modules"
+_nm_bak="/tmp/exsiem-nm-backup"
+if [[ -d "$_nm" ]]; then
+    log "Snapshotting node_modules before npm..."
+    rm -rf "$_nm_bak" && cp -a "$_nm" "$_nm_bak" 2>/dev/null || true
+fi
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm ci --prefer-offline 2>/dev/null || \
+    sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm install 2>/dev/null || true
+# Validate: vite and esbuild must be present for the build to succeed
+if [[ ! -x "$_nm/.bin/vite" && ! -f "$_nm/vite/bin/vite.js" ]]; then
+    if [[ -d "$_nm_bak" ]]; then
+        warn "npm left build tools missing — restoring node_modules from snapshot"
+        rm -rf "$_nm" && cp -a "$_nm_bak" "$_nm" 2>/dev/null || true
+        chown -R "$SVC_USER":"$SVC_USER" "$_nm" 2>/dev/null || true
+    fi
+fi
+rm -rf "$_nm_bak" 2>/dev/null || true
+unset _nm _nm_bak
 
 # ── Step 4: Build ─────────────────────────────────────────────────────────────
 log "Building application..."
-sudo -u exsiem HOME="$INSTALL_DIR" npm run build || die "Build failed — rolled back to previous version"
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build || die "Build failed — rolled back to previous version"
 
 # ── Step 5: DB migration (safe — additive only, never drops columns) ───────────
 log "Running database migrations (additive only — no data loss)..."
 # drizzle-kit push without --force = safe: only adds new tables/columns, never drops
-sudo -u exsiem HOME="$INSTALL_DIR" npx drizzle-kit push 2>/dev/null || \
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npx drizzle-kit push 2>/dev/null || \
     warn "Migration skipped or had warnings — service will still start"
 
 # ── Step 6: Restart service ───────────────────────────────────────────────────
@@ -1392,12 +1509,15 @@ fi
 UPDATEEOF
 
     # ── Rollback script ────────────────────────────────────────────────────
-    cat > /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
+    cat > /usr/local/bin/exsiem-rollback <<EOF
 #!/bin/bash
 # ExSIEM Rollback — restores a previous version without touching DB data
 set -euo pipefail
-INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
+SVC_USER="${SERVICE_USER}"
+INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
 BACKUP_ROOT="/opt/exsiem-backups"
+EOF
+    cat >> /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; BOLD='\033[1m'; NC='\033[0m'
 
 [[ $EUID -ne 0 ]] && { echo "Run as root: sudo exsiem-rollback <timestamp>"; exit 1; }
@@ -1423,8 +1543,8 @@ fi
 cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 
 # Rebuild from old code
-sudo -u exsiem HOME="$INSTALL_DIR" npm ci 2>/dev/null || true
-sudo -u exsiem HOME="$INSTALL_DIR" npm run build 2>/dev/null || true
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm ci 2>/dev/null || true
+sudo -u "$SVC_USER" HOME="$INSTALL_DIR" npm run build 2>/dev/null || true
 
 systemctl start exsiem 2>/dev/null || true
 sleep 5
@@ -1434,7 +1554,7 @@ ROLLBACKEOF
 
     chmod +x /usr/local/bin/exsiem-update
     chmod +x /usr/local/bin/exsiem-rollback
-    log "Update and rollback scripts created"
+    print_success "Update and rollback scripts created"
 }
 
 # ── Final summary ──────────────────────────────────────────────────────────────
