@@ -671,7 +671,10 @@ remove_database() {
     # Remove ExSIEM limits.conf entries (second location — from database removal path)
     if [[ -f /etc/security/limits.conf ]] && grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
         cp /etc/security/limits.conf /etc/security/limits.conf.exsiem-bak 2>/dev/null || true
-        sed -i '/# ExSIEM SIEM/,/^$/d' /etc/security/limits.conf
+        # Use an explicit end-of-block marker — the open-ended /^$/d would delete
+        # any content a user added after the ExSIEM block.
+        sed -i '/# ExSIEM SIEM high-throughput limits/,/^exsiem hard nproc.*65536$/d' \
+            /etc/security/limits.conf
         print_info "Removed ExSIEM limits from /etc/security/limits.conf"
     fi
     

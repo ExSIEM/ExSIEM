@@ -506,6 +506,12 @@ SQL
             client_ip="${client_ip// /}"   # trim whitespace
             # Append /32 if no CIDR suffix
             [[ "$client_ip" != */* ]] && client_ip="${client_ip}/32"
+            # Validate the IP/CIDR before writing to pg_hba — malformed entries
+            # break PostgreSQL startup (the file is parsed at reload/restart).
+            if [[ ! "$client_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; then
+                print_warning "Skipping invalid CIDR '${client_ip}' in ALLOWED_DB_CLIENTS"
+                continue
+            fi
             # Idempotent — only add if not already present
             if ! grep -q "$client_ip" "$pg_hba" 2>/dev/null; then
                 echo "host    all    all    ${client_ip}    md5" >> "$pg_hba"
@@ -597,6 +603,9 @@ install_nginx() {
 # ── Service user ───────────────────────────────────────────────────────────────
 create_system_user() {
     print_step "Service user"
+    # Validate name: lowercase letters, digits, underscore, hyphen; must start with letter or _
+    [[ "$SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || \
+        { print_error "Invalid SERVICE_USER '${SERVICE_USER}': use lowercase letters, digits, _ or -"; exit 1; }
     if ! id "$SERVICE_USER" &>/dev/null; then
         # --no-log-init avoids lastlog/wtmp init failures common in containers/VMs
         useradd --system --no-log-init --shell /bin/bash \
@@ -680,7 +689,9 @@ setup_application() {
     if [[ -d "$INSTALL_DIR/.git" ]]; then
         print_status "Updating existing installation..."
         cd "$INSTALL_DIR"
-        git pull origin main
+        # reset --hard avoids merge-conflict failures when local files differ
+        git fetch --depth=1 origin main
+        git reset --hard origin/main
     elif [[ -f "$repo_root/package.json" ]] && \
          grep -q '"exsiem"' "$repo_root/package.json" 2>/dev/null; then
         print_status "Installing from downloaded source..."
@@ -916,10 +927,12 @@ init_database() {
 
     # --force auto-approves sequence/table drop-recreate statements that drizzle-kit
     # flags as destructive when pushing to a partially-initialized or re-used database.
+    # Use || to capture exit code — "cmd; rc=$?" silently drops rc under set -e.
+    local _dk_rc=0
     sudo -u "$SERVICE_USER" -E HOME="$INSTALL_DIR" \
         PATH="$INSTALL_DIR/node_modules/.bin:$PATH" \
         PGPASSFILE="$pgpass_file" \
-        npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1; _dk_rc=$?
+        npx drizzle-kit push --force >/tmp/drizzle-push.log 2>&1 || _dk_rc=$?
     cat /tmp/drizzle-push.log
     if [[ $_dk_rc -ne 0 ]]; then
         print_error "drizzle-kit push failed (exit $_dk_rc) — see /tmp/drizzle-push.log"
@@ -1118,8 +1131,19 @@ start() {
 }
 
 stop() {
-    [[ -f "\$PIDFILE" ]] && kill \$(cat "\$PIDFILE") 2>/dev/null; rm -f "\$PIDFILE"
-    [[ -f "\$MOCK_PIDFILE" ]] && kill \$(cat "\$MOCK_PIDFILE") 2>/dev/null; rm -f "\$MOCK_PIDFILE"
+    # Read PID before killing — an empty PIDFILE passed to kill sends SIGTERM
+    # to the shell's entire process group, which can kill unrelated processes.
+    local _p
+    if [[ -f "\$PIDFILE" ]]; then
+        _p=\$(cat "\$PIDFILE" 2>/dev/null)
+        [[ -n "\$_p" ]] && kill "\$_p" 2>/dev/null || true
+        rm -f "\$PIDFILE"
+    fi
+    if [[ -f "\$MOCK_PIDFILE" ]]; then
+        _p=\$(cat "\$MOCK_PIDFILE" 2>/dev/null)
+        [[ -n "\$_p" ]] && kill "\$_p" 2>/dev/null || true
+        rm -f "\$MOCK_PIDFILE"
+    fi
     pkill -f "node.*dist/index.js" 2>/dev/null || true
     pkill -f "node.*mock-ai-server.js" 2>/dev/null || true
 }
@@ -1338,7 +1362,10 @@ git rev-parse HEAD > "$BACKUP_DIR/git-commit.txt" 2>/dev/null || true
 git log --oneline -1 > "$BACKUP_DIR/git-log.txt" 2>/dev/null || true
 
 # DB dump (schema only — data stays in PostgreSQL, no wipe risk)
-DB_NAME=$(grep "^DATABASE_URL" "$INSTALL_DIR/.env" 2>/dev/null | sed 's/.*\/\([^?]*\).*/\1/' | head -1)
+# Strip scheme://user:pass@host:port/ then drop any ?params — handles passwords
+# that contain '/', which breaks the simpler s/.*\/// regex.
+DB_NAME=$(grep "^DATABASE_URL=" "$INSTALL_DIR/.env" 2>/dev/null \
+    | sed 's|.*@[^/]*/||' | cut -d'?' -f1 | head -1)
 if [[ -n "$DB_NAME" ]]; then
     log "Backing up DB schema to $BACKUP_DIR/schema.sql..."
     sudo -u postgres pg_dump --schema-only "$DB_NAME" > "$BACKUP_DIR/schema.sql" 2>/dev/null || \
