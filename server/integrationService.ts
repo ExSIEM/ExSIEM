@@ -175,7 +175,7 @@ export async function sendSlackNotification(
 
     return { success: true, provider: 'slack' };
   } catch (error) {
-    return { success: false, provider: 'slack', error: (error as Error).message };
+    return { success: false, provider: 'slack', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -218,7 +218,7 @@ export async function sendDiscordNotification(
 
     return { success: true, provider: 'discord' };
   } catch (error) {
-    return { success: false, provider: 'discord', error: (error as Error).message };
+    return { success: false, provider: 'discord', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -267,7 +267,7 @@ export async function sendTeamsNotification(
 
     return { success: true, provider: 'teams' };
   } catch (error) {
-    return { success: false, provider: 'teams', error: (error as Error).message };
+    return { success: false, provider: 'teams', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -306,7 +306,7 @@ ${escapeMarkdown(payload.message)}
 
     return { success: true, provider: 'telegram' };
   } catch (error) {
-    return { success: false, provider: 'telegram', error: (error as Error).message };
+    return { success: false, provider: 'telegram', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -353,7 +353,7 @@ export async function sendMattermostNotification(
 
     return { success: true, provider: 'mattermost' };
   } catch (error) {
-    return { success: false, provider: 'mattermost', error: (error as Error).message };
+    return { success: false, provider: 'mattermost', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -390,7 +390,7 @@ export async function sendCustomWebhook(
 
     return { success: true, provider: 'custom_webhook' };
   } catch (error) {
-    return { success: false, provider: 'custom_webhook', error: (error as Error).message };
+    return { success: false, provider: 'custom_webhook', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -438,7 +438,7 @@ export async function sendPagerDutyNotification(
 
     return { success: true, provider: 'pagerduty' };
   } catch (error) {
-    return { success: false, provider: 'pagerduty', error: (error as Error).message };
+    return { success: false, provider: 'pagerduty', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -485,7 +485,7 @@ export async function sendOpsGenieNotification(
 
     return { success: true, provider: 'opsgenie' };
   } catch (error) {
-    return { success: false, provider: 'opsgenie', error: (error as Error).message };
+    return { success: false, provider: 'opsgenie', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -534,7 +534,7 @@ export async function sendServiceNowNotification(
 
     return { success: true, provider: 'servicenow' };
   } catch (error) {
-    return { success: false, provider: 'servicenow', error: (error as Error).message };
+    return { success: false, provider: 'servicenow', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -606,7 +606,7 @@ export async function sendJiraNotification(
 
     return { success: true, provider: 'jira' };
   } catch (error) {
-    return { success: false, provider: 'jira', error: (error as Error).message };
+    return { success: false, provider: 'jira', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -647,7 +647,7 @@ export async function sendNtfyNotification(
 
     return { success: true, provider: 'ntfy' };
   } catch (error) {
-    return { success: false, provider: 'ntfy', error: (error as Error).message };
+    return { success: false, provider: 'ntfy', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -682,7 +682,7 @@ export async function sendGoogleChatNotification(
     if (!response.ok) throw new Error(`Google Chat API error: ${response.status}`);
     return { success: true, provider: 'google_chat' };
   } catch (error) {
-    return { success: false, provider: 'google_chat', error: (error as Error).message };
+    return { success: false, provider: 'google_chat', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -712,7 +712,7 @@ export async function sendVictorOpsNotification(
     if (!response.ok) throw new Error(`VictorOps API error: ${response.status}`);
     return { success: true, provider: 'victorops' };
   } catch (error) {
-    return { success: false, provider: 'victorops', error: (error as Error).message };
+    return { success: false, provider: 'victorops', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -751,7 +751,7 @@ export async function sendSplunkHECNotification(
     if (!response.ok) throw new Error(`Splunk HEC error: ${response.status}`);
     return { success: true, provider: 'splunk_hec' };
   } catch (error) {
-    return { success: false, provider: 'splunk_hec', error: (error as Error).message };
+    return { success: false, provider: 'splunk_hec', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -796,7 +796,7 @@ export async function sendEmailNotification(
     return { success: true, provider: 'email_smtp' };
   } catch (error) {
     intLog.error('Email notification error:', { error: (error as any)?.message });
-    return { success: false, provider: 'email_smtp', error: (error as Error).message };
+    return { success: false, provider: 'email_smtp', error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -897,7 +897,7 @@ export async function sendNotificationToAllIntegrations(
 
         results.push(result);
       } catch (error) {
-        results.push({ success: false, provider: connector.provider, error: (error as Error).message });
+        results.push({ success: false, provider: connector.provider, error: error instanceof Error ? error.message : String(error) });
       }
     }
   } catch (error) {

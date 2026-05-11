@@ -139,7 +139,7 @@ export function initAILoadBalancer(): void {
     runHealthChecks().catch((err) =>
       poolLog.error("Health check error:", { error: err?.message })
     );
-  }, 60_000);
+  }, 60_000).unref();
 }
 
 export function getAIEndpoint(): string | null {
