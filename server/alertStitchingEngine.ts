@@ -490,7 +490,7 @@ export function startAlertStitching(): void {
   }
 
   // First run after 15 seconds
-  setTimeout(cycle, 15_000);
+  setTimeout(cycle, 15_000).unref();
   stitchTimer = setInterval(cycle, STITCH_CYCLE_MS);
   stitchTimer.unref();
 

@@ -607,10 +607,10 @@ export function startAttackChainAnalyzer(): void {
       log.error("[attack-chain] Cycle error:", { error: (err as any)?.message });
     }
 
-    analyzerTimer = setTimeout(cycle, ANALYSIS_INTERVAL_MS);
+    analyzerTimer = setTimeout(cycle, ANALYSIS_INTERVAL_MS).unref();
   }
 
-  analyzerTimer = setTimeout(cycle, 10_000); // start after 10s
+  analyzerTimer = setTimeout(cycle, 10_000).unref(); // start after 10s
   log.info("[attack-chain] Analyzer started (5-minute cycle)");
 }
 

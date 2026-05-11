@@ -329,7 +329,7 @@ async function startServer(): Promise<void> {
         totalWritten:  s.totalWritten,
         totalDropped:  s.totalDropped,
       });
-    }, 5_000);
+    }, 5_000).unref();
 
     // Graceful shutdown — stop all engines and flush buffers before exit
     const gracefulShutdown = async (signal: string) => {
