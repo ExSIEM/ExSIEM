@@ -130,7 +130,7 @@ export default function SecurityDashboard() {
       toast({ title: "Session Revoked", description: "The session has been revoked successfully." });
     },
     onError: (error: Error) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -143,7 +143,7 @@ export default function SecurityDashboard() {
       toast({ title: "Sessions Revoked", description: "All other sessions have been revoked." });
     },
     onError: (error: Error) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

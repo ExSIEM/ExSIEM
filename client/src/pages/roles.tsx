@@ -161,7 +161,7 @@ export default function RolesPage() {
       roleForm.reset();
     },
     onError: (error) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -174,7 +174,7 @@ export default function RolesPage() {
       toast({ title: "Success", description: "Role updated successfully" });
     },
     onError: (error) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -185,7 +185,7 @@ export default function RolesPage() {
       toast({ title: "Success", description: "Role deleted successfully" });
     },
     onError: (error) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

@@ -164,7 +164,7 @@ function CreateHuntDialog({ open, onClose, onCreate }: CreateHuntDialogProps) {
       setTitle(""); setHypothesis("");
     },
     onError: (err: any) => {
-      toast({ title: "Failed to create hunt", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to create hunt", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -266,7 +266,7 @@ function HypothesisTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => v
       onUpdate();
     },
     onError: (err: any) => {
-      toast({ title: "Save failed", description: err.message, variant: "destructive" });
+      toast({ title: "Save failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -403,7 +403,7 @@ function QueryBuilderTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () =>
       setQuery(""); setDescription("");
     },
     onError: (err: any) => {
-      toast({ title: "Query failed", description: err.message, variant: "destructive" });
+      toast({ title: "Query failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -547,7 +547,7 @@ function EvidenceTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
       setAddSummary(""); setAddRelevance("5");
     },
     onError: (err: any) => {
-      toast({ title: "Failed to add evidence", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to add evidence", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -577,7 +577,7 @@ function EvidenceTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
       onUpdate();
     },
     onError: (err: any) => {
-      toast({ title: "Analysis failed", description: err.message, variant: "destructive" });
+      toast({ title: "Analysis failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -781,7 +781,7 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
       onUpdate();
     },
     onError: (err: any) => {
-      toast({ title: "Conclude failed", description: err.message, variant: "destructive" });
+      toast({ title: "Conclude failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -793,7 +793,7 @@ function ConcludeTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
       onUpdate();
     },
     onError: (err: any) => {
-      toast({ title: "Escalation failed", description: err.message, variant: "destructive" });
+      toast({ title: "Escalation failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

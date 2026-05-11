@@ -141,7 +141,7 @@ export default function AttackPathPage() {
       });
     },
     onError: (error: any) => {
-      toast({ title: "Analysis Failed", description: error.message, variant: "destructive" });
+      toast({ title: "Analysis Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

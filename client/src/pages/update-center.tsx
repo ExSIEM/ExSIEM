@@ -405,7 +405,7 @@ export default function UpdateCenter() {
     onError: (err: Error) => {
       toast({
         title: "Failed to start update",
-        description: err.message,
+        description: err?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -423,7 +423,7 @@ export default function UpdateCenter() {
     onError: (err: Error) => {
       toast({
         title: "Failed to start cluster update",
-        description: err.message,
+        description: err?.message || 'Operation failed',
         variant: "destructive",
       });
     },

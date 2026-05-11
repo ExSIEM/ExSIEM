@@ -143,7 +143,7 @@ export default function BackupDashboard() {
       toast({ title: "Backup Created", description: "A new backup has been initiated successfully." });
     },
     onError: (error: Error) => {
-      toast({ title: "Backup Failed", description: error.message, variant: "destructive" });
+      toast({ title: "Backup Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

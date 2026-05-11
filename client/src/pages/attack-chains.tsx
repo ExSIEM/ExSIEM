@@ -519,7 +519,7 @@ export default function AttackChains() {
       setTimeout(() => queryClient.invalidateQueries({ queryKey: ["/api/attack-chains"] }), 3000);
     },
     onError: (err: any) => {
-      toast({ title: "Analysis failed", description: err.message, variant: "destructive" });
+      toast({ title: "Analysis failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

@@ -210,7 +210,7 @@ function AddInstanceDialog({
       setTestResult(null);
     },
     onError: (err: any) =>
-      toast({ title: "Failed to add instance", description: err.message, variant: "destructive" }),
+      toast({ title: "Failed to add instance", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   async function handleTest() {
@@ -357,7 +357,7 @@ export default function FederatedSearchPage() {
       toast({ title: "Instance removed" });
     },
     onError: (err: any) =>
-      toast({ title: "Failed to remove", description: err.message, variant: "destructive" }),
+      toast({ title: "Failed to remove", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   // Ping instance
@@ -375,7 +375,7 @@ export default function FederatedSearchPage() {
         variant: res.ok ? "default" : "destructive",
       });
     } catch (err: any) {
-      toast({ title: "Ping failed", description: err.message, variant: "destructive" });
+      toast({ title: "Ping failed", description: err?.message || 'Operation failed', variant: "destructive" });
     } finally {
       setPingingId(null);
     }
@@ -427,7 +427,7 @@ export default function FederatedSearchPage() {
       setSearchResults(data.results || []);
       queryClient.invalidateQueries({ queryKey: ["/api/federated/search/history"] });
     } catch (err: any) {
-      toast({ title: "Search failed", description: err.message, variant: "destructive" });
+      toast({ title: "Search failed", description: err?.message || 'Operation failed', variant: "destructive" });
       setSearchResults([]);
     } finally {
       setSearching(false);

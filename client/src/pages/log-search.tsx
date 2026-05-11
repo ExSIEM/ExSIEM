@@ -179,7 +179,7 @@ export default function LogSearchPage() {
     onError: (error) => {
       toast({
         title: "Search Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -208,7 +208,7 @@ export default function LogSearchPage() {
     onError: (error) => {
       toast({
         title: "Failed to Create Offense",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },

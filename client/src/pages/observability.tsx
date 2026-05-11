@@ -175,7 +175,7 @@ export default function ObservabilityPage() {
       toast({ title: "Success", description: "Dead letter queue retry initiated" });
       refetch();
     } catch (error: any) {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   };
 

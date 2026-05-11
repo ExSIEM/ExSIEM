@@ -83,7 +83,7 @@ export default function ApiKeys() {
         window.location.href = "/api/login";
         return;
       }
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -100,7 +100,7 @@ export default function ApiKeys() {
         window.location.href = "/api/login";
         return;
       }
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

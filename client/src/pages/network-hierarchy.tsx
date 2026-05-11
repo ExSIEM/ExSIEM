@@ -248,7 +248,7 @@ export default function NetworkHierarchy() {
     onError: (error: any) => {
       toast({
         title: "Import Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },

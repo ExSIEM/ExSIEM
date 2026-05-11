@@ -162,7 +162,7 @@ export default function IOCManagement() {
       queryClient.invalidateQueries({ queryKey: ['/api/iocs'] });
     },
     onError: (error: any) => {
-      toast({ title: "Failed to create IOC", description: error.message, variant: "destructive" });
+      toast({ title: "Failed to create IOC", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   });
 
@@ -172,7 +172,7 @@ export default function IOCManagement() {
       queryClient.invalidateQueries({ queryKey: ['/api/reference-sets'] });
     },
     onError: (error: any) => {
-      toast({ title: "Failed to create reference set", description: error.message, variant: "destructive" });
+      toast({ title: "Failed to create reference set", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   });
 
@@ -187,7 +187,7 @@ export default function IOCManagement() {
     },
     onError: (error: any) => {
       if (isUnauthorizedError(error)) return;
-      toast({ title: "Failed to create MISP configuration", description: error.message, variant: "destructive" });
+      toast({ title: "Failed to create MISP configuration", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   });
 
@@ -202,7 +202,7 @@ export default function IOCManagement() {
     },
     onError: (error: any) => {
       if (isUnauthorizedError(error)) return;
-      toast({ title: "Connection test failed", description: error.message, variant: "destructive" });
+      toast({ title: "Connection test failed", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   });
 
@@ -219,7 +219,7 @@ export default function IOCManagement() {
     },
     onError: (error: any) => {
       if (isUnauthorizedError(error)) return;
-      toast({ title: "Sync failed", description: error.message, variant: "destructive" });
+      toast({ title: "Sync failed", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   });
 
@@ -1457,7 +1457,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
     } catch (error: any) {
       toast({ 
         title: "Failed to fetch MISP events", 
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive" 
       });
     } finally {
@@ -1479,7 +1479,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
     } catch (error: any) {
       toast({ 
         title: "Failed to fetch event attributes", 
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive" 
       });
     } finally {
@@ -1523,7 +1523,7 @@ function MispEventBrowser({ mispConfig, onClose, onImportSuccess }: {
     } catch (error: any) {
       toast({ 
         title: "Import failed", 
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive" 
       });
     } finally {

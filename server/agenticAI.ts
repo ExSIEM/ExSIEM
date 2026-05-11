@@ -495,7 +495,7 @@ export async function investigate(query: string, context: InvestigationContext):
       const result = await action.execute(step.params || {}, context);
       results.push(result);
       if (context.offenseId) {
-        await db.insert(offenseActivities).values({ offenseId: context.offenseId, activityType: "comment_added", description: `AI: ${result.summary}`, userId: context.userId, metadata: { action: step.action, params: step.params } } as any).catch(() => {});
+        await db.insert(offenseActivities).values({ offenseId: context.offenseId, activityType: "comment_added", description: `AI: ${result.summary}`, userId: context.userId, metadata: { action: step.action, params: step.params } } as any).catch((e: any) => { log.debug("Failed to log offense activity", { error: e?.message }); });
       }
     } catch (err: any) {
       results.push({ actionName: step.action, success: false, summary: `Action did not complete: ${err.message}`, data: null, duration: 0 });

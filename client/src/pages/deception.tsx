@@ -297,7 +297,7 @@ export default function DeceptionPage() {
       setIsAddTrapOpen(false);
       setTrapForm({ name: "", description: "", honeypotType: "http_endpoint", path: "", alertSeverity: "critical" });
     },
-    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const quickAddMutation = useMutation({
@@ -307,7 +307,7 @@ export default function DeceptionPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/deception/honeypots"] });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/stats"] });
     },
-    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const updateTrapMutation = useMutation({
@@ -318,7 +318,7 @@ export default function DeceptionPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/deception/honeypots"] });
       setEditHoneypot(null);
     },
-    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const deleteTrapMutation = useMutation({
@@ -328,7 +328,7 @@ export default function DeceptionPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/deception/honeypots"] });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/stats"] });
     },
-    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const testTrapMutation = useMutation({
@@ -337,7 +337,7 @@ export default function DeceptionPage() {
       toast({ title: "Test Fired", description: "Test event logged (no alert created)." });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/events"] });
     },
-    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const generateTokenMutation = useMutation({
@@ -349,7 +349,7 @@ export default function DeceptionPage() {
       setIsGenTokenOpen(false);
       setTokenForm({ name: "", description: "", tokenType: "generic", alertSeverity: "critical" });
     },
-    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const deleteTokenMutation = useMutation({
@@ -358,7 +358,7 @@ export default function DeceptionPage() {
       toast({ title: "Token Deleted" });
       queryClient.invalidateQueries({ queryKey: ["/api/deception/honey-tokens"] });
     },
-    onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   // ── Handlers ─────────────────────────────────────────────────────────────────

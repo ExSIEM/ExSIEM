@@ -159,7 +159,7 @@ function EntityProfilesTab() {
       toast({ title: "Aggregation Complete", description: data?.message || "Entity profiles have been updated." });
     },
     onError: (err: Error) => {
-      toast({ title: "Aggregation Failed", description: err.message, variant: "destructive" });
+      toast({ title: "Aggregation Failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -172,7 +172,7 @@ function EntityProfilesTab() {
       toast({ title: "Status Updated" });
     },
     onError: (err: Error) => {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -412,7 +412,7 @@ function ConfigurationTab() {
       toast({ title: "Configuration Created" });
     },
     onError: (err: Error) => {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -465,7 +465,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
       toast({ title: "Configuration Saved" });
     },
     onError: (err: Error) => {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

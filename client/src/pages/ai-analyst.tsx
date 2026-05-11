@@ -174,7 +174,7 @@ export default function AIAnalystPage() {
     onError: (error: any) => {
       toast({
         title: "Analysis Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },

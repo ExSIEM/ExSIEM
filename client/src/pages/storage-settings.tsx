@@ -349,7 +349,7 @@ export default function StorageSettingsPage() {
     onError: (error: any) => {
       toast({
         title: "Test Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
       setTesting(null);

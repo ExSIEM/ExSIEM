@@ -215,7 +215,7 @@ class AIStreamClassifier {
         this.stats.heuristicOnly++;
       }
     } catch (err: any) {
-      aiLog.warn("AI classification failed, using heuristics", { error: err.message });
+      aiLog.warn("AI classification failed, using heuristics", { error: err instanceof Error ? err.message : String(err) });
       results = batch.map(l => heuristicClassify(l.message, l.level));
       this.stats.errors++;
       // Open circuit breaker

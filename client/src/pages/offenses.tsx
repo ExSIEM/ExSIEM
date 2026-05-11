@@ -581,7 +581,7 @@ export default function OffensesPage() {
     onError: (error) => {
       toast({
         title: "Failed to Create Offense",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -603,7 +603,7 @@ export default function OffensesPage() {
     onError: (error) => {
       toast({
         title: "Failed to Update Offense",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -643,7 +643,7 @@ export default function OffensesPage() {
       console.error("Note creation error:", error);
       toast({
         title: "Failed to Add Note",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -673,7 +673,7 @@ export default function OffensesPage() {
     onError: (error) => {
       toast({
         title: "Failed to Update Note",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -693,7 +693,7 @@ export default function OffensesPage() {
     onError: (error) => {
       toast({
         title: "Failed to Delete Note",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -714,7 +714,7 @@ export default function OffensesPage() {
     onError: (error) => {
       toast({
         title: "Failed to Delete Attachment",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -756,7 +756,7 @@ export default function OffensesPage() {
     onError: (error: Error) => {
       toast({
         title: "Failed to Add Artifact",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -794,7 +794,7 @@ export default function OffensesPage() {
     } catch (error: any) {
       toast({
         title: "Upload Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     } finally {
@@ -899,7 +899,7 @@ export default function OffensesPage() {
       });
     },
     onError: (error: any) => {
-      toast({ title: "Chain Analysis Failed", description: error.message, variant: "destructive" });
+      toast({ title: "Chain Analysis Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

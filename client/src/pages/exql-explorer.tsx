@@ -46,7 +46,7 @@ export default function ExQLExplorer() {
       }
     },
     onError: (error: any) => {
-      toast({ title: "Query Failed", description: error.message, variant: "destructive" });
+      toast({ title: "Query Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

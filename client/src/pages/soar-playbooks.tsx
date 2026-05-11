@@ -158,7 +158,7 @@ export default function SoarPlaybooksPage() {
       setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [] });
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -169,7 +169,7 @@ export default function SoarPlaybooksPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/soar/executions"] });
     },
     onError: (error: any) => {
-      toast({ title: "Execution Failed", description: error.message, variant: "destructive" });
+      toast({ title: "Execution Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -204,7 +204,7 @@ export default function SoarPlaybooksPage() {
       setIsEditOpen(false);
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
