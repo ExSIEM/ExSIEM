@@ -332,11 +332,18 @@ kill_exsiem_processes() {
         "node[[:space:]].*${INSTALL_DIR}/server"
         "tsx[[:space:]].*${INSTALL_DIR}"
         "pm2.*${INSTALL_DIR}"
+        # Broader patterns for old versions that used different paths or entry points
+        "node[[:space:]].*${INSTALL_DIR}"
+        "node[[:space:]].*exsiem"
     )
     for _pat in "${_patterns[@]}"; do
         pkill -TERM -f "$_pat" 2>/dev/null || true
     done
     pkill -TERM -x exsiem 2>/dev/null || true
+    # Fallback: kill any process run as the service user
+    if id "$SERVICE_USER" &>/dev/null; then
+        pkill -TERM -u "$SERVICE_USER" 2>/dev/null || true
+    fi
 
     _exsiem_procs_running() {
         for _pat in "${_patterns[@]}"; do
@@ -452,6 +459,8 @@ remove_systemd_service() {
         print_info "Removing init.d service..."
         update-rc.d exsiem remove 2>/dev/null || true
         rm -f /etc/init.d/exsiem
+        # update-rc.d sometimes leaves symlinks behind — remove them explicitly
+        find /etc/rc*.d/ -name '*exsiem*' -delete 2>/dev/null || true
         print_success "init.d service removed"
     fi
 
@@ -585,11 +594,18 @@ remove_application() {
         print_info "Removed /etc/sysctl.d/99-exsiem.conf"
     fi
 
-    # Remove fd limits added to /etc/security/limits.conf
-    if grep -q "ExSIEM" /etc/security/limits.conf 2>/dev/null; then
+    # Remove fd limits added to /etc/security/limits.conf.
+    # Handles both current format (explicit block) and old-version formats where
+    # the header may differ.  Line-by-line deletion is safer than an open-ended
+    # range because it can't accidentally consume user content.
+    if grep -qE "ExSIEM|^${SERVICE_USER} " /etc/security/limits.conf 2>/dev/null; then
         cp /etc/security/limits.conf /etc/security/limits.conf.exsiem-bak 2>/dev/null || true
-        sed -i '/# ExSIEM SIEM high-throughput limits/,/^exsiem hard nproc.*65536$/d' \
-            /etc/security/limits.conf
+        # Remove ExSIEM comment headers (current and old variants)
+        sed -i '/^# ExSIEM/d' /etc/security/limits.conf
+        # Remove actual limit lines for the service user
+        sed -i "/^${SERVICE_USER} /d" /etc/security/limits.conf
+        # Also remove lines for the generic 'exsiem' user name (old installs)
+        sed -i '/^exsiem /d' /etc/security/limits.conf
         print_info "Removed ExSIEM limits from /etc/security/limits.conf"
     fi
 
@@ -660,11 +676,26 @@ remove_database() {
         print_info "Removed /etc/sysctl.d/99-exsiem.conf and reverted kernel tuning"
     fi
 
-    # Remove legacy inline sysctl entries if they were added by old installer
+    # Remove legacy inline sysctl entries if they were added by old installer.
+    # Use key-by-key deletion instead of open-ended /^$/d range which would
+    # destroy unrelated config that follows the ExSIEM block.
     if [[ -f /etc/sysctl.conf ]] && grep -qE "GPU/AI workload optimizations|ExSIEM" /etc/sysctl.conf 2>/dev/null; then
         print_info "Removing ExSIEM sysctl entries from /etc/sysctl.conf..."
         cp /etc/sysctl.conf /etc/sysctl.conf.exsiem-bak 2>/dev/null || true
-        sed -i '/# GPU\/AI workload optimizations/,/^$/d;/# ExSIEM/,/^$/d' /etc/sysctl.conf
+        # Remove ExSIEM comment headers
+        sed -i '/^# GPU\/AI workload optimizations/d' /etc/sysctl.conf
+        sed -i '/^# ExSIEM/d' /etc/sysctl.conf
+        # Remove the specific sysctl keys written by the ExSIEM installer
+        sed -i '/^vm\.max_map_count=/d'            /etc/sysctl.conf
+        sed -i '/^vm\.swappiness=/d'               /etc/sysctl.conf
+        sed -i '/^net\.core\.somaxconn=/d'          /etc/sysctl.conf
+        sed -i '/^net\.core\.rmem_max=/d'           /etc/sysctl.conf
+        sed -i '/^net\.core\.wmem_max=/d'           /etc/sysctl.conf
+        sed -i '/^net\.ipv4\.tcp_max_syn_backlog=/d' /etc/sysctl.conf
+        sed -i '/^net\.ipv4\.tcp_fin_timeout=/d'    /etc/sysctl.conf
+        sed -i '/^fs\.file-max=/d'                  /etc/sysctl.conf
+        sed -i '/^kernel\.pid_max=/d'               /etc/sysctl.conf
+        # Remove any blank lines that were left between ExSIEM block and the next section
         sysctl -p 2>/dev/null || true
     fi
 
@@ -838,31 +869,60 @@ remove_dependencies() {
         fi
     fi
     
-    # Remove Node.js
-    if command -v node &>/dev/null; then
-        print_info "Removing Node.js..."
-        apt remove -y nodejs npm 2>/dev/null || true
-        
-        # Remove NodeSource repository
-        rm -f /etc/apt/sources.list.d/nodesource.list 2>/dev/null || true
-        rm -f /usr/share/keyrings/nodesource.gpg 2>/dev/null || true
-    fi
+    # Remove Node.js (apt-managed and manually installed)
+    print_info "Removing Node.js..."
+    apt remove -y nodejs npm 2>/dev/null || true
+
+    # Remove the manually-installed Node.js directories (all versions the
+    # installer may have placed in /opt/)
+    for _node_dir in /opt/node22 /opt/node20 /opt/node18 /opt/nodejs; do
+        if [[ -d "$_node_dir" ]]; then
+            rm -rf "$_node_dir"
+            print_info "Removed $_node_dir"
+        fi
+    done
+
+    # Remove /usr/local/bin symlinks created by the installer for sudo secure_path
+    for _sym in node npm npx; do
+        local _link="/usr/local/bin/${_sym}"
+        if [[ -L "$_link" ]]; then
+            rm -f "$_link"
+            print_info "Removed symlink $_link"
+        fi
+    done
+
+    # Remove NodeSource repository (current and legacy paths)
+    rm -f /etc/apt/sources.list.d/nodesource.list \
+          /etc/apt/sources.list.d/nodesource*.list \
+          /usr/share/keyrings/nodesource.gpg \
+          /usr/share/keyrings/nodesource-archive-keyring.gpg 2>/dev/null || true
     
     # Remove PostgreSQL (carefully)
     if command -v psql &>/dev/null; then
         print_warning "PostgreSQL removal requested"
         print_warning "This will remove ALL PostgreSQL databases and users"
-        
+
         if [[ "$INTERACTIVE" == true ]]; then
             read -p "Remove PostgreSQL? (y/N): " -n 1 -r
             echo
-            if [[ $REPLY =~ ^[Yy]$ ]]; then
-                apt remove -y postgresql postgresql-contrib postgresql-client 2>/dev/null || true
-                print_info "PostgreSQL removed"
+            if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+                print_info "PostgreSQL removal skipped"
+            else
+                _do_remove_pg=true
             fi
         elif [[ "$FORCE_REMOVE" == true ]]; then
-            apt remove -y postgresql postgresql-contrib postgresql-client 2>/dev/null || true
-            print_info "PostgreSQL removed (forced)"
+            _do_remove_pg=true
+        fi
+
+        if [[ "${_do_remove_pg:-false}" == true ]]; then
+            # Detect all installed version-specific packages (e.g. postgresql-14, postgresql-16)
+            local _pg_pkgs
+            _pg_pkgs=$(dpkg -l 'postgresql-[0-9]*' 2>/dev/null | awk '/^ii/{print $2}' | tr '\n' ' ')
+            # shellcheck disable=SC2086  # word split is intentional
+            apt remove -y $_pg_pkgs postgresql postgresql-contrib postgresql-client \
+                2>/dev/null || true
+            apt autoremove -y 2>/dev/null || true
+            print_info "PostgreSQL removed (versions: ${_pg_pkgs:-generic})"
         fi
     fi
     

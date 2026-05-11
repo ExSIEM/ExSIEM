@@ -576,6 +576,8 @@ PGCONF
 
     # Write a minimal .env so display_summary can read DB_PASSWORD
     mkdir -p "$INSTALL_DIR" 2>/dev/null || true
+    local _db_install_id
+    _db_install_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null || openssl rand -hex 16)
     cat > "$INSTALL_DIR/.env" <<EOF
 EXSIEM_MODE=database
 # No Node.js app — this is a pure DB node
@@ -583,6 +585,9 @@ DB_NAME=${DB_NAME}
 DB_USER=${DB_USER}
 DB_PASSWORD=${DB_PASSWORD}
 DB_NODE_IP=${local_ip}
+EXSIEM_OFFLINE=${OFFLINE_MODE}
+EXSIEM_INSTALL_ID=${_db_install_id}
+EXSIEM_REGISTRATION_URL=
 EOF
     chmod 600 "$INSTALL_DIR/.env" 2>/dev/null || true
 }
@@ -633,31 +638,52 @@ setup_database() {
     # hex-only: safe in SQL without quoting, no chars need escaping
     DB_PASSWORD=$(openssl rand -hex 32)
 
-    # Terminate any live connections so DROP ROLE succeeds on reinstall
-    sudo -u postgres psql -c \
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${DB_USER}';" \
-        2>/dev/null || true
+    # Check if the database already exists (reinstall vs fresh-install path).
+    # On reinstall we preserve all data and only update the DB password.
+    local _db_exists=false
+    if sudo -u postgres psql -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw "${DB_NAME}"; then
+        _db_exists=true
+    fi
 
-    # Idempotent — clean up any previous partial install
-    sudo -u postgres psql -c "DROP DATABASE IF EXISTS ${DB_NAME};" 2>/dev/null || true
-    sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
+    if [[ "$_db_exists" == true ]]; then
+        # ── Reinstall: data-safe path ──────────────────────────────────────
+        print_status "Database '${DB_NAME}' already exists — preserving all data, updating credentials only"
+        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # PostgreSQL 15+ schema grant (idempotent)
+        local pg_ver
+        pg_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
+        if [[ "${pg_ver:-0}" -ge 150000 ]]; then
+            sudo -u postgres psql -d "${DB_NAME}" \
+                -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null || true
+        fi
+    else
+        # ── Fresh install: create user + database ─────────────────────────
+        # Terminate any live connections so DROP ROLE succeeds on partial installs
+        sudo -u postgres psql -c \
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${DB_USER}';" \
+            2>/dev/null || true
 
-    # Create user + database; ALTER USER is the no-op fallback if CREATE ROLE fails
-    sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
+        # Idempotent — clean up any previous partial install
+        sudo -u postgres psql -c "DROP DATABASE IF EXISTS ${DB_NAME};" 2>/dev/null || true
+        sudo -u postgres psql -c "DROP ROLE IF EXISTS ${DB_USER};"     2>/dev/null || true
+
+        # Create user + database; ALTER USER is the no-op fallback if CREATE ROLE fails
+        sudo -u postgres psql -v ON_ERROR_STOP=0 <<SQL
 CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';
 CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
 GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 ALTER USER ${DB_USER} CREATEDB;
 SQL
-    # Always sync the password — handles the case where CREATE USER was skipped above
-    sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
+        # Always sync the password — handles the case where CREATE USER was skipped above
+        sudo -u postgres psql -c "ALTER USER ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" 2>/dev/null || true
 
-    # PostgreSQL 15+ needs explicit schema grant
-    local pg_ver
-    pg_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
-    if [[ "${pg_ver:-0}" -ge 150000 ]]; then
-        sudo -u postgres psql -d "${DB_NAME}" \
-            -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null
+        # PostgreSQL 15+ needs explicit schema grant
+        local pg_ver
+        pg_ver=$(sudo -u postgres psql -tAc "SHOW server_version_num;" 2>/dev/null || echo 0)
+        if [[ "${pg_ver:-0}" -ge 150000 ]]; then
+            sudo -u postgres psql -d "${DB_NAME}" \
+                -c "GRANT ALL ON SCHEMA public TO ${DB_USER};" 2>/dev/null
+        fi
     fi
 
     # Write .pgpass so subsequent psql/pg_dump calls don't need -W
@@ -755,10 +781,22 @@ create_env_config() {
     print_step "Configuration"
 
     local session_secret field_enc_key cpu_count db_pool_max install_id
-    session_secret=$(openssl rand -base64 64 | tr -d '\n')
-    field_enc_key=$(openssl rand -base64 32 | tr -d '\n')
-    # Stable UUID that identifies this installation (used for support registration)
-    install_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null || openssl rand -hex 16)
+
+    # On reinstall: preserve SESSION_SECRET, FIELD_ENCRYPTION_KEY, EXSIEM_INSTALL_ID
+    # from the existing .env so encrypted data stays readable and installation
+    # identity is stable across upgrades.
+    if [[ -f "$INSTALL_DIR/.env" ]]; then
+        session_secret=$(grep '^SESSION_SECRET='        "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        field_enc_key=$( grep '^FIELD_ENCRYPTION_KEY='  "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+        install_id=$(    grep '^EXSIEM_INSTALL_ID='      "$INSTALL_DIR/.env" | cut -d= -f2- | head -1)
+    fi
+
+    # Generate only what is still missing (first install or if key was never written)
+    [[ -z "$session_secret" ]] && session_secret=$(openssl rand -base64 64 | tr -d '\n')
+    [[ -z "$field_enc_key"  ]] && field_enc_key=$(openssl rand -base64 32 | tr -d '\n')
+    [[ -z "$install_id"     ]] && \
+        install_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null || openssl rand -hex 16)
+
     cpu_count=$(nproc 2>/dev/null || echo 4)
     # 12 pool connections per worker; minimum 40
     db_pool_max=$(( cpu_count * 12 > 40 ? cpu_count * 12 : 40 ))

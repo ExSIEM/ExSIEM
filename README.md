@@ -22,10 +22,37 @@ sudo bash install.sh
 
 Installs everything automatically: Node.js 22, PostgreSQL 16, Nginx, systemd service. Takes ~5 minutes. When done, open your server's IP in a browser and register your admin account.
 
+### Install options
+
+| Flag | Description |
+|------|-------------|
+| `--mode standalone` | Default — all services on one server |
+| `--mode manager` | Manager node in a multi-server cluster |
+| `--mode ingest` | Ingest-only worker (requires `--manager-ip` and `--cluster-key`) |
+| `--offline` | Disable all outbound phone-home (air-gapped / no-internet installs) |
+| `--dir /path` | Override install directory (default `/opt/exsiem`) |
+| `--user exsiem` | Override service account name |
+
+```bash
+# Air-gapped / no-internet install
+sudo bash install.sh --offline
+
+# Multi-node cluster
+sudo bash install.sh --mode manager
+sudo bash install.sh --mode ingest --manager-ip 10.0.0.1 --cluster-key YOUR_KEY
+```
+
+**To update** (preserves all data and secrets):
+```bash
+sudo bash install.sh    # run install again — reinstall is safe and data is preserved
+```
+
 **To uninstall:**
 ```bash
 sudo bash uninstall.sh
 ```
+
+Uninstall removes all ExSIEM files, services, the PostgreSQL database, and system configuration. It is compatible with both current and older ExSIEM versions.
 
 ---
 
@@ -47,6 +74,8 @@ npm run dev            # hot-reload dev server on http://localhost:5000
 ### 1. Register your admin account
 
 On first visit to `http://localhost:5000` you'll be taken to the registration page. Create your account — it becomes the system admin.
+
+After registering, visit **Support** (`/support`) to see your installation ID, support tier, and optionally register the installation with your company name for priority support contact.
 
 ### 2. Load demo data (recommended for pilots)
 
@@ -201,6 +230,7 @@ Navigate to **AI Analyst** and type a natural language query:
 | **SOAR** | Playbook automation, 16 action types, 400+ templates, import/export, real execution engine |
 | **Reports** | Compliance and executive reports |
 | **Settings** | AI models, notification channels, API keys, retention |
+| **Support** | Installation ID, registration status, support tier |
 
 ---
 
@@ -392,11 +422,61 @@ DB_POOL_MAX=40
 # Security
 COOKIE_SECURE=true       # set false if running without HTTPS
 NODE_ENV=production
+
+# Installation identity (set automatically by install.sh)
+EXSIEM_INSTALL_ID=<uuid>           # stable UUID generated at install time
+EXSIEM_OFFLINE=false               # set true via --offline flag; disables phone-home
+EXSIEM_REGISTRATION_URL=           # webhook to POST registration payload (optional)
+                                   # e.g. a Zapier/HubSpot/Airtable endpoint
 ```
+
+`EXSIEM_INSTALL_ID` is generated once at install time and preserved on reinstall. `EXSIEM_REGISTRATION_URL` is empty by default — set it to receive a JSON payload when admins register their installation (company name, email, version, mode). This is completely optional; the software runs 100% without it.
+
+---
+
+## Support & Registration
+
+ExSIEM follows the same model as Red Hat Enterprise Linux — the software is **100% functional forever without registration**. Registration is opt-in and only used for support contact.
+
+When an admin registers their account, ExSIEM optionally sends a single JSON payload to `EXSIEM_REGISTRATION_URL` (a webhook you configure — Zapier, HubSpot, Airtable, Make, etc.) containing: install ID, version, deployment mode, admin email, and company name.
+
+**Visit `/support` in the UI to:**
+- View your installation ID (stable across updates)
+- See your support tier (Community or Registered)
+- Register your installation with a company name
+- Get links to GitHub Issues and the support portal
+
+**Air-gapped deployments:** Use `--offline` during install — phone-home is permanently disabled. The Support page shows an offline notice. No outbound requests are ever made.
 
 ---
 
 ## Changelog
+
+### v0.8.3 (2026-05-11)
+
+**Installer improvements**
+- **Data-safe reinstall**: Running `install.sh` on an existing installation now preserves the database and all data — the old behavior dropped and recreated the database on every reinstall
+- **Secret preservation**: `SESSION_SECRET`, `FIELD_ENCRYPTION_KEY`, and `EXSIEM_INSTALL_ID` are preserved from the existing `.env` on reinstall — changing these values previously made all encrypted data unreadable
+- **`--offline` flag**: Disables all outbound phone-home for air-gapped / no-internet environments; sets `EXSIEM_OFFLINE=true` in `.env`
+- **Stable install UUID**: `EXSIEM_INSTALL_ID` is generated once at install time and preserved on every subsequent update
+- **`--help` updated**: All flags documented in help output
+
+**Uninstaller improvements**
+- **Old-version compatibility**: Uninstall is now tested against both current and older ExSIEM deployments
+- **Safe sysctl.conf cleanup**: Replaced open-ended `sed` range delete with per-key deletion — no risk of removing unrelated kernel parameters
+- **Node.js full cleanup**: Removes `/opt/node22`, `/opt/node20`, `/opt/node18`, `/opt/nodejs` directories and `/usr/local/bin/{node,npm,npx}` symlinks
+- **PostgreSQL version detection**: Uses `dpkg -l` to find installed `postgresql-NN` packages and removes them all (not just `postgresql`)
+- **Broader process cleanup**: Kills processes by service user and multiple path patterns — catches old versions that ran from different directories
+- **limits.conf backward compat**: Removes entries written by both current and older installer formats
+- **init.d cleanup**: Removes SysV init.d scripts and rc*.d symlinks for systems that used the legacy init system
+
+**Registration / Support (RHEL-style phone-home)**
+- New **Support page** at `/support` — shows installation ID, registration status, and support tier
+- Optional registration sends a JSON payload to `EXSIEM_REGISTRATION_URL` (configurable webhook) when an admin registers — software works 100% without this
+- `companyName` field added to user registration
+- `GET /api/support/status` and `POST /api/support/register` API endpoints
+- Pending pings are stored in the database and retried on next server start (handles offline-at-registration scenarios)
+- Support card added to the Home dashboard
 
 ### v0.8.2 (2026-05-07)
 - **Security**: Fixed CSS class injection in email templates — severity now validated against whitelist before use in HTML class attributes
