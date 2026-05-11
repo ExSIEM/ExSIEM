@@ -788,7 +788,7 @@ export function startZeroTrustScheduler(): void {
     }
 
     // First assessment after 2 minutes, then weekly
-    setTimeout(cycle, 2 * 60 * 1000);
+    setTimeout(cycle, 2 * 60 * 1000).unref();
     scheduleTimer = setInterval(cycle, WEEK_MS);
     scheduleTimer.unref();
 

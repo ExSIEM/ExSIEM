@@ -69,7 +69,7 @@ export class CacheService {
     this.caches.set('general', new Map());
     
     // Start cleanup interval
-    this.cleanupInterval = setInterval(() => this.cleanup(), 60000); // Every minute
+    this.cleanupInterval = setInterval(() => this.cleanup(), 60000).unref(); // Every minute
   }
   
   static getInstance(): CacheService {

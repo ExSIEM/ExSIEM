@@ -150,7 +150,7 @@ export function startRetentionEnforcement(): void {
   const INTERVAL = 60 * 60 * 1000; // Every hour
 
   // First run after 5 minutes (let system stabilize)
-  setTimeout(runRetentionEnforcement, 5 * 60 * 1000);
+  setTimeout(runRetentionEnforcement, 5 * 60 * 1000).unref();
   retentionTimer = setInterval(runRetentionEnforcement, INTERVAL);
   retentionTimer.unref();
 

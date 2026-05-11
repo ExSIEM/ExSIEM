@@ -365,7 +365,7 @@ export async function runThreatIntelCycle(): Promise<{ feeds: number; totalInges
 export function startThreatIntelHub(): void {
   log.info("Threat Intelligence Hub starting", { feeds: feedRegistry.filter(f => f.isEnabled).length });
 
-  setTimeout(() => runThreatIntelCycle(), 60_000); // First run after 1 minute
+  setTimeout(() => runThreatIntelCycle(), 60_000).unref(); // First run after 1 minute
   cycleTimer = setInterval(() => runThreatIntelCycle(), 30 * 60 * 1000); // Every 30 min
   cycleTimer.unref();
 }

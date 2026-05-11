@@ -857,8 +857,8 @@ export function initSystemMetricsPersistence(deps: {
   });
 
   // Run once shortly after startup, then every 5 minutes
-  setTimeout(() => { persistSystemMetrics(); persistAiModelHealth(); }, 15_000);
-  setInterval(() => { persistSystemMetrics(); persistAiModelHealth(); }, 5 * 60 * 1000);
+  setTimeout(() => { persistSystemMetrics(); persistAiModelHealth(); }, 15_000).unref();
+  setInterval(() => { persistSystemMetrics(); persistAiModelHealth(); }, 5 * 60 * 1000).unref();
 }
 
 export default PerformanceMonitor;

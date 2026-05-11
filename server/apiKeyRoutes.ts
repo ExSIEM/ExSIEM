@@ -209,7 +209,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         } catch (e) {
           apiKeyLog.error("Error completing compliance report:", { error: (e as any)?.message });
         }
-      }, 3000);
+      }, 3000).unref();
 
       res.json(report);
     } catch (error: any) {

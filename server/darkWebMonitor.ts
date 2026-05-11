@@ -99,7 +99,7 @@ async function checkHIBP(domain: string): Promise<BreachResult[]> {
       });
     }
   } catch (err: any) {
-    dwlog.error(`HIBP check failed for ${domain}:`, err.message);
+    dwlog.error(`HIBP check failed for ${domain}:`, err instanceof Error ? err.message : String(err));
   }
 
   return results;
@@ -238,7 +238,7 @@ export function startDarkWebMonitor(): void {
   }
 
   // Initial scan after 60 seconds
-  setTimeout(cycle, 60_000);
+  setTimeout(cycle, 60_000).unref();
   scanTimer = setInterval(cycle, SCAN_INTERVAL);
   scanTimer.unref();
 
