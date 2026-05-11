@@ -367,33 +367,951 @@ Configure in **Settings → Notification Channels**. All outbound webhooks enfor
 
 ## API Reference
 
-Full OpenAPI spec: [`docs/openapi-spec.yaml`](docs/openapi-spec.yaml)
+ExSIEM exposes a comprehensive REST API covering every function available in the UI. All responses are JSON. The API is rate-limited and fully audited.
 
 ### Authentication
 
-All API endpoints require either:
-- **Session cookie** — from browser login at `/api/auth/login`
-- **API key** — `X-API-Key: YOUR_KEY` header (create in Settings → API Keys)
+Every endpoint (except health probes and the initial register/login calls) requires one of:
 
-### Key Endpoints
+| Method | How to use |
+|--------|-----------|
+| **Session cookie** | POST to `/api/auth/login`, then send the returned `connect.sid` cookie on all subsequent requests |
+| **API key** | Add `X-API-Key: YOUR_KEY` header. Create keys in **Settings → API Keys**. |
+
+```bash
+# Example: session-based auth
+TOKEN=$(curl -s -c cookies.txt -X POST https://exsiem.example.com/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@example.com","password":"yourpassword"}' | jq -r '.token')
+
+# Example: API key auth (stateless, ideal for automation)
+curl -H "X-API-Key: exs_xxxxxxxxxxxxxxxx" https://exsiem.example.com/api/offenses
+```
+
+---
+
+### Quick Reference — Most Used Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/auth/login` | Login with email + password |
-| `GET` | `/api/auth/user` | Get current user |
-| `GET` | `/api/security-logs` | Search logs |
-| `POST` | `/api/logs/ingest` | Ingest single log |
-| `POST` | `/api/logs/ingest/batch` | Ingest batch of logs (`{"logs":[...]}`) |
-| `GET` | `/api/siem/alerts` | List alerts |
-| `GET` | `/api/offenses` | List offenses |
-| `POST` | `/api/offenses` | Create offense manually |
-| `GET` | `/api/dashboard-stats` | Dashboard statistics + heatmap |
-| `GET` | `/api/notification-channels` | List notification channels |
-| `POST` | `/api/notification-channels` | Create notification channel |
-| `POST` | `/api/notification-channels/:id/test` | Test a channel |
-| `GET` | `/api/soar/playbooks` | List playbooks |
-| `POST` | `/api/soar/playbooks/:id/execute` | Execute a playbook |
-| `GET` | `/api/siem/system-health` | System health + CPU/memory |
+| `POST` | `/api/auth/login` | Login — returns session cookie |
+| `GET` | `/api/auth/user` | Get current authenticated user |
+| `GET` | `/api/security-logs` | Search & filter log events |
+| `POST` | `/api/siem/logs/ingest` | Ingest a single log event |
+| `POST` | `/api/siem/logs/ingest/batch` | Ingest batch of logs (`{"logs":[...]}`) |
+| `GET` | `/api/offenses` | List security offenses |
+| `GET` | `/api/siem/alerts` | List correlated alerts |
+| `POST` | `/api/exql/execute` | Run an ExQL query |
+| `POST` | `/api/soar/playbooks/:id/execute` | Execute a SOAR playbook |
+| `GET` | `/api/siem/system-health` | System health + resource usage |
+| `GET` | `/api/health` | Liveness probe (no auth) |
+
+---
+
+### Authentication & Users
+
+#### Auth (`/api/auth/...`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/auth/setup-status` | Public | Check if admin account has been created yet |
+| `POST` | `/api/auth/register` | Public | Create the first admin account |
+| `POST` | `/api/auth/login` | Public | Login with `{"email","password"}` |
+| `POST` | `/api/auth/mfa-login-verify` | Public | Complete MFA/TOTP second-factor `{"tempToken","totp"}` |
+| `GET` | `/api/auth/user` | Session | Get current user profile |
+| `GET` | `/api/auth/me` | Session | Alias for `/api/auth/user` |
+| `POST` | `/api/auth/change-password` | Session | Change own password `{"currentPassword","newPassword"}` |
+| `POST` | `/api/auth/logout` | Session | Invalidate session |
+
+**Login example:**
+```bash
+curl -X POST /api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@corp.com","password":"S3cret!"}'
+# Returns: {"user":{...},"message":"Login successful"}
+```
+
+#### Users (`/api/users/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/users` | List all users in tenant |
+| `POST` | `/api/users` | Create user `{"email","firstName","lastName","role":"analyst\|admin\|readonly"}` |
+| `PATCH` | `/api/users/:id` | Update user profile or role |
+| `POST` | `/api/users/:id/reset-password` | Admin reset of user password `{"newPassword"}` |
+| `DELETE` | `/api/users/:id` | Delete user |
+
+#### Tenants (`/api/tenants/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/tenants` | List tenants |
+| `POST` | `/api/tenants` | Create tenant `{"name","contactEmail","alertThreshold"}` |
+| `PATCH` | `/api/tenants/:id` | Update tenant settings |
+| `GET` | `/api/tenants/:id` | Get tenant details |
+| `GET` | `/api/tenants/health` | Tenant health and ingestion metrics |
+
+---
+
+### Log Ingestion
+
+#### Ingest API (`/api/siem/logs/...`, `/api/logs/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/siem/logs/ingest` | Ingest a single structured log event |
+| `POST` | `/api/siem/logs/ingest/batch` | Ingest batch `{"logs":[...]}` (up to 10 MB) |
+| `POST` | `/api/fluentbit/logs/:agentId` | Receive FluentBit JSON log stream |
+| `POST` | `/api/bindplane/logs/:agentId` | Receive BindPlane log file upload |
+| `POST` | `/api/agents/logs` | Generic agent log push |
+| `GET` | `/api/siem/logs` | List logs (params: `level`, `source`, `startDate`, `endDate`, `limit`, `offset`) |
+| `GET` | `/api/security-logs` | Search security logs with filtering |
+| `GET` | `/api/logs/management` | Log source management overview |
+| `GET` | `/api/logs/analytics` | Volume, category, and source analytics |
+| `GET` | `/api/logs/statistics` | Ingestion rate and health statistics |
+| `GET` | `/api/logs/health` | Log pipeline health status |
+| `GET` | `/api/logs/disk-usage` | Current log disk usage |
+| `GET` | `/api/logs/export` | Export logs as CSV or JSON (params: `format`, `startDate`, `endDate`) |
+| `POST` | `/api/logs/archive` | Archive logs older than cutoff to cold storage |
+| `POST` | `/api/logs/cleanup` | Emergency cleanup — delete oldest logs to free space |
+| `POST` | `/api/logs/verify-integrity` | Verify log integrity hashes |
+| `POST` | `/api/logs/ai-search` | Natural language log search `{"query":"failed logins last hour"}` |
+
+**Single log ingest example:**
+```bash
+curl -X POST /api/siem/logs/ingest \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "source": "firewall-01",
+    "message": "Blocked connection from 1.2.3.4 to port 22",
+    "level": "warning",
+    "category": "network",
+    "timestamp": "2026-05-11T12:00:00Z",
+    "sourceIp": "1.2.3.4",
+    "destPort": 22
+  }'
+```
+
+**Batch ingest example:**
+```bash
+curl -X POST /api/siem/logs/ingest/batch \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{"logs":[
+    {"source":"web-01","message":"GET /admin HTTP/1.1 401","level":"warning"},
+    {"source":"web-01","message":"GET /admin HTTP/1.1 401","level":"warning"},
+    {"source":"web-01","message":"GET /admin HTTP/1.1 401","level":"warning"}
+  ]}'
+```
+
+#### ExQL — ExSIEM Query Language (`/api/exql/...`)
+
+ExQL is ExSIEM's SQL-like query language for log analysis — similar to Splunk SPL or IBM QRadar AQL.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/exql/execute` | Execute an ExQL query |
+| `GET` | `/api/exql/syntax` | Get ExQL syntax reference and examples |
+| `POST` | `/api/logs/exql` | Run ExQL in log context |
+
+**ExQL example:**
+```bash
+curl -X POST /api/exql/execute \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "SELECT sourceIp, COUNT(*) as attempts FROM logs WHERE level='\''error'\'' AND message LIKE '\''%login%'\'' AND timestamp > NOW() - INTERVAL '\''1 hour'\'' GROUP BY sourceIp HAVING attempts > 10 ORDER BY attempts DESC"
+  }'
+```
+
+---
+
+### Alerts & Offenses
+
+#### Alerts (`/api/siem/alerts/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/siem/alerts` | List alerts (params: `status`, `severity`, `assignee`, `page`, `limit`) |
+| `GET` | `/api/siem/alerts/stats/summary` | Alert count breakdown by severity and status |
+| `GET` | `/api/siem/alerts/sla/metrics` | SLA compliance metrics |
+| `GET` | `/api/siem/alerts/sla/breaches` | Alerts that have breached SLA thresholds |
+| `GET` | `/api/siem/alerts/:id` | Get alert details |
+| `PATCH` | `/api/siem/alerts/:id` | Update alert (status, assignee, notes) |
+| `POST` | `/api/siem/alerts/:id/acknowledge` | Acknowledge alert |
+| `POST` | `/api/siem/alerts/:id/resolve` | Resolve alert `{"resolution":"notes"}` |
+| `POST` | `/api/siem/alerts/:id/escalate` | Escalate alert to a full offense |
+| `GET` | `/api/siem/alerts/:id/notes` | Get alert notes |
+| `POST` | `/api/alerts/bulk/acknowledge` | Bulk acknowledge `{"ids":[...]}` |
+| `POST` | `/api/alerts/bulk/close` | Bulk close alerts `{"ids":[...]}` |
+| `POST` | `/api/alerts/bulk/escalate` | Bulk escalate alerts to offenses |
+
+#### Offenses (`/api/offenses/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/offenses` | List offenses (params: `status`, `severity`, `assignee`, `page`, `limit`) |
+| `POST` | `/api/offenses` | Manually create offense `{"title","severity","description"}` |
+| `GET` | `/api/offenses/:id` | Get full offense details |
+| `PATCH` | `/api/offenses/:id` | Update offense status, assignee, or priority |
+| `GET` | `/api/offenses/:id/logs` | Correlated log events for this offense |
+| `GET` | `/api/offenses/:offenseId/notes` | Notes on offense |
+| `POST` | `/api/offenses/:offenseId/notes` | Add note `{"content","isInternal"}` |
+| `GET` | `/api/offenses/:offenseId/activities` | Full activity timeline |
+| `GET` | `/api/offenses/:offenseId/artifacts` | Artifacts (IOCs, files) linked to offense |
+| `GET` | `/api/offenses/:offenseId/attachments` | File attachments |
+| `GET` | `/api/offenses/:offenseId/ai-summary` | AI-generated offense summary and recommendations |
+| `GET` | `/api/offenses/:id/timeline` | Chronological event timeline |
+| `GET` | `/api/offenses/:id/export` | Export offense as PDF or JSON |
+| `POST` | `/api/offenses/bulk/close` | Bulk close offenses `{"ids":[...],"reason":"..."}` |
+| `POST` | `/api/offenses/bulk/update` | Bulk update status or assignee |
+
+**Get open critical offenses:**
+```bash
+curl "/api/offenses?status=open&severity=critical&limit=25" \
+  -H "X-API-Key: exs_xxx"
+```
+
+---
+
+### Indicators of Compromise (IOCs)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/iocs` | List IOCs (params: `type`, `severity`, `search`, `page`, `limit`) |
+| `POST` | `/api/iocs` | Create IOC `{"value","type":"ip\|domain\|hash\|url","severity","description"}` |
+| `GET` | `/api/iocs/:id` | Get IOC details |
+| `PATCH` | `/api/iocs/:id` | Update IOC |
+| `DELETE` | `/api/iocs/:id` | Delete IOC |
+| `POST` | `/api/iocs/:iocId/enrich-misp` | Enrich IOC via connected MISP instance |
+| `POST` | `/api/iocs/bulk/import` | Bulk import IOCs `{"iocs":[...]}` |
+| `POST` | `/api/iocs/quick-import` | Quick import from plain text (IPs, domains, SHA256 hashes) |
+| `GET` | `/api/iocs/export` | Export IOCs as CSV or STIX 2.1 (param: `format=stix`) |
+
+**Quick import example — paste a list of IPs:**
+```bash
+curl -X POST /api/iocs/quick-import \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"1.2.3.4\n5.6.7.8\nevil.example.com","severity":"high","source":"threat-intel-feed"}'
+```
+
+---
+
+### AI Analyst & Insights
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/insights` | List AI-generated security insights |
+| `POST` | `/api/ai-analyst/investigate` | Ask AI to investigate an offense, IOC, or log pattern `{"type","id","question"}` |
+| `GET` | `/api/ai-analyst/actions` | List available AI analyst actions |
+| `GET` | `/api/ai-models` | List configured AI model endpoints |
+| `POST` | `/api/ai-models` | Add AI model `{"name","provider","baseUrl","apiKey","model"}` |
+| `GET` | `/api/ai-models/:id` | Get AI model config |
+| `PATCH` | `/api/ai-models/:id` | Update AI model configuration |
+| `DELETE` | `/api/ai-models/:id` | Remove AI model |
+| `POST` | `/api/ai-models/:id/test` | Test AI model connectivity and response |
+| `GET` | `/api/ai-model-status` | Health status of all configured AI models |
+| `GET` | `/api/ai-cache-stats` | AI response cache hit/miss statistics |
+| `GET` | `/api/ai/stats` | Token usage, cost, and request statistics |
+| `POST` | `/api/ai/discover-local` | Auto-discover local Ollama models |
+| `POST` | `/api/ai/probe-endpoint` | Manually probe an AI endpoint `{"url","apiKey","model"}` |
+| `GET` | `/api/ai/network-hierarchy` | AI endpoint routing hierarchy |
+| `GET` | `/api/offenses/:offenseId/ai-summary` | AI-generated offense summary |
+| `GET` | `/api/logs/ai-search` | Natural language log search |
+
+**Investigate an offense with AI:**
+```bash
+curl -X POST /api/ai-analyst/investigate \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"offense","id":"off_123","question":"What is the likely attack vector and recommended remediation?"}'
+```
+
+---
+
+### SOAR — Security Orchestration, Automation & Response
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/soar/playbooks` | List all SOAR playbooks |
+| `POST` | `/api/soar/playbooks` | Create playbook (JSON workflow definition) |
+| `GET` | `/api/soar/playbooks/:id` | Get playbook definition |
+| `PATCH` | `/api/soar/playbooks/:id` | Update playbook |
+| `DELETE` | `/api/soar/playbooks/:id` | Delete playbook |
+| `POST` | `/api/soar/playbooks/:id/execute` | Execute playbook `{"offenseId":"...","context":{}}` |
+| `GET` | `/api/soar/playbooks/:id/export` | Export playbook as portable JSON |
+| `POST` | `/api/soar/playbooks/import` | Import playbook from JSON |
+| `GET` | `/api/soar/templates` | List built-in playbook templates |
+| `GET` | `/api/soar/executions` | List playbook execution history |
+| `GET` | `/api/soar/executions/:id` | Get step-by-step execution details |
+| `GET` | `/api/soar/metrics` | Playbook performance and success rate metrics |
+| `POST` | `/api/soar/check-triggers` | Manually trigger rule-based auto-execution check |
+
+**Execute a playbook against an offense:**
+```bash
+curl -X POST /api/soar/playbooks/pb_456/execute \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{"offenseId":"off_123","context":{"analyst":"john@corp.com","priority":"high"}}'
+```
+
+---
+
+### UEBA — User & Entity Behavior Analytics
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/ueba/user-profiles` | List all user behavioral profiles |
+| `GET` | `/api/ueba/user-profiles/:id` | Get user behavioral baseline and risk score |
+| `GET` | `/api/ueba/anomalies` | List detected behavioral anomalies |
+| `PATCH` | `/api/ueba/anomalies/:id` | Update anomaly status (investigate, dismiss, escalate) |
+| `GET` | `/api/ueba/risk-rules` | List UEBA scoring rules |
+| `PATCH` | `/api/ueba/risk-rules/:id` | Update risk rule weight or threshold |
+| `POST` | `/api/ueba/analyze` | Trigger on-demand UEBA analysis for a user `{"userId"}` |
+
+---
+
+### Cases — Incident Management
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/cases/stats/summary` | Case statistics (open, in-progress, closed) |
+| `GET` | `/api/cases` | List cases (params: `status`, `priority`, `assignee`) |
+| `POST` | `/api/cases` | Create case `{"title","description","priority","assigneeId"}` |
+| `GET` | `/api/cases/:id` | Get case details |
+| `PATCH` | `/api/cases/:id` | Update case status, priority, or assignee |
+| `DELETE` | `/api/cases/:id` | Delete case |
+| `GET` | `/api/cases/:id/activities` | Case activity timeline |
+| `POST` | `/api/cases/:id/activities` | Add comment or activity `{"type","content"}` |
+| `GET` | `/api/cases/:id/evidence` | List case evidence |
+| `POST` | `/api/cases/:id/evidence` | Upload evidence file (multipart/form-data) |
+| `DELETE` | `/api/cases/:id/evidence/:evidenceId` | Remove evidence |
+| `POST` | `/api/cases/:id/assign` | Assign case `{"assigneeId"}` |
+| `POST` | `/api/cases/:id/link-offense` | Link an offense to this case `{"offenseId"}` |
+
+---
+
+### Threat Intelligence
+
+#### MISP Integration (`/api/misp-configs/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/misp-configs` | List configured MISP servers |
+| `POST` | `/api/misp-configs` | Add MISP server `{"name","url","apiKey","enabled"}` |
+| `GET` | `/api/misp-configs/:id` | Get MISP configuration |
+| `PATCH` | `/api/misp-configs/:id` | Update MISP config |
+| `DELETE` | `/api/misp-configs/:id` | Remove MISP server |
+| `POST` | `/api/misp-configs/:id/test` | Test MISP connectivity |
+| `POST` | `/api/misp-configs/:id/sync` | Pull and sync MISP events |
+| `GET` | `/api/misp-configs/:id/browse-events` | Browse MISP events |
+| `GET` | `/api/misp-configs/:id/events/:eventId` | Get MISP event detail |
+| `POST` | `/api/misp-configs/:id/search-attributes` | Search MISP attributes `{"value","type"}` |
+| `POST` | `/api/misp-configs/:id/import-attributes` | Import MISP attributes as ExSIEM IOCs |
+
+#### Threat Intel Feeds (`/api/threat-intel/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/threat-intel/feeds` | List configured threat intel feeds |
+| `POST` | `/api/threat-intel/feeds` | Add feed (TAXII, STIX, CSV, JSON) |
+| `GET` | `/api/threat-intel/feeds/:id` | Get feed configuration and status |
+| `POST` | `/api/threat-intel/poll` | Manually poll a feed for new indicators |
+
+#### Dark Web & Credential Monitoring
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/dark-web-mentions` | List dark web mentions of your organization |
+| `GET` | `/api/dark-web-mentions/:id` | Get dark web mention details |
+| `GET` | `/api/credential-breaches` | List credential breach findings |
+| `GET` | `/api/credential-breaches/:id` | Get breach details |
+| `GET` | `/api/credential-monitoring/domains` | List monitored domains |
+
+#### Community Threat Network (`/api/community/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/community/config` | Community sharing configuration |
+| `POST` | `/api/community/opt-in` | Opt in to anonymized threat sharing |
+| `POST` | `/api/community/opt-out` | Opt out of community sharing |
+| `GET` | `/api/community/feed` | Community threat intelligence feed |
+| `GET` | `/api/community/trending` | Trending threats across the community |
+| `GET` | `/api/community/enrichment/:iocValue` | Look up community data on an IOC |
+| `GET` | `/api/community/stats` | Sharing and contribution statistics |
+| `GET` | `/api/community/contributions` | Your organization's shared indicators |
+| `POST` | `/api/community/share` | Share an IOC with the community `{"iocId","anonymize"}` |
+| `POST` | `/api/community/sync` | Sync latest community data |
+
+---
+
+### Detection Engineering
+
+#### Detection Rules (`/api/detection-rules/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/detection-rules` | List all detection rules |
+| `POST` | `/api/detection-rules` | Create rule `{"name","logic","severity","category"}` |
+| `GET` | `/api/detection-rules/:id` | Get rule definition |
+| `PATCH` | `/api/detection-rules/:id` | Update rule logic or thresholds |
+| `DELETE` | `/api/detection-rules/:id` | Delete rule |
+
+#### Log Gate Rules (`/api/gate-rules/...`)
+
+Gate rules filter/drop logs before they hit the database — used to reduce noise and control storage costs.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/gate-rules` | List log gate rules |
+| `POST` | `/api/gate-rules` | Create gate rule `{"name","conditions","action":"drop\|tag\|escalate"}` |
+| `GET` | `/api/gate-rules/:id` | Get gate rule |
+| `PATCH` | `/api/gate-rules/:id` | Update gate rule |
+| `DELETE` | `/api/gate-rules/:id` | Delete gate rule |
+| `GET` | `/api/system/gate-stats` | Gate rule match statistics |
+
+#### Custom Log Parsers (`/api/custom-parsers/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/parsers` | List all parsers (built-in + custom) |
+| `GET` | `/api/custom-parsers` | List custom parsers only |
+| `POST` | `/api/custom-parsers` | Create parser `{"name","pattern","fields","testInput"}` |
+| `GET` | `/api/custom-parsers/stats` | Parser match statistics |
+| `GET` | `/api/custom-parsers/:id` | Get parser definition |
+| `PATCH` | `/api/custom-parsers/:id` | Update parser |
+| `DELETE` | `/api/custom-parsers/:id` | Delete parser |
+| `POST` | `/api/custom-parsers/test` | Test parser against sample log `{"parserId","input"}` |
+
+---
+
+### Threat Hunting
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/threat-hunts` | List all threat hunts |
+| `POST` | `/api/threat-hunts` | Create threat hunt `{"title","hypothesis","scope"}` |
+| `GET` | `/api/threat-hunts/:id` | Get threat hunt |
+| `POST` | `/api/threat-hunts/:id/queries` | Add hunt query |
+| `GET` | `/api/threat-hunts/:id/evidence` | List collected evidence |
+| `POST` | `/api/threat-hunts/:id/analyze` | Run AI analysis on hunt findings |
+| `POST` | `/api/threat-hunts/:id/conclude` | Mark hunt complete `{"outcome","findings"}` |
+| `POST` | `/api/threat-hunts/:id/escalate` | Escalate to case or offense |
+
+---
+
+### MITRE ATT&CK Coverage
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/mitre-coverage` | MITRE ATT&CK technique coverage matrix |
+| `GET` | `/api/mitre-coverage/gaps` | Uncovered techniques and recommended rules |
+| `GET` | `/api/mitre-coverage/export` | Export coverage map as JSON or CSV |
+
+---
+
+### Network Analysis
+
+#### NetFlow (`/api/netflow/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/netflow/flows` | List flow records (params: `srcIp`, `dstIp`, `protocol`, `startTime`, `endTime`) |
+| `GET` | `/api/netflow/stats` | NetFlow ingestion and volume statistics |
+| `GET` | `/api/netflow/timeline` | Flow traffic timeline |
+| `GET` | `/api/netflow/top-conversations` | Top talker pairs by bytes |
+| `GET` | `/api/netflow/collectors` | List NetFlow collectors and their status |
+| `DELETE` | `/api/netflow/flows` | Purge flow records older than cutoff |
+
+#### Attack Paths
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/attack-paths` | List predicted attack paths |
+| `GET` | `/api/attack-paths/:id` | Get attack path details |
+
+---
+
+### Entity Profiling
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/entity-profiles` | List entity (host/user/IP) profiles |
+| `GET` | `/api/entity-profiles/:id` | Get entity profile |
+| `GET` | `/api/entity-profiles/:id/sightings` | Entity sighting history |
+| `PATCH` | `/api/entity-profiles/:id` | Update entity profile |
+| `DELETE` | `/api/entity-profiles/:id` | Remove entity profile |
+| `GET` | `/api/entity-profiling-configs` | List entity profiling configs |
+| `POST` | `/api/entity-profiling-configs` | Create config |
+| `PATCH` | `/api/entity-profiling-configs/:id` | Update config |
+| `DELETE` | `/api/entity-profiling-configs/:id` | Remove config |
+| `POST` | `/api/entity-profiling/aggregate` | Aggregate data for entity `{"entityId"}` |
+| `GET` | `/api/entity-profiling/stats` | Entity profiling statistics |
+
+---
+
+### Deception Technology
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/deception/honeypots` | List deployed honeypots |
+| `POST` | `/api/deception/honeypots` | Deploy honeypot `{"name","type","listenPorts","ip"}` |
+| `PATCH` | `/api/deception/honeypots/:id` | Update honeypot configuration |
+| `DELETE` | `/api/deception/honeypots/:id` | Remove honeypot |
+| `GET` | `/api/deception/events` | Honeypot interaction events |
+| `GET` | `/api/deception/stats` | Deception statistics and attacker activity |
+| `POST` | `/api/deception/test/:id` | Trigger a test interaction against honeypot |
+| `GET` | `/api/deception/honey-tokens` | List honey tokens (canary files/credentials) |
+| `POST` | `/api/deception/honey-tokens` | Create honey token `{"type","name","location"}` |
+| `GET` | `/api/deception/attacker-intel` | Attacker intel gathered from honeypots |
+
+---
+
+### Compliance
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/compliance/frameworks` | List compliance frameworks (SOC2, PCI-DSS, HIPAA, ISO 27001) |
+| `POST` | `/api/compliance/frameworks` | Enable a compliance framework |
+| `GET` | `/api/compliance/reports` | List generated compliance reports |
+| `POST` | `/api/compliance/reports/generate` | Generate compliance report `{"frameworkId","period"}` |
+
+---
+
+### Executive & Risk
+
+#### Executive Risk Reports
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/executive/risk-summary` | Executive risk summary (scores, trends, top threats) |
+| `GET` | `/api/executive/report` | Full executive risk report |
+
+#### Breach Assessments
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/breach-assessments` | List breach impact assessments |
+| `POST` | `/api/breach-assessments` | Create breach assessment |
+| `GET` | `/api/breach-assessments/:id` | Get assessment details and score |
+| `PATCH` | `/api/breach-assessments/:id` | Update assessment |
+| `POST` | `/api/breach-assessments/:id/recalculate` | Recalculate breach impact score |
+| `POST` | `/api/breach-assessments/auto-detect/:offenseId` | Auto-detect breach parameters from offense |
+
+#### Zero Trust Assessment
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/zero-trust/assessment` | Current zero-trust posture score |
+| `POST` | `/api/zero-trust/assess` | Run a fresh zero-trust assessment |
+| `GET` | `/api/zero-trust/gaps` | Identified security gaps |
+| `GET` | `/api/zero-trust/history` | Assessment score history |
+| `GET` | `/api/zero-trust/roadmap` | Remediation roadmap |
+
+#### Supply Chain Risk
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/supply-chain/risks` | List supply chain risks |
+| `GET` | `/api/supply-chain/risks/:id` | Get risk details |
+| `POST` | `/api/supply-chain/scan` | Trigger a supply chain scan |
+| `GET` | `/api/supply-chain/scan-history` | Scan history |
+| `GET` | `/api/supply-chain/stats` | Supply chain risk statistics |
+| `GET` | `/api/supply-chain/allowlist` | Software allowlist |
+| `POST` | `/api/supply-chain/allowlist` | Add software to allowlist |
+| `DELETE` | `/api/supply-chain/allowlist/:id` | Remove from allowlist |
+
+---
+
+### Reporting
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/report-templates` | List report templates |
+| `POST` | `/api/report-templates` | Create report template |
+| `GET` | `/api/report-templates/:id` | Get template |
+| `PATCH` | `/api/report-templates/:id` | Update template |
+| `DELETE` | `/api/report-templates/:id` | Delete template |
+| `GET` | `/api/reports` | List generated reports |
+| `POST` | `/api/reports/generate` | Generate report `{"templateId","startDate","endDate","format":"pdf\|json\|csv"}` |
+| `GET` | `/api/reports/download/:filename` | Download generated report file |
+| `GET` | `/api/logs/export` | Export raw logs (CSV / JSON) |
+
+---
+
+### Saved Searches
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/saved-searches` | List saved searches |
+| `POST` | `/api/saved-searches` | Save a search `{"name","query","filters"}` |
+| `GET` | `/api/saved-searches/:id` | Get saved search |
+| `PATCH` | `/api/saved-searches/:id` | Update saved search |
+| `DELETE` | `/api/saved-searches/:id` | Delete saved search |
+| `POST` | `/api/saved-searches/:id/run` | Execute a saved search |
+| `GET` | `/api/saved-searches/:id/history` | Previous run history |
+
+---
+
+### Integrations & Webhooks
+
+#### Integrations (`/api/integrations/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/integrations` | List configured integrations |
+| `POST` | `/api/integrations` | Create integration (Slack, Teams, PagerDuty, Jira, etc.) |
+| `GET` | `/api/integrations/:id` | Get integration |
+| `PATCH` | `/api/integrations/:id` | Update integration settings |
+| `DELETE` | `/api/integrations/:id` | Delete integration |
+| `POST` | `/api/integrations/:id/test` | Send test notification |
+| `POST` | `/api/integrations/:id/toggle` | Enable or disable integration |
+| `POST` | `/api/integrations/broadcast` | Broadcast alert to all enabled integrations |
+| `GET` | `/api/integrations/providers/available` | List available integration providers |
+
+#### Webhooks (`/api/webhooks/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/webhooks` | List outbound webhooks |
+| `POST` | `/api/webhooks` | Create webhook `{"name","url","secret","events":["offense.created",...]}` |
+| `GET` | `/api/webhooks/:id` | Get webhook |
+| `PATCH` | `/api/webhooks/:id` | Update webhook |
+| `DELETE` | `/api/webhooks/:id` | Delete webhook |
+| `GET` | `/api/webhooks/:id/logs` | Webhook delivery logs (success/failure history) |
+
+**Create a webhook for offense alerts:**
+```bash
+curl -X POST /api/webhooks \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "PagerDuty escalation",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+    "secret": "whsec_xxxxx",
+    "events": ["offense.created", "offense.severity_changed"]
+  }'
+```
+
+---
+
+### API Keys & Access Control
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/api-keys` | List API keys |
+| `POST` | `/api/api-keys` | Create API key `{"name","expiresIn":30,"permissions":["read","write"]}` |
+| `DELETE` | `/api/api-keys/:id` | Revoke API key |
+| `GET` | `/api/ip-access-rules` | List IP allow/blocklist rules |
+| `POST` | `/api/ip-access-rules` | Add rule `{"cidr":"10.0.0.0/8","action":"allow","description"}` |
+| `PATCH` | `/api/ip-access-rules/:id` | Update rule |
+| `DELETE` | `/api/ip-access-rules/:id` | Delete rule |
+
+**Create API key example:**
+```bash
+curl -X POST /api/api-keys \
+  -H "X-API-Key: exs_xxx" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"ci-pipeline","expiresIn":90}'
+# Returns: {"key":"exs_newkeyvalue...","id":"..."}  — save the key, it is only shown once
+```
+
+---
+
+### Agents & Log Shippers
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/agents` | List registered agents |
+| `POST` | `/api/agents` | Register agent `{"name","type":"fluentbit\|bindplane\|generic"}` |
+| `GET` | `/api/agents/:id` | Get agent details and last-seen status |
+| `POST` | `/api/agents/:id/revoke` | Revoke agent token |
+| `POST` | `/api/agents/logs` | Generic agent log push |
+| `POST` | `/api/fluentbit/logs/:agentId` | FluentBit log stream endpoint |
+| `POST` | `/api/bindplane/logs/:agentId` | BindPlane log upload endpoint |
+
+**FluentBit output configuration:**
+```ini
+[OUTPUT]
+    Name          http
+    Match         *
+    Host          exsiem.example.com
+    Port          443
+    URI           /api/fluentbit/logs/AGENT_ID
+    Header        X-API-Key exs_yourkey
+    Format        json
+    tls           On
+```
+
+---
+
+### Cluster & Fleet
+
+#### Cluster Management (`/api/cluster/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/cluster/status` | Cluster health and node list |
+| `GET` | `/api/cluster/nodes` | List all cluster nodes |
+| `POST` | `/api/cluster/nodes/register` | Register a new ingest or manager node |
+| `POST` | `/api/cluster/nodes/heartbeat` | Node heartbeat (called by nodes automatically) |
+| `DELETE` | `/api/cluster/nodes/:id` | Remove node from cluster |
+| `POST` | `/api/cluster/logs/forward` | Forward logs from ingest node to manager |
+| `GET` | `/api/cluster/ai-pool` | AI endpoint pool load balancer status |
+
+#### Fleet Monitoring (`/api/fleet/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/fleet/overview` | Fleet-wide health overview |
+| `GET` | `/api/fleet/nodes/:nodeId/history` | Node health metric history |
+| `GET` | `/api/fleet/eps-trend` | Events-per-second trend across fleet |
+| `GET` | `/api/fleet/alerts` | Fleet-wide alerts and anomalies |
+| `GET` | `/api/fleet/storage` | Fleet storage usage |
+| `POST` | `/api/fleet/nodes/:nodeId/ping` | Ping a specific fleet node |
+
+---
+
+### Storage Management
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/storage/config` | Current warm/cold storage configuration |
+| `POST` | `/api/storage/config` | Update storage tiering config |
+| `POST` | `/api/storage/test` | Test storage backend connection |
+| `GET` | `/api/storage/usage` | Storage usage by tier (hot/warm/cold) |
+| `GET` | `/api/storage/buckets` | List configured S3/GCS/Azure buckets |
+| `GET` | `/api/storage/buckets/:id` | Get bucket details |
+| `POST` | `/api/storage/buckets` | Add bucket `{"name","provider":"s3\|gcs\|azure","config":{...}}` |
+| `PATCH` | `/api/storage/buckets/:id` | Update bucket configuration |
+| `DELETE` | `/api/storage/buckets/:id` | Remove bucket |
+| `POST` | `/api/storage/buckets/:id/test` | Test bucket connectivity and permissions |
+| `GET` | `/api/storage-info` | Storage info summary for backups |
+
+#### Retention Policies (`/api/retention-policies/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/retention-policies` | List retention policies |
+| `POST` | `/api/retention-policies` | Create policy `{"name","retentionDays":90,"tables":[...]}` |
+| `GET` | `/api/retention-policies/default` | Get the default retention policy |
+| `GET` | `/api/retention-policies/tenant/:tenantId` | Get tenant-specific policy |
+| `GET` | `/api/retention-policies/:id` | Get policy |
+| `PATCH` | `/api/retention-policies/:id` | Update policy |
+| `DELETE` | `/api/retention-policies/:id` | Delete policy |
+
+#### Backup & Export
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/backups` | List backups |
+| `POST` | `/api/backups` | Trigger manual backup |
+| `GET` | `/api/backups/:id/download` | Download backup archive |
+| `GET` | `/api/exports/:tableName` | Export table as CSV (e.g. `/api/exports/security_logs`) |
+
+---
+
+### Enterprise Operations
+
+#### Enterprise API (`/api/enterprise/...`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/enterprise/ai/stats` | User | AI usage across tenant |
+| `GET` | `/api/enterprise/ai/health` | User | AI model health status |
+| `GET` | `/api/enterprise/ai/budget` | User | Current AI token budget usage |
+| `POST` | `/api/enterprise/ai/budget` | User | Set AI budget limits |
+| `GET` | `/api/enterprise/ai/budgets` | Admin | All tenant AI budgets |
+| `GET` | `/api/enterprise/observability` | User | Full observability dashboard data |
+| `GET` | `/api/enterprise/cache/stats` | User | Cache hit/miss statistics |
+| `POST` | `/api/enterprise/cache/clear` | Admin | Clear all in-memory caches |
+| `GET` | `/api/enterprise/database/status` | Admin | DB connection pool and query stats |
+| `GET` | `/api/enterprise/queue/stats` | User | Job queue depths and throughput |
+| `POST` | `/api/enterprise/queue/enqueue` | Admin | Manually enqueue a background job |
+| `GET` | `/api/enterprise/queue/dead-letter` | Admin | Dead-letter (failed) jobs |
+| `POST` | `/api/enterprise/queue/dead-letter/retry` | Admin | Retry dead-letter jobs |
+| `GET` | `/api/enterprise/ai-resource` | User | AI resource allocation status |
+| `POST` | `/api/enterprise/ai-resource/mode` | User | Set AI resource mode (balanced/performance/economy) |
+| `GET` | `/api/enterprise/ai-resource/alerts` | User | AI resource usage alerts |
+
+#### SOC Gamification (`/api/soc-metrics/...`)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/soc-metrics/me` | My SOC performance metrics and score |
+| `GET` | `/api/soc-metrics/analyst/:userId` | Analyst performance profile |
+| `GET` | `/api/soc-metrics/leaderboard` | SOC analyst leaderboard |
+| `GET` | `/api/soc-metrics/team-summary` | Team performance summary |
+| `GET` | `/api/soc-metrics/achievements` | All available achievements |
+| `GET` | `/api/soc-metrics/achievements/earned` | My earned achievements |
+| `POST` | `/api/soc-metrics/record` | Record a SOC action (internal use) |
+
+---
+
+### System & Health
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/health` | Public | Liveness probe — returns `{"status":"ok"}` |
+| `GET` | `/api/readiness` | Public | Readiness probe — checks DB connectivity |
+| `GET` | `/api/liveness` | Public | Liveness probe (alias) |
+| `GET` | `/api/siem/system-health` | User | Full system health: CPU, RAM, disk, EPS |
+| `GET` | `/api/siem/system/performance` | User | System performance metrics |
+| `GET` | `/api/system-status` | User | System status overview |
+| `GET` | `/api/metrics` | User | Prometheus-compatible metrics endpoint |
+| `GET` | `/api/system/hardware` | User | Hardware detection results |
+| `GET` | `/api/system/gate-stats` | User | Log gate rule match statistics |
+| `GET` | `/api/system/version` | User | Current ExSIEM version info |
+| `GET` | `/api/system/update` | Admin | Check for available updates |
+| `GET` | `/api/system/update-status` | Admin | Current update status |
+| `POST` | `/api/system/update` | Admin | Apply available update |
+| `GET` | `/api/system/update/history` | Admin | Update history |
+| `GET` | `/api/system/update/stream` | Admin | SSE stream of live update progress |
+| `POST` | `/api/system/cluster-update` | Admin | Trigger cluster-wide update |
+
+**Monitoring/Prometheus scrape config:**
+```yaml
+scrape_configs:
+  - job_name: exsiem
+    static_configs:
+      - targets: ['exsiem.example.com:443']
+    scheme: https
+    authorization:
+      credentials: exs_yourkey
+    metrics_path: /api/metrics
+```
+
+---
+
+### Mobile API (`/api/mobile/...`)
+
+All mobile endpoints require session auth and are optimized for low-bandwidth responses.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/mobile/dashboard` | Mobile dashboard summary |
+| `GET` | `/api/mobile/offenses` | Offense list (trimmed for mobile) |
+| `GET` | `/api/mobile/offenses/:id` | Offense detail |
+| `PATCH` | `/api/mobile/offenses/:id/status` | Update offense status |
+| `GET` | `/api/mobile/alerts` | Alert list |
+| `PATCH` | `/api/mobile/alerts/:id/acknowledge` | Acknowledge alert |
+| `GET` | `/api/mobile/ueba-anomalies` | UEBA anomalies |
+| `GET` | `/api/mobile/playbooks` | Playbook list |
+| `POST` | `/api/mobile/playbooks/:id/execute` | Execute playbook from mobile |
+| `GET` | `/api/mobile/quick-stats` | Quick stats widget data |
+| `POST` | `/api/mobile/device-register` | Register device for push notifications `{"token","platform":"ios\|android"}` |
+
+---
+
+### Federated Search (`/api/federated/...`)
+
+Search across multiple ExSIEM instances from one query.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/federated/instances` | List connected ExSIEM instances |
+| `POST` | `/api/federated/instances` | Add instance `{"name","url","apiKey"}` |
+| `PATCH` | `/api/federated/instances/:id` | Update instance |
+| `DELETE` | `/api/federated/instances/:id` | Remove instance |
+| `POST` | `/api/federated/instances/:id/ping` | Ping instance for connectivity check |
+| `POST` | `/api/federated/search` | Execute federated search `{"query","instances":["all"\|id]}` |
+| `GET` | `/api/federated/search/history` | Federated search history |
+
+---
+
+### Performance & Dashboards
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/performance/dashboard` | Performance overview |
+| `GET` | `/api/performance/api` | API endpoint latency percentiles |
+| `GET` | `/api/performance/system` | System resource metrics |
+| `GET` | `/api/performance/alerts` | Performance degradation alerts |
+| `GET` | `/api/performance/regressions` | Detected performance regressions |
+| `GET` | `/api/performance/analytics` | Performance analytics and trends |
+| `GET` | `/api/dashboard-stats` | Main dashboard statistics and heatmap |
+| `GET` | `/api/dashboard/metrics` | Dashboard metric widgets |
+| `GET` | `/api/custom-dashboards` | List custom dashboards |
+| `POST` | `/api/custom-dashboards` | Create dashboard |
+| `GET` | `/api/custom-dashboards/:id` | Get dashboard layout |
+| `PATCH` | `/api/custom-dashboards/:id` | Update dashboard |
+| `DELETE` | `/api/custom-dashboards/:id` | Delete dashboard |
+| `POST` | `/api/custom-dashboards/ai-generate` | AI-generate dashboard from natural language description |
+| `POST` | `/api/custom-dashboards/:id/ai-regenerate` | Regenerate dashboard widgets with AI |
+| `POST` | `/api/custom-dashboards/:dashboardId/share` | Create share link |
+
+---
+
+### Push Notifications
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/push/vapid-public-key` | Public | VAPID public key for web push setup |
+| `POST` | `/api/push/subscribe` | User | Subscribe to web push notifications |
+| `DELETE` | `/api/push/unsubscribe` | User | Unsubscribe |
+| `GET` | `/api/push/status` | User | Current push subscription status |
+
+---
+
+### Support & Registration
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/support/status` | User | Registration status, install ID, and support tier |
+| `POST` | `/api/support/register` | User | Register installation `{"companyName"}` |
+
+---
+
+### Common Query Parameters
+
+Most list endpoints support these standard parameters:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `page` | integer | Page number (default: 1) |
+| `limit` | integer | Items per page (default: 25, max: 500) |
+| `offset` | integer | Offset for manual pagination |
+| `search` | string | Full-text search |
+| `startDate` | ISO 8601 | Filter from date |
+| `endDate` | ISO 8601 | Filter to date |
+| `severity` | string | `critical`, `high`, `medium`, `low`, `info` |
+| `status` | string | Entity-specific status values |
+| `sortBy` | string | Field to sort by |
+| `sortOrder` | string | `asc` or `desc` |
+
+### Standard Response Format
+
+```json
+{
+  "data": [...],
+  "pagination": {
+    "page": 1,
+    "limit": 25,
+    "total": 842,
+    "pages": 34
+  }
+}
+```
+
+Error responses:
+```json
+{
+  "error": "Unauthorized",
+  "message": "Invalid API key",
+  "statusCode": 401
+}
+```
+
+### Rate Limits
+
+| Tier | Limit |
+|------|-------|
+| Standard API | 100 requests / 15 minutes per IP |
+| Auth endpoints | 10 requests / 15 minutes per IP |
+| Log ingest | 10,000 events / minute (per agent) |
+| Batch ingest | 10 MB max payload |
 
 ---
 
