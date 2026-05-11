@@ -39,6 +39,7 @@ DB_PORT_REMOTE="5432"
 AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
+OFFLINE_MODE=false      # --offline disables phone-home for air-gapped installs
 
 # ── Argument parser ────────────────────────────────────────────────────────────
 parse_args() {
@@ -50,6 +51,7 @@ parse_args() {
             --db-user)       DB_USER="$2";           shift 2 ;;
             --service-user)  SERVICE_USER="$2";      shift 2 ;;
             --mode)          DEPLOY_MODE="$2";       shift 2 ;;
+            --offline)       OFFLINE_MODE=true;  shift ;;  # disable phone-home
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
             --manager-port)  MANAGER_PORT="$2";      shift 2 ;;
             --node-name)     NODE_NAME="$2";         shift 2 ;;
@@ -65,6 +67,8 @@ parse_args() {
                 echo "  --db-name <name>          Database name         (default: exsiem_db)"
                 echo "  --db-user <user>          DB user               (default: exsiem_user)"
                 echo "  --service-user <u>        System user           (default: exsiem)"
+                echo "  --offline                 Disable phone-home / registration ping"
+                echo "                            (use for air-gapped / no-internet installs)"
                 echo ""
                 echo "Deployment mode options:"
                 echo "  --mode <mode>             standalone | manager | ingest | database"
@@ -750,9 +754,11 @@ setup_application() {
 create_env_config() {
     print_step "Configuration"
 
-    local session_secret field_enc_key cpu_count db_pool_max
+    local session_secret field_enc_key cpu_count db_pool_max install_id
     session_secret=$(openssl rand -base64 64 | tr -d '\n')
     field_enc_key=$(openssl rand -base64 32 | tr -d '\n')
+    # Stable UUID that identifies this installation (used for support registration)
+    install_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null || openssl rand -hex 16)
     cpu_count=$(nproc 2>/dev/null || echo 4)
     # 12 pool connections per worker; minimum 40
     db_pool_max=$(( cpu_count * 12 > 40 ? cpu_count * 12 : 40 ))
@@ -773,6 +779,14 @@ HOST=0.0.0.0
 COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+
+# ── Registration & phone-home ─────────────────────────────────────────────────
+# EXSIEM_OFFLINE=true disables all outbound registration pings (air-gapped mode).
+EXSIEM_OFFLINE=${OFFLINE_MODE}
+EXSIEM_INSTALL_ID=${install_id}
+# Set EXSIEM_REGISTRATION_URL to your webhook/CRM endpoint to receive install registrations.
+# Example: https://hooks.zapier.com/hooks/catch/XXXXX/YYYYY/
+EXSIEM_REGISTRATION_URL=
 
 # ── Distributed cluster (unused in standalone) ────────────────────────────────
 # AI_ENDPOINTS=http://ai1:11434/v1,http://ai2:11434/v1
@@ -835,6 +849,9 @@ COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
 CLUSTER_KEY=${CLUSTER_KEY}
+EXSIEM_OFFLINE=${OFFLINE_MODE}
+EXSIEM_INSTALL_ID=${install_id}
+EXSIEM_REGISTRATION_URL=
 EOF
 
             if [[ -n "$AI_ENDPOINTS" ]]; then
@@ -891,6 +908,9 @@ HOST=0.0.0.0
 COOKIE_SECURE=false
 CLUSTER_WORKERS=auto
 DB_POOL_MAX=${db_pool_max}
+EXSIEM_OFFLINE=${OFFLINE_MODE}
+EXSIEM_INSTALL_ID=${install_id}
+EXSIEM_REGISTRATION_URL=
 EOF
             ;;
 
