@@ -1065,7 +1065,7 @@ bold "  ExSIEM Full E2E Test Suite Complete"
 green "  ✓ Passed:  $PASS"
 if [[ $FAIL -gt 0 ]]; then red "  ✗ Failed:  $FAIL"
 else echo "  ✗ Failed:  $FAIL"; fi
-if [[ $SKIP -gt 0 ]]; then echo "  - Skipped: $SKIP"; fi
+if [[ $SKIP -gt 0 ]]; then echo "  - Skipped: $SKIP  (AI API limits / not configured)"; fi
 echo "  Total:    $((PASS+FAIL+SKIP))"
 bold "══════════════════════════════════════════════════════════════════════"
 echo
