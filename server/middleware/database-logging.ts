@@ -89,7 +89,7 @@ export class DatabaseLogger {
       dbLog(`${op}_failed`, table, {
         recordId,
         conditions,
-        error: (error as Error).message,
+        error: error instanceof Error ? error.message : String(error),
         tenantId
       }, user, duration);
 

@@ -83,7 +83,7 @@ async function checkSourceHealth(): Promise<void> {
             severity,
           });
         } catch (err: any) {
-          log.error("Failed to create source health alert", { error: err.message });
+          log.error("Failed to create source health alert", { error: err instanceof Error ? err.message : String(err) });
         }
       }
 
@@ -100,7 +100,7 @@ async function checkSourceHealth(): Promise<void> {
       if (entry.alertedAt < dayAgo) alertedSources.delete(id);
     }
   } catch (err: any) {
-    log.error("Source health check failed", { error: err.message });
+    log.error("Source health check failed", { error: err instanceof Error ? err.message : String(err) });
   }
 }
 

@@ -1391,7 +1391,7 @@ export function startUebaEngine(): void {
   }
 
   // First run after 30 seconds (let other engines start first)
-  setTimeout(cycle, 30_000);
+  setTimeout(cycle, 30_000).unref();
   cycleTimer = setInterval(cycle, CONFIG.CYCLE_INTERVAL_MS);
   cycleTimer.unref();
 }

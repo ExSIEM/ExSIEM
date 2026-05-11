@@ -556,7 +556,7 @@ export function startCausalityEngine(): void {
   }
 
   // First run after 2 minutes
-  setTimeout(cycle, 120_000);
+  setTimeout(cycle, 120_000).unref();
   cycleTimer = setInterval(cycle, CONFIG.CYCLE_INTERVAL_MS);
   cycleTimer.unref();
 }

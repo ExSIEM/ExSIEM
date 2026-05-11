@@ -252,7 +252,7 @@ export async function setupAuth(app: Express) {
           userId: claims?.sub,
           email: claims?.email,
           authMethod: 'oidc',
-          error: (error as Error).message,
+          error: error instanceof Error ? error.message : String(error),
           timestamp: new Date().toISOString()
         }
       );
@@ -263,7 +263,7 @@ export async function setupAuth(app: Express) {
           userId: claims?.sub,
           email: claims?.email,
           authMethod: 'oidc',
-          error: (error as Error).message
+          error: error instanceof Error ? error.message : String(error)
         },
         'high'
       );
@@ -610,7 +610,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         reason: 'token_refresh_failed',
         path: req.path,
         method: req.method,
-        error: (error as Error).message,
+        error: error instanceof Error ? error.message : String(error),
         timestamp: new Date().toISOString()
       },
       undefined,
@@ -624,7 +624,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         path: req.path,
         method: req.method,
         reason: 'token_refresh_failed',
-        error: (error as Error).message,
+        error: error instanceof Error ? error.message : String(error),
         ip: req.ip
       },
       'high',

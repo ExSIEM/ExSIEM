@@ -460,7 +460,7 @@ export function startStorageTiering(): void {
   const INTERVAL = 60 * 60 * 1000; // Every hour
 
   // First run after 10 minutes (let system stabilize, indexes build)
-  setTimeout(runTieringCycle, 10 * 60 * 1000);
+  setTimeout(runTieringCycle, 10 * 60 * 1000).unref();
   tieringTimer = setInterval(runTieringCycle, INTERVAL);
   tieringTimer.unref();
 

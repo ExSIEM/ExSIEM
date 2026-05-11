@@ -305,7 +305,7 @@ export function startFederatedPingCycle(): void {
 
   // Run once at start, then every 5 minutes
   runPings();
-  pingTimer = setInterval(runPings, 5 * 60 * 1000);
+  pingTimer = setInterval(runPings, 5 * 60 * 1000).unref();
   fedLog.info("Federated ping cycle started (5-min interval)");
 }
 
