@@ -205,7 +205,7 @@ export function DashboardWidget({
   };
 
   const renderThreatTimelineChart = (data: any) => {
-    if (!data || data.length === 0) {
+    if (!Array.isArray(data) || data.length === 0) {
       return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
     }
 
@@ -231,7 +231,7 @@ export function DashboardWidget({
   };
 
   const renderThreatSeverityChart = (data: any) => {
-    if (!data || data.length === 0) {
+    if (!Array.isArray(data) || data.length === 0) {
       return <div className="flex items-center justify-center h-full text-muted-foreground">No data available</div>;
     }
 
@@ -272,7 +272,7 @@ export function DashboardWidget({
   };
 
   const renderRecentThreatsTable = (data: any) => {
-    if (!data || data.length === 0) {
+    if (!Array.isArray(data) || data.length === 0) {
       return <div className="flex items-center justify-center h-full text-muted-foreground">No threats detected</div>;
     }
 
@@ -301,7 +301,7 @@ export function DashboardWidget({
   };
 
   const renderSecurityLogsTable = (data: any) => {
-    if (!data || data.length === 0) {
+    if (!Array.isArray(data) || data.length === 0) {
       return <div className="flex items-center justify-center h-full text-muted-foreground">No security logs</div>;
     }
 

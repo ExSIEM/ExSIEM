@@ -59,10 +59,10 @@ export default function Notifications() {
   // Redirect if not authenticated
   useEffect(() => {
     if (!user) {
-      setTimeout(() => {
+      const t = setTimeout(() => {
         window.location.href = "/api/login";
       }, 500);
-      return;
+      return () => clearTimeout(t);
     }
   }, [user]);
 

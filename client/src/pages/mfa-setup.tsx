@@ -49,10 +49,10 @@ export default function MFASetup() {
   // Redirect if not authenticated (wait for auth check to complete first)
   useEffect(() => {
     if (!authLoading && !user) {
-      setTimeout(() => {
+      const t = setTimeout(() => {
         window.location.href = "/";
       }, 500);
-      return;
+      return () => clearTimeout(t);
     }
   }, [authLoading, user]);
 
