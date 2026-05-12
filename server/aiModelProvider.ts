@@ -3,6 +3,7 @@ import { createChildLogger } from "./logger";
 const aiLog = createChildLogger("ai-models");
 import { storage } from './storage';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
+import { tierIndex } from './aiHarnessProfiler';
 
 export type { AiTaskType as AITaskType };
 
@@ -283,6 +284,67 @@ export class AIModelProvider {
       }
       throw error;
     }
+  }
+
+  /**
+   * Return enabled models for a harness task, sorted smallest-tier first.
+   * minTier / maxTier are hardware tier names (e.g. "gpu_small").
+   */
+  async getModelsForTask(
+    taskType: string,
+    minTier: string,
+    maxTier: string,
+    tenantId?: string
+  ): Promise<AiModel[]> {
+    try {
+      const models = await storage.getAiModels(tenantId);
+      const minIdx = tierIndex(minTier);
+      const maxIdx = tierIndex(maxTier);
+
+      return models
+        .filter((m) => {
+          if (!m.isEnabled) return false;
+          const mIdx = tierIndex(m.tier ?? "remote_managed");
+          if (mIdx < minIdx || mIdx > maxIdx) return false;
+          const tasks = m.supportedTasks as string[] | null;
+          if (tasks && tasks.length > 0 && !tasks.includes(taskType)) return false;
+          return true;
+        })
+        .sort((a, b) => tierIndex(a.tier ?? "remote_managed") - tierIndex(b.tier ?? "remote_managed"));
+    } catch (err) {
+      aiLog.error("getModelsForTask failed", { error: (err as any)?.message });
+      return [];
+    }
+  }
+
+  /** Call a specific model by DB id — used by the harness router. */
+  async chatWithModel(
+    model: AiModel,
+    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+    options?: { maxTokens?: number; temperature?: number; timeoutMs?: number }
+  ): Promise<{ content: string; modelUsed: string }> {
+    if (!model.apiKey) throw new Error(`Model ${model.name} has no API key`);
+    const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
+    const client = this.createClient(model.apiKey, baseURL);
+
+    const timeoutMs = options?.timeoutMs ?? 60_000;
+    const response = await Promise.race([
+      client.chat.completions.create({
+        model: model.name,
+        messages,
+        max_tokens: options?.maxTokens ?? model.maxTokens ?? 2048,
+        temperature: options?.temperature ?? model.temperature ?? 0.3,
+        stream: false,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()
+      ),
+    ]);
+
+    return {
+      content: response.choices[0]?.message?.content ?? "",
+      modelUsed: model.displayName ?? model.name,
+    };
   }
 
   async getAvailableModels(tenantId: string): Promise<AiModel[]> {

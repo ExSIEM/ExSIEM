@@ -1,0 +1,396 @@
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/hooks/use-toast";
+import { Cpu, Zap, RefreshCw, CheckCircle, XCircle, AlertTriangle, TrendingUp } from "lucide-react";
+
+// ── Tier badge ────────────────────────────────────────────────────────────────
+
+const TIER_STYLE: Record<string, string> = {
+  cpu_small: "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
+  gpu_small: "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300",
+  gpu_medium: "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300",
+  gpu_large: "bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300",
+  enterprise_large: "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300",
+  remote_managed: "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300",
+};
+
+function TierBadge({ tier }: { tier: string }) {
+  return (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${TIER_STYLE[tier] ?? TIER_STYLE.remote_managed}`}>
+      {tier}
+    </span>
+  );
+}
+
+// ── Metric card ───────────────────────────────────────────────────────────────
+
+function MetricCard({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
+  return (
+    <Card>
+      <CardContent className="pt-6">
+        <p className="text-sm text-muted-foreground">{label}</p>
+        <p className="text-2xl font-bold mt-1">{value}</p>
+        {sub && <p className="text-xs text-muted-foreground mt-1">{sub}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Main page ─────────────────────────────────────────────────────────────────
+
+export default function AiHarnessPage() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const hwQuery = useQuery({
+    queryKey: ["/api/ai/harness/hardware"],
+    queryFn: () => apiRequest("/api/ai/harness/hardware", "GET").then((r) => r.json()),
+  });
+
+  const configQuery = useQuery({
+    queryKey: ["/api/ai/harness/config"],
+    queryFn: () => apiRequest("/api/ai/harness/config", "GET").then((r) => r.json()),
+  });
+
+  const metricsQuery = useQuery({
+    queryKey: ["/api/ai/harness/metrics"],
+    queryFn: () => apiRequest("/api/ai/harness/metrics", "GET").then((r) => r.json()),
+    refetchInterval: 30_000,
+  });
+
+  const recsQuery = useQuery({
+    queryKey: ["/api/ai/harness/recommendations"],
+    queryFn: () => apiRequest("/api/ai/harness/recommendations", "GET").then((r) => r.json()),
+  });
+
+  const fbStatsQuery = useQuery({
+    queryKey: ["/api/ai/harness/feedback/stats"],
+    queryFn: () => apiRequest("/api/ai/harness/feedback/stats", "GET").then((r) => r.json()),
+  });
+
+  const reDetectMutation = useMutation({
+    mutationFn: () =>
+      apiRequest("/api/ai/harness/hardware?refresh=1", "GET").then((r) => r.json()),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/ai/harness/hardware"] });
+      toast({ title: "Hardware profile refreshed" });
+    },
+  });
+
+  const recActionMutation = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: "approved" | "rejected" }) =>
+      apiRequest(`/api/ai/harness/recommendations/${id}`, "PATCH", { status }).then((r) => r.json()),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/ai/harness/recommendations"] });
+      toast({ title: "Recommendation updated" });
+    },
+  });
+
+  const hw = hwQuery.data;
+  const policies: any[] = configQuery.data?.policies ?? [];
+  const metrics = metricsQuery.data;
+  const recs: any[] = recsQuery.data ?? [];
+  const fbStats = fbStatsQuery.data;
+
+  return (
+    <div className="container mx-auto p-6 space-y-6 max-w-7xl">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold flex items-center gap-2">
+            <Cpu className="h-6 w-6" />
+            AI Harness
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Hardware-adaptive model routing, output validation, and analyst feedback
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => reDetectMutation.mutate()}
+          disabled={reDetectMutation.isPending}
+        >
+          <RefreshCw className={`h-4 w-4 mr-2 ${reDetectMutation.isPending ? "animate-spin" : ""}`} />
+          Re-detect Hardware
+        </Button>
+      </div>
+
+      {/* ── Section 1: Hardware Profile ─────────────────────────────────── */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Cpu className="h-4 w-4" />
+            Hardware Profile
+          </CardTitle>
+          <CardDescription>
+            {hw ? `Detected at ${new Date(hw.detectedAt).toLocaleString()}` : "Loading…"}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {hw ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div>
+                <p className="text-xs text-muted-foreground">Hostname</p>
+                <p className="text-sm font-medium">{hw.hostname}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">OS</p>
+                <p className="text-sm font-medium">{hw.osName}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">CPU</p>
+                <p className="text-sm font-medium">{hw.cpuModel} ({hw.cpuCores} cores)</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">RAM</p>
+                <p className="text-sm font-medium">{hw.ramGb} GB</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">GPU</p>
+                <p className="text-sm font-medium">
+                  {hw.gpuAvailable ? (hw.gpuModel ?? "Unknown GPU") : "None"}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">VRAM</p>
+                <p className="text-sm font-medium">{hw.gpuVramGb} GB</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">CUDA</p>
+                <p className="text-sm font-medium">{hw.cudaAvailable ? "Available" : "N/A"}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Recommended Tier</p>
+                <TierBadge tier={hw.recommendedTier} />
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">Loading hardware profile…</p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ── Section 2: Task Routing Configuration ──────────────────────── */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Zap className="h-4 w-4" />
+            Task Routing Policies
+          </CardTitle>
+          <CardDescription>Per-task model selection rules and confidence thresholds</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {policies.length > 0 ? (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Task Type</TableHead>
+                    <TableHead>Strategy</TableHead>
+                    <TableHead>Min Tier</TableHead>
+                    <TableHead>Max Tier</TableHead>
+                    <TableHead>Confidence</TableHead>
+                    <TableHead>Retries</TableHead>
+                    <TableHead>Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {policies.map((p: any) => (
+                    <TableRow key={p.taskType}>
+                      <TableCell className="font-mono text-xs">{p.taskType}</TableCell>
+                      <TableCell className="text-xs">{p.defaultStrategy}</TableCell>
+                      <TableCell><TierBadge tier={p.minimumTier} /></TableCell>
+                      <TableCell><TierBadge tier={p.maxTier} /></TableCell>
+                      <TableCell className="text-xs">{(p.confidenceThreshold * 100).toFixed(0)}%</TableCell>
+                      <TableCell className="text-xs">{p.maxRetries}</TableCell>
+                      <TableCell>
+                        {p.isEnabled ? (
+                          <Badge variant="outline" className="text-green-600 border-green-300">Enabled</Badge>
+                        ) : (
+                          <Badge variant="outline" className="text-gray-500 border-gray-300">Disabled</Badge>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">No task policies found.</p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ── Section 3: Performance Metrics ─────────────────────────────── */}
+      <div>
+        <h2 className="text-base font-semibold mb-3 flex items-center gap-2">
+          <TrendingUp className="h-4 w-4" />
+          Performance Metrics (last 24h)
+        </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-4">
+          <MetricCard
+            label="Total Inferences"
+            value={metrics?.totalInferences24h ?? "—"}
+          />
+          <MetricCard
+            label="Escalation Rate"
+            value={metrics ? `${(metrics.escalationRate * 100).toFixed(1)}%` : "—"}
+            sub={`${metrics?.escalations24h ?? 0} escalations`}
+          />
+          <MetricCard
+            label="Avg Confidence"
+            value={metrics ? `${(metrics.avgConfidence * 100).toFixed(1)}%` : "—"}
+          />
+          <MetricCard
+            label="Avg Latency"
+            value={metrics ? `${Math.round(metrics.avgLatencyMs)}ms` : "—"}
+          />
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Recent Inferences</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {metrics?.recent?.length ? (
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Time</TableHead>
+                      <TableHead>Task</TableHead>
+                      <TableHead>Model</TableHead>
+                      <TableHead>Escalated</TableHead>
+                      <TableHead>Confidence</TableHead>
+                      <TableHead>Latency</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {metrics.recent.map((ev: any) => (
+                      <TableRow key={ev.id} className={ev.escalated ? "bg-amber-50 dark:bg-amber-900/10" : ""}>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {ev.createdAt ? new Date(ev.createdAt).toLocaleTimeString() : "—"}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{ev.taskType}</TableCell>
+                        <TableCell className="text-xs">{ev.selectedModel}</TableCell>
+                        <TableCell>
+                          {ev.escalated ? (
+                            <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                          ) : (
+                            <CheckCircle className="h-3.5 w-3.5 text-green-500" />
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {ev.confidence != null ? `${(ev.confidence * 100).toFixed(0)}%` : "—"}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {ev.latencyMs != null ? `${ev.latencyMs}ms` : "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">No recent inferences.</p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* ── Section 4: Feedback & Recommendations ──────────────────────── */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Feedback stats */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Analyst Feedback</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {fbStats ? (
+              <>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Total</span>
+                  <span className="font-medium">{fbStats.total}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Accuracy</span>
+                  <span className="font-medium text-green-600">{(fbStats.accuracyRate * 100).toFixed(1)}%</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">False Positive Rate</span>
+                  <span className="font-medium text-amber-600">{(fbStats.falsePositiveRate * 100).toFixed(1)}%</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">False Negative Rate</span>
+                  <span className="font-medium text-red-600">{(fbStats.falseNegativeRate * 100).toFixed(1)}%</span>
+                </div>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">No feedback data yet.</p>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Recommendations */}
+        <div className="lg:col-span-2 space-y-3">
+          <h3 className="text-sm font-semibold">Pending Recommendations</h3>
+          {recs.length === 0 ? (
+            <Card>
+              <CardContent className="pt-6 flex items-center gap-2 text-muted-foreground text-sm">
+                <CheckCircle className="h-4 w-4 text-green-500" />
+                No pending recommendations. The harness is performing well.
+              </CardContent>
+            </Card>
+          ) : (
+            recs.map((rec: any) => (
+              <Card key={rec.id} className="border-amber-200 dark:border-amber-800/50">
+                <CardContent className="pt-4 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <Badge variant="outline" className="text-amber-600 border-amber-300 mr-2">
+                        {rec.recommendationType}
+                      </Badge>
+                      <span className="text-xs text-muted-foreground font-mono">
+                        {rec.taskType}
+                      </span>
+                    </div>
+                    <span className="text-xs text-muted-foreground whitespace-nowrap">
+                      {rec.evidenceCount} events
+                    </span>
+                  </div>
+                  <p className="text-sm">{rec.reason}</p>
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-green-600 border-green-300 hover:bg-green-50"
+                      onClick={() => recActionMutation.mutate({ id: rec.id, status: "approved" })}
+                      disabled={recActionMutation.isPending}
+                    >
+                      <CheckCircle className="h-3.5 w-3.5 mr-1" />
+                      Approve
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-red-600 border-red-300 hover:bg-red-50"
+                      onClick={() => recActionMutation.mutate({ id: rec.id, status: "rejected" })}
+                      disabled={recActionMutation.isPending}
+                    >
+                      <XCircle className="h-3.5 w-3.5 mr-1" />
+                      Reject
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

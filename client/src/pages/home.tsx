@@ -52,7 +52,8 @@ import {
   Globe,
   Smartphone,
   Lock,
-  LifeBuoy
+  LifeBuoy,
+  Cpu
 } from "lucide-react";
 
 interface SystemStatus {
@@ -112,6 +113,13 @@ export default function Home() {
       icon: Brain,
       href: "/ai-analyst",
       color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
+    },
+    {
+      title: "AI Harness",
+      description: "Hardware-adaptive model routing, output validation, and analyst feedback loop",
+      icon: Cpu,
+      href: "/ai-harness",
+      color: "bg-indigo-100 text-indigo-600 dark:bg-indigo-900/20"
     },
     {
       title: "Security Offenses",

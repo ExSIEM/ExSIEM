@@ -66,6 +66,8 @@ import { registerSupportRoutes } from "./supportRoutes";
 import { registerLicenseRoutes } from "./licenseRoutes";
 import { licenseGate } from "./middleware/licenseGate";
 import { retryPendingPings } from "./registrationPing";
+import { seedDefaultPolicies } from "./aiTaskPolicies";
+import { getHardwareProfile } from "./aiHarnessProfiler";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -220,6 +222,16 @@ async function startServer(): Promise<void> {
 
       // Start daily partition manager (only one scheduler needed across all workers)
       startPartitionScheduler();
+    }
+
+    // Seed AI harness task policies (no-op if already present) and warm hardware cache
+    if (workerId() <= 1) {
+      seedDefaultPolicies().catch((err: any) =>
+        startLog.warn("[AI Harness] Policy seeding skipped", { error: err?.message })
+      );
+      getHardwareProfile().catch((err: any) =>
+        startLog.warn("[AI Harness] Hardware profile warm-up skipped", { error: err?.message })
+      );
     }
 
     // Detect hardware (cached) then auto-discover all local AI servers

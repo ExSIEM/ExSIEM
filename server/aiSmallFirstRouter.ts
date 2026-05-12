@@ -1,0 +1,388 @@
+/**
+ * AI Small-First Router
+ *
+ * Implements the spec's adaptive routing: try the smallest compatible model
+ * first, escalate on low confidence / invalid output / timeout.
+ * Records a full audit trail in ai_inference_events and ai_health_events.
+ */
+
+import crypto from "crypto";
+import { db } from "./db";
+import { aiInferenceEvents, aiHealthEvents } from "@shared/schema";
+import { getTaskPolicy, AiTaskPolicy } from "./aiTaskPolicies";
+import { getHardwareProfile, tierIndex } from "./aiHarnessProfiler";
+import { validateOutput, buildSchemaRetryPrompt } from "./aiOutputValidator";
+import { aiModelProvider } from "./aiModelProvider";
+import { createChildLogger } from "./logger";
+import type { AiModel } from "@shared/schema";
+
+const log = createChildLogger("ai-small-first-router");
+
+// ── Public types ──────────────────────────────────────────────────────────────
+
+export interface RoutingRequest {
+  taskType: string;
+  input: Record<string, unknown>;
+  tenantId: string;
+  userId?: string;
+  strategy?: "small_first" | "confidence_based" | "risk_based" | "accuracy_optimized";
+  overrideMinTier?: string;
+  overrideMaxTier?: string;
+  systemPrompt?: string;
+}
+
+export interface RoutingResult {
+  success: boolean;
+  selectedModel: string;
+  previousModels: string[];
+  escalated: boolean;
+  escalationReason?: string;
+  confidence: number;
+  valid: boolean;
+  latencyMs: number;
+  routingReason: string;
+  result: unknown;
+  inferenceEventId: string;
+}
+
+export class AiHarnessError extends Error {
+  constructor(
+    message: string,
+    public readonly taskType: string,
+    public readonly triedModels: string[]
+  ) {
+    super(message);
+    this.name = "AiHarnessError";
+  }
+}
+
+// ── Prompt builder ────────────────────────────────────────────────────────────
+
+const SYSTEM_PROMPTS: Record<string, string> = {
+  log_parse:
+    "You are a security log parser. Extract structured fields from the provided log line. Respond with valid JSON.",
+  source_classify:
+    "You are a log source classifier. Identify the source type of the provided log. Respond with valid JSON.",
+  severity_score:
+    "You are a security event severity scorer. Assess the threat level and respond with valid JSON including a severity score from 1-10.",
+  mitre_map:
+    "You are a threat intelligence analyst. Map the described activity to MITRE ATT&CK tactics and techniques. Respond with valid JSON.",
+  ioc_enrichment:
+    "You are a threat intelligence enrichment system. Analyze the provided indicator of compromise and respond with valid JSON.",
+  attack_chain_reasoning:
+    "You are an expert threat analyst. Analyze the attack chain and provide a detailed reasoning about the threat actor's methodology, intent, and impact.",
+  executive_summary:
+    "You are a cybersecurity executive communicator. Provide a concise, non-technical summary of the security incident suitable for executive stakeholders.",
+  false_positive_review:
+    "You are a security analyst reviewing potential false positives. Determine if this alert is a false positive and explain your reasoning. Respond with valid JSON.",
+  anomaly_detection:
+    "You are an anomaly detection system. Analyze the provided data for unusual patterns and respond with valid JSON.",
+};
+
+function buildMessages(
+  taskType: string,
+  input: Record<string, unknown>,
+  customSystemPrompt?: string,
+  schemaRetryPrompt?: string
+): Array<{ role: "system" | "user" | "assistant"; content: string }> {
+  const systemContent = customSystemPrompt ?? SYSTEM_PROMPTS[taskType] ?? "You are a security AI assistant.";
+  const userContent = JSON.stringify(input, null, 2) + (schemaRetryPrompt ?? "");
+  return [
+    { role: "system", content: systemContent },
+    { role: "user", content: userContent },
+  ];
+}
+
+// ── Health event logging ──────────────────────────────────────────────────────
+
+async function logHealthEvent(
+  modelId: string | null,
+  status: string,
+  errorDetail: string,
+  healingAction: string,
+  success: boolean
+): Promise<void> {
+  try {
+    await db.insert(aiHealthEvents).values({
+      modelId: modelId ?? undefined,
+      componentType: "model",
+      status,
+      errorDetail,
+      healingAction,
+      success,
+    });
+  } catch (err) {
+    log.warn("Failed to write health event", { error: (err as Error).message });
+  }
+}
+
+// ── Core routing logic ────────────────────────────────────────────────────────
+
+export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
+  const start = Date.now();
+  const policy = await getTaskPolicy(req.taskType);
+  const hwProfile = await getHardwareProfile();
+
+  const minTier = req.overrideMinTier ?? policy.minimumTier;
+  // Clamp maxTier to hardware capability
+  const policyMax = req.overrideMaxTier ?? policy.maxTier;
+  const maxTier =
+    tierIndex(policyMax) <= tierIndex(hwProfile.recommendedTier)
+      ? policyMax
+      : hwProfile.recommendedTier;
+
+  const candidates = await aiModelProvider.getModelsForTask(
+    req.taskType,
+    minTier,
+    maxTier,
+    req.tenantId
+  );
+
+  if (candidates.length === 0) {
+    // Fall back to any enabled model
+    const fallback = await aiModelProvider.getFallbackClient(req.tenantId);
+    if (!fallback) {
+      throw new AiHarnessError(
+        `No models available for task ${req.taskType}`,
+        req.taskType,
+        []
+      );
+    }
+    // Wrap fallback into a pseudo-model shape for unified handling
+    candidates.push({
+      id: "fallback",
+      name: fallback.model,
+      displayName: fallback.modelName,
+      tier: "remote_managed",
+    } as unknown as AiModel);
+  }
+
+  const previousModels: string[] = [];
+  let lastEscalationReason: string | undefined;
+
+  const inputHash = crypto
+    .createHash("sha256")
+    .update(JSON.stringify(req.input))
+    .digest("hex")
+    .slice(0, 16);
+
+  for (const model of candidates) {
+    const modelLabel = model.displayName ?? model.name;
+    const attemptStart = Date.now();
+
+    try {
+      const messages = buildMessages(
+        req.taskType,
+        req.input,
+        req.systemPrompt
+      );
+
+      let rawOutput: string;
+
+      if (model.id === "fallback") {
+        const fbResult = await aiModelProvider.chat(messages, {
+          tenantId: req.tenantId,
+          maxTokens: policy.timeoutSeconds * 20, // rough token budget
+        });
+        rawOutput = fbResult?.content ?? "";
+      } else {
+        const result = await aiModelProvider.chatWithModel(model, messages, {
+          timeoutMs: policy.timeoutSeconds * 1000,
+        });
+        rawOutput = result.content;
+      }
+
+      let validation = validateOutput(req.taskType, rawOutput, policy);
+
+      // Schema retry (once)
+      if (!validation.valid && validation.retryWithSchemaPrompt) {
+        const retryMessages = buildMessages(
+          req.taskType,
+          req.input,
+          req.systemPrompt,
+          buildSchemaRetryPrompt(req.taskType)
+        );
+
+        try {
+          const retried =
+            model.id === "fallback"
+              ? await aiModelProvider.chat(retryMessages, { tenantId: req.tenantId })
+              : await aiModelProvider.chatWithModel(model, retryMessages, {
+                  timeoutMs: policy.timeoutSeconds * 1000,
+                });
+          const retriedOutput = retried?.content ?? "";
+          const retryValidation = validateOutput(req.taskType, retriedOutput, policy);
+          if (retryValidation.valid || retryValidation.confidence > validation.confidence) {
+            validation = retryValidation;
+            rawOutput = retriedOutput;
+          }
+        } catch {
+          // ignore retry error — fall through to escalation check below
+        }
+
+        if (!validation.valid) {
+          await logHealthEvent(
+            model.id === "fallback" ? null : model.id,
+            "invalid_json",
+            `Schema retry failed for ${req.taskType}`,
+            "retry_schema_prompt",
+            false
+          );
+          lastEscalationReason = "invalid_json_after_retry";
+          previousModels.push(modelLabel);
+          continue;
+        }
+      }
+
+      // Confidence too low → escalate
+      if (
+        validation.confidence < policy.confidenceThreshold &&
+        policy.escalateOnLowConfidence
+      ) {
+        await logHealthEvent(
+          model.id === "fallback" ? null : model.id,
+          "low_confidence",
+          `Confidence ${validation.confidence.toFixed(3)} < threshold ${policy.confidenceThreshold} for ${req.taskType}`,
+          "escalate_model",
+          false
+        );
+        lastEscalationReason = `low_confidence:${validation.confidence.toFixed(3)}`;
+        previousModels.push(modelLabel);
+        continue;
+      }
+
+      // ── SUCCESS ────────────────────────────────────────────────────────────
+      const latencyMs = Date.now() - start;
+      const escalated = previousModels.length > 0;
+      const routingReason =
+        escalated
+          ? `Escalated from [${previousModels.join(" → ")}] due to: ${lastEscalationReason}`
+          : `Selected ${modelLabel} as preferred tier (${model.tier ?? "remote_managed"})`;
+
+      const resultSummary =
+        typeof validation.parsedOutput === "object"
+          ? JSON.stringify(validation.parsedOutput).slice(0, 300)
+          : String(validation.parsedOutput ?? rawOutput).slice(0, 300);
+
+      const [eventRow] = await db
+        .insert(aiInferenceEvents)
+        .values({
+          tenantId: req.tenantId,
+          userId: req.userId,
+          taskType: req.taskType,
+          strategy: req.strategy ?? policy.defaultStrategy,
+          inputHash,
+          selectedModel: modelLabel,
+          previousModels,
+          escalated,
+          escalationReason: lastEscalationReason,
+          confidence: validation.confidence,
+          valid: validation.valid,
+          latencyMs,
+          routingReason,
+          resultSummary,
+        })
+        .returning({ id: aiInferenceEvents.id });
+
+      return {
+        success: true,
+        selectedModel: modelLabel,
+        previousModels,
+        escalated,
+        escalationReason: lastEscalationReason,
+        confidence: validation.confidence,
+        valid: validation.valid,
+        latencyMs,
+        routingReason,
+        result: validation.parsedOutput ?? rawOutput,
+        inferenceEventId: eventRow?.id ?? "",
+      };
+    } catch (err) {
+      const errMsg = (err as Error).message ?? String(err);
+      const isTimeout = errMsg === "inference_timeout";
+
+      if (isTimeout) {
+        await logHealthEvent(
+          model.id === "fallback" ? null : model.id,
+          "timeout",
+          `Timeout after ${policy.timeoutSeconds}s for ${req.taskType}`,
+          "escalate_model",
+          false
+        );
+        lastEscalationReason = "timeout";
+      } else {
+        await logHealthEvent(
+          model.id === "fallback" ? null : model.id,
+          "endpoint_error",
+          errMsg,
+          "escalate_model",
+          false
+        );
+        lastEscalationReason = `error:${errMsg.slice(0, 80)}`;
+      }
+
+      log.warn(`Model ${modelLabel} failed for ${req.taskType}: ${errMsg}`);
+      previousModels.push(modelLabel);
+    }
+  }
+
+  // All candidates exhausted — write failure event
+  const latencyMs = Date.now() - start;
+  const [failedRow] = await db
+    .insert(aiInferenceEvents)
+    .values({
+      tenantId: req.tenantId,
+      userId: req.userId,
+      taskType: req.taskType,
+      strategy: req.strategy ?? policy.defaultStrategy,
+      inputHash,
+      selectedModel: "none",
+      previousModels,
+      escalated: previousModels.length > 0,
+      escalationReason: lastEscalationReason,
+      confidence: 0,
+      valid: false,
+      latencyMs,
+      routingReason: "All candidate models failed",
+      error: `Failed after trying: ${previousModels.join(", ")}`,
+    })
+    .returning({ id: aiInferenceEvents.id });
+
+  throw new AiHarnessError(
+    `All models exhausted for task ${req.taskType}. Tried: ${previousModels.join(", ")}`,
+    req.taskType,
+    previousModels
+  );
+}
+
+/**
+ * Like routeTask but never throws — returns a rule-based placeholder result
+ * on total failure so callers can degrade gracefully.
+ */
+export async function routeWithFallback(req: RoutingRequest): Promise<RoutingResult> {
+  try {
+    return await routeTask(req);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    log.error(`routeTask totally failed for ${req.taskType}, returning fallback result`, {
+      error: errMsg,
+    });
+    return {
+      success: false,
+      selectedModel: "none",
+      previousModels: err instanceof AiHarnessError ? err.triedModels : [],
+      escalated: true,
+      escalationReason: errMsg,
+      confidence: 0,
+      valid: false,
+      latencyMs: 0,
+      routingReason: "All models failed — rule-based fallback",
+      result: null,
+      inferenceEventId: "",
+    };
+  }
+}
+
+// ── Helper to log external health events (called by aiEndpointPool) ──────────
+
+export { logHealthEvent as recordHarnessHealthEvent };

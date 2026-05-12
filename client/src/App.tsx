@@ -30,6 +30,7 @@ import Artifacts from "@/pages/artifacts";
 import IOCManagement from "@/pages/ioc-management";
 import OnboardingWizard from "@/pages/onboarding";
 import AIAnalyst from "@/pages/ai-analyst";
+import AiHarness from "@/pages/ai-harness";
 import APIDocumentation from "@/pages/api-documentation";
 import StorageSettings from "@/pages/storage-settings";
 import RetentionSettings from "@/pages/retention-settings";
@@ -165,6 +166,7 @@ function Router() {
       <Route path="/ioc-management" component={IOCManagement} />
       <Route path="/onboarding" component={OnboardingWizard} />
       <Route path="/ai-analyst" component={AIAnalyst} />
+      <Route path="/ai-harness" component={AiHarness} />
       <Route path="/api-documentation" component={APIDocumentation} />
       <Route path="/storage-settings" component={StorageSettings} />
       <Route path="/retention-settings" component={RetentionSettings} />

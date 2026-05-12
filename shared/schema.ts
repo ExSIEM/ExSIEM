@@ -303,9 +303,17 @@ export const aiModels = pgTable("ai_models", {
   contextLength: integer("context_length").default(4096), // Maximum context window
   batchSize: integer("batch_size").default(1), // Batch processing size
   
+  // AI Harness: hardware-tier routing fields
+  tier: varchar("tier", { length: 30 }).default("remote_managed"),
+  // cpu_small | gpu_small | gpu_medium | gpu_large | enterprise_large | remote_managed
+  minVramGb: real("min_vram_gb").default(0),
+  maxContextTokens: integer("max_context_tokens").default(4096),
+  supportedTasks: text("supported_tasks").array().default([]),
+  // ["log_parse","severity_score","mitre_map","attack_chain_reasoning","executive_summary", ...]
+
   // Enhanced deployment configuration including Ori.co GPU hosting
-  deploymentType: text("deployment_type", { 
-    enum: ["cloud_api", "local_server", "docker", "native", "serverless", "ori_gpu"] 
+  deploymentType: text("deployment_type", {
+    enum: ["cloud_api", "local_server", "docker", "native", "serverless", "ori_gpu"]
   }).default("cloud_api"),
   
   // Ori.co GPU deployment configuration
@@ -3134,4 +3142,110 @@ export const systemSettings = pgTable("system_settings", {
   key: varchar("key", { length: 255 }).primaryKey(),
   value: text("value"),
   updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AI HARNESS TABLES
+// ══════════════════════════════════════════════════════════════════════════════
+
+// Detected hardware snapshots — drives tier classification and model routing
+export const hardwareProfiles = pgTable("hardware_profiles", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  hostname: varchar("hostname"),
+  osName: varchar("os_name"),
+  cpuModel: varchar("cpu_model"),
+  cpuCores: integer("cpu_cores"),
+  ramGb: real("ram_gb"),
+  diskFreeGb: real("disk_free_gb"),
+  gpuAvailable: boolean("gpu_available").default(false),
+  gpuVendor: varchar("gpu_vendor"),
+  gpuModel: varchar("gpu_model"),
+  gpuVramGb: real("gpu_vram_gb").default(0),
+  cudaAvailable: boolean("cuda_available").default(false),
+  recommendedTier: varchar("recommended_tier").default("cpu_small"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Per-task routing rules — min/max tier, confidence thresholds, escalation policy
+export const aiTaskPolicies = pgTable("ai_task_policies", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  taskType: varchar("task_type", { length: 50 }).notNull().unique(),
+  defaultStrategy: varchar("default_strategy").default("small_first"),
+  minimumTier: varchar("minimum_tier").default("cpu_small"),
+  preferredTier: varchar("preferred_tier").default("gpu_small"),
+  maxTier: varchar("max_tier").default("gpu_large"),
+  confidenceThreshold: real("confidence_threshold").default(0.75),
+  requireJson: boolean("require_json").default(true),
+  maxRetries: integer("max_retries").default(2),
+  timeoutSeconds: integer("timeout_seconds").default(60),
+  escalateOnInvalidJson: boolean("escalate_on_invalid_json").default(true),
+  escalateOnLowConfidence: boolean("escalate_on_low_confidence").default(true),
+  escalateOnTimeout: boolean("escalate_on_timeout").default(true),
+  isEnabled: boolean("is_enabled").default(true),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Full inference audit trail — captures escalation chain, confidence, routing reason
+export const aiInferenceEvents = pgTable("ai_inference_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  userId: varchar("user_id"),
+  taskType: varchar("task_type", { length: 50 }).notNull(),
+  strategy: varchar("strategy").default("small_first"),
+  inputHash: varchar("input_hash"),
+  selectedModel: varchar("selected_model").notNull(),
+  previousModels: text("previous_models").array().default([]),
+  escalated: boolean("escalated").default(false),
+  escalationReason: varchar("escalation_reason"),
+  confidence: real("confidence"),
+  valid: boolean("valid").default(false),
+  latencyMs: integer("latency_ms"),
+  routingReason: text("routing_reason"),
+  resultSummary: text("result_summary"),
+  error: text("error"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (t) => [index("idx_ai_inference_tenant_task").on(t.tenantId, t.taskType)]);
+
+// Analyst feedback on AI decisions — drives improvement recommendations
+export const aiFeedbackEvents = pgTable("ai_feedback_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  inferenceEventId: varchar("inference_event_id")
+    .references(() => aiInferenceEvents.id, { onDelete: "cascade" }),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  analystId: varchar("analyst_id"),
+  rating: varchar("rating", { length: 20 }).notNull(),
+  correctedSeverity: integer("corrected_severity"),
+  falsePositive: boolean("false_positive").default(false),
+  falseNegative: boolean("false_negative").default(false),
+  notes: text("notes"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Self-healing audit — records when and why a model was disabled or swapped
+export const aiHealthEvents = pgTable("ai_health_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  modelId: varchar("model_id"),
+  componentType: varchar("component_type"),
+  status: varchar("status"),
+  errorDetail: text("error_detail"),
+  healingAction: varchar("healing_action"),
+  success: boolean("success").default(false),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Pending improvement recommendations generated from feedback patterns
+export const aiImprovementRecommendations = pgTable("ai_improvement_recommendations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id"),
+  recommendationType: varchar("recommendation_type"),
+  taskType: varchar("task_type", { length: 50 }),
+  modelId: varchar("model_id"),
+  currentValue: text("current_value"),
+  recommendedValue: text("recommended_value"),
+  reason: text("reason").notNull(),
+  evidenceCount: integer("evidence_count").default(0),
+  status: varchar("status").default("pending"),
+  createdAt: timestamp("created_at").defaultNow(),
+  reviewedAt: timestamp("reviewed_at"),
+  reviewedBy: varchar("reviewed_by"),
 });

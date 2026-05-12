@@ -36,6 +36,7 @@ import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
+import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
 import entityProfilingRoutes from "./entityProfilingRoutes";
 import featureRoutes from "./routes/featureRoutes";
 import missingRoutes from "./routes/missingRoutes";
@@ -1235,6 +1236,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
   app.use('/api', apiLimiter, featureRoutes);
   app.use('/api', apiLimiter, missingRoutes);
