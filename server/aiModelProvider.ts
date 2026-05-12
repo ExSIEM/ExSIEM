@@ -304,8 +304,12 @@ export class AIModelProvider {
       return models
         .filter((m) => {
           if (!m.isEnabled) return false;
-          const mIdx = tierIndex(m.tier ?? "remote_managed");
-          if (mIdx < minIdx || mIdx > maxIdx) return false;
+          const effectiveTier = m.tier ?? "remote_managed";
+          // remote_managed = cloud API — always reachable regardless of local hw tier
+          if (effectiveTier !== "remote_managed") {
+            const mIdx = tierIndex(effectiveTier);
+            if (mIdx < minIdx || mIdx > maxIdx) return false;
+          }
           const tasks = m.supportedTasks as string[] | null;
           if (tasks && tasks.length > 0 && !tasks.includes(taskType)) return false;
           return true;
