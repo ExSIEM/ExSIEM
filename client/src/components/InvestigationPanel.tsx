@@ -497,7 +497,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         triggeredBy: triggerType,
         triggerId,
         status: "failed",
-        summary: `Investigation failed: ${err.message}`,
+        summary: `Investigation failed: ${err?.message || 'Unknown error'}`,
         rootCause: "",
         attackPhases: [],
         affectedAssets: [],

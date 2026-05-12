@@ -1194,7 +1194,7 @@ async function seedAllTenantsDetectionRules(): Promise<void> {
   try {
     const { tenants: tenantsTable } = await import("@shared/schema");
     const allTenants = await db.select({ id: tenantsTable.id }).from(tenantsTable);
-    await Promise.all(allTenants.map(t => seedDefaultDetectionRules(t.id)));
+    await Promise.all(allTenants.map((t: { id: string }) => seedDefaultDetectionRules(t.id)));
   } catch { /* non-fatal */ }
 }
 
@@ -4669,13 +4669,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const note = await storage.getOffenseNote(id);
-      
+
       if (!note) {
         return res.status(404).json({ message: "Note not found" });
       }
-      
+
       // Ensure tenant isolation
-      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
+      if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
       
       res.json(note);
     } catch (error: any) {
