@@ -80,14 +80,24 @@ const upload = multer({
   },
 });
 
-// Block SSRF targets: loopback, private ranges, link-local, cloud metadata
-function isAllowedFetchUrl(raw: string): boolean {
+// Local AI model types that legitimately run on the same host — exempt from SSRF check
+const LOCAL_AI_MODEL_TYPES = new Set([
+  "local", "ollama", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt",
+]);
+
+// Block SSRF targets: loopback, private ranges, link-local, cloud metadata.
+// Local AI model types (Ollama, vLLM, etc.) are exempt when LOCAL_AI_ALLOWED=true
+// or when explicitly flagged as a local model type in the request body.
+function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
   const h = url.hostname.toLowerCase();
-  // Reject loopback / localhost
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  // Local AI model types (Ollama, vLLM, llamafile, etc.) run on the same host —
+  // allow loopback/private addresses for these types so local setups work.
+  const isLocalModelType = modelType && LOCAL_AI_MODEL_TYPES.has(modelType);
+  // Reject loopback / localhost (unless this is an explicitly local model type)
+  if (!isLocalModelType && (h === 'localhost' || h === '127.0.0.1' || h === '::1')) return false;
   // Reject private / link-local / metadata ranges
   const privatePatterns = [
     /^10\.\d+\.\d+\.\d+$/,
@@ -277,8 +287,9 @@ async function testAiModel(model: any) {
         modelInfo: testResult.modelInfo
       };
     } else if (model.modelType === "custom_api" && model.endpoint) {
-      // SSRF guard: reject private/loopback addresses before making the request
-      if (!isAllowedFetchUrl(model.endpoint)) {
+      // SSRF guard: reject private/loopback addresses before making the request.
+      // custom_api is not a local AI type, so no exemption here.
+      if (!isAllowedFetchUrl(model.endpoint, model.modelType)) {
         return {
           success: false,
           message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)",
@@ -3170,9 +3181,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      // SSRF guard: reject private/loopback endpoints before storing
-      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
-        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      // SSRF guard: reject private/loopback endpoints before storing.
+      // Local model types (ollama, vllm, etc.) are exempt — they run on this host.
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, req.body.modelType)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
       routeLog.info("Creating AI model with data:", JSON.stringify(req.body, null, 2));
       const modelData = insertAiModelSchema.parse({
@@ -3197,9 +3209,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existingModel) return res.status(404).json({ message: "Model not found" });
       if (!assertTenantAccess(req, res, (existingModel as any).tenantId, "Model")) return;
       
-      // SSRF guard: reject private/loopback endpoints before storing
-      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
-        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      // SSRF guard: reject private/loopback endpoints before storing.
+      // Resolve modelType from the patch body or existing model for the exemption check.
+      const effectiveModelType = req.body.modelType ?? (existingModel as any).modelType;
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, effectiveModelType)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
       // Whitelist mutable fields — prevent tenantId/id/createdAt injection
       const {

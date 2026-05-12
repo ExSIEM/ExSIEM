@@ -8,7 +8,8 @@ import { requestContext, auditMiddleware, performanceMiddleware } from "./middle
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
-import { getSessionStore } from "./auth";
+import { getSessionStore, getSession } from "./auth";
+import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
@@ -112,6 +113,12 @@ async function startServer(): Promise<void> {
   app.use(auditMiddleware);
   app.use(performanceMiddleware);
   app.use(PerformanceMonitor.apiPerformanceMiddleware());
+
+  // Initialize session + passport BEFORE any route that requires authentication
+  // (license, push, update routes all call isAuthenticated, so session must be ready first)
+  app.use(getSession());
+  app.use(passport.initialize());
+  app.use(passport.session());
 
   // Register update routes early (before catch-all /api handlers in registerRoutes)
   registerUpdateRoutes(app);
