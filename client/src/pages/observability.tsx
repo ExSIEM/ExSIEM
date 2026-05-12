@@ -161,7 +161,7 @@ export default function ObservabilityPage() {
       queryClient.invalidateQueries({ queryKey: ['/api/enterprise/ai-resource'] });
       toast({ title: 'AI Resource Mode Updated', description: 'Mode change takes effect immediately.' });
     },
-    onError: (e: any) => toast({ title: 'Error', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: 'Error', description: e?.message || 'Operation failed', variant: 'destructive' }),
   });
 
   const { data, isLoading, refetch, isFetching } = useQuery<ObservabilityData>({

@@ -740,7 +740,7 @@ function BladeNaturalLanguageSearch() {
       const data = await res.json();
       setResults(data);
     } catch (e: any) {
-      toast({ title: "Search failed", description: e.message, variant: "destructive" });
+      toast({ title: "Search failed", description: e?.message || 'Operation failed', variant: "destructive" });
     } finally {
       setIsSearching(false);
     }

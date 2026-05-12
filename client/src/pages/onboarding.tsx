@@ -335,7 +335,7 @@ function DemoDataCard() {
     },
     onError: (e: any) => toast({
       title: "Demo seed failed",
-      description: e.message,
+      description: e?.message || 'Operation failed',
       variant: "destructive",
     }),
   });

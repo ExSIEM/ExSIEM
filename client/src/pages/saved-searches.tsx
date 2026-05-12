@@ -101,7 +101,7 @@ export default function SavedSearchesPage() {
       setIsCreateOpen(false);
       resetForm();
     },
-    onError: (e: any) => toast({ title: "Create failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Create failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const updateMutation = useMutation({
@@ -112,7 +112,7 @@ export default function SavedSearchesPage() {
       setIsCreateOpen(false);
       resetForm();
     },
-    onError: (e: any) => toast({ title: "Update failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Update failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const deleteMutation = useMutation({
@@ -121,7 +121,7 @@ export default function SavedSearchesPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] });
       toast({ title: "Saved search deleted" });
     },
-    onError: (e: any) => toast({ title: "Delete failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Delete failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const runMutation = useMutation({
@@ -136,7 +136,7 @@ export default function SavedSearchesPage() {
       setRunningId(null);
     },
     onError: (e: any) => {
-      toast({ title: "Run failed", description: e.message, variant: "destructive" });
+      toast({ title: "Run failed", description: e?.message || 'Operation failed', variant: "destructive" });
       setRunningId(null);
     },
   });
@@ -145,7 +145,7 @@ export default function SavedSearchesPage() {
     mutationFn: async (data: { id: string; isEnabled: boolean }) =>
       apiJson(`/api/saved-searches/${data.id}`, "PATCH", { isEnabled: data.isEnabled }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] }),
-    onError: (e: any) => toast({ title: "Toggle failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Toggle failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const openEdit = (search: SavedSearch) => {
