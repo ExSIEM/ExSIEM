@@ -100,7 +100,8 @@ export class MispService {
           'Authorization': this.config.apiKey,
           'Accept': 'application/json',
           'Content-Type': 'application/json'
-        }
+        },
+        signal: AbortSignal.timeout(15_000),
       });
 
       if (!response.ok) {
@@ -152,7 +153,8 @@ export class MispService {
           published: params.published !== undefined ? params.published : true,
           enforce_warninglist: params.enforce_warninglist !== undefined ? params.enforce_warninglist : true,
           includeEventTags: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -191,7 +193,8 @@ export class MispService {
           threat_level_id: params.threat_level_id,
           published: params.published !== undefined ? params.published : true,
           metadata: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -218,7 +221,8 @@ export class MispService {
           'Authorization': this.config.apiKey,
           'Accept': 'application/json',
           'Content-Type': 'application/json'
-        }
+        },
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -250,7 +254,8 @@ export class MispService {
           returnFormat: 'json',
           eventid: eventId,
           includeEventTags: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -367,7 +372,8 @@ export class MispService {
           includeEventTags: true,
           to_ids: true,
           published: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
