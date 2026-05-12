@@ -234,7 +234,7 @@ export class PerformanceMonitor {
       performanceLog(`db_error_${operation}_${table}`, duration, {
         operation,
         table,
-        error: error.message,
+        error: error instanceof Error ? error.message : String(error),
         duration,
         timestamp: new Date().toISOString(),
         ...context
@@ -292,7 +292,7 @@ export class PerformanceMonitor {
       performanceLog(`ai_error_${operation}_${model}`, duration, {
         operation,
         model,
-        error: error.message,
+        error: error instanceof Error ? error.message : String(error),
         duration,
         timestamp: new Date().toISOString(),
         ...context
@@ -525,7 +525,7 @@ export class PerformanceMonitor {
       
       performanceLog(`custom_error_${operationName}`, duration, {
         operation: operationName,
-        error: error.message,
+        error: error instanceof Error ? error.message : String(error),
         duration,
         timestamp: new Date().toISOString(),
         component: context?.component || 'custom',

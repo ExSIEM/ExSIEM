@@ -95,7 +95,7 @@ class ClickHouseService {
       this.enabled = true;
       chLog.info("ClickHouse client initialized", { url });
     } catch (err: any) {
-      chLog.error("ClickHouse init failed", { error: err.message });
+      chLog.error("ClickHouse init failed", { error: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -134,7 +134,7 @@ class ClickHouseService {
         format: "JSONEachRow",
       });
     } catch (err: any) {
-      chLog.error("ClickHouse insert failed", { error: err.message, count: logs.length });
+      chLog.error("ClickHouse insert failed", { error: err instanceof Error ? err.message : String(err), count: logs.length });
       throw err;
     }
   }
@@ -442,7 +442,7 @@ class ClickHouseService {
 
       chLog.info("ClickHouse schema initialized");
     } catch (err: any) {
-      chLog.error("ClickHouse schema init failed", { error: err.message });
+      chLog.error("ClickHouse schema init failed", { error: err instanceof Error ? err.message : String(err) });
       // Non-fatal — log it and continue; tables may already exist
     }
   }

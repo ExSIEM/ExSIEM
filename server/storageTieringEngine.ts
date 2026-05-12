@@ -228,7 +228,7 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
 
       totalMoved += obj.rowCount || 0;
     } catch (err: any) {
-      tlog.error(`Cold→Frozen error for ${obj.objectKey}:`, err.message);
+      tlog.error(`Cold→Frozen error for ${obj.objectKey}:`, err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -264,7 +264,7 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
 
       totalPurged += obj.rowCount || 0;
     } catch (err: any) {
-      tlog.error(`Purge error for ${obj.objectKey}:`, err.message);
+      tlog.error(`Purge error for ${obj.objectKey}:`, err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -408,7 +408,7 @@ async function runTieringCycle(): Promise<void> {
       }
     }
   } catch (err: any) {
-    tlog.error(" Cycle error:", err.message);
+    tlog.error(" Cycle error:", err instanceof Error ? err.message : String(err));
   }
 }
 

@@ -664,7 +664,7 @@ router.get("/offenses/:id/timeline", isAuthenticated, enforceTenantIsolation, as
 
     res.json({ offense, timeline, summary });
   } catch (error: any) {
-    log.error("Unified timeline failed", { error: error.message });
+    log.error("Unified timeline failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Timeline failed" });
   }
 });
@@ -780,7 +780,7 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.json(report);
   } catch (error: any) {
-    log.error("Offense export failed", { error: error.message });
+    log.error("Offense export failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Export failed" });
   }
 });
@@ -853,7 +853,7 @@ router.get("/enrich/:type/:value", isAuthenticated, enforceTenantIsolation, asyn
 
     res.json(result);
   } catch (error: any) {
-    log.error("Enrichment failed", { error: error.message });
+    log.error("Enrichment failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Enrichment failed" });
   }
 });
@@ -925,7 +925,7 @@ router.post("/iocs/quick-import", isAuthenticated, enforceTenantIsolation, async
       errors: errors.slice(0, 10),
     });
   } catch (error: any) {
-    log.error("Quick IOC import failed", { error: error.message });
+    log.error("Quick IOC import failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Import failed" });
   }
 });
@@ -952,7 +952,7 @@ router.post("/demo/seed", isAuthenticated, enforceTenantIsolation, async (req: R
       ...result,
     });
   } catch (error: any) {
-    log.error("Demo seed failed", { error: error.message });
+    log.error("Demo seed failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Demo seed failed" });
   }
 });
@@ -1038,7 +1038,7 @@ router.get("/log-sources/health", isAuthenticated, enforceTenantIsolation, async
       },
     });
   } catch (error: any) {
-    log.error("Source health check failed", { error: error.message });
+    log.error("Source health check failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Health check failed" });
   }
 });
@@ -1224,7 +1224,7 @@ router.get("/entities/:type/:value/dossier", isAuthenticated, enforceTenantIsola
 
     res.json(dossier);
   } catch (error: any) {
-    log.error("Entity dossier failed", { error: error.message });
+    log.error("Entity dossier failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Dossier failed" });
   }
 });
@@ -1268,7 +1268,7 @@ router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, a
       warning: "Store your passphrase securely. It cannot be recovered and is required to restore this backup.",
     });
   } catch (error: any) {
-    log.error("Secure backup failed", { error: error.message });
+    log.error("Secure backup failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Backup failed" });
   }
 });
@@ -1298,7 +1298,7 @@ router.get("/backups/secure/history", isAuthenticated, enforceTenantIsolation, a
 
     res.json({ backups: sanitized });
   } catch (error: any) {
-    log.error("Backup history fetch failed", { error: error.message });
+    log.error("Backup history fetch failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Failed to fetch backup history" });
   }
 });
@@ -1325,7 +1325,7 @@ router.post("/backups/secure/verify", isAuthenticated, enforceTenantIsolation, a
     const result = await verifyBackupPassphrase(backup.storagePath, passphrase);
     res.json(result);
   } catch (error: any) {
-    log.error("Backup verification failed", { error: error.message });
+    log.error("Backup verification failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Verification failed" });
   }
 });
@@ -1342,7 +1342,7 @@ router.delete("/backups/secure/:id", isAuthenticated, enforceTenantIsolation, as
     if (!deleted) return res.status(404).json({ error: "Backup not found" });
     res.json({ success: true });
   } catch (error: any) {
-    log.error("Backup deletion failed", { error: error.message });
+    log.error("Backup deletion failed", { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: "Deletion failed" });
   }
 });

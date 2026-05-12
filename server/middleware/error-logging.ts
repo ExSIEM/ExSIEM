@@ -236,7 +236,7 @@ export class ErrorHandler {
         timestamp: new Date().toISOString(),
         ...(process.env.NODE_ENV === 'development' && { 
           stack: error.stack,
-          details: error.message 
+          details: error instanceof Error ? error.message : String(error)
         })
       };
 
@@ -521,7 +521,7 @@ export class ErrorHandler {
     performanceLog('error_recovery_attempt', Date.now(), {
       attempt,
       maxRetries,
-      errorMessage: error.message,
+      errorMessage: error instanceof Error ? error.message : String(error),
       correlationId: context.correlationId,
       category: context.category
     });

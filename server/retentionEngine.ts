@@ -138,7 +138,7 @@ async function runRetentionEnforcement(): Promise<void> {
       }
     }
   } catch (err: any) {
-    rlog.error(" Enforcement error:", err.message);
+    rlog.error(" Enforcement error:", err instanceof Error ? err.message : String(err));
   }
 }
 

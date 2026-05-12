@@ -421,9 +421,9 @@ async function testAiModel(model: any) {
     const responseTime = Date.now() - startTime;
     return {
       success: false,
-      message: `Connection failed: ${error.message}`,
+      message: `Connection failed: ${error instanceof Error ? error.message : String(error)}`,
       responseTime,
-      error: error.message,
+      error: error instanceof Error ? error.message : String(error),
     };
   }
 }
@@ -1266,7 +1266,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       auditLog(SecurityEvents.LOGIN_SUCCESS, { userId }, req);
       res.json(safeUser);
     } catch (error: any) {
-      auditLog(SecurityEvents.LOGIN_FAILURE, { error: error.message }, req);
+      auditLog(SecurityEvents.LOGIN_FAILURE, { error: error instanceof Error ? error.message : String(error) }, req);
       routeLog.error("Error fetching user:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch user" });
     }
@@ -2538,7 +2538,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio') {
         // Test S3/MinIO connection
@@ -2554,15 +2554,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
             throw new Error('MinIO credentials are required');
           }
-          
+
           // In production, this would use aws-sdk to test connection
-          testResult = { 
-            success: true, 
+          testResult = {
+            success: true,
             message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
             details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 'azure_blob') {
         // Test Azure Blob connection
@@ -2570,15 +2570,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (!azureStorageAccountName || !bucketName) {
             throw new Error('Azure storage account name and container name are required');
           }
-          
+
           // In production, this would use @azure/storage-blob to test connection
-          testResult = { 
-            success: true, 
+          testResult = {
+            success: true,
             message: `Azure Blob Storage connection configured`,
             details: { account: azureStorageAccountName, container: bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
@@ -3007,7 +3007,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (bucket.storageBackend === 's3' || bucket.storageBackend === 'minio') {
         try {
@@ -3020,28 +3020,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (bucket.storageBackend === 'minio' && (!bucket.minioAccessKey || !bucket.minioSecretKey)) {
             throw new Error('MinIO credentials are not configured');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `${bucket.storageBackend.toUpperCase()} connection configured (credentials validated)`,
             details: { bucket: bucket.bucketName, region: bucket.bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (bucket.storageBackend === 'azure_blob') {
         try {
           if (!bucket.azureAccountName || !bucket.bucketName) {
             throw new Error('Azure storage account name and container name are required');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `Azure Blob Storage connection configured`,
             details: { account: bucket.azureAccountName, container: bucket.bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${bucket.storageBackend}`, details: {} };
@@ -3108,7 +3108,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio') {
         try {
@@ -3121,28 +3121,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
             throw new Error('MinIO credentials are required');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
             details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 'azure_blob') {
         try {
           if (!azureAccountName || !bucketName) {
             throw new Error('Azure storage account name and container name are required');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `Azure Blob Storage connection configured`,
             details: { account: azureAccountName, container: bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
@@ -5756,7 +5756,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
           importedCount++;
         } catch (error: any) {
-          errors.push(`Failed to import ${attribute.value}: ${error.message}`);
+          errors.push(`Failed to import ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
       
@@ -6187,7 +6187,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
               testResult = { success: false, message: `Okta returned HTTP ${resp.status}. Check your domain.` };
             }
           } catch (err: any) {
-            testResult = { success: false, message: `Cannot reach Okta: ${err.message}` };
+            testResult = { success: false, message: `Cannot reach Okta: ${err instanceof Error ? err.message : String(err)}` };
           }
           break;
         }
@@ -6213,7 +6213,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
               testResult = { success: false, message: `Duo returned HTTP ${resp.status}` };
             }
           } catch (err: any) {
-            testResult = { success: false, message: `Cannot reach Duo: ${err.message}` };
+            testResult = { success: false, message: `Cannot reach Duo: ${err instanceof Error ? err.message : String(err)}` };
           }
           break;
         }
@@ -6233,7 +6233,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
               testResult = { success: false, message: `Azure AD returned HTTP ${resp.status}. Check your tenant ID.` };
             }
           } catch (err: any) {
-            testResult = { success: false, message: `Cannot reach Azure AD: ${err.message}` };
+            testResult = { success: false, message: `Cannot reach Azure AD: ${err instanceof Error ? err.message : String(err)}` };
           }
           break;
         }
@@ -6273,8 +6273,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       auditLog(SecurityEvents.MFA_CONFIGURATION, { 
         provider: req.body.provider, 
         success: false,
-        error: error.message,
-        userId: req.user?.claims?.sub 
+        error: error instanceof Error ? error.message : String(error),
+        userId: req.user?.claims?.sub
       }, req);
       
       res.status(500).json({ message: "Failed to configure enterprise MFA" });
@@ -6829,13 +6829,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       await auditLog({
         event: SecurityEvents.AI_DASHBOARD_GENERATED,
         success: false,
-        details: `AI dashboard generation failed: ${error.message}`,
+        details: `AI dashboard generation failed: ${error instanceof Error ? error.message : String(error)}`,
         userId: req.user?.claims?.sub
       }, req);
       
       res.status(500).json({ 
         message: "Failed to generate dashboard", 
-        error: error.message,
+        error: error instanceof Error ? error.message : String(error),
         suggestion: "Try simplifying your prompt or check if the requested data sources are available."
       });
     }
@@ -7105,14 +7105,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       await auditLog({
         event: SecurityEvents.SECURITY_ALERT,
         success: false,
-        details: `AI dashboard preview generation failed: ${error.message}`,
+        details: `AI dashboard preview generation failed: ${error instanceof Error ? error.message : String(error)}`,
         userId: req.user?.claims?.sub,
         ip: req.ip
       }, req);
 
       res.status(500).json({ 
         message: "Failed to generate dashboard preview with AI",
-        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
       });
     }
   });
@@ -7192,7 +7192,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       
       res.status(500).json({ 
         message: "Failed to regenerate dashboard with AI",
-        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
       });
     }
   });
@@ -7271,7 +7271,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       routeLog.error("Error generating AI dashboard preview:", { error: error?.message });
       res.status(500).json({ 
         message: "Failed to generate preview",
-        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
       });
     }
   });
