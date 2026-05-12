@@ -244,6 +244,7 @@ export async function startFleetMonitor(): Promise<void> {
     }
 
     monitorTimer = setTimeout(cycle, POLL_INTERVAL_MS);
+    monitorTimer.unref();
   }
 
   monitorTimer = setTimeout(cycle, 5_000).unref(); // first run after 5s
