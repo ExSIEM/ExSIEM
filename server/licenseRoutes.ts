@@ -1,0 +1,42 @@
+import { Express, Request, Response } from "express";
+import { createChildLogger } from "./logger";
+import { isAuthenticated } from "./auth";
+import { getActiveLicense, activateLicense } from "./licenseService";
+
+const log = createChildLogger("license-routes");
+
+export function registerLicenseRoutes(app: Express): void {
+  // Returns current license status — always accessible (exempt from licenseGate)
+  app.get("/api/license/status", isAuthenticated, async (_req: Request, res: Response) => {
+    try {
+      const status = await getActiveLicense();
+      res.json(status);
+    } catch (err) {
+      log.error("Failed to get license status", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      res.status(500).json({ message: "Failed to get license status" });
+    }
+  });
+
+  // Accepts a license key, validates it, and persists it to DB
+  // Always accessible so the unlock page can call it without a license
+  app.post("/api/license/activate", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const { key } = req.body as { key?: unknown };
+      if (!key || typeof key !== "string") {
+        return res.status(400).json({ message: "key is required" });
+      }
+      const status = await activateLicense(key.trim());
+      if (!status.valid) {
+        return res.status(422).json({ message: "Invalid or expired license key", ...status });
+      }
+      res.json({ message: "License activated successfully", ...status });
+    } catch (err) {
+      log.error("Failed to activate license", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      res.status(500).json({ message: "Failed to activate license" });
+    }
+  });
+}

@@ -3128,3 +3128,10 @@ export type EntitySighting = typeof entitySightings.$inferSelect;
 export type InsertEntitySighting = z.infer<typeof insertEntitySightingSchema>;
 export type EntityProfilingConfig = typeof entityProfilingConfigs.$inferSelect;
 export type InsertEntityProfilingConfig = z.infer<typeof insertEntityProfilingConfigSchema>;
+
+// ── System settings (key-value store for server-side config) ──────────────────
+export const systemSettings = pgTable("system_settings", {
+  key: varchar("key", { length: 255 }).primaryKey(),
+  value: text("value"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});

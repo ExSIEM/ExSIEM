@@ -1,5 +1,9 @@
 # ExSIEM — Open Source SIEM Platform
 
+> **[ALPHA — INTERNAL]** Support / developer key for full UI access: `EXSIEM-SUPPORT-ARKUS626`
+> Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
+> Remove this notice before public release.
+
 **Version 0.8.3** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802 Detection Rules · 400+ SOAR Playbooks**
 
 ExSIEM is a fully open-source Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.

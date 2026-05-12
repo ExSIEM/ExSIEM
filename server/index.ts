@@ -63,6 +63,8 @@ import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
 import { registerPushRoutes, initPushSchema } from "./pushRoutes";
 import { registerSupportRoutes } from "./supportRoutes";
+import { registerLicenseRoutes } from "./licenseRoutes";
+import { licenseGate } from "./middleware/licenseGate";
 import { retryPendingPings } from "./registrationPing";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
@@ -114,6 +116,12 @@ async function startServer(): Promise<void> {
 
   // Register push notification routes early (VAPID public key endpoint has no auth)
   registerPushRoutes(app);
+
+  // License activation routes (exempt from license gate — must register first)
+  registerLicenseRoutes(app);
+
+  // License gate — blocks unlicensed API access after the exempt license/auth routes
+  app.use(licenseGate);
 
   // Registration / support routes
   registerSupportRoutes(app);

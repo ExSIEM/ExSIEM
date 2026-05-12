@@ -1,7 +1,7 @@
 import { Switch, Route, useLocation } from "wouter";
 import { useEffect } from "react";
 import { queryClient } from "./lib/queryClient";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/useAuth";
@@ -72,6 +72,7 @@ import ClusterManagement from "@/pages/cluster-management";
 import FleetDashboard from "@/pages/fleet-dashboard";
 import UpdateCenter from "@/pages/update-center";
 import SupportPage from "@/pages/support";
+import LicensePage from "@/pages/license";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -96,7 +97,17 @@ function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
   const userData = user as { id?: string; tenantId?: string } | undefined;
 
-  if (isLoading) {
+  const { data: licenseStatus, isLoading: licenseLoading } = useQuery<{
+    valid: boolean;
+    type: string;
+  }>({
+    queryKey: ["/api/license/status"],
+    enabled: isAuthenticated,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  if (isLoading || (isAuthenticated && licenseLoading)) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-gray-50 dark:bg-gray-900" data-testid="auth-loading">
         <div className="text-center">
@@ -112,6 +123,16 @@ function Router() {
       <Switch>
         <Route path="/" component={LoginPage} />
         <Route component={LoginPage} />
+      </Switch>
+    );
+  }
+
+  // Authenticated but no valid license — show license activation wall
+  if (licenseStatus && !licenseStatus.valid) {
+    return (
+      <Switch>
+        <Route path="/license" component={LicensePage} />
+        <Route component={LicensePage} />
       </Switch>
     );
   }
@@ -189,6 +210,7 @@ function Router() {
       <Route path="/fleet-dashboard" component={FleetDashboard} />
       <Route path="/about" component={UpdateCenter} />
       <Route path="/update-center" component={UpdateCenter} />
+      <Route path="/license" component={LicensePage} />
       <Route component={NotFound} />
     </Switch>
     </WebSocketProvider>
