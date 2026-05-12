@@ -2151,7 +2151,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
     });
     
     // Simulate async report generation
-    setTimeout(async () => {
+    const _reportTimer = setTimeout(async () => {
       try {
         await db.update(complianceReportRuns)
           .set({
@@ -2168,6 +2168,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
         siemLog.error("Error completing report run", { error: (e as any)?.message });
       }
     }, 5000);
+    _reportTimer.unref();
     
     res.status(202).json({ message: "Report generation started", runId: run.id });
   } catch (error: any) {
