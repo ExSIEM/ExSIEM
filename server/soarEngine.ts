@@ -468,7 +468,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       stepName: step.name,
       status: "failed",
       output: null,
-      error: err.message,
+      error: err instanceof Error ? err.message : String(err),
       durationMs: Date.now() - t0,
     };
   }
@@ -718,10 +718,10 @@ export async function checkPlaybookTriggers(
         entity.id,
         entityType,
         entity,
-      ).catch(err => slog.error(`Playbook ${playbook.name} execution failed:`, err.message));
+      ).catch(err => slog.error(`Playbook ${playbook.name} execution failed:`, err instanceof Error ? err.message : String(err)));
     }
   } catch (err: any) {
-    slog.error(" checkPlaybookTriggers error:", err.message);
+    slog.error(" checkPlaybookTriggers error:", err instanceof Error ? err.message : String(err));
   }
 }
 

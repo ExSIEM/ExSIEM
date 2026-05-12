@@ -320,7 +320,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
     scored = await updateSmartScores();
 
   } catch (err: any) {
-    log.error(`Alert stitching error:`, err.message);
+    log.error(`Alert stitching error:`, err instanceof Error ? err.message : String(err));
   }
 
   return { stitched, newOffenses, scored };
@@ -471,7 +471,7 @@ async function updateSmartScores(): Promise<number> {
       scored++;
     }
   } catch (err: any) {
-    log.error(`Scoring error:`, err.message);
+    log.error(`Scoring error:`, err instanceof Error ? err.message : String(err));
   }
 
   return scored;

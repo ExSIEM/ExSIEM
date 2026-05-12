@@ -168,13 +168,13 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
         
         results.success++;
       } catch (error: any) {
-        results.errors.push(`Line ${i + 1}: ${error.message}`);
+        results.errors.push(`Line ${i + 1}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    
+
     return results;
   } catch (error: any) {
-    throw new Error(`CSV processing failed: ${error.message}`);
+    throw new Error(`CSV processing failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -230,7 +230,7 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
         await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
         syncedCount++;
       } catch (error: any) {
-        errors.push(`Failed to create IOC ${attribute.value}: ${error.message}`);
+        errors.push(`Failed to create IOC ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
 
@@ -253,9 +253,9 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
   } catch (error: any) {
     return {
       success: false,
-      message: `Failed to sync from MISP: ${error.message}`,
+      message: `Failed to sync from MISP: ${error instanceof Error ? error.message : String(error)}`,
       syncedCount: 0,
-      error: error.message
+      error: error instanceof Error ? error.message : String(error)
     };
   }
 }

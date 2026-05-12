@@ -124,7 +124,7 @@ OUTPUT FORMAT (JSON only):
       // Return safe fallback
       return {
         threats: [],
-        summary: `Analysis failed: ${error.message}. Please try again or contact support.`,
+        summary: `Analysis failed: ${error instanceof Error ? error.message : String(error)}. Please try again or contact support.`,
         totalThreats: 0,
         highestSeverity: 'low',
         averageConfidence: 0
@@ -235,7 +235,7 @@ OUTPUT FORMAT (JSON only):
       
       return {
         success: false,
-        message: `AI connection failed: ${error.message}`,
+        message: `AI connection failed: ${error instanceof Error ? error.message : String(error)}`,
         responseTime
       };
     }
@@ -292,7 +292,7 @@ OUTPUT FORMAT (JSON only):
       
       return {
         insights: [],
-        summary: `File analysis failed: ${error.message}`
+        summary: `File analysis failed: ${error instanceof Error ? error.message : String(error)}`
       };
     }
   }
@@ -397,7 +397,7 @@ OUTPUT FORMAT (JSON only):
       return {
         success: false,
         explanation: 'Failed to generate rule. Please try a more detailed description.',
-        error: error.message
+        error: error instanceof Error ? error.message : String(error)
       };
     }
   }

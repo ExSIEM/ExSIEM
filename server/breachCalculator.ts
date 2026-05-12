@@ -937,7 +937,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const assessments = await getBreachAssessments(tenantId);
       res.json(assessments);
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1015,7 +1015,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json({ ...dbRowToAssessment(created), exposure });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1032,7 +1032,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const exposure = calculateBreachExposure(assessment);
       res.json({ ...assessment, exposure });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1089,7 +1089,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json({ ...dbRowToAssessment(updated), exposure });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1120,7 +1120,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
 
       res.json(exposure);
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1133,7 +1133,7 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const exposure = calculateBreachExposure(assessment);
       res.json({ ...assessment, exposure });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 }

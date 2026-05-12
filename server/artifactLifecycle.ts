@@ -100,7 +100,7 @@ async function updateRelevanceScores(): Promise<number> {
       updated++;
     }
   } catch (err: any) {
-    alog.error(" Relevance update error:", err.message);
+    alog.error(" Relevance update error:", err instanceof Error ? err.message : String(err));
   }
 
   return updated;
@@ -194,7 +194,7 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
       }
     }
   } catch (err: any) {
-    alog.error(" Cross-case correlation error:", { message: err.message, stack: err.stack?.split('\n')[1] });
+    alog.error(" Cross-case correlation error:", { message: err instanceof Error ? err.message : String(err), stack: err.stack?.split('\n')[1] });
   }
 
   return { correlated, offensesLinked };
@@ -240,7 +240,7 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
       `);
     }
   } catch (err: any) {
-    alog.error(" Retention error:", err.message);
+    alog.error(" Retention error:", err instanceof Error ? err.message : String(err));
   }
 
   return { expired, expiresSet };
@@ -260,7 +260,7 @@ async function runArtifactLifecycle(): Promise<void> {
       );
     }
   } catch (err: any) {
-    alog.error(" Cycle error:", err.message);
+    alog.error(" Cycle error:", err instanceof Error ? err.message : String(err));
   }
 }
 

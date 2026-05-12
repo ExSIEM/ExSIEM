@@ -427,7 +427,7 @@ async function persistChain(chain: CausalityChain, tenantId: string): Promise<st
 
     return path.id;
   } catch (err: any) {
-    log.error("Failed to persist chain", { error: err.message });
+    log.error("Failed to persist chain", { error: err instanceof Error ? err.message : String(err) });
     return null;
   }
 }
@@ -480,7 +480,7 @@ export async function runCausalityAnalysis(tenantId?: string): Promise<{
       }
     }
   } catch (err: any) {
-    log.error("Causality analysis failed", { error: err.message });
+    log.error("Causality analysis failed", { error: err instanceof Error ? err.message : String(err) });
   }
 
   if (totalChains > 0) {

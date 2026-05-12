@@ -141,7 +141,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     return metadata;
   } catch (error: any) {
     metadata.status = 'failed';
-    metadata.error = error.message;
+    metadata.error = error instanceof Error ? error.message : String(error);
     backupLog.error(`Backup ${backupId} failed:`, { error: (error as any)?.message });
     return metadata;
   }

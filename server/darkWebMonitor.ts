@@ -99,7 +99,7 @@ async function checkHIBP(domain: string): Promise<BreachResult[]> {
       });
     }
   } catch (err: any) {
-    dwlog.error(`HIBP check failed for ${domain}:`, err instanceof Error ? err.message : String(err));
+    dwlog.error(`HIBP check failed for ${domain}:`, err instanceof Error ? err instanceof Error ? err.message : String(err) : String(err));
   }
 
   return results;
@@ -226,14 +226,14 @@ export function startDarkWebMonitor(): void {
             dwlog.info(`${domain.domain}: ${newBreaches} new breaches found`);
           }
         } catch (err: any) {
-          dwlog.error(`Scan failed for ${domain.domain}:`, err.message);
+          dwlog.error(`Scan failed for ${domain.domain}:`, err instanceof Error ? err.message : String(err));
         }
 
         // HIBP rate limit: 1.5 seconds between requests
         await new Promise(r => setTimeout(r, 2000));
       }
     } catch (err: any) {
-      dwlog.error(" Scan cycle error:", err.message);
+      dwlog.error(" Scan cycle error:", err instanceof Error ? err.message : String(err));
     }
   }
 

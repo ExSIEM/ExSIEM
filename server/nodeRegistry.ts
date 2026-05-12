@@ -286,6 +286,6 @@ export async function startNodeHealthMonitor(): Promise<void> {
     }
   };
 
-  setInterval(checkOfflineNodes, 60_000);
+  setInterval(checkOfflineNodes, 60_000).unref();
   log.info("Node health monitor started (60s interval, 90s timeout)");
 }

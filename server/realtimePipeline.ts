@@ -394,7 +394,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       await Promise.allSettled(
         ruleMatches.map(({ rule, log }) =>
           fireIfThresholdMet(rule, log).catch((err: any) =>
-            plog.error(" Threshold check failed:", err.message)
+            plog.error(" Threshold check failed:", err instanceof Error ? err.message : String(err))
           )
         )
       );
@@ -440,7 +440,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
           DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
         `)
           .then(() => { pipelineStats.alertsCreated++; })
-          .catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
+          .catch((err: any) => plog.debug("IOC alert creation failed", { error: err instanceof Error ? err.message : String(err) }));
       }
     }
   }
@@ -527,7 +527,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     try {
       wsManager.broadcastToTenant(tenantId, "alert_created", alert);
     } catch (err: any) {
-      plog.warn("WebSocket alert broadcast failed", { error: err.message });
+      plog.warn("WebSocket alert broadcast failed", { error: err instanceof Error ? err.message : String(err) });
     }
 
     // Check SOAR playbook triggers — enrich alert with trigger log fields for variable resolution
@@ -549,7 +549,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       await createOffenseFromAlert(alert, tenantId, triggerLog);
     }
   } catch (err: any) {
-    plog.error(" createAlertFromRule error:", err.message);
+    plog.error(" createAlertFromRule error:", err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -602,10 +602,10 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
     try {
       wsManager.broadcastToTenant(tenantId, "offense_created", offense);
     } catch (err: any) {
-      plog.warn("WebSocket offense broadcast failed", { error: err.message });
+      plog.warn("WebSocket offense broadcast failed", { error: err instanceof Error ? err.message : String(err) });
     }
   } catch (err: any) {
-    plog.error(" createOffenseFromAlert error:", err.message);
+    plog.error(" createOffenseFromAlert error:", err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -752,10 +752,10 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
       try {
         wsManager.broadcastToTenant(tenantId, "ai_insight", insight);
       } catch (err: any) {
-        plog.warn("WebSocket insight broadcast failed", { error: err.message });
+        plog.warn("WebSocket insight broadcast failed", { error: err instanceof Error ? err.message : String(err) });
       }
     } catch (err: any) {
-      plog.error(" saveAIInsight error:", err.message);
+      plog.error(" saveAIInsight error:", err instanceof Error ? err.message : String(err));
     }
   }
 }
@@ -770,7 +770,7 @@ export function startRealtimePipeline(): void {
   // Hook into the batch writer's post-flush callback
   batchLogWriter.onFlush((batch, priority) => {
     processFlushBatch(batch, priority).catch(err => {
-      plog.error(" processFlushBatch error:", err.message);
+      plog.error(" processFlushBatch error:", err instanceof Error ? err.message : String(err));
     });
   });
 
@@ -882,6 +882,6 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
       }
     }
   } catch (err: any) {
-    plog.error(" Notification dispatch error:", err.message);
+    plog.error(" Notification dispatch error:", err instanceof Error ? err.message : String(err));
   }
 }

@@ -643,8 +643,8 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
     return { success: true, query, rows, totalCount, executionMs, columns };
 
   } catch (err: any) {
-    log.error("ExQL error", { query: query.substring(0, 200), error: err.message });
-    return { success: false, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [], error: err.message };
+    log.error("ExQL error", { query: query.substring(0, 200), error: err instanceof Error ? err.message : String(err) });
+    return { success: false, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [], error: err instanceof Error ? err.message : String(err) };
   }
 }
 

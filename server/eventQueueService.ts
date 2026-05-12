@@ -113,6 +113,7 @@ export class EventQueueService {
 
     // Start metrics collector — handle stored so it is cleared on shutdown
     this.metricsInterval = setInterval(() => this.updateMetrics(), 1000);
+    if (this.metricsInterval.unref) this.metricsInterval.unref();
   }
   
   static getInstance(): EventQueueService {
@@ -216,6 +217,7 @@ export class EventQueueService {
         () => this.processQueue(priority),
         this.config.processingInterval[priority]
       );
+      if (interval.unref) interval.unref();
       this.processingIntervals.set(priority, interval);
     }
     

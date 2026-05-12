@@ -184,6 +184,7 @@ export function startPartitionScheduler(): void {
       ensureDailyPartitions(7).catch(() => {});
       scheduleNext();
     }, msUntilMidnight());
+    _partitionTimer.unref();
   };
   scheduleNext();
 }

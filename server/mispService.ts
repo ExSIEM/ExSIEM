@@ -118,8 +118,8 @@ export class MispService {
     } catch (error: any) {
       return {
         success: false,
-        message: `Failed to connect to MISP: ${error.message}`,
-        error: error.message
+        message: `Failed to connect to MISP: ${error instanceof Error ? error.message : String(error)}`,
+        error: error instanceof Error ? error.message : String(error)
       };
     }
   }
@@ -394,7 +394,7 @@ export class MispService {
       };
     } catch (error: any) {
       mispLog.error('Error enriching IOC from MISP:', { error: (error as any)?.message });
-      return { found: false, error: error.message };
+      return { found: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 }

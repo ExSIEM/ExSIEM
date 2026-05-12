@@ -120,6 +120,7 @@ export async function forwardLogsToManager(
           logBuffer.unshift(...toRetry.slice(0, MAX_BUFFER - logBuffer.length));
         }
       }, 30_000);
+      retryInterval.unref();
     }
 
     return { forwarded: 0, error: message };
@@ -219,5 +220,6 @@ export function startHeartbeatCycle(): void {
   );
 
   heartbeatInterval = setInterval(registerOrHeartbeat, 30_000);
+  heartbeatInterval.unref();
   fwdLog.info(`Heartbeat cycle started (30s interval) — node: ${nodeName} @ ${ipAddress}:${port}`);
 }

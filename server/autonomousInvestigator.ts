@@ -286,7 +286,7 @@ async function runAIAnalysis(
     if (!parsed.summary || !parsed.rootCause) return null;
     return parsed;
   } catch (err: any) {
-    log.warn("AI analysis failed, using rule-based fallback", { error: err.message });
+    log.warn("AI analysis failed, using rule-based fallback", { error: err instanceof Error ? err.message : String(err) });
     return null;
   }
 }
@@ -650,11 +650,11 @@ async function runInvestigation(
     const failed: InvestigationReport = {
       ...running,
       status: "failed",
-      summary: `Investigation failed: ${err.message}`,
+      summary: `Investigation failed: ${err instanceof Error ? err.message : String(err)}`,
       durationMs: Date.now() - t0,
     };
     reportStore.set(reportId, failed);
-    log.error("Investigation failed", { reportId, error: err.message });
+    log.error("Investigation failed", { reportId, error: err instanceof Error ? err.message : String(err) });
     return failed;
   }
 }
