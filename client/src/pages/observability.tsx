@@ -156,7 +156,10 @@ export default function ObservabilityPage() {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ mode }),
-      }).then(r => r.json()),
+      }).then(r => {
+        if (!r.ok) throw new Error(`${r.status}: ${r.statusText}`);
+        return r.json();
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/enterprise/ai-resource'] });
       toast({ title: 'AI Resource Mode Updated', description: 'Mode change takes effect immediately.' });

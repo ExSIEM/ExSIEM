@@ -37,7 +37,7 @@ export default function SupportPage() {
 
   const registerMutation = useMutation({
     mutationFn: () =>
-      apiRequest("POST", "/api/support/register", { companyName }).then((r) => r.json()),
+      apiRequest("/api/support/register", "POST", { companyName }).then((r) => r.json()),
     onSuccess: (data: any) => {
       if (data.success) {
         toast({ title: "Registered!", description: "Your installation has been registered." });

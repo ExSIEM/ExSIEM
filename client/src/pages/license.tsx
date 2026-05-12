@@ -16,12 +16,12 @@ export default function LicensePage() {
   const activateMutation = useMutation({
     mutationFn: () =>
       apiRequest("/api/license/activate", "POST", { key }).then((r) => r.json()),
-    onSuccess: (data: any) => {
+    onSuccess: async (data: any) => {
       if (data.valid) {
         toast({ title: "License activated", description: "ExSIEM is now fully unlocked." });
-        // Invalidate license status and navigate home
         queryClient.invalidateQueries({ queryKey: ["/api/license/status"] });
-        window.location.href = "/";
+        // Send to onboarding so admins can complete setup — the wizard has "Skip" buttons
+        window.location.href = "/onboarding";
       } else {
         toast({
           title: "Invalid key",

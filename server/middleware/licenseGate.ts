@@ -8,8 +8,8 @@ const EXEMPT_PREFIXES = [
   "/api/health",
   "/api/cluster/",
   "/api/push/vapid-public-key",
-  "/api/node/",   // ingest-node heartbeats
-  "/api/ingest/", // log ingestion endpoints
+  "/api/onboarding/", // first-time setup wizard (runs before license is entered)
+  "/api/demo/",       // demo data seeding used by onboarding
 ];
 
 export async function licenseGate(
