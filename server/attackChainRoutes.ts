@@ -1,0 +1,101 @@
+/**
+ * Attack Chain Predictor — HTTP Routes
+ *
+ * Exposes the attack chain predictor engine via REST.
+ * The background analyzer runs every 5 minutes; these routes let the UI
+ * read its output, trigger manual analysis, and retrieve predictions.
+ */
+
+import type { Express } from "express";
+import { db } from "./db";
+import { eq, desc, and } from "drizzle-orm";
+import {
+  getActiveChains,
+  getChainById,
+  getAllChainsForTenant,
+  analyzeAttackChains,
+  predictNextMoves,
+  attackChains,
+} from "./attackChainPredictor";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("attack-chain-routes");
+
+export function registerAttackChainRoutes(
+  app: Express,
+  isAuthenticated: (...a: any[]) => any,
+  enforceTenantIsolation: (...a: any[]) => any,
+  apiLimiter: (...a: any[]) => any
+): void {
+
+  // GET /api/attack-chains — all active chains for tenant
+  app.get("/api/attack-chains", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.user?.tenantId;
+      const status = (req.query.status as string) ?? "active";
+      let chains = await getAllChainsForTenant(tenantId);
+      if (status !== "all") {
+        chains = chains.filter((c) => c.status === status);
+      }
+      res.json({ chains, total: chains.length });
+    } catch (err: any) {
+      log.error("GET /api/attack-chains failed", { error: err.message });
+      res.status(500).json({ error: "Failed to retrieve attack chains" });
+    }
+  });
+
+  // GET /api/attack-chains/active — shorthand for status=active
+  app.get("/api/attack-chains/active", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const chains = await getActiveChains(req.user?.tenantId);
+      res.json({ chains, total: chains.length });
+    } catch (err: any) {
+      res.status(500).json({ error: "Failed to retrieve active attack chains" });
+    }
+  });
+
+  // GET /api/attack-chains/:id — single chain with predictions
+  app.get("/api/attack-chains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const chain = await getChainById(req.user?.tenantId, req.params.id);
+      if (!chain) return res.status(404).json({ error: "Attack chain not found" });
+      const predictions = predictNextMoves(chain);
+      res.json({ chain, predictions });
+    } catch (err: any) {
+      res.status(500).json({ error: "Failed to retrieve attack chain" });
+    }
+  });
+
+  // POST /api/attack-chains/analyze — trigger manual analysis run
+  app.post("/api/attack-chains/analyze", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.user?.tenantId;
+      log.info("Manual attack chain analysis triggered", { tenantId });
+      await analyzeAttackChains(tenantId);
+      const chains = await getActiveChains(tenantId);
+      res.json({ triggered: true, activeChains: chains.length, chains });
+    } catch (err: any) {
+      log.error("POST /api/attack-chains/analyze failed", { error: err.message });
+      res.status(500).json({ error: "Analysis failed", detail: err.message });
+    }
+  });
+
+  // PATCH /api/attack-chains/:id/status — resolve or re-open a chain
+  app.patch("/api/attack-chains/:id/status", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { status } = req.body;
+      if (!["active", "resolved", "monitoring"].includes(status)) {
+        return res.status(400).json({ error: "Invalid status" });
+      }
+      const [updated] = await db
+        .update(attackChains)
+        .set({ status, updatedAt: new Date(), resolvedAt: status === "resolved" ? new Date() : undefined })
+        .where(and(eq(attackChains.id, req.params.id), eq(attackChains.tenantId, req.user?.tenantId)))
+        .returning();
+      if (!updated) return res.status(404).json({ error: "Chain not found" });
+      res.json(updated);
+    } catch (err: any) {
+      res.status(500).json({ error: "Failed to update chain status" });
+    }
+  });
+}

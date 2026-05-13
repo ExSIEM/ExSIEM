@@ -1,0 +1,531 @@
+import { createHash } from "crypto";
+import { aiModelProvider } from "./aiModelProvider";
+import { parseLogLine } from "./logParsers";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("auto-normalizer");
+
+// ── Public Interface ──────────────────────────────────────────────────────────
+
+export interface NormalizedLog {
+  timestamp: string;
+  source: string;
+  level: "error" | "warning" | "info" | "debug" | string;
+  category: string;
+  message: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  user?: string;
+  eventType?: string;
+  detectedFormat: string;
+  confidence: number;
+  rawLine: string;
+  fields: Record<string, string>;
+}
+
+// ── Pattern Cache ─────────────────────────────────────────────────────────────
+
+interface CachedPattern {
+  detectedFormat: string;
+  fieldMapping: Record<string, string>;
+  confidence: number;
+  lastUsed: number;
+}
+
+const MAX_CACHE_SIZE = 500;
+const patternCache = new Map<string, CachedPattern>();
+
+function cacheKey(line: string): string {
+  return createHash("sha256").update(line.slice(0, 100)).digest("hex").slice(0, 16);
+}
+
+function cacheGet(key: string): CachedPattern | undefined {
+  const entry = patternCache.get(key);
+  if (entry) {
+    entry.lastUsed = Date.now();
+  }
+  return entry;
+}
+
+function cacheSet(key: string, value: CachedPattern): void {
+  if (patternCache.size >= MAX_CACHE_SIZE) {
+    let oldestKey = "";
+    let oldestTime = Infinity;
+    for (const [k, v] of patternCache) {
+      if (v.lastUsed < oldestTime) {
+        oldestTime = v.lastUsed;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) patternCache.delete(oldestKey);
+  }
+  patternCache.set(key, { ...value, lastUsed: Date.now() });
+}
+
+export function cacheNormalizerPattern(
+  format: string,
+  sampleLine: string,
+  schema: Record<string, string>
+): void {
+  const key = cacheKey(sampleLine);
+  cacheSet(key, {
+    detectedFormat: format,
+    fieldMapping: schema,
+    confidence: 0.88,
+    lastUsed: Date.now(),
+  });
+  log.debug("Cached normalizer pattern", { format, key });
+}
+
+// ── Field Normalization Helpers ───────────────────────────────────────────────
+
+const IP_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+
+function extractIPs(text: string): string[] {
+  return text.match(IP_RE) ?? [];
+}
+
+function normalizeLevel(raw: string | undefined): NormalizedLog["level"] {
+  if (!raw) return "info";
+  const u = raw.toUpperCase();
+  if (["ERROR", "ERR", "ALERT", "EMERGENCY", "EMERG", "CRIT", "CRITICAL", "FATAL"].includes(u)) return "error";
+  if (["WARN", "WARNING"].includes(u)) return "warning";
+  if (["INFO", "NOTICE", "INFORMATIONAL"].includes(u)) return "info";
+  if (["DEBUG", "TRACE", "VERBOSE"].includes(u)) return "debug";
+  return raw.toLowerCase();
+}
+
+function normalizeTimestamp(raw: string | Date | undefined): string {
+  if (!raw) return new Date().toISOString();
+  if (raw instanceof Date) return raw.toISOString();
+  const d = new Date(raw);
+  if (!isNaN(d.getTime())) return d.toISOString();
+  // Try common non-ISO formats
+  const cleaned = raw
+    .replace(/(\d{2})\/(\w{3})\/(\d{4}):/, "$2 $1 $3 ") // Apache [01/Jan/2024:
+    .replace(/\b(\w{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\b/, `$1 $2 ${new Date().getFullYear()} $3`);
+  const d2 = new Date(cleaned);
+  if (!isNaN(d2.getTime())) return d2.toISOString();
+  return new Date().toISOString();
+}
+
+function inferCategory(message: string, eventType?: string): string {
+  const text = `${message} ${eventType ?? ""}`.toLowerCase();
+  if (/auth(?:entication)?\s*fail|invalid\s*(?:password|cred)|login\s*fail|logon\s*fail|bad\s*password/.test(text)) return "authentication";
+  if (/port\s*scan|nmap|masscan|sweep|reconnaissance|recon/.test(text)) return "reconnaissance";
+  if (/malware|virus|trojan|ransomware|spyware|adware|rootkit|worm/.test(text)) return "malware";
+  if (/firewall|blocked|denied|reject|drop/.test(text)) return "firewall";
+  if (/intrusion|exploit|attack|injection|overflow|xss|sqli|rce/.test(text)) return "intrusion";
+  if (/vpn|tunnel|ipsec|ssl\s*vpn/.test(text)) return "vpn";
+  if (/dns/.test(text)) return "dns";
+  if (/http|web|request|response|url/.test(text)) return "web";
+  if (/login|logout|logon|logoff|session/.test(text)) return "authentication";
+  if (/privilege|sudo|admin|escalat/.test(text)) return "privilege";
+  if (/policy|compliance|violation/.test(text)) return "compliance";
+  return "general";
+}
+
+function coerceToString(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return JSON.stringify(v);
+}
+
+function flattenObject(obj: Record<string, unknown>, prefix = ""): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+      Object.assign(result, flattenObject(v as Record<string, unknown>, key));
+    } else {
+      result[key] = coerceToString(v);
+    }
+  }
+  return result;
+}
+
+// ── Step 1: Rule-Based Parsers ────────────────────────────────────────────────
+
+interface RuleResult {
+  detectedFormat: string;
+  confidence: number;
+  fields: Record<string, string>;
+  timestamp?: string;
+  source?: string;
+  level?: string;
+  message?: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  user?: string;
+  eventType?: string;
+  category?: string;
+}
+
+function tryJson(line: string): RuleResult | null {
+  if (!line.startsWith("{")) return null;
+  try {
+    const obj = JSON.parse(line) as Record<string, unknown>;
+    const fields = flattenObject(obj);
+    const ts = coerceToString(obj.timestamp ?? obj.time ?? obj["@timestamp"] ?? obj.date ?? obj.eventTime ?? "");
+    const src = coerceToString(obj.source ?? obj.host ?? obj.hostname ?? obj.logger ?? obj.service ?? "");
+    const lvl = coerceToString(obj.level ?? obj.severity ?? obj.loglevel ?? obj.log_level ?? "info");
+    const msg = coerceToString(obj.message ?? obj.msg ?? obj.description ?? obj.summary ?? "");
+    const sip = coerceToString(obj.src_ip ?? obj.sourceIp ?? obj.srcip ?? obj.client_ip ?? obj.remoteAddress ?? "");
+    const dip = coerceToString(obj.dst_ip ?? obj.destinationIp ?? obj.dstip ?? obj.server_ip ?? "");
+    const usr = coerceToString(obj.user ?? obj.username ?? obj.userId ?? obj.actor ?? "");
+    const evt = coerceToString(obj.eventType ?? obj.event_type ?? obj.event ?? obj.action ?? obj.category ?? "");
+    return { detectedFormat: "json", confidence: 0.95, fields, timestamp: ts, source: src, level: lvl, message: msg, sourceIp: sip, destinationIp: dip, user: usr, eventType: evt };
+  } catch {
+    return null;
+  }
+}
+
+function tryCef(line: string): RuleResult | null {
+  if (!line.includes("CEF:0|")) return null;
+  const cefRe = /^(?:<\d+>)?(?:\S+\s+)?CEF:0\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/;
+  const m = cefRe.exec(line);
+  if (!m) return null;
+  const [, vendor, product, , sigId, name, severity, extension] = m;
+  const fields: Record<string, string> = { cefVendor: vendor, cefProduct: product, cefSignatureId: sigId, cefName: name, cefSeverity: severity };
+  for (const pair of extension.matchAll(/(\w+)=((?:[^\s\\]|\\.)*)/g)) {
+    fields[pair[1]] = pair[2].replace(/\\=/g, "=").replace(/\\\\/g, "\\");
+  }
+  const sip = fields["src"] ?? fields["sourceAddress"] ?? "";
+  const dip = fields["dst"] ?? fields["destinationAddress"] ?? "";
+  const usr = fields["suser"] ?? fields["duser"] ?? fields["act"] ?? "";
+  const ts = fields["rt"] ?? fields["start"] ?? fields["end"] ?? "";
+  const lvl = mapCefSeverity(Number(severity));
+  return { detectedFormat: "cef", confidence: 0.92, fields, timestamp: ts, source: `${vendor}|${product}`, level: lvl, message: name, sourceIp: sip, destinationIp: dip, user: usr, eventType: sigId };
+}
+
+function mapCefSeverity(n: number): string {
+  if (n >= 9) return "error";
+  if (n >= 7) return "warning";
+  if (n >= 4) return "info";
+  return "debug";
+}
+
+function tryLeef(line: string): RuleResult | null {
+  if (!line.startsWith("LEEF:")) return null;
+  const headerRe = /^LEEF:\d+(?:\.\d+)?\|([^|]*)\|([^|]*)\|([^|]*)\|([^|\t]*)[|\t](.*)/s;
+  const m = headerRe.exec(line);
+  if (!m) return null;
+  const [, vendor, product, , eventId, ext] = m;
+  const fields: Record<string, string> = { leefVendor: vendor, leefProduct: product, leefEventId: eventId };
+  const delim = line.includes("\t") ? "\t" : " ";
+  for (const chunk of ext.split(delim)) {
+    const eq = chunk.indexOf("=");
+    if (eq > 0) fields[chunk.slice(0, eq)] = chunk.slice(eq + 1);
+  }
+  const sip = fields["src"] ?? fields["srcip"] ?? "";
+  const dip = fields["dst"] ?? fields["dstip"] ?? "";
+  const usr = fields["usrName"] ?? fields["username"] ?? "";
+  const ts = fields["devTime"] ?? fields["rt"] ?? "";
+  return { detectedFormat: "leef", confidence: 0.92, fields, timestamp: ts, source: `${vendor}|${product}`, level: "info", message: fields["cat"] ?? fields["msg"] ?? eventId, sourceIp: sip, destinationIp: dip, user: usr, eventType: eventId };
+}
+
+function tryRfc5424(line: string): RuleResult | null {
+  const re = /^<(\d+)>1 (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (\S+) (\S+) (\S+) (\S+) ((?:\[.*?\]\s*)*)(.*)/s;
+  const m = re.exec(line);
+  if (!m) return null;
+  const [, priStr, ts, hostname, appname, , , structuredData, msg] = m;
+  const pri = Number(priStr);
+  const severity = pri & 0x7;
+  const level = mapSyslogSeverity(severity);
+  const fields: Record<string, string> = { syslogPri: priStr, hostname, appname };
+  for (const sd of structuredData.matchAll(/\[(\S+)\s+([^\]]*)\]/g)) {
+    for (const kv of sd[2].matchAll(/(\w+)="([^"]*)"/g)) {
+      fields[kv[1]] = kv[2];
+    }
+  }
+  return { detectedFormat: "rfc5424", confidence: 0.88, fields, timestamp: ts, source: `${hostname}/${appname}`, level, message: msg.trim(), sourceIp: fields["src"] ?? "", destinationIp: "" };
+}
+
+function tryRfc3164(line: string): RuleResult | null {
+  const re = /^<(\d+)>(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[(\d+)\])?:\s*(.*)/;
+  const m = re.exec(line);
+  if (!m) return null;
+  const [, priStr, mon, day, time, hostname, process_, pid, msg] = m;
+  const pri = Number(priStr);
+  const level = mapSyslogSeverity(pri & 0x7);
+  const ts = `${mon} ${day} ${new Date().getFullYear()} ${time}`;
+  const fields: Record<string, string> = { syslogPri: priStr, hostname, process: process_ };
+  if (pid) fields["pid"] = pid;
+  const ips = extractIPs(msg);
+  return { detectedFormat: "rfc3164", confidence: 0.88, fields, timestamp: ts, source: `${hostname}/${process_}`, level, message: msg, sourceIp: ips[0] ?? "", destinationIp: ips[1] ?? "" };
+}
+
+function mapSyslogSeverity(sev: number): string {
+  if (sev <= 2) return "error";   // emerg, alert, crit
+  if (sev === 3) return "error";
+  if (sev === 4) return "warning";
+  if (sev <= 6) return "info";    // notice, informational
+  return "debug";
+}
+
+function tryApacheNginx(line: string): RuleResult | null {
+  const re = /^(\d{1,3}(?:\.\d{1,3}){3})\s+\S+\s+(\S+)\s+\[(\d{2}\/\w+\/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4})\]\s+"([A-Z]+)\s+(\S+)\s+HTTP\/[\d.]+"\s+(\d{3})\s+(\d+|-)(.*)/;
+  const m = re.exec(line);
+  if (!m) return null;
+  const [, ip, user, ts, method, path, status, bytes, rest] = m;
+  const refererMatch = /\s+"([^"]*)"\s+"([^"]*)"$/.exec(rest);
+  const fields: Record<string, string> = { method, path, status, bytes: bytes === "-" ? "0" : bytes };
+  if (refererMatch) { fields["referer"] = refererMatch[1]; fields["userAgent"] = refererMatch[2]; }
+  const code = Number(status);
+  const level = code >= 500 ? "error" : code >= 400 ? "warning" : "info";
+  return { detectedFormat: "apache_combined", confidence: 0.88, fields, timestamp: ts, source: "web", level, message: `${method} ${path} ${status}`, sourceIp: ip, user: user === "-" ? "" : user, eventType: "http_request" };
+}
+
+function tryW3cIis(line: string): RuleResult | null {
+  if (line.startsWith("#")) {
+    return { detectedFormat: "w3c_iis_header", confidence: 0.82, fields: { header: line }, message: line, source: "iis", level: "info" };
+  }
+  const re = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/;
+  const m = re.exec(line);
+  if (!m) return null;
+  const [, date, time, sip, method, uriStem, port, username, cip, userAgent, status, substatus, win32, timetaken] = m;
+  const fields: Record<string, string> = { method, uriStem, port, userAgent, status, substatus, win32, timetaken };
+  const code = Number(status);
+  const level = code >= 500 ? "error" : code >= 400 ? "warning" : "info";
+  return { detectedFormat: "w3c_iis", confidence: 0.85, fields, timestamp: `${date}T${time}`, source: sip, level, message: `${method} ${uriStem} ${status}`, sourceIp: cip, destinationIp: sip, user: username === "-" ? "" : username, eventType: "http_request" };
+}
+
+function tryWindowsEventLog(line: string): RuleResult | null {
+  // XML export
+  if (line.includes("<EventID>") || line.includes("<Event ")) {
+    const eventId = /<EventID[^>]*>(\d+)<\/EventID>/.exec(line)?.[1] ?? "";
+    const ts = /<TimeCreated\s+SystemTime='([^']+)'/.exec(line)?.[1] ?? /<TimeCreated\s+SystemTime="([^"]+)"/.exec(line)?.[1] ?? "";
+    const computer = /<Computer>([^<]+)<\/Computer>/.exec(line)?.[1] ?? "";
+    const user = /<Security\s+UserID='([^']+)'/.exec(line)?.[1] ?? /<Data\s+Name='SubjectUserName'>([^<]+)/.exec(line)?.[1] ?? "";
+    const msg = /<Message>([^<]{0,300})/.exec(line)?.[1]?.trim() ?? `Windows Event ${eventId}`;
+    return { detectedFormat: "windows_event_xml", confidence: 0.90, fields: { EventID: eventId, Computer: computer }, timestamp: ts, source: computer, level: "info", message: msg, user, eventType: `EventID_${eventId}` };
+  }
+  // CSV with EventID column
+  const csvRe = /^(\d+)[,\t]([^\t,]+)[,\t]([^\t,]+)[,\t](\w+)[,\t]([^\t,]+)/;
+  const m = csvRe.exec(line);
+  if (m && /\b(?:Error|Warning|Information|Audit)\b/i.test(line) && /\bEventID\b/i.test(line) === false) {
+    const [, eventId, date, time, level, source] = m;
+    const lvl = /error/i.test(level) ? "error" : /warn/i.test(level) ? "warning" : "info";
+    return { detectedFormat: "windows_event_csv", confidence: 0.82, fields: { EventID: eventId }, timestamp: `${date} ${time}`, source, level: lvl, message: `Windows Event ${eventId}`, eventType: `EventID_${eventId}` };
+  }
+  return null;
+}
+
+function tryKeyValue(line: string): RuleResult | null {
+  const kvRe = /(?:^|\s)([\w.]+)=(?:"([^"]*)"|'([^']*)'|(\S+))/g;
+  const fields: Record<string, string> = {};
+  let matchCount = 0;
+  for (const m of line.matchAll(kvRe)) {
+    fields[m[1]] = m[2] ?? m[3] ?? m[4] ?? "";
+    matchCount++;
+  }
+  if (matchCount < 3) return null;
+  const ts = fields["timestamp"] ?? fields["time"] ?? fields["rt"] ?? fields["date"] ?? "";
+  const src = fields["host"] ?? fields["hostname"] ?? fields["source"] ?? fields["devname"] ?? "";
+  const lvl = fields["level"] ?? fields["severity"] ?? fields["pri"] ?? "info";
+  const msg = fields["msg"] ?? fields["message"] ?? fields["description"] ?? fields["name"] ?? "";
+  const sip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"] ?? "";
+  const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? "";
+  const usr = fields["user"] ?? fields["username"] ?? fields["suser"] ?? "";
+  const evt = fields["type"] ?? fields["action"] ?? fields["event"] ?? "";
+  return { detectedFormat: "key_value", confidence: 0.82, fields, timestamp: ts, source: src, level: lvl, message: msg, sourceIp: sip, destinationIp: dip, user: usr, eventType: evt };
+}
+
+function runRuleBasedDetection(line: string): RuleResult | null {
+  return (
+    tryJson(line) ??
+    tryCef(line) ??
+    tryLeef(line) ??
+    tryRfc5424(line) ??
+    tryRfc3164(line) ??
+    tryApacheNginx(line) ??
+    tryW3cIis(line) ??
+    tryWindowsEventLog(line) ??
+    tryKeyValue(line)
+  );
+}
+
+// ── Step 2: LLM Fallback ──────────────────────────────────────────────────────
+
+async function llmParse(rawLine: string, tenantId: string): Promise<RuleResult | null> {
+  const prompt = `Parse this log line into JSON with exactly these fields: timestamp, source, level, category, sourceIp, destinationIp, user, eventType, message. Use empty string for unknown fields. Respond ONLY with valid JSON, no explanation, no markdown.\n\nLog line:\n${rawLine}`;
+  try {
+    const result = await aiModelProvider.chat(
+      [{ role: "user", content: prompt }],
+      { tenantId, taskType: "log_ingestion" }
+    );
+    if (!result?.content) return null;
+    const raw = result.content.trim().replace(/^```(?:json)?|```$/gm, "").trim();
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    const fields: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) fields[k] = coerceToString(v);
+    return {
+      detectedFormat: "llm_parsed",
+      confidence: 0.75,
+      fields,
+      timestamp: fields["timestamp"] ?? "",
+      source: fields["source"] ?? "",
+      level: fields["level"] ?? "info",
+      message: fields["message"] ?? rawLine,
+      sourceIp: fields["sourceIp"] ?? "",
+      destinationIp: fields["destinationIp"] ?? "",
+      user: fields["user"] ?? "",
+      eventType: fields["eventType"] ?? "",
+      category: fields["category"] ?? "",
+    };
+  } catch (err) {
+    log.warn("LLM parse failed", { error: (err as Error).message });
+    return null;
+  }
+}
+
+// ── Step 3: Best-effort Fallback ──────────────────────────────────────────────
+
+function bestEffortParse(rawLine: string): RuleResult {
+  const ips = extractIPs(rawLine);
+  const tsRe = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/;
+  const tsMatch = tsRe.exec(rawLine);
+  const levelRe = /\b(error|err|warn(?:ing)?|info|notice|debug|trace|critical|crit|fatal|alert|emergency)\b/i;
+  const levelMatch = levelRe.exec(rawLine);
+  const userRe = /(?:user[=:\s]+|username[=:\s]+|uid[=:\s]+)(\S+)/i;
+  const userMatch = userRe.exec(rawLine);
+  return {
+    detectedFormat: "unknown",
+    confidence: 0.50,
+    fields: {},
+    timestamp: tsMatch?.[0] ?? "",
+    source: "",
+    level: levelMatch?.[1] ?? "info",
+    message: rawLine,
+    sourceIp: ips[0] ?? "",
+    destinationIp: ips[1] ?? "",
+    user: userMatch?.[1] ?? "",
+    eventType: "",
+  };
+}
+
+// ── Assembly ──────────────────────────────────────────────────────────────────
+
+function buildNormalizedLog(raw: string, result: RuleResult): NormalizedLog {
+  // Use existing logParsers for source/level/category enrichment where we got blanks
+  let parserEnrichment: Partial<NormalizedLog> = {};
+  if (result.confidence < 0.85 || !result.source) {
+    try {
+      const existing = parseLogLine(raw);
+      parserEnrichment = {
+        source: existing.source !== "unknown" ? existing.source : undefined,
+        category: existing.category !== "unknown" ? existing.category : undefined,
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  const level = normalizeLevel(result.level);
+  const timestamp = normalizeTimestamp(result.timestamp);
+  const source = result.source || parserEnrichment.source || "unknown";
+  const message = result.message || raw;
+  const ips = extractIPs(raw);
+  const sourceIp = result.sourceIp || ips[0] || "";
+  const destinationIp = result.destinationIp || ips[1] || "";
+  const category = result.category || parserEnrichment.category || inferCategory(message, result.eventType);
+
+  return {
+    timestamp,
+    source,
+    level,
+    category,
+    message,
+    sourceIp: sourceIp || undefined,
+    destinationIp: destinationIp || undefined,
+    user: result.user || undefined,
+    eventType: result.eventType || undefined,
+    detectedFormat: result.detectedFormat,
+    confidence: result.confidence,
+    rawLine: raw,
+    fields: result.fields,
+  };
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+export async function detectAndNormalize(rawLine: string, tenantId: string): Promise<NormalizedLog> {
+  const trimmed = rawLine.trim();
+  if (!trimmed) {
+    return { timestamp: new Date().toISOString(), source: "unknown", level: "info", category: "unknown", message: "", detectedFormat: "empty", confidence: 0, rawLine, fields: {} };
+  }
+
+  const key = cacheKey(trimmed);
+  const cached = cacheGet(key);
+  if (cached) {
+    const result = bestEffortParse(trimmed);
+    result.detectedFormat = cached.detectedFormat;
+    result.confidence = cached.confidence;
+    for (const [k, v] of Object.entries(cached.fieldMapping)) {
+      (result as unknown as Record<string, unknown>)[k] = v;
+    }
+    return buildNormalizedLog(rawLine, result);
+  }
+
+  // Step 1: fast rule-based
+  let ruleResult = runRuleBasedDetection(trimmed);
+
+  // Step 2: LLM fallback
+  if (!ruleResult) {
+    ruleResult = await llmParse(trimmed, tenantId);
+  }
+
+  // Step 3: best-effort fallback
+  if (!ruleResult) {
+    ruleResult = bestEffortParse(trimmed);
+  }
+
+  const normalized = buildNormalizedLog(rawLine, ruleResult);
+
+  // Cache the detected pattern for future lines of same format
+  if (ruleResult.confidence >= 0.75) {
+    const fieldMapping: Record<string, string> = {};
+    for (const k of ["timestamp", "source", "level", "message", "sourceIp", "destinationIp", "user", "eventType", "category"] as const) {
+      const v = (ruleResult as unknown as Record<string, unknown>)[k];
+      if (typeof v === "string" && v) fieldMapping[k] = v;
+    }
+    cacheSet(key, {
+      detectedFormat: ruleResult.detectedFormat,
+      fieldMapping,
+      confidence: ruleResult.confidence,
+      lastUsed: Date.now(),
+    });
+  }
+
+  return normalized;
+}
+
+export async function autoNormalizeMany(lines: string[], tenantId: string): Promise<NormalizedLog[]> {
+  const CONCURRENCY = 10;
+  const results: NormalizedLog[] = new Array(lines.length);
+  for (let i = 0; i < lines.length; i += CONCURRENCY) {
+    const batch = lines.slice(i, i + CONCURRENCY);
+    const settled = await Promise.allSettled(batch.map((l) => detectAndNormalize(l, tenantId)));
+    for (let j = 0; j < settled.length; j++) {
+      const outcome = settled[j];
+      if (outcome.status === "fulfilled") {
+        results[i + j] = outcome.value;
+      } else {
+        log.warn("autoNormalizeMany: line failed", { index: i + j, error: (outcome.reason as Error)?.message });
+        results[i + j] = {
+          timestamp: new Date().toISOString(),
+          source: "unknown",
+          level: "error",
+          category: "unknown",
+          message: lines[i + j] ?? "",
+          detectedFormat: "error",
+          confidence: 0,
+          rawLine: lines[i + j] ?? "",
+          fields: {},
+        };
+      }
+    }
+  }
+  return results;
+}

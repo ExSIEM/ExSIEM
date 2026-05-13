@@ -1,0 +1,380 @@
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import {
+  Shield, Target, Play, CheckCircle, XCircle, AlertTriangle,
+  RefreshCw, Loader2, ChevronRight, Swords, Activity,
+  BarChart3, Lock, Globe, Server, Eye, Zap,
+} from "lucide-react";
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+interface PurpleTeamScenario {
+  id: string;
+  name: string;
+  description: string;
+  mitreId: string;
+  tacticId: string;
+  tacticName: string;
+  category: string;
+  difficulty: "low" | "medium" | "high" | "critical";
+  expectedRulePatterns: string[];
+}
+
+interface ScenarioResult {
+  scenarioId: string;
+  scenarioName: string;
+  mitreId: string;
+  detected: boolean;
+  partial: boolean;
+  alertsFired: number;
+  matchedRuleIds: string[];
+  missedPatterns: string[];
+  coverageScore: number;
+  recommendation: string;
+}
+
+interface SimulationRun {
+  id: string;
+  tenantId: string;
+  scenarioIds: string[];
+  status: "running" | "complete" | "failed";
+  startedAt: string;
+  completedAt?: string;
+  results: ScenarioResult[];
+  overallCoverageScore: number;
+  totalScenariosRun: number;
+  detectedCount: number;
+  missedCount: number;
+  partialCount: number;
+}
+
+interface CoverageData {
+  byTactic: Record<string, { detected: number; total: number; pct: number }>;
+  overall: number;
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+const DIFFICULTY_COLORS: Record<string, string> = {
+  low: "bg-green-100 text-green-700 border-green-200",
+  medium: "bg-yellow-100 text-yellow-700 border-yellow-200",
+  high: "bg-orange-100 text-orange-700 border-orange-200",
+  critical: "bg-red-100 text-red-700 border-red-200",
+};
+
+const TACTIC_ICONS: Record<string, any> = {
+  TA0043: Globe, TA0001: Lock, TA0002: Zap, TA0003: Server,
+  TA0004: Shield, TA0005: Eye, TA0006: Lock, TA0007: Eye,
+  TA0008: Globe, TA0009: Activity, TA0011: Globe, TA0010: Activity, TA0040: AlertTriangle,
+};
+
+function coverageColor(pct: number): string {
+  if (pct >= 80) return "text-green-600";
+  if (pct >= 50) return "text-yellow-600";
+  if (pct >= 20) return "text-orange-600";
+  return "text-red-600";
+}
+
+function coverageBarColor(pct: number): string {
+  if (pct >= 80) return "bg-green-500";
+  if (pct >= 50) return "bg-yellow-500";
+  if (pct >= 20) return "bg-orange-500";
+  return "bg-red-500";
+}
+
+// ── Component ─────────────────────────────────────────────────────────────────
+
+export default function PurpleTeamPage() {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [activeRun, setActiveRun] = useState<SimulationRun | null>(null);
+  const [filterTactic, setFilterTactic] = useState<string>("all");
+
+  const { data: scenariosData, isLoading: scenariosLoading } = useQuery({
+    queryKey: ["/api/purple-team/scenarios"],
+    queryFn: () => apiJson("/api/purple-team/scenarios") as Promise<{ scenarios: PurpleTeamScenario[] }>,
+  });
+
+  const { data: runsData } = useQuery({
+    queryKey: ["/api/purple-team/runs"],
+    queryFn: () => apiJson("/api/purple-team/runs") as Promise<{ runs: SimulationRun[] }>,
+    refetchInterval: activeRun?.status === "running" ? 2000 : false,
+  });
+
+  const { data: coverageData } = useQuery({
+    queryKey: ["/api/purple-team/coverage"],
+    queryFn: () => apiJson("/api/purple-team/coverage") as Promise<CoverageData>,
+  });
+
+  const runMutation = useMutation({
+    mutationFn: (body: { scenarioIds: string[] | "all" }) =>
+      apiJson("/api/purple-team/run", "POST", body) as Promise<SimulationRun>,
+    onSuccess: (run) => {
+      setActiveRun(run);
+      qc.invalidateQueries({ queryKey: ["/api/purple-team/runs"] });
+      qc.invalidateQueries({ queryKey: ["/api/purple-team/coverage"] });
+      toast({ title: run.status === "complete" ? "Simulation complete" : "Simulation started", description: `Coverage: ${run.overallCoverageScore?.toFixed(0) ?? "—"}%` });
+    },
+    onError: (e: any) => toast({ title: "Simulation failed", description: e.message, variant: "destructive" }),
+  });
+
+  const scenarios = scenariosData?.scenarios ?? [];
+  const runs = runsData?.runs ?? [];
+  const latestRun = activeRun ?? runs[0] ?? null;
+
+  const tactics = [...new Set(scenarios.map(s => s.tacticId))];
+  const filteredScenarios = filterTactic === "all" ? scenarios : scenarios.filter(s => s.tacticId === filterTactic);
+
+  const toggleSelect = (id: string) => {
+    const next = new Set(selectedIds);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setSelectedIds(next);
+  };
+
+  const selectAll = () => setSelectedIds(new Set(filteredScenarios.map(s => s.id)));
+  const clearAll = () => setSelectedIds(new Set());
+
+  const runSelected = () => {
+    if (selectedIds.size === 0) return;
+    runMutation.mutate({ scenarioIds: [...selectedIds] });
+  };
+
+  const runAll = () => runMutation.mutate({ scenarioIds: "all" });
+
+  const getResult = (scenarioId: string): ScenarioResult | undefined =>
+    latestRun?.results.find(r => r.scenarioId === scenarioId);
+
+  return (
+    <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
+      <SIEMNavigation title="Purple Team Simulator" />
+      <div className="flex-1 flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="bg-white dark:bg-gray-800 border-b px-6 py-4 flex items-center justify-between flex-shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-purple-100 dark:bg-purple-900 rounded-lg">
+              <Swords className="h-5 w-5 text-purple-600 dark:text-purple-400" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-gray-900 dark:text-white">Purple Team Simulator</h1>
+              <p className="text-sm text-gray-500">Inject MITRE ATT&CK attack telemetry and score your detection coverage</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => qc.invalidateQueries({ queryKey: ["/api/purple-team/scenarios"] })}>
+              <RefreshCw className="h-4 w-4 mr-1" /> Refresh
+            </Button>
+            <Button size="sm" variant="outline" onClick={runSelected} disabled={selectedIds.size === 0 || runMutation.isPending}>
+              {runMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Play className="h-4 w-4 mr-1" />}
+              Run Selected ({selectedIds.size})
+            </Button>
+            <Button size="sm" className="bg-purple-600 hover:bg-purple-700 text-white" onClick={runAll} disabled={runMutation.isPending}>
+              {runMutation.isPending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Swords className="h-4 w-4 mr-1" />}
+              Run All Scenarios
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-auto p-6 space-y-6">
+          {/* Coverage summary */}
+          <div className="grid grid-cols-4 gap-4">
+            <Card>
+              <CardContent className="pt-4">
+                <div className="text-3xl font-bold text-purple-600">{coverageData?.overall?.toFixed(0) ?? "—"}%</div>
+                <div className="text-sm text-gray-500 mt-1">Overall Coverage</div>
+                <Progress value={coverageData?.overall ?? 0} className="mt-2 h-2" />
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-4">
+                <div className="text-3xl font-bold text-green-600">{latestRun?.detectedCount ?? "—"}</div>
+                <div className="text-sm text-gray-500 mt-1">Detected</div>
+                <div className="text-xs text-gray-400 mt-1">of {latestRun?.totalScenariosRun ?? scenarios.length} scenarios</div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-4">
+                <div className="text-3xl font-bold text-red-600">{latestRun?.missedCount ?? "—"}</div>
+                <div className="text-sm text-gray-500 mt-1">Missed</div>
+                <div className="text-xs text-gray-400 mt-1">gaps to close</div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="pt-4">
+                <div className="text-3xl font-bold text-yellow-600">{latestRun?.partialCount ?? "—"}</div>
+                <div className="text-sm text-gray-500 mt-1">Partial</div>
+                <div className="text-xs text-gray-400 mt-1">detected but incomplete</div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Tabs defaultValue="scenarios">
+            <TabsList>
+              <TabsTrigger value="scenarios">Scenarios ({scenarios.length})</TabsTrigger>
+              <TabsTrigger value="coverage">Coverage Matrix</TabsTrigger>
+              <TabsTrigger value="history">Run History</TabsTrigger>
+            </TabsList>
+
+            {/* Scenarios tab */}
+            <TabsContent value="scenarios" className="space-y-4">
+              {/* Tactic filter + bulk select */}
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button size="sm" variant={filterTactic === "all" ? "default" : "outline"} onClick={() => setFilterTactic("all")}>All</Button>
+                {tactics.map(tid => {
+                  const s = scenarios.find(sc => sc.tacticId === tid);
+                  return (
+                    <Button key={tid} size="sm" variant={filterTactic === tid ? "default" : "outline"} onClick={() => setFilterTactic(tid)}>
+                      {s?.tacticName ?? tid}
+                    </Button>
+                  );
+                })}
+                <div className="ml-auto flex gap-2">
+                  <Button size="sm" variant="ghost" onClick={selectAll}>Select All</Button>
+                  <Button size="sm" variant="ghost" onClick={clearAll}>Clear</Button>
+                </div>
+              </div>
+
+              {scenariosLoading && (
+                <div className="flex items-center gap-2 text-gray-500 py-8 justify-center">
+                  <Loader2 className="h-5 w-5 animate-spin" /> Loading scenarios...
+                </div>
+              )}
+
+              <div className="space-y-2">
+                {filteredScenarios.map(scenario => {
+                  const result = getResult(scenario.id);
+                  const isSelected = selectedIds.has(scenario.id);
+                  return (
+                    <Card key={scenario.id} className={`transition-colors ${isSelected ? "border-purple-400 bg-purple-50 dark:bg-purple-950" : ""}`}>
+                      <CardContent className="py-3 px-4">
+                        <div className="flex items-center gap-3">
+                          <Checkbox
+                            checked={isSelected}
+                            onCheckedChange={() => toggleSelect(scenario.id)}
+                          />
+
+                          {/* Result indicator */}
+                          <div className="w-6 flex-shrink-0">
+                            {result ? (
+                              result.detected ? (
+                                <CheckCircle className="h-5 w-5 text-green-500" />
+                              ) : result.partial ? (
+                                <AlertTriangle className="h-5 w-5 text-yellow-500" />
+                              ) : (
+                                <XCircle className="h-5 w-5 text-red-500" />
+                              )
+                            ) : (
+                              <div className="h-5 w-5 rounded-full border-2 border-gray-200" />
+                            )}
+                          </div>
+
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-medium text-sm text-gray-900 dark:text-white">{scenario.name}</span>
+                              <Badge variant="outline" className="font-mono text-xs">{scenario.mitreId}</Badge>
+                              <Badge variant="outline" className="text-xs text-purple-600">{scenario.tacticName}</Badge>
+                              <span className={`text-xs px-2 py-0.5 rounded border font-medium ${DIFFICULTY_COLORS[scenario.difficulty]}`}>
+                                {scenario.difficulty}
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-500 mt-0.5 truncate">{scenario.description}</p>
+                          </div>
+
+                          {result && (
+                            <div className="flex-shrink-0 text-right">
+                              <div className={`text-lg font-bold ${coverageColor(result.coverageScore)}`}>{result.coverageScore}%</div>
+                              <div className="text-xs text-gray-400">{result.alertsFired} alert{result.alertsFired !== 1 ? "s" : ""}</div>
+                            </div>
+                          )}
+                        </div>
+
+                        {result?.recommendation && !result.detected && (
+                          <div className="mt-2 ml-14 p-2 bg-amber-50 dark:bg-amber-950 border border-amber-200 rounded text-xs text-amber-700 dark:text-amber-300">
+                            <strong>Recommendation:</strong> {result.recommendation}
+                          </div>
+                        )}
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            </TabsContent>
+
+            {/* Coverage Matrix tab */}
+            <TabsContent value="coverage" className="space-y-4">
+              {!coverageData ? (
+                <div className="text-center text-gray-500 py-12">Run a simulation to see coverage data</div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {Object.entries(coverageData.byTactic ?? {}).map(([tacticId, data]) => {
+                    const Icon = TACTIC_ICONS[tacticId] ?? Shield;
+                    const tacticName = scenarios.find(s => s.tacticId === tacticId)?.tacticName ?? tacticId;
+                    return (
+                      <Card key={tacticId}>
+                        <CardContent className="pt-4">
+                          <div className="flex items-center gap-3 mb-3">
+                            <div className="p-2 bg-purple-100 rounded">
+                              <Icon className="h-4 w-4 text-purple-600" />
+                            </div>
+                            <div className="flex-1">
+                              <div className="font-medium text-sm">{tacticName}</div>
+                              <div className="text-xs text-gray-400 font-mono">{tacticId}</div>
+                            </div>
+                            <div className={`text-2xl font-bold ${coverageColor(data.pct)}`}>{data.pct.toFixed(0)}%</div>
+                          </div>
+                          <div className="relative h-2 bg-gray-200 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${coverageBarColor(data.pct)}`}
+                              style={{ width: `${data.pct}%` }}
+                            />
+                          </div>
+                          <div className="text-xs text-gray-500 mt-1">{data.detected}/{data.total} scenarios detected</div>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </TabsContent>
+
+            {/* Run History tab */}
+            <TabsContent value="history" className="space-y-3">
+              {runs.length === 0 && (
+                <div className="text-center text-gray-500 py-12">No simulation runs yet. Click "Run All Scenarios" to start.</div>
+              )}
+              {runs.map(run => (
+                <Card key={run.id} className="cursor-pointer hover:border-purple-400 transition-colors" onClick={() => setActiveRun(run)}>
+                  <CardContent className="py-3 px-4">
+                    <div className="flex items-center gap-4">
+                      <div className={`px-3 py-1 rounded text-xs font-bold ${run.status === "complete" ? "bg-green-100 text-green-700" : run.status === "running" ? "bg-blue-100 text-blue-700" : "bg-red-100 text-red-700"}`}>
+                        {run.status.toUpperCase()}
+                      </div>
+                      <div className="flex-1">
+                        <div className="text-sm font-medium">{run.totalScenariosRun} scenarios</div>
+                        <div className="text-xs text-gray-400">{new Date(run.startedAt).toLocaleString()}</div>
+                      </div>
+                      <div className="text-right">
+                        <div className={`text-2xl font-bold ${coverageColor(run.overallCoverageScore)}`}>{run.overallCoverageScore?.toFixed(0)}%</div>
+                        <div className="text-xs text-gray-400">{run.detectedCount}✓ {run.partialCount}~ {run.missedCount}✗</div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 text-gray-400" />
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -69,6 +69,7 @@ import { licenseGate } from "./middleware/licenseGate";
 import { retryPendingPings } from "./registrationPing";
 import { seedDefaultPolicies } from "./aiTaskPolicies";
 import { getHardwareProfile } from "./aiHarnessProfiler";
+import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -335,6 +336,9 @@ async function startServer(): Promise<void> {
 
       // Start update checker (polls GitHub releases every 6h)
       initUpdateChecker();
+
+      // Start predictive breach likelihood scheduler (5-minute cycle)
+      startBreachLikelihoodScheduler();
     }
 
     // Start ingest-mode heartbeat + log forwarding (only runs when EXSIEM_MODE=ingest)

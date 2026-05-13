@@ -53,7 +53,8 @@ import {
   Smartphone,
   Lock,
   LifeBuoy,
-  Cpu
+  Cpu,
+  Swords
 } from "lucide-react";
 
 interface SystemStatus {
@@ -263,6 +264,13 @@ export default function Home() {
       icon: GitBranch,
       href: "/attack-chains",
       color: "bg-orange-100 text-orange-600 dark:bg-orange-900/20"
+    },
+    {
+      title: "Purple Team Simulator",
+      description: "Inject 30+ MITRE ATT&CK scenarios and score detection coverage live",
+      icon: Swords,
+      href: "/purple-team",
+      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
     },
     {
       title: "Threat Hunting",

@@ -1,0 +1,795 @@
+// INTEGRATION REQUIRED - Add to server/index.ts:
+// import { startBreachLikelihoodScheduler, stopBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
+// startBreachLikelihoodScheduler();
+//
+// Add route registration in server/routes.ts:
+// import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
+// registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+
+import { db } from "./db";
+import { offenses, alerts, iocEntries, aiInsights, tenants } from "@shared/schema";
+import { attackChains } from "./attackChainPredictor";
+import { createChildLogger } from "./logger";
+import { eq, gte, and, desc, count, sql } from "drizzle-orm";
+import { wsManager } from "./websocket";
+import type { Express } from "express";
+
+const log = createChildLogger("breach-likelihood");
+
+// ── Interfaces ────────────────────────────────────────────────────────────────
+
+export interface RiskFactor {
+  name: string;
+  weight: number;       // 0.0–1.0 contribution to score
+  value: number;        // actual measured value
+  threshold: number;    // value at which this becomes concerning
+  description: string;
+}
+
+export interface BreachLikelihoodScore {
+  tenantId: string;
+  computedAt: string;
+  probability1h: number;    // 0.0–1.0
+  probability4h: number;
+  probability24h: number;
+  riskLevel: "critical" | "high" | "medium" | "low" | "minimal";
+  confidenceScore: number;  // 0.0–1.0 — how much data we have to base this on
+  drivingFactors: RiskFactor[];
+  recommendations: string[];
+  estimatedBreachWindow: string | null;
+  trendDirection: "escalating" | "stable" | "declining";
+  previousScore?: number;
+}
+
+// ── In-memory state ───────────────────────────────────────────────────────────
+
+// Ring buffer: up to 288 entries per tenant (5-min intervals × 24h)
+const HISTORY_LIMIT = 288;
+const scoreHistory = new Map<string, BreachLikelihoodScore[]>();
+const latestScores  = new Map<string, BreachLikelihoodScore>();
+
+let schedulerTimer: NodeJS.Timeout | null = null;
+const SCHEDULER_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+
+// ── Math helpers ──────────────────────────────────────────────────────────────
+
+/** Logistic sigmoid — maps any real to (0, 1). */
+function sigmoid(x: number): number {
+  return 1 / (1 + Math.exp(-x));
+}
+
+/** Clamp v to [lo, hi]. */
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+/** Normalise a raw count against a saturation ceiling. Returns 0.0–1.0. */
+function normalise(value: number, saturationAt: number): number {
+  return clamp(value / saturationAt, 0, 1);
+}
+
+// ── Feature extraction ────────────────────────────────────────────────────────
+
+interface RawFeatures {
+  criticalOffenseCount: number;
+  chainKillChainScore: number;  // MAX(kill_chain_progress)/14 × count, normalised
+  chainCount: number;
+  dwellTimeHours: number;
+  lateralMovementTargets: number;
+  iocMatchRate: number;         // normalised rate 0–1
+  aiConfidenceAvg: number;      // 0–1
+  escalationRate: number;       // 0–1
+  defenseEvasionCount: number;
+  dataStagingCount: number;
+  c2Count: number;
+  totalAlerts1h: number;        // for confidence calculation
+}
+
+async function extractFeatures(tenantId: string): Promise<RawFeatures> {
+  const now          = Date.now();
+  const ago1h        = new Date(now - 1  * 60 * 60 * 1000);
+  const ago2h        = new Date(now - 2  * 60 * 60 * 1000);
+  const ago4h        = new Date(now - 4  * 60 * 60 * 1000);
+  const ago24h       = new Date(now - 24 * 60 * 60 * 1000);
+
+  // ── 1. Active critical offenses ──────────────────────────────────────────
+  let criticalOffenseCount = 0;
+  try {
+    const rows = await db
+      .select({ cnt: count() })
+      .from(offenses)
+      .where(
+        and(
+          eq(offenses.tenantId, tenantId),
+          eq(offenses.severity, "critical"),
+          eq(offenses.status, "open"),
+        ),
+      );
+    criticalOffenseCount = Number(rows[0]?.cnt ?? 0);
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 2 & 3. Active attack chains: kill-chain score + dwell time ───────────
+  let chainKillChainScore = 0;
+  let chainCount          = 0;
+  let dwellTimeHours      = 0;
+  try {
+    const chains = await db
+      .select({
+        killChainProgress: attackChains.killChainProgress,
+        firstObservedAt:   attackChains.firstObservedAt,
+        targetAssets:      attackChains.targetAssets,
+      })
+      .from(attackChains)
+      .where(
+        and(
+          eq(attackChains.tenantId, tenantId),
+          eq(attackChains.status, "active"),
+        ),
+      );
+
+    chainCount = chains.length;
+
+    if (chainCount > 0) {
+      const maxProgress = Math.max(
+        ...chains.map((c: { killChainProgress: number | null }) => c.killChainProgress ?? 0),
+      );
+      // Normalise: kill chain has 14 tactics max, multiply by chain density
+      chainKillChainScore = normalise((maxProgress / 14) * chainCount, 5);
+
+      // Dwell time: hours since earliest first_observed_at
+      const earliest = chains.reduce(
+        (min: Date | null, c: { firstObservedAt: Date | null }) => {
+          const d = c.firstObservedAt ? new Date(c.firstObservedAt) : null;
+          return !min || (d && d < min) ? d : min;
+        },
+        null as Date | null,
+      );
+      if (earliest) {
+        dwellTimeHours = (now - earliest.getTime()) / (60 * 60 * 1000);
+      }
+    }
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 4. Lateral movement velocity: unique target assets in last 4h ────────
+  let lateralMovementTargets = 0;
+  try {
+    const chains4h = await db
+      .select({ targetAssets: attackChains.targetAssets })
+      .from(attackChains)
+      .where(
+        and(
+          eq(attackChains.tenantId, tenantId),
+          eq(attackChains.status, "active"),
+          gte(attackChains.lastActivityAt, ago4h),
+        ),
+      );
+
+    const uniqueTargets = new Set<string>();
+    for (const chain of chains4h) {
+      const assets = chain.targetAssets as string[] | null;
+      if (Array.isArray(assets)) assets.forEach((a) => uniqueTargets.add(a));
+    }
+    lateralMovementTargets = uniqueTargets.size;
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 5. IOC match rate in last 1h ─────────────────────────────────────────
+  // Proxy: count active IOC entries updated in last 1h vs total alerts last 1h.
+  // A rising hit-rate signals active attacker infrastructure re-use.
+  let iocMatchRate = 0;
+  let totalAlerts1h = 0;
+  try {
+    const [iocRows, alertRows] = await Promise.all([
+      db
+        .select({ cnt: count() })
+        .from(iocEntries)
+        .where(
+          and(
+            eq(iocEntries.tenantId, tenantId),
+            eq(iocEntries.isActive, true),
+            gte(iocEntries.lastSeen, ago1h),
+          ),
+        ),
+      db
+        .select({ cnt: count() })
+        .from(alerts)
+        .where(
+          and(
+            eq(alerts.tenantId, tenantId),
+            gte(alerts.createdAt, ago1h),
+          ),
+        ),
+    ]);
+    const iocHits = Number(iocRows[0]?.cnt ?? 0);
+    totalAlerts1h  = Number(alertRows[0]?.cnt ?? 0);
+    iocMatchRate   = totalAlerts1h > 0 ? clamp(iocHits / totalAlerts1h, 0, 1) : 0;
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 6. AI confidence avg on critical insights last 4h ────────────────────
+  let aiConfidenceAvg = 0;
+  try {
+    const rows = await db
+      .select({
+        avgConf: sql<string>`AVG(CAST(${aiInsights.confidence} AS DOUBLE PRECISION))`,
+      })
+      .from(aiInsights)
+      .where(
+        and(
+          eq(aiInsights.tenantId, tenantId),
+          eq(aiInsights.severity, "critical"),
+          gte(aiInsights.createdAt, ago4h),
+        ),
+      );
+    const raw = parseFloat(rows[0]?.avgConf ?? "0");
+    // aiInsights.confidence is a decimal 0–100 (per schema precision/scale)
+    aiConfidenceAvg = clamp(isNaN(raw) ? 0 : raw / 100, 0, 1);
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 7. Escalation rate last 1h ───────────────────────────────────────────
+  let escalationRate = 0;
+  try {
+    const [escalatedRows, allRows] = await Promise.all([
+      db
+        .select({ cnt: count() })
+        .from(alerts)
+        .where(
+          and(
+            eq(alerts.tenantId, tenantId),
+            eq(alerts.status, "escalated"),
+            gte(alerts.createdAt, ago1h),
+          ),
+        ),
+      db
+        .select({ cnt: count() })
+        .from(alerts)
+        .where(
+          and(
+            eq(alerts.tenantId, tenantId),
+            gte(alerts.createdAt, ago1h),
+          ),
+        ),
+    ]);
+    const escalated = Number(escalatedRows[0]?.cnt ?? 0);
+    const total     = Number(allRows[0]?.cnt ?? 0);
+    escalationRate  = total > 0 ? clamp(escalated / total, 0, 1) : 0;
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 8. Defense evasion alerts last 2h ────────────────────────────────────
+  // alerts.category enum doesn't include defense_evasion directly; use
+  // sql ILIKE on title/description as a best-effort proxy.
+  let defenseEvasionCount = 0;
+  try {
+    const rows = await db
+      .select({ cnt: count() })
+      .from(alerts)
+      .where(
+        and(
+          eq(alerts.tenantId, tenantId),
+          gte(alerts.createdAt, ago2h),
+          sql`(${alerts.title} ILIKE '%evasion%' OR ${alerts.description} ILIKE '%evasion%' OR ${alerts.title} ILIKE '%defense%evasion%')`,
+        ),
+      );
+    defenseEvasionCount = Number(rows[0]?.cnt ?? 0);
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 9. Data staging / exfil indicators last 2h ───────────────────────────
+  let dataStagingCount = 0;
+  try {
+    const rows = await db
+      .select({ cnt: count() })
+      .from(alerts)
+      .where(
+        and(
+          eq(alerts.tenantId, tenantId),
+          gte(alerts.createdAt, ago2h),
+          sql`(${alerts.category} = 'data_exfil' OR ${alerts.title} ILIKE '%collection%' OR ${alerts.title} ILIKE '%staging%' OR ${alerts.description} ILIKE '%exfiltrat%')`,
+        ),
+      );
+    dataStagingCount = Number(rows[0]?.cnt ?? 0);
+  } catch {
+    /* non-fatal */
+  }
+
+  // ── 10. C2 communication indicators last 2h ──────────────────────────────
+  let c2Count = 0;
+  try {
+    const rows = await db
+      .select({ cnt: count() })
+      .from(alerts)
+      .where(
+        and(
+          eq(alerts.tenantId, tenantId),
+          gte(alerts.createdAt, ago2h),
+          sql`(${alerts.title} ILIKE '%c2%' OR ${alerts.title} ILIKE '%command%control%' OR ${alerts.description} ILIKE '%command.*control%' OR ${alerts.description} ILIKE '% c2 %')`,
+        ),
+      );
+    c2Count = Number(rows[0]?.cnt ?? 0);
+  } catch {
+    /* non-fatal */
+  }
+
+  return {
+    criticalOffenseCount,
+    chainKillChainScore,
+    chainCount,
+    dwellTimeHours,
+    lateralMovementTargets,
+    iocMatchRate,
+    aiConfidenceAvg,
+    escalationRate,
+    defenseEvasionCount,
+    dataStagingCount,
+    c2Count,
+    totalAlerts1h,
+  };
+}
+
+// ── Scoring model ─────────────────────────────────────────────────────────────
+
+interface WeightedFeature {
+  name: string;
+  maxWeight: number;
+  rawValue: number;
+  normValue: number;    // 0–1
+  saturation: number;   // value at which normValue = 1
+  description: string;
+}
+
+function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
+  return [
+    {
+      name:        "Active critical offenses",
+      maxWeight:   0.20,
+      rawValue:    f.criticalOffenseCount,
+      normValue:   normalise(f.criticalOffenseCount, 5),
+      saturation:  5,
+      description: "Open offenses with critical severity",
+    },
+    {
+      name:        "Active attack chains (kill chain progress)",
+      maxWeight:   0.18,
+      rawValue:    f.chainKillChainScore,
+      normValue:   clamp(f.chainKillChainScore, 0, 1),
+      saturation:  1,
+      description: "MAX(kill_chain_progress)/14 × active chain count, capped at 5 chains",
+    },
+    {
+      name:        "Attacker dwell time",
+      maxWeight:   0.15,
+      rawValue:    f.dwellTimeHours,
+      normValue:   normalise(f.dwellTimeHours, 48),
+      saturation:  48,
+      description: "Hours since first observed activity in active chain",
+    },
+    {
+      name:        "Lateral movement velocity",
+      maxWeight:   0.12,
+      rawValue:    f.lateralMovementTargets,
+      normValue:   normalise(f.lateralMovementTargets, 10),
+      saturation:  10,
+      description: "Unique target assets across active chains in last 4h",
+    },
+    {
+      name:        "IOC match rate (last 1h)",
+      maxWeight:   0.10,
+      rawValue:    f.iocMatchRate,
+      normValue:   clamp(f.iocMatchRate, 0, 1),
+      saturation:  1,
+      description: "Active IOC hits vs total alert volume in last 1h",
+    },
+    {
+      name:        "AI confidence on critical insights",
+      maxWeight:   0.08,
+      rawValue:    f.aiConfidenceAvg,
+      normValue:   clamp(f.aiConfidenceAvg, 0, 1),
+      saturation:  1,
+      description: "AVG confidence of critical AI insights in last 4h",
+    },
+    {
+      name:        "Escalation rate (last 1h)",
+      maxWeight:   0.07,
+      rawValue:    f.escalationRate,
+      normValue:   clamp(f.escalationRate, 0, 1),
+      saturation:  1,
+      description: "Alerts escalated to offenses / total alerts last 1h",
+    },
+    {
+      name:        "Defense evasion detected",
+      maxWeight:   0.05,
+      rawValue:    f.defenseEvasionCount,
+      normValue:   normalise(f.defenseEvasionCount, 5),
+      saturation:  5,
+      description: "Alerts indicating defense evasion tactics in last 2h",
+    },
+    {
+      name:        "Data staging indicators",
+      maxWeight:   0.03,
+      rawValue:    f.dataStagingCount,
+      normValue:   normalise(f.dataStagingCount, 5),
+      saturation:  5,
+      description: "Alerts indicating collection or data exfiltration staging in last 2h",
+    },
+    {
+      name:        "C2 communication detected",
+      maxWeight:   0.02,
+      rawValue:    f.c2Count,
+      normValue:   normalise(f.c2Count, 3),
+      saturation:  3,
+      description: "Alerts suggesting command-and-control activity in last 2h",
+    },
+  ];
+}
+
+function applyTimeDecay(features: WeightedFeature[], f: RawFeatures): number {
+  // The feature vector represents blended measurements already anchored to
+  // recent time windows.  We apply three heuristic decay buckets:
+  //   • "fresh" signals (last 1h): IOC match rate, escalation rate → ×3
+  //   • "mid"   signals (1–4h):    critical offenses, AI confidence → ×1.5
+  //   • "older" signals (4–24h):   dwell time, kill-chain score → ×0.7
+
+  const decayMap: Record<string, number> = {
+    "IOC match rate (last 1h)":            3.0,
+    "Escalation rate (last 1h)":           3.0,
+    "Active critical offenses":            1.5,
+    "AI confidence on critical insights":  1.5,
+    "Defense evasion detected":            1.5,
+    "C2 communication detected":           1.5,
+    "Data staging indicators":             1.5,
+    "Lateral movement velocity":           1.5,
+    "Active attack chains (kill chain progress)": 0.7,
+    "Attacker dwell time":                 0.7,
+  };
+
+  let rawScore = 0;
+  for (const feat of features) {
+    const decay = decayMap[feat.name] ?? 1.0;
+    rawScore += feat.maxWeight * feat.normValue * decay;
+  }
+
+  // Normalise back: sum of (maxWeight × maxDecay) is the theoretical ceiling.
+  // Compute it dynamically so the scale is always correct.
+  let ceiling = 0;
+  for (const feat of features) {
+    const decay = decayMap[feat.name] ?? 1.0;
+    ceiling += feat.maxWeight * decay;
+  }
+
+  return ceiling > 0 ? rawScore / ceiling : 0;
+}
+
+function computeScores(f: RawFeatures): {
+  probability1h: number;
+  probability4h: number;
+  probability24h: number;
+} {
+  const features = buildFeatureVector(f);
+  const normalisedRaw = applyTimeDecay(features, f);
+
+  // Cascade multiplier: prolonged dwell + wide lateral movement
+  const cascadeMultiplier =
+    f.dwellTimeHours > 4 && f.lateralMovementTargets > 3 ? 1.4 : 1.0;
+
+  const scaledRaw = normalisedRaw * cascadeMultiplier;
+
+  // Sigmoid centred so that "halfway saturated" maps to ~50% probability
+  // sigmoid(x × 6 − 3): x=0 → 4.7%, x=0.5 → 50%, x=1 → 95.3%
+  const probability4h  = sigmoid(scaledRaw * 6 - 3);
+  const probability1h  = clamp(probability4h * 0.4, 0, 1);
+  const probability24h = clamp(probability4h * 2.2, 0, 1);
+
+  return { probability1h, probability4h, probability24h };
+}
+
+function deriveRiskLevel(
+  p4h: number,
+): BreachLikelihoodScore["riskLevel"] {
+  if (p4h >= 0.80) return "critical";
+  if (p4h >= 0.60) return "high";
+  if (p4h >= 0.35) return "medium";
+  if (p4h >= 0.15) return "low";
+  return "minimal";
+}
+
+function estimateBreachWindow(
+  p1h: number,
+  p4h: number,
+): string | null {
+  if (p1h >= 0.6)  return "within 1 hour";
+  if (p1h >= 0.35) return "within 2 hours";
+  if (p4h >= 0.6)  return "within 4 hours";
+  if (p4h >= 0.35) return "within 6 hours";
+  return null;
+}
+
+function computeConfidenceScore(f: RawFeatures): number {
+  // Confidence rises with the volume of observed signals.
+  let dataPoints = 0;
+  if (f.criticalOffenseCount > 0) dataPoints += 2;
+  if (f.chainCount > 0)           dataPoints += 3;
+  if (f.totalAlerts1h > 0)        dataPoints += 2;
+  if (f.aiConfidenceAvg > 0)      dataPoints += 2;
+  if (f.iocMatchRate > 0)         dataPoints += 1;
+  // max 10 → normalise to 0–1
+  return clamp(dataPoints / 10, 0, 1);
+}
+
+function buildDrivingFactors(f: RawFeatures): RiskFactor[] {
+  const features = buildFeatureVector(f);
+  const factors: RiskFactor[] = features.map((feat) => ({
+    name:        feat.name,
+    weight:      feat.maxWeight * feat.normValue,
+    value:       feat.rawValue,
+    threshold:   feat.saturation * 0.4,   // 40% of saturation is the concern threshold
+    description: feat.description,
+  }));
+  // Sort by contribution weight descending
+  return factors.sort((a, b) => b.weight - a.weight);
+}
+
+function buildRecommendations(
+  f: RawFeatures,
+  riskLevel: BreachLikelihoodScore["riskLevel"],
+): string[] {
+  const recs: string[] = [];
+
+  if (f.criticalOffenseCount > 0)
+    recs.push(`Immediately investigate ${f.criticalOffenseCount} open critical offense(s) and assign senior analyst.`);
+
+  if (f.chainCount > 0 && f.dwellTimeHours > 4)
+    recs.push("Threat actor has been active >4 hours — initiate containment and isolate affected hosts.");
+
+  if (f.lateralMovementTargets > 3)
+    recs.push(`Lateral movement detected across ${f.lateralMovementTargets} targets — enforce network micro-segmentation immediately.`);
+
+  if (f.c2Count > 0)
+    recs.push("Block suspected C2 infrastructure at perimeter firewall and DNS sinkholes.");
+
+  if (f.defenseEvasionCount > 0)
+    recs.push("Defense evasion techniques active — verify EDR/AV integrity and check for living-off-the-land binaries.");
+
+  if (f.dataStagingCount > 0)
+    recs.push("Data staging or exfiltration indicators present — audit DLP controls and egress traffic immediately.");
+
+  if (f.iocMatchRate > 0.5)
+    recs.push("High IOC hit rate — update threat intel feeds and re-scan all endpoints for matches.");
+
+  if (recs.length === 0) {
+    if (riskLevel === "low" || riskLevel === "minimal")
+      recs.push("No immediate action required — maintain standard monitoring cadence.");
+    else
+      recs.push("Increase monitoring frequency and review recent alert triage decisions.");
+  }
+
+  return recs.slice(0, 5); // cap at 5 actionable recommendations
+}
+
+function deriveTrend(
+  current4h: number,
+  previous?: number,
+): BreachLikelihoodScore["trendDirection"] {
+  if (previous === undefined) return "stable";
+  const delta = current4h - previous;
+  if (delta >  0.05) return "escalating";
+  if (delta < -0.05) return "declining";
+  return "stable";
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+/**
+ * Compute a fresh breach likelihood score for the given tenant and cache it.
+ */
+export async function computeBreachLikelihood(
+  tenantId: string,
+): Promise<BreachLikelihoodScore> {
+  const features = await extractFeatures(tenantId);
+  const { probability1h, probability4h, probability24h } = computeScores(features);
+  const riskLevel       = deriveRiskLevel(probability4h);
+  const confidenceScore = computeConfidenceScore(features);
+  const drivingFactors  = buildDrivingFactors(features);
+  const recommendations = buildRecommendations(features, riskLevel);
+  const breachWindow    = estimateBreachWindow(probability1h, probability4h);
+
+  const previous = latestScores.get(tenantId);
+  const trend    = deriveTrend(probability4h, previous?.probability4h);
+
+  const score: BreachLikelihoodScore = {
+    tenantId,
+    computedAt:            new Date().toISOString(),
+    probability1h:         Math.round(probability1h  * 1000) / 1000,
+    probability4h:         Math.round(probability4h  * 1000) / 1000,
+    probability24h:        Math.round(probability24h * 1000) / 1000,
+    riskLevel,
+    confidenceScore:       Math.round(confidenceScore * 100) / 100,
+    drivingFactors,
+    recommendations,
+    estimatedBreachWindow: breachWindow,
+    trendDirection:        trend,
+    previousScore:         previous?.probability4h,
+  };
+
+  // Persist to in-memory cache
+  latestScores.set(tenantId, score);
+
+  // Ring-buffer history
+  const history = scoreHistory.get(tenantId) ?? [];
+  history.push(score);
+  if (history.length > HISTORY_LIMIT) history.shift();
+  scoreHistory.set(tenantId, history);
+
+  log.info("[breach-likelihood] Score computed", {
+    tenantId,
+    probability4h: score.probability4h,
+    riskLevel,
+    trend,
+  });
+
+  return score;
+}
+
+/**
+ * Return the cached score if it is <5 minutes old; otherwise recompute.
+ */
+export async function getLatestScore(
+  tenantId: string,
+): Promise<BreachLikelihoodScore | null> {
+  const cached = latestScores.get(tenantId);
+  if (cached) {
+    const ageMs = Date.now() - new Date(cached.computedAt).getTime();
+    if (ageMs < 5 * 60 * 1000) return cached;
+  }
+  return computeBreachLikelihood(tenantId);
+}
+
+// ── Scheduler ─────────────────────────────────────────────────────────────────
+
+export function startBreachLikelihoodScheduler(): void {
+  if (schedulerTimer) return; // already running
+
+  async function cycle(): Promise<void> {
+    try {
+      const allTenants = await db
+        .select({ id: tenants.id })
+        .from(tenants)
+        .limit(200);
+
+      await Promise.allSettled(
+        allTenants.map(async (t: { id: string }) => {
+          try {
+            const score = await computeBreachLikelihood(t.id);
+            wsManager.broadcastToTenant(t.id, "BREACH_LIKELIHOOD_UPDATE", score);
+          } catch (err) {
+            log.warn("[breach-likelihood] Failed for tenant", {
+              tenantId: t.id,
+              error: (err as Error)?.message,
+            });
+          }
+        }),
+      );
+    } catch (err) {
+      log.error("[breach-likelihood] Scheduler cycle error", {
+        error: (err as Error)?.message,
+      });
+    }
+
+    schedulerTimer = setTimeout(cycle, SCHEDULER_INTERVAL_MS).unref();
+  }
+
+  // Delay first run by 15 s to let the rest of the server finish booting.
+  schedulerTimer = setTimeout(cycle, 15_000).unref();
+  log.info("[breach-likelihood] Scheduler started (5-minute cycle)");
+}
+
+export function stopBreachLikelihoodScheduler(): void {
+  if (schedulerTimer) {
+    clearTimeout(schedulerTimer);
+    schedulerTimer = null;
+    log.info("[breach-likelihood] Scheduler stopped");
+  }
+}
+
+// ── Express routes ────────────────────────────────────────────────────────────
+
+export function registerBreachLikelihoodRoutes(
+  app: Express,
+  isAuthenticated: (...a: any[]) => any,
+  enforceTenantIsolation: (...a: any[]) => any,
+  apiLimiter: (...a: any[]) => any,
+): void {
+  /**
+   * GET /api/breach-likelihood
+   * Returns the current score (cached if <5 min, otherwise recomputed).
+   */
+  app.get(
+    "/api/breach-likelihood",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    async (req: any, res: any) => {
+      try {
+        const tenantId: string = req.user?.tenantId;
+        if (!tenantId) return res.status(400).json({ error: "Tenant context missing" });
+
+        const score = await getLatestScore(tenantId);
+        if (!score) return res.status(404).json({ error: "No score available" });
+
+        res.json(score);
+      } catch (err) {
+        log.error("[breach-likelihood] GET /api/breach-likelihood error", {
+          error: (err as Error)?.message,
+        });
+        res.status(500).json({ error: "Failed to retrieve breach likelihood score" });
+      }
+    },
+  );
+
+  /**
+   * GET /api/breach-likelihood/history
+   * Returns up to 288 historical score entries for the tenant (last 24h).
+   */
+  app.get(
+    "/api/breach-likelihood/history",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    (req: any, res: any) => {
+      try {
+        const tenantId: string = req.user?.tenantId;
+        if (!tenantId) return res.status(400).json({ error: "Tenant context missing" });
+
+        const history = scoreHistory.get(tenantId) ?? [];
+        res.json({
+          tenantId,
+          count: history.length,
+          entries: history,
+        });
+      } catch (err) {
+        log.error("[breach-likelihood] GET /api/breach-likelihood/history error", {
+          error: (err as Error)?.message,
+        });
+        res.status(500).json({ error: "Failed to retrieve history" });
+      }
+    },
+  );
+
+  /**
+   * POST /api/breach-likelihood/compute
+   * Force a fresh computation immediately, bypassing the cache.
+   */
+  app.post(
+    "/api/breach-likelihood/compute",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    async (req: any, res: any) => {
+      try {
+        const tenantId: string = req.user?.tenantId;
+        if (!tenantId) return res.status(400).json({ error: "Tenant context missing" });
+
+        const score = await computeBreachLikelihood(tenantId);
+        wsManager.broadcastToTenant(tenantId, "BREACH_LIKELIHOOD_UPDATE", score);
+        res.json(score);
+      } catch (err) {
+        log.error("[breach-likelihood] POST /api/breach-likelihood/compute error", {
+          error: (err as Error)?.message,
+        });
+        res.status(500).json({ error: "Failed to compute breach likelihood score" });
+      }
+    },
+  );
+
+  log.info("[breach-likelihood] Routes registered");
+}

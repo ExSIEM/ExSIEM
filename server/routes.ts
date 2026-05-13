@@ -37,6 +37,12 @@ import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
 import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
+import { registerAttackChainRoutes } from "./attackChainRoutes";
+import { registerInvestigatorRoutes } from "./investigatorRoutes";
+import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
+import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
+import { handleForensicExportRequest } from "./forensicExporter";
+import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
 import featureRoutes from "./routes/featureRoutes";
 import missingRoutes from "./routes/missingRoutes";
@@ -1248,6 +1254,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+
+  // POST /api/offenses/:id/export-forensic — tamper-evident forensic evidence bundle
+  app.post("/api/offenses/:id/export-forensic", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    const format = (req.query.format as string) || "json";
+    if (!["json", "html", "both"].includes(format)) {
+      return res.status(400).json({ error: "format must be json, html, or both" });
+    }
+    await handleForensicExportRequest(
+      req.params.id,
+      req.user?.tenantId,
+      req.user?.claims?.sub ?? req.user?.id ?? "unknown",
+      format as "json" | "html" | "both",
+      res
+    );
+  });
+
+  // POST /api/logs/normalize-auto — zero-parser LLM log normalization
+  app.post("/api/logs/normalize-auto", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { line, lines } = req.body;
+      const tenantId = req.user?.tenantId;
+      if (lines && Array.isArray(lines)) {
+        const results = await autoNormalizeMany(lines, tenantId);
+        return res.json({ results, total: results.length });
+      }
+      if (typeof line === "string") {
+        const result = await detectAndNormalize(line, tenantId);
+        return res.json(result);
+      }
+      return res.status(400).json({ error: "Provide 'line' (string) or 'lines' (string[])" });
+    } catch (err: any) {
+      res.status(500).json({ error: "Normalization failed", detail: err.message });
+    }
+  });
   app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
   app.use('/api', apiLimiter, featureRoutes);
   app.use('/api', apiLimiter, missingRoutes);

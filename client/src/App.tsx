@@ -74,6 +74,7 @@ import FleetDashboard from "@/pages/fleet-dashboard";
 import UpdateCenter from "@/pages/update-center";
 import SupportPage from "@/pages/support";
 import LicensePage from "@/pages/license";
+import PurpleTeam from "@/pages/purple-team";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -200,6 +201,7 @@ function Router() {
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
       <Route path="/attack-chains" component={AttackChains} />
+      <Route path="/purple-team" component={PurpleTeam} />
       <Route path="/threat-hunting" component={ThreatHunting} />
       <Route path="/breach-calculator" component={BreachCalculator} />
       <Route path="/soc-metrics" component={SOCMetrics} />
