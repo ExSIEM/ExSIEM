@@ -1,12 +1,9 @@
 import { useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { EnhancedThemeToggle } from "@/components/ui/enhanced-theme-toggle";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,43 +17,39 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { Link, useLocation } from "wouter";
-import BrandLogo from "@/components/BrandLogo";
 import {
   Shield,
   Search,
   Brain,
   AlertTriangle,
-  BarChart,
   Users,
   FileText,
   Settings,
   LogOut,
   Activity,
-  HardDrive,
   Bell,
   UserCheck,
-  MapPin,
   KeyRound,
   Target,
-  Rocket,
   ChevronDown,
   Database,
-  Calendar,
   Zap,
   GitBranch,
-  DollarSign,
   Eye,
   EyeOff,
-  User,
   Server,
   Globe,
-  Smartphone,
   Lock,
-  LifeBuoy,
   Cpu,
   Swords,
   Radio,
-  CrosshairIcon
+  LayoutDashboard,
+  FolderOpen,
+  Map,
+  Network,
+  Bot,
+  User,
+  RefreshCw,
 } from "lucide-react";
 
 interface SystemStatus {
@@ -67,10 +60,412 @@ interface SystemStatus {
   threatScore: number;
 }
 
+interface Offense {
+  id: number | string;
+  title: string;
+  severity: string;
+  status: string;
+}
+
+/* ─── Nav data ─────────────────────────────────────────────── */
+const NAV_SECTIONS = [
+  {
+    label: "OPERATIONS",
+    items: [
+      { icon: LayoutDashboard, label: "Dashboard",           href: "/dashboard" },
+      { icon: Shield,          label: "Security Offenses",   href: "/offenses",  badge: "critical" },
+      { icon: Radio,           label: "SOC Command Center",  href: "/soc-command-center" },
+      { icon: Bell,            label: "SIEM Alerts",         href: "/siem-alerts" },
+    ],
+  },
+  {
+    label: "DETECTION",
+    items: [
+      { icon: Zap,       label: "Correlation Rules", href: "/correlation-rules" },
+      { icon: GitBranch, label: "Attack Chains",     href: "/attack-chains" },
+      { icon: Swords,    label: "Purple Team",       href: "/purple-team" },
+      { icon: UserCheck, label: "UEBA",              href: "/ueba" },
+    ],
+  },
+  {
+    label: "INVESTIGATION",
+    items: [
+      { icon: Brain,    label: "AI Analyst",             href: "/ai-analyst" },
+      { icon: Search,   label: "Threat Hunting",         href: "/threat-hunting" },
+      { icon: FolderOpen, label: "Case Management",      href: "/cases" },
+      { icon: Bot,      label: "Autonomous Investigator", href: "/offenses" },
+    ],
+  },
+  {
+    label: "INTELLIGENCE",
+    items: [
+      { icon: Globe,   label: "Threat Intel",        href: "/threat-intel" },
+      { icon: Target,  label: "IOC Management",      href: "/ioc-management" },
+      { icon: Map,     label: "MITRE Coverage",      href: "/mitre-coverage" },
+      { icon: Eye,     label: "Dark Web Monitor",    href: "/dark-web-monitoring" },
+    ],
+  },
+  {
+    label: "INFRASTRUCTURE",
+    items: [
+      { icon: Database, label: "Log Sources",   href: "/log-sources" },
+      { icon: Network,  label: "Network Flow",  href: "/network-flow" },
+      { icon: Server,   label: "Assets",        href: "/assets" },
+    ],
+  },
+  {
+    label: "PLATFORM",
+    items: [
+      { icon: Cpu,      label: "AI Harness", href: "/ai-harness" },
+      { icon: Settings, label: "Settings",   href: "/integrations" },
+      { icon: Users,    label: "Users",      href: "/users" },
+    ],
+  },
+];
+
+/* ─── Feature card data ─────────────────────────────────────── */
+interface FeatureCard {
+  icon: React.ElementType;
+  iconClass: string;
+  title: string;
+  description: string;
+  href: string;
+  metric?: string;
+  metricClass?: string;
+}
+
+interface CardGroup {
+  groupLabel: string;
+  cards: FeatureCard[];
+}
+
+const CARD_GROUPS: CardGroup[] = [
+  {
+    groupLabel: "CORE OPERATIONS",
+    cards: [
+      {
+        icon: Shield,
+        iconClass: "text-red-400",
+        title: "Security Offenses",
+        description: "Investigate security incidents and track threat artifacts across all ingestion sources.",
+        href: "/offenses",
+        metric: "View offenses",
+        metricClass: "text-red-400",
+      },
+      {
+        icon: Radio,
+        iconClass: "text-sky-400",
+        title: "SOC Command Center",
+        description: "Real-time live operations: breach risk, attack queues, analyst load, and escalation.",
+        href: "/soc-command-center",
+        metric: "Live ops",
+        metricClass: "text-sky-400",
+      },
+      {
+        icon: Bell,
+        iconClass: "text-amber-400",
+        title: "SIEM Alerts",
+        description: "Manage security alerts from all integrated detection sources and SOAR playbooks.",
+        href: "/siem-alerts",
+        metric: "Active alerts",
+        metricClass: "text-amber-400",
+      },
+      {
+        icon: LayoutDashboard,
+        iconClass: "text-emerald-400",
+        title: "Dashboard",
+        description: "Threat analytics, EPS trends, and platform health metrics at a glance.",
+        href: "/dashboard",
+        metric: "Analytics",
+        metricClass: "text-emerald-400",
+      },
+      {
+        icon: FolderOpen,
+        iconClass: "text-blue-400",
+        title: "Case Management",
+        description: "Full SOC workflow: assign, track SLA, collect evidence, and escalate incidents.",
+        href: "/cases",
+        metric: "Open cases",
+        metricClass: "text-blue-400",
+      },
+      {
+        icon: Network,
+        iconClass: "text-cyan-400",
+        title: "Network Flow",
+        description: "NetFlow/IPFIX traffic analysis with anomaly detection and lateral movement alerts.",
+        href: "/network-flow",
+        metric: "Traffic analysis",
+        metricClass: "text-cyan-400",
+      },
+    ],
+  },
+  {
+    groupLabel: "AI & DETECTION",
+    cards: [
+      {
+        icon: Brain,
+        iconClass: "text-violet-400",
+        title: "AI Analyst",
+        description: "Expert AI digs deeper into offenses, logs, and artifacts with structured analysis.",
+        href: "/ai-analyst",
+        metric: "AI-powered",
+        metricClass: "text-violet-400",
+      },
+      {
+        icon: Cpu,
+        iconClass: "text-indigo-400",
+        title: "AI Harness",
+        description: "Hardware-adaptive model routing, output validation, and analyst feedback loop.",
+        href: "/ai-harness",
+        metric: "Model routing",
+        metricClass: "text-indigo-400",
+      },
+      {
+        icon: Zap,
+        iconClass: "text-yellow-400",
+        title: "Correlation Rules",
+        description: "Configure threat detection logic and correlation rules across all data sources.",
+        href: "/correlation-rules",
+        metric: "Rules active",
+        metricClass: "text-yellow-400",
+      },
+      {
+        icon: GitBranch,
+        iconClass: "text-orange-400",
+        title: "Attack Chains",
+        description: "Real-time MITRE kill chain tracking and next-move prediction with AI scoring.",
+        href: "/attack-chains",
+        metric: "Kill chains",
+        metricClass: "text-orange-400",
+      },
+      {
+        icon: Swords,
+        iconClass: "text-purple-400",
+        title: "Purple Team Simulator",
+        description: "Inject 30+ MITRE ATT&CK scenarios and score detection coverage live.",
+        href: "/purple-team",
+        metric: "30+ scenarios",
+        metricClass: "text-purple-400",
+      },
+      {
+        icon: Search,
+        iconClass: "text-teal-400",
+        title: "Threat Hunting",
+        description: "Hypothesis-driven hunting sessions with AI evidence analysis and IOC correlation.",
+        href: "/threat-hunting",
+        metric: "Hunt workspace",
+        metricClass: "text-teal-400",
+      },
+      {
+        icon: UserCheck,
+        iconClass: "text-pink-400",
+        title: "UEBA",
+        description: "User and entity behavior analytics: insider threat detection and anomaly scoring.",
+        href: "/ueba",
+        metric: "Behavior models",
+        metricClass: "text-pink-400",
+      },
+      {
+        icon: Bot,
+        iconClass: "text-sky-300",
+        title: "Autonomous Investigator",
+        description: "AI-driven autonomous offense triage, evidence collection, and remediation steps.",
+        href: "/offenses",
+        metric: "Auto-triage",
+        metricClass: "text-sky-300",
+      },
+    ],
+  },
+  {
+    groupLabel: "THREAT INTELLIGENCE",
+    cards: [
+      {
+        icon: Globe,
+        iconClass: "text-blue-400",
+        title: "Threat Intel",
+        description: "Aggregate and correlate threat feeds from commercial, open-source, and ISAC sources.",
+        href: "/threat-intel",
+        metric: "Intel feeds",
+        metricClass: "text-blue-400",
+      },
+      {
+        icon: Target,
+        iconClass: "text-red-400",
+        title: "IOC Management",
+        description: "Manage indicators of compromise, reference sets, and automated enrichment pipelines.",
+        href: "/ioc-management",
+        metric: "IOC database",
+        metricClass: "text-red-400",
+      },
+      {
+        icon: Map,
+        iconClass: "text-emerald-400",
+        title: "MITRE Coverage",
+        description: "Visualize your detection coverage against the full MITRE ATT&CK framework matrix.",
+        href: "/mitre-coverage",
+        metric: "Coverage map",
+        metricClass: "text-emerald-400",
+      },
+      {
+        icon: Eye,
+        iconClass: "text-slate-400",
+        title: "Dark Web Monitor",
+        description: "Monitor for credential leaks, data dumps, and dark web mentions of your assets.",
+        href: "/dark-web-monitoring",
+        metric: "Dark web scan",
+        metricClass: "text-slate-400",
+      },
+      {
+        icon: Users,
+        iconClass: "text-indigo-400",
+        title: "Community Intel",
+        description: "Opt-in anonymous IOC sharing with 47,000+ ExSIEM installations worldwide.",
+        href: "/community-intel",
+        metric: "47k+ nodes",
+        metricClass: "text-indigo-400",
+      },
+      {
+        icon: Activity,
+        iconClass: "text-cyan-400",
+        title: "Breach Likelihood",
+        description: "GDPR/HIPAA/CCPA/PCI regulatory fine exposure and breach likelihood scoring.",
+        href: "/soc-command-center",
+        metric: "Risk score",
+        metricClass: "text-cyan-400",
+      },
+    ],
+  },
+  {
+    groupLabel: "FORENSICS & COMPLIANCE",
+    cards: [
+      {
+        icon: FileText,
+        iconClass: "text-amber-400",
+        title: "Forensic Exporter",
+        description: "Export offense evidence chains, timelines, and artifacts for legal proceedings.",
+        href: "/offenses",
+        metric: "Export bundles",
+        metricClass: "text-amber-400",
+      },
+      {
+        icon: Shield,
+        iconClass: "text-green-400",
+        title: "Zero Trust",
+        description: "Zero trust posture assessment and continuous identity verification controls.",
+        href: "/ip-access-rules",
+        metric: "Policy engine",
+        metricClass: "text-green-400",
+      },
+      {
+        icon: AlertTriangle,
+        iconClass: "text-orange-400",
+        title: "Deception Layer",
+        description: "Honeypots, honey tokens, and decoy assets to detect and profile attackers.",
+        href: "/deception",
+        metric: "Active decoys",
+        metricClass: "text-orange-400",
+      },
+      {
+        icon: GitBranch,
+        iconClass: "text-violet-400",
+        title: "Supply Chain",
+        description: "Monitor third-party risk, software supply chain indicators, and vendor exposure.",
+        href: "/attack-chains",
+        metric: "Vendor risk",
+        metricClass: "text-violet-400",
+      },
+      {
+        icon: LayoutDashboard,
+        iconClass: "text-blue-400",
+        title: "Executive Dashboard",
+        description: "Board-level security metrics, ROI tracking, and compliance posture summaries.",
+        href: "/dashboard",
+        metric: "Exec reporting",
+        metricClass: "text-blue-400",
+      },
+    ],
+  },
+  {
+    groupLabel: "PLATFORM",
+    cards: [
+      {
+        icon: Database,
+        iconClass: "text-sky-400",
+        title: "Log Sources",
+        description: "Manage log ingestion pipelines from servers, cloud, and network devices.",
+        href: "/log-sources",
+        metric: "Ingest sources",
+        metricClass: "text-sky-400",
+      },
+      {
+        icon: Server,
+        iconClass: "text-slate-400",
+        title: "Assets",
+        description: "Comprehensive asset inventory with risk scoring and vulnerability correlation.",
+        href: "/assets",
+        metric: "Asset registry",
+        metricClass: "text-slate-400",
+      },
+      {
+        icon: Server,
+        iconClass: "text-gray-400",
+        title: "Cluster Management",
+        description: "Manage distributed ingest nodes, AI endpoint pool, and deployment topology.",
+        href: "/cluster-management",
+        metric: "Node cluster",
+        metricClass: "text-gray-400",
+      },
+      {
+        icon: Globe,
+        iconClass: "text-blue-300",
+        title: "Fleet Dashboard",
+        description: "Central pane of glass — live metrics, EPS trends, and alerts across all ExSIEM nodes.",
+        href: "/fleet-dashboard",
+        metric: "Multi-node view",
+        metricClass: "text-blue-300",
+      },
+      {
+        icon: Settings,
+        iconClass: "text-teal-400",
+        title: "Log Management",
+        description: "Configure retention policies, storage backends, and lifecycle rules for all log data.",
+        href: "/retention-settings",
+        metric: "Storage config",
+        metricClass: "text-teal-400",
+      },
+    ],
+  },
+];
+
+/* ─── Helpers ───────────────────────────────────────────────── */
+function getUserInitials(user: any): string {
+  if (!user) return "?";
+  const first = user.firstName || "";
+  const last = user.lastName || "";
+  if (first && last) return `${first[0]}${last[0]}`.toUpperCase();
+  if (user.email) return user.email.slice(0, 2).toUpperCase();
+  return "U";
+}
+
+function getUserDisplayName(user: any): string {
+  if (!user) return "Analyst";
+  if (user.firstName && user.lastName) return `${user.firstName} ${user.lastName}`;
+  return user.email || "Analyst";
+}
+
+function getThreatScoreColor(score: number): string {
+  if (score > 70) return "text-red-400";
+  if (score > 40) return "text-amber-400";
+  return "text-emerald-400";
+}
+
+/* ─── Component ─────────────────────────────────────────────── */
 export default function Home() {
   const { user } = useAuth();
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
   const { toast } = useToast();
+
+  // Password change state
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [cpCurrentPassword, setCpCurrentPassword] = useState("");
   const [cpNewPassword, setCpNewPassword] = useState("");
@@ -95,675 +490,252 @@ export default function Home() {
     },
   });
 
-  const { data: systemStatus, isLoading: statusLoading } = useQuery<SystemStatus>({
-    queryKey: ['/api/system-status'],
-    refetchInterval: 30000, // Refresh every 30 seconds
+  // System status query (30s refetch)
+  const { data: systemStatus, isLoading: statusLoading, dataUpdatedAt } = useQuery<SystemStatus>({
+    queryKey: ["/api/system-status"],
+    refetchInterval: 30000,
   });
 
-  const quickActions = [
-    // Setup and Configuration
-    {
-      title: "MSSP Onboarding",
-      description: "Complete setup wizard for new MSSP businesses",
-      icon: Rocket,
-      href: "/onboarding",
-      color: "bg-green-100 text-green-600 dark:bg-green-900/20"
-    },
-    // Primary Security Analyst Workflows
-    {
-      title: "AI Analyst",
-      description: "Let AI dig deeper into offenses and logs with expert analysis",
-      icon: Brain,
-      href: "/ai-analyst",
-      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
-    },
-    {
-      title: "AI Harness",
-      description: "Hardware-adaptive model routing, output validation, and analyst feedback loop",
-      icon: Cpu,
-      href: "/ai-harness",
-      color: "bg-indigo-100 text-indigo-600 dark:bg-indigo-900/20"
-    },
-    {
-      title: "Security Offenses",
-      description: "Investigate security incidents and track threat artifacts",
-      icon: AlertTriangle,
-      href: "/offenses",
-      color: "bg-red-100 text-red-600 dark:bg-red-900/20"
-    },
-    {
-      title: "SOC Command Center",
-      description: "Real-time live operations center — breach risk, attack queues, analyst load",
-      icon: Radio,
-      href: "/soc-command-center",
-      color: "bg-rose-100 text-rose-600 dark:bg-rose-900/20"
-    },
-    {
-      title: "AI Log Search",
-      description: "Search security logs with natural language queries",
-      icon: Search,
-      href: "/log-search",
-      color: "bg-blue-100 text-blue-600 dark:bg-blue-900/20"
-    },
-    {
-      title: "IOC Management",
-      description: "Manage indicators of compromise and reference sets",
-      icon: Target,
-      href: "/ioc-management",
-      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
-    },
-    {
-      title: "Artifact Management",
-      description: "View and manage digital artifacts with retention controls",
-      icon: FileText,
-      href: "/artifacts",
-      color: "bg-orange-100 text-orange-600 dark:bg-orange-900/20"
-    },
-    {
-      title: "SOC Dashboard",
-      description: "Real-time security operations center with threat visualization",
-      icon: Activity,
-      href: "/soc",
-      color: "bg-cyan-100 text-cyan-600 dark:bg-cyan-900/20",
-      isDropdown: true,
-      dropdownOptions: [
-        { label: "Security Overview", href: "/security?view=overview", testId: "menu-dashboard-overview" },
-        { label: "SOC Operations", href: "/security?view=soc", testId: "menu-dashboard-soc" },
-        { label: "Custom Dashboards", href: "/security?view=custom", testId: "menu-dashboard-custom" },
-        { label: "Security Logs", href: "/security?view=logs", testId: "menu-dashboard-logs" }
-      ]
-    },
-    {
-      title: "Security Center",
-      description: "Monitor platform security and audit logs",
-      icon: Shield,
-      href: "/security",
-      color: "bg-red-100 text-red-600 dark:bg-red-900/20"
-    },
-    {
-      title: "Asset Inventory",
-      description: "Manage network assets and mobile devices",
-      icon: HardDrive,
-      href: "/assets",
-      color: "bg-indigo-100 text-indigo-600 dark:bg-indigo-900/20"
-    },
-    // Supporting Security Functions
-    {
-      title: "Network Hierarchy",
-      description: "Manage network topology and asset inventory",
-      icon: MapPin,
-      href: "/network-hierarchy",
-      color: "bg-emerald-100 text-emerald-600 dark:bg-emerald-900/20"
-    },
-    {
-      title: "MFA Security",
-      description: "Configure multi-factor authentication",
-      icon: KeyRound,
-      href: "/mfa-setup",
-      color: "bg-cyan-100 text-cyan-600 dark:bg-cyan-900/20"
-    },
-    {
-      title: "Dashboard",
-      description: "View threat analytics and system metrics",
-      icon: BarChart,
-      href: "/dashboard",
-      color: "bg-green-100 text-green-600 dark:bg-green-900/20"
-    },
-    {
-      title: "Notifications",
-      description: "Configure alert channels and mobile notifications",
-      icon: Bell,
-      href: "/notifications",
-      color: "bg-yellow-100 text-yellow-600 dark:bg-yellow-900/20"
-    },
-    {
-      title: "API Documentation",
-      description: "View comprehensive API guides and OpenAPI specifications",
-      icon: FileText,
-      href: "/api-documentation",
-      color: "bg-gray-100 text-gray-600 dark:bg-gray-900/20"
-    },
-    // Technical Infrastructure
-    {
-      title: "AI Models",
-      description: "Configure and monitor AI model performance",
-      icon: Brain,
-      href: "/ai-models", 
-      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
-    },
-    {
-      title: "Storage Settings",
-      description: "Configure cloud storage backends (GCS, S3, Azure)",
-      icon: Database,
-      href: "/storage-settings",
-      color: "bg-cyan-100 text-cyan-600 dark:bg-cyan-900/20"
-    },
-    {
-      title: "Retention Settings",
-      description: "Configure data lifecycle and compliance retention policies",
-      icon: Calendar,
-      href: "/retention-settings",
-      color: "bg-amber-100 text-amber-600 dark:bg-amber-900/20"
-    },
-    // New Tier 1-3 Features
-    {
-      title: "Case Management",
-      description: "Full SOC workflow: assign, track SLA, collect evidence, escalate",
-      icon: FileText,
-      href: "/cases",
-      color: "bg-blue-100 text-blue-600 dark:bg-blue-900/20"
-    },
-    {
-      title: "Network Flow Analysis",
-      description: "NetFlow/IPFIX traffic analysis with anomaly detection",
-      icon: Activity,
-      href: "/network-flow",
-      color: "bg-cyan-100 text-cyan-600 dark:bg-cyan-900/20"
-    },
-    {
-      title: "Deception Layer",
-      description: "Honeypots, honey tokens, and attacker intelligence",
-      icon: Eye,
-      href: "/deception",
-      color: "bg-red-100 text-red-600 dark:bg-red-900/20"
-    },
-    {
-      title: "Attack Chain Predictor",
-      description: "Real-time MITRE kill chain tracking and next-move prediction",
-      icon: GitBranch,
-      href: "/attack-chains",
-      color: "bg-orange-100 text-orange-600 dark:bg-orange-900/20"
-    },
-    {
-      title: "Purple Team Simulator",
-      description: "Inject 30+ MITRE ATT&CK scenarios and score detection coverage live",
-      icon: Swords,
-      href: "/purple-team",
-      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
-    },
-    {
-      title: "Threat Hunting",
-      description: "Hypothesis-driven hunting with AI evidence analysis",
-      icon: Search,
-      href: "/threat-hunting",
-      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
-    },
-    {
-      title: "Breach Calculator",
-      description: "GDPR/HIPAA/CCPA/PCI regulatory fine exposure calculator",
-      icon: DollarSign,
-      href: "/breach-calculator",
-      color: "bg-yellow-100 text-yellow-600 dark:bg-yellow-900/20"
-    },
-    {
-      title: "SOC Metrics",
-      description: "Analyst leaderboard, rank progression, and achievement badges",
-      icon: Zap,
-      href: "/soc-metrics",
-      color: "bg-emerald-100 text-emerald-600 dark:bg-emerald-900/20"
-    },
-    {
-      title: "Community Intel",
-      description: "Opt-in anonymous IOC sharing with 47,000+ ExSIEM installations",
-      icon: Users,
-      href: "/community-intel",
-      color: "bg-indigo-100 text-indigo-600 dark:bg-indigo-900/20"
-    },
-    {
-      title: "Cluster Management",
-      description: "Manage distributed ingest nodes, AI endpoint pool, and deployment topology",
-      icon: Server,
-      href: "/cluster-management",
-      color: "bg-slate-100 text-slate-600 dark:bg-slate-900/20"
-    },
-    {
-      title: "Fleet Dashboard",
-      description: "Central pane of glass — live metrics, EPS trends, and alerts across all ExSIEM nodes",
-      icon: Globe,
-      href: "/fleet-dashboard",
-      color: "bg-blue-100 text-blue-600 dark:bg-blue-900/20"
-    },
-    {
-      title: "Mobile App",
-      description: "Install ExSIEM on iOS or Android — manage your SIEM and get offense push notifications",
-      icon: Smartphone,
-      href: "/mobile-install",
-      color: "bg-rose-100 text-rose-600 dark:bg-rose-900/20"
-    },
-    {
-      title: "Support",
-      description: "Register your installation for support access and view your support tier",
-      icon: LifeBuoy,
-      href: "/support",
-      color: "bg-sky-100 text-sky-600 dark:bg-sky-900/20"
-    },
-    {
-      title: "Federated Search",
-      description: "Search across multiple ExSIEM instances simultaneously",
-      icon: Search,
-      href: "/federated-search",
-      color: "bg-teal-100 text-teal-600 dark:bg-teal-900/20"
-    },
-    // SIEM Operations
-    {
-      title: "SIEM Alerts",
-      description: "Manage security alerts and incident response",
-      icon: AlertTriangle,
-      href: "/siem-alerts",
-      color: "bg-red-100 text-red-600 dark:bg-red-900/20"
-    },
-    {
-      title: "Correlation Rules",
-      description: "Configure threat detection and correlation logic",
-      icon: Target,
-      href: "/correlation-rules",
-      color: "bg-purple-100 text-purple-600 dark:bg-purple-900/20"
-    },
-    {
-      title: "Data Fields",
-      description: "Manage log field definitions for correlation and analysis",
-      icon: Database,
-      href: "/data-fields",
-      color: "bg-cyan-100 text-cyan-600 dark:bg-cyan-900/20"
-    },
-    {
-      title: "Log Sources",
-      description: "Manage log ingestion from servers and devices",
-      icon: Activity,
-      href: "/log-sources",
-      color: "bg-blue-100 text-blue-600 dark:bg-blue-900/20"
-    },
-    {
-      title: "Integrations",
-      description: "Connect to SOAR, ticketing, and external systems",
-      icon: Settings,
-      href: "/integrations",
-      color: "bg-green-100 text-green-600 dark:bg-green-900/20"
-    },
-    {
-      title: "Compliance",
-      description: "SOC 2, HIPAA, PCI-DSS, and NIST compliance reports",
-      icon: FileText,
-      href: "/compliance",
-      color: "bg-indigo-100 text-indigo-600 dark:bg-indigo-900/20"
-    },
-    {
-      title: "Operations Dashboard",
-      description: "Real-time SIEM health monitoring and metrics",
-      icon: Activity,
-      href: "/operations",
-      color: "bg-teal-100 text-teal-600 dark:bg-teal-900/20"
-    },
-    {
-      title: "Tenants", 
-      description: "Manage multi-tenant configurations",
-      icon: Users,
-      href: "/tenants",
-      color: "bg-orange-100 text-orange-600 dark:bg-orange-900/20"
-    },
-    // Advanced Security Features
-    {
-      title: "SOAR Playbooks",
-      description: "Automated security response with orchestration playbooks",
-      icon: Zap,
-      href: "/soar-playbooks",
-      color: "bg-violet-100 text-violet-600 dark:bg-violet-900/20"
-    },
-    {
-      title: "Attack Path",
-      description: "Visualize attack progression and lateral movement",
-      icon: GitBranch,
-      href: "/attack-path",
-      color: "bg-red-100 text-red-600 dark:bg-red-900/20"
-    },
-    {
-      title: "ROI Dashboard",
-      description: "Track security value and cost savings metrics",
-      icon: DollarSign,
-      href: "/roi-dashboard",
-      color: "bg-green-100 text-green-600 dark:bg-green-900/20"
-    },
-    {
-      title: "Dark Web Monitoring",
-      description: "Monitor for credential leaks and dark web mentions",
-      icon: Eye,
-      href: "/dark-web-monitoring",
-      color: "bg-gray-100 text-gray-600 dark:bg-gray-900/20"
-    },
-    {
-      title: "API Keys",
-      description: "Manage API keys for programmatic access",
-      icon: KeyRound,
-      href: "/api-keys",
-      color: "bg-amber-100 text-amber-600 dark:bg-amber-900/20"
-    },
-    {
-      title: "IP Access Rules",
-      description: "Manage IP allow/block lists for access control",
-      icon: Shield,
-      href: "/ip-access-rules",
-      color: "bg-rose-100 text-rose-600 dark:bg-rose-900/20"
-    },
-    {
-      title: "Backup & Recovery",
-      description: "Export data and manage cloud backups",
-      icon: Database,
-      href: "/backup-dashboard",
-      color: "bg-sky-100 text-sky-600 dark:bg-sky-900/20"
-    },
-    {
-      title: "UEBA",
-      description: "User behavior analytics and insider threat detection",
-      icon: User,
-      href: "/ueba",
-      color: "bg-amber-100 text-amber-600 dark:bg-amber-900/20"
-    },
-    {
-      title: "Entity Profiling",
-      description: "ML-powered entity stitching across artifacts, IOCs, and logs",
-      icon: Brain,
-      href: "/entity-profiling",
-      color: "bg-violet-100 text-violet-600 dark:bg-violet-900/20"
-    },
-    // Administrative Functions (Admin Only)
-    {
-      title: "User Management",
-      description: "Manage analyst accounts and permissions",
-      icon: Settings,
-      href: "/users",
-      color: "bg-teal-100 text-teal-600 dark:bg-teal-900/20",
-      adminOnly: true
-    },
-    {
-      title: "Role Management",
-      description: "Configure user roles and permissions",
-      icon: UserCheck,
-      href: "/roles",
-      color: "bg-pink-100 text-pink-600 dark:bg-pink-900/20",
-      adminOnly: true
-    }
-  ];
+  // Offenses query for critical count
+  const { data: offensesData } = useQuery<Offense[]>({
+    queryKey: ["/api/offenses"],
+    refetchInterval: 30000,
+  });
+
+  const criticalCount = Array.isArray(offensesData)
+    ? offensesData.filter((o) => o.severity === "critical" && o.status !== "closed").length
+    : 0;
+
+  const threatScore = systemStatus?.threatScore ?? 0;
+  const aiModelsLabel = statusLoading
+    ? "—"
+    : `${systemStatus?.aiModelsActive ?? 0}/${systemStatus?.aiModelsTotal ?? 0}`;
+  const alertCount = systemStatus?.recentAlerts ?? 0;
+
+  const lastUpdated = dataUpdatedAt
+    ? new Date(dataUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    : "—";
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Header */}
-      <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
-        <div className="container mx-auto px-4 py-4 flex justify-between items-center">
-          <div className="flex items-center space-x-3">
-            <BrandLogo variant="full" size="md" />
-          </div>
-          <div className="flex items-center space-x-4">
-{user ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline" className="flex items-center space-x-2">
-                    <User className="h-4 w-4" />
-                    <span className="hidden sm:inline">
-                      {(user as any).firstName || (user as any).email || 'Account'}
-                    </span>
-                    <ChevronDown className="h-3 w-3" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-52">
-                  <div className="px-3 py-2 text-sm">
-                    <p className="font-medium text-gray-900 dark:text-white truncate">
-                      {(user as any).firstName && (user as any).lastName
-                        ? `${(user as any).firstName} ${(user as any).lastName}`
-                        : (user as any).email || 'Analyst'}
-                    </p>
-                    <p className="text-xs text-gray-500 capitalize">{(user as any).role || 'analyst'}</p>
-                  </div>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setShowChangePassword(true)}>
-                    <Lock className="mr-2 h-4 w-4" />
-                    Change Password
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link href="/mfa-setup" className="flex items-center cursor-pointer">
-                      <KeyRound className="mr-2 h-4 w-4" />
-                      Two-Factor Auth (2FA)
-                    </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => window.location.href = '/api/logout'} className="text-red-600 dark:text-red-400">
-                    <LogOut className="mr-2 h-4 w-4" />
-                    Logout
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-            <EnhancedThemeToggle variant="prominent" showLabel />
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="container mx-auto px-4 py-8">
-        {/* Welcome Section */}
-        <div className="mb-8">
-          <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-2">
-            Welcome to ExSIEM
-          </h2>
-          <p className="text-gray-600 dark:text-gray-300">
-            Your open source cybersecurity threat intelligence platform is ready. 
-            Choose an action below to get started with threat analysis.
-          </p>
+    <div className="flex min-h-screen bg-[#070b14] text-slate-300">
+      {/* ══════════════════════════════════════════════════════════
+          LEFT SIDEBAR
+      ══════════════════════════════════════════════════════════ */}
+      <aside className="w-60 flex-shrink-0 flex flex-col bg-[#0a0f1e] border-r border-white/[0.06] overflow-y-auto">
+        {/* Logo */}
+        <div className="px-4 pt-5 pb-4 border-b border-white/[0.06]">
+          <div className="text-xl font-bold tracking-tight text-sky-400 leading-none">EXSIEM</div>
+          <div className="text-[10px] text-slate-500 mt-0.5 tracking-wide">SIEM Platform v0.8</div>
         </div>
 
-        {/* Status Overview */}
-        <div className="grid md:grid-cols-4 gap-4 mb-8">
-          <Link href="/security">
-            <Card className="cursor-pointer hover:shadow-lg transition-shadow duration-200 h-full" data-testid="card-system-status">
-              <CardContent className="p-4">
-                <div className="flex items-center space-x-2">
-                  <Activity className={`h-5 w-5 ${systemStatus?.systemStatus === 'online' ? 'text-green-600' : 'text-red-600'}`} />
-                  <div>
-                    <p className="text-sm font-medium text-gray-600 dark:text-gray-300">System Status</p>
-                    {statusLoading ? (
-                      <Skeleton className="h-6 w-16" />
-                    ) : (
-                      <p className={`text-lg font-bold ${systemStatus?.systemStatus === 'online' ? 'text-green-600' : 'text-red-600'}`} data-testid="text-system-status">
-                        {systemStatus?.systemStatus === 'online' ? 'Online' : 'Offline'}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </Link>
-          
-          <Link href="/ai-models">
-            <Card className="cursor-pointer hover:shadow-lg transition-shadow duration-200 h-full" data-testid="card-ai-models">
-              <CardContent className="p-4">
-                <div className="flex items-center space-x-2">
-                  <Brain className="h-5 w-5 text-blue-600" />
-                  <div>
-                    <p className="text-sm font-medium text-gray-600 dark:text-gray-300">AI Models</p>
-                    {statusLoading ? (
-                      <Skeleton className="h-6 w-16" />
-                    ) : (
-                      <p className="text-lg font-bold text-blue-600" data-testid="text-ai-models">
-                        {systemStatus?.aiModelsActive || 0} Active
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </Link>
-          
-          <Link href="/offenses">
-            <Card className="cursor-pointer hover:shadow-lg transition-shadow duration-200 h-full" data-testid="card-recent-alerts">
-              <CardContent className="p-4">
-                <div className="flex items-center space-x-2">
-                  <AlertTriangle className={`h-5 w-5 ${(systemStatus?.recentAlerts || 0) > 0 ? 'text-orange-600' : 'text-gray-400'}`} />
-                  <div>
-                    <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Recent Alerts</p>
-                    {statusLoading ? (
-                      <Skeleton className="h-6 w-16" />
-                    ) : (
-                      <p className={`text-lg font-bold ${(systemStatus?.recentAlerts || 0) > 0 ? 'text-orange-600' : 'text-gray-500'}`} data-testid="text-recent-alerts">
-                        {systemStatus?.recentAlerts || 0} {(systemStatus?.recentAlerts || 0) === 1 ? 'Alert' : 'Alerts'}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </Link>
-          
-          <Link href="/dashboard">
-            <Card className="cursor-pointer hover:shadow-lg transition-shadow duration-200 h-full" data-testid="card-threat-score">
-              <CardContent className="p-4">
-                <div className="flex items-center space-x-2">
-                  <Shield className={`h-5 w-5 ${(systemStatus?.threatScore || 0) >= 7 ? 'text-red-600' : (systemStatus?.threatScore || 0) >= 4 ? 'text-orange-600' : 'text-green-600'}`} />
-                  <div>
-                    <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Threat Score</p>
-                    {statusLoading ? (
-                      <Skeleton className="h-6 w-16" />
-                    ) : (
-                      <p className={`text-lg font-bold ${(systemStatus?.threatScore || 0) >= 7 ? 'text-red-600' : (systemStatus?.threatScore || 0) >= 4 ? 'text-orange-600' : 'text-green-600'}`} data-testid="text-threat-score">
-                        {systemStatus?.threatScore?.toFixed(1) || '0.0'}/10
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </Link>
-        </div>
-
-        {/* Quick Actions */}
-        <div className="mb-8">
-          <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-4">Quick Actions</h3>
-          <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
-            {quickActions
-              .filter(action => !action.adminOnly || (user as any)?.role === 'admin')
-              .map((action, index) => (
-                action.isDropdown ? (
-                  <DropdownMenu key={index}>
-                    <DropdownMenuTrigger asChild>
-                      <Card className="cursor-pointer hover:shadow-lg transition-shadow duration-200 h-full">
-                        <CardHeader className="pb-3">
-                          <div className={`w-12 h-12 rounded-lg ${action.color} flex items-center justify-center mb-2`}>
-                            <action.icon className="h-6 w-6" />
-                          </div>
-                          <CardTitle className="text-lg flex items-center justify-between">
-                            {action.title}
-                            <ChevronDown className="h-4 w-4 ml-2" />
-                          </CardTitle>
-                        </CardHeader>
-                        <CardContent className="pt-0">
-                          <CardDescription className="text-sm">
-                            {action.description}
-                          </CardDescription>
-                        </CardContent>
-                      </Card>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
-                      {action.dropdownOptions?.map((option, optionIndex) => (
-                        <DropdownMenuItem key={optionIndex} asChild>
-                          <Link href={option.href} data-testid={option.testId}>
-                            {option.label}
-                          </Link>
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : (
-                  <Link key={index} href={action.href}>
-                    <Card className="cursor-pointer hover:shadow-lg transition-shadow duration-200 h-full">
-                      <CardHeader className="pb-3">
-                        <div className={`w-12 h-12 rounded-lg ${action.color} flex items-center justify-center mb-2`}>
-                          <action.icon className="h-6 w-6" />
-                        </div>
-                        <CardTitle className="text-lg">{action.title}</CardTitle>
-                      </CardHeader>
-                      <CardContent className="pt-0">
-                        <CardDescription className="text-sm">
-                          {action.description}
-                        </CardDescription>
-                      </CardContent>
-                    </Card>
-                  </Link>
-                )
-              ))}
-          </div>
-        </div>
-
-        {/* Recent Activity */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center space-x-2">
-              <FileText className="h-5 w-5" />
-              <span>Recent Activity</span>
-            </CardTitle>
-            <CardDescription>
-              Latest threat detection and analysis activities
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-4">
-              <Link href="/ai-analyst" data-testid="activity-critical-threat">
-                <div className="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-800 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-200">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-2 h-2 bg-red-500 rounded-full"></div>
-                    <div>
-                      <p className="font-medium text-gray-900 dark:text-white">
-                        Critical threat detected in network logs
-                      </p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">
-                        APT29 lateral movement patterns identified
-                      </p>
-                    </div>
-                  </div>
-                  <Badge variant="destructive">Critical</Badge>
-                </div>
-              </Link>
-              
-              <Link href="/ioc-management" data-testid="activity-malware-blocked">
-                <div className="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-800 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-200">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-2 h-2 bg-orange-500 rounded-full"></div>
-                    <div>
-                      <p className="font-medium text-gray-900 dark:text-white">
-                        Malware C&C activity blocked
-                      </p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">
-                        8 IOCs matched MISP database
-                      </p>
-                    </div>
-                  </div>
-                  <Badge variant="outline">High</Badge>
-                </div>
-              </Link>
-              
-              <Link href="/ai-models" data-testid="activity-ai-performance">
-                <div className="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-800 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-200">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-2 h-2 bg-blue-500 rounded-full"></div>
-                    <div>
-                      <p className="font-medium text-gray-900 dark:text-white">
-                        AI model performance optimized
-                      </p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">
-                        Threat detection accuracy improved to 97.8%
-                      </p>
-                    </div>
-                  </div>
-                  <Badge variant="secondary">Info</Badge>
-                </div>
-              </Link>
+        {/* User info */}
+        <div className="px-3 py-3 border-b border-white/[0.06]">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
+              {getUserInitials(user)}
             </div>
-          </CardContent>
-        </Card>
-      </main>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm text-slate-200 font-medium truncate">{getUserDisplayName(user)}</p>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <Badge variant="ghost" className="text-[9px] px-1 py-0 capitalize">
+                  {(user as any)?.role || "analyst"}
+                </Badge>
+              </div>
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button className="text-slate-500 hover:text-slate-300 transition-colors p-0.5 rounded">
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onClick={() => setShowChangePassword(true)}>
+                  <Lock className="mr-2 h-4 w-4" />
+                  Change Password
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href="/mfa-setup" className="flex items-center cursor-pointer">
+                    <KeyRound className="mr-2 h-4 w-4" />
+                    Two-Factor Auth
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => { window.location.href = "/api/logout"; }}
+                  className="text-red-500 dark:text-red-400"
+                >
+                  <LogOut className="mr-2 h-4 w-4" />
+                  Logout
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
 
-      {/* Change Password Dialog */}
-      <Dialog open={showChangePassword} onOpenChange={(open) => {
-        if (!open) { setCpCurrentPassword(""); setCpNewPassword(""); setCpConfirmPassword(""); }
-        setShowChangePassword(open);
-      }}>
+        {/* Navigation sections */}
+        <nav className="flex-1 px-2 py-2 space-y-4 overflow-y-auto">
+          {NAV_SECTIONS.map((section) => (
+            <div key={section.label}>
+              <p className="text-[9px] font-semibold tracking-widest uppercase text-slate-600 px-1 mb-1">
+                {section.label}
+              </p>
+              <div className="space-y-0.5">
+                {section.items.map((item) => {
+                  const isActive = location === item.href;
+                  const showBadge = item.badge === "critical" && criticalCount > 0;
+                  return (
+                    <div
+                      key={item.href + item.label}
+                      onClick={() => setLocation(item.href)}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded text-sm cursor-pointer transition-colors ${
+                        isActive
+                          ? "bg-sky-500/10 text-sky-400 font-medium"
+                          : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.05]"
+                      }`}
+                    >
+                      <item.icon className="h-3.5 w-3.5 flex-shrink-0" />
+                      <span className="flex-1 truncate">{item.label}</span>
+                      {showBadge && (
+                        <span className="bg-red-500/15 text-red-400 text-[10px] px-1.5 py-0.5 rounded font-mono ml-auto">
+                          {criticalCount}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {/* Theme toggle at bottom */}
+        <div className="px-3 py-3 border-t border-white/[0.06]">
+          <EnhancedThemeToggle variant="default" />
+        </div>
+      </aside>
+
+      {/* ══════════════════════════════════════════════════════════
+          RIGHT CONTENT
+      ══════════════════════════════════════════════════════════ */}
+      <div className="flex-1 flex flex-col min-h-screen overflow-hidden">
+        {/* ── Security Posture Strip ─────────────────────────────── */}
+        <div className="bg-gradient-to-r from-[#0d1525] to-[#070b14] border-b border-white/[0.07] px-6 py-4">
+          <div className="flex items-center gap-8">
+            {/* Threat score */}
+            <div className="flex-shrink-0">
+              <p className="text-[10px] uppercase tracking-widest text-slate-500 mb-0.5">Security Posture</p>
+              <div className="flex items-baseline gap-1">
+                <span className={`text-5xl font-bold font-data leading-none ${getThreatScoreColor(threatScore)}`}>
+                  {statusLoading ? "—" : Math.round(threatScore)}
+                </span>
+                <span className="text-slate-600 text-lg">/100</span>
+              </div>
+            </div>
+
+            {/* Micro-stats */}
+            <div className="flex items-center gap-6 flex-1">
+              <div className="text-center">
+                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">Critical Offenses</p>
+                <p className={`text-2xl font-bold font-data ${criticalCount > 0 ? "text-red-400" : "text-slate-400"}`}>
+                  {criticalCount}
+                </p>
+              </div>
+              <div className="w-px h-8 bg-white/[0.07]" />
+              <div className="text-center">
+                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">Active Alerts</p>
+                <p className={`text-2xl font-bold font-data ${alertCount > 0 ? "text-amber-400" : "text-slate-400"}`}>
+                  {statusLoading ? "—" : alertCount}
+                </p>
+              </div>
+              <div className="w-px h-8 bg-white/[0.07]" />
+              <div className="text-center">
+                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">AI Models Active</p>
+                <p className="text-2xl font-bold font-data text-sky-400">
+                  {aiModelsLabel}
+                </p>
+              </div>
+              <div className="w-px h-8 bg-white/[0.07]" />
+              <div className="text-center">
+                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">System</p>
+                <p className={`text-2xl font-bold font-data ${systemStatus?.systemStatus === "online" ? "text-emerald-400" : "text-red-400"}`}>
+                  {statusLoading ? "—" : (systemStatus?.systemStatus === "online" ? "Online" : "Offline")}
+                </p>
+              </div>
+            </div>
+
+            {/* Live indicator */}
+            <div className="flex-shrink-0 flex flex-col items-end gap-1">
+              <div className="flex items-center gap-2">
+                <span className="pulse-dot relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                </span>
+                <span className="text-[10px] font-bold tracking-widest text-emerald-400 uppercase">Live</span>
+              </div>
+              <div className="flex items-center gap-1 text-[10px] text-slate-600">
+                <RefreshCw className="h-2.5 w-2.5" />
+                <span className="font-data">{lastUpdated}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── Feature Grid ───────────────────────────────────────── */}
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className="grid grid-cols-2 xl:grid-cols-3 gap-3">
+            {CARD_GROUPS.map((group) => (
+              <>
+                {/* Group header */}
+                <div key={group.groupLabel} className="col-span-full mt-2 mb-1">
+                  <p className="text-[10px] font-semibold tracking-widest uppercase text-slate-600">
+                    {group.groupLabel}
+                  </p>
+                </div>
+
+                {/* Cards */}
+                {group.cards.map((card) => (
+                  <Link key={card.href + card.title} href={card.href}>
+                    <div className="group rounded-md border border-white/[0.07] bg-[#0d1525] hover:border-sky-500/30 hover:bg-[#0f1a2f] transition-all duration-150 cursor-pointer p-4 flex flex-col gap-2 h-full">
+                      {/* Icon + title row */}
+                      <div className="flex items-center gap-2.5">
+                        <card.icon className={`h-4 w-4 flex-shrink-0 ${card.iconClass}`} />
+                        <span className="text-xs tracking-wider uppercase text-slate-300 font-medium leading-tight">
+                          {card.title}
+                        </span>
+                      </div>
+                      {/* Description */}
+                      <p className="text-xs text-slate-500 leading-relaxed flex-1">
+                        {card.description}
+                      </p>
+                      {/* Metric */}
+                      {card.metric && (
+                        <p className={`text-[10px] font-data font-medium ${card.metricClass ?? "text-slate-500"}`}>
+                          {card.metric} →
+                        </p>
+                      )}
+                    </div>
+                  </Link>
+                ))}
+              </>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* ══════════════════════════════════════════════════════════
+          CHANGE PASSWORD DIALOG
+      ══════════════════════════════════════════════════════════ */}
+      <Dialog
+        open={showChangePassword}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCpCurrentPassword("");
+            setCpNewPassword("");
+            setCpConfirmPassword("");
+          }
+          setShowChangePassword(open);
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -785,8 +757,11 @@ export default function Home() {
                   value={cpCurrentPassword}
                   onChange={(e) => setCpCurrentPassword(e.target.value)}
                 />
-                <button type="button" className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
-                  onClick={() => setCpShowCurrent(!cpShowCurrent)}>
+                <button
+                  type="button"
+                  className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                  onClick={() => setCpShowCurrent(!cpShowCurrent)}
+                >
                   {cpShowCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
@@ -801,8 +776,11 @@ export default function Home() {
                   value={cpNewPassword}
                   onChange={(e) => setCpNewPassword(e.target.value)}
                 />
-                <button type="button" className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
-                  onClick={() => setCpShowNew(!cpShowNew)}>
+                <button
+                  type="button"
+                  className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
+                  onClick={() => setCpShowNew(!cpShowNew)}
+                >
                   {cpShowNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
@@ -822,7 +800,9 @@ export default function Home() {
             </div>
           </div>
           <div className="flex justify-end space-x-2">
-            <Button variant="outline" onClick={() => setShowChangePassword(false)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setShowChangePassword(false)}>
+              Cancel
+            </Button>
             <Button
               onClick={() => changePasswordMutation.mutate()}
               disabled={

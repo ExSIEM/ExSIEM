@@ -2,223 +2,305 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ─── Design tokens ────────────────────────────────────────────────────────── */
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
+    /* Light mode — clean professional slate */
+    --background: 216 28% 96%;       /* #f2f5fa */
+    --foreground: 222 47% 11%;       /* #0f1a2e */
     --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
+    --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    --primary: 221.2 83.2% 53.3%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96%;
-    --secondary-foreground: 222.2 84% 4.9%;
-    --muted: 210 40% 96%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96%;
-    --accent-foreground: 222.2 84% 4.9%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 221.2 83.2% 53.3%;
-    --radius: 0.5rem;
+    --popover-foreground: 222 47% 11%;
+    --primary: 211 100% 48%;         /* #0091f5 */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 216 20% 90%;
+    --secondary-foreground: 222 47% 11%;
+    --muted: 216 20% 92%;
+    --muted-foreground: 220 14% 46%;
+    --accent: 211 100% 94%;
+    --accent-foreground: 211 100% 38%;
+    --destructive: 0 84% 55%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 216 18% 86%;
+    --input: 216 18% 86%;
+    --ring: 211 100% 48%;
+    --radius: 0.375rem;
+
+    /* Severity tokens */
+    --sev-critical: 0 84% 58%;
+    --sev-high: 24 100% 56%;
+    --sev-medium: 43 96% 52%;
+    --sev-low: 211 100% 52%;
+    --sev-info: 199 98% 50%;
+
+    /* Chart — vivid set */
+    --chart-1: 211 100% 52%;
+    --chart-2: 175 70% 42%;
+    --chart-3: 280 65% 58%;
+    --chart-4: 43 100% 58%;
+    --chart-5: 0 84% 58%;
+
+    /* Sidebar */
+    --sidebar-background: 222 47% 8%;
+    --sidebar-foreground: 210 30% 88%;
+    --sidebar-primary: 199 100% 50%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 220 33% 16%;
+    --sidebar-accent-foreground: 210 30% 88%;
+    --sidebar-border: 220 33% 16%;
+    --sidebar-ring: 199 100% 50%;
   }
 
   .dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
-    --card: 222.2 84% 4.9%;
-    --card-foreground: 210 40% 98%;
-    --popover: 222.2 84% 4.9%;
-    --popover-foreground: 210 40% 98%;
-    --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 84% 4.9%;
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 224.3 76.3% 94.1%;
+    /* Dark mode — next-gen SIEM: deep navy-black with electric accents */
+    --background: 222 47% 5%;        /* #070b14 */
+    --foreground: 210 30% 91%;       /* #dce4ef */
+    --card: 222 47% 8%;              /* #0d1525 */
+    --card-foreground: 210 30% 91%;
+    --popover: 222 40% 10%;
+    --popover-foreground: 210 30% 91%;
+    --primary: 199 100% 52%;         /* #00aeff */
+    --primary-foreground: 222 47% 5%;
+    --secondary: 220 33% 15%;
+    --secondary-foreground: 210 30% 80%;
+    --muted: 220 33% 13%;
+    --muted-foreground: 215 18% 48%;
+    --accent: 220 33% 18%;
+    --accent-foreground: 199 100% 72%;
+    --destructive: 0 84% 56%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 220 33% 17%;           /* #1a2a40 */
+    --input: 220 33% 17%;
+    --ring: 199 100% 52%;
+
+    /* Severity tokens */
+    --sev-critical: 0 84% 62%;
+    --sev-high: 24 100% 58%;
+    --sev-medium: 43 96% 54%;
+    --sev-low: 199 100% 54%;
+    --sev-info: 199 98% 54%;
+
+    /* Chart — vivid neon for dark bg */
+    --chart-1: 199 100% 56%;         /* cyan */
+    --chart-2: 280 70% 66%;          /* purple */
+    --chart-3: 43 100% 62%;          /* amber */
+    --chart-4: 0 84% 62%;            /* red */
+    --chart-5: 145 70% 52%;          /* green */
   }
 }
 
+/* ─── Base element defaults ─────────────────────────────────────────────────── */
 @layer base {
   * {
     @apply border-border;
   }
-  body {
-    @apply bg-background text-foreground;
-  }
-}
 
-:root {
-  --background: hsl(0, 0%, 100%);
-  --foreground: hsl(20, 14.3%, 4.1%);
-  --muted: hsl(60, 4.8%, 95.9%);
-  --muted-foreground: hsl(25, 5.3%, 44.7%);
-  --popover: hsl(0, 0%, 100%);
-  --popover-foreground: hsl(20, 14.3%, 4.1%);
-  --card: hsl(0, 0%, 100%);
-  --card-foreground: hsl(20, 14.3%, 4.1%);
-  --border: hsl(20, 5.9%, 90%);
-  --input: hsl(20, 5.9%, 90%);
-  --primary: hsl(207, 90%, 54%);
-  --primary-foreground: hsl(211, 100%, 99%);
-  --secondary: hsl(60, 4.8%, 95.9%);
-  --secondary-foreground: hsl(24, 9.8%, 10%);
-  --accent: hsl(60, 4.8%, 95.9%);
-  --accent-foreground: hsl(24, 9.8%, 10%);
-  --destructive: hsl(0, 84.2%, 60.2%);
-  --destructive-foreground: hsl(60, 9.1%, 97.8%);
-  --ring: hsl(20, 14.3%, 4.1%);
-  --radius: 0.5rem;
-
-  /* Custom colors for business intelligence theme */
-  --chart-1: hsl(207, 90%, 54%);
-  --chart-2: hsl(173, 58%, 39%);
-  --chart-3: hsl(197, 37%, 24%);
-  --chart-4: hsl(43, 74%, 66%);
-  --chart-5: hsl(27, 87%, 67%);
-}
-
-.dark {
-  --background: hsl(240, 10%, 3.9%);
-  --foreground: hsl(0, 0%, 98%);
-  --muted: hsl(240, 3.7%, 15.9%);
-  --muted-foreground: hsl(240, 5%, 64.9%);
-  --popover: hsl(240, 10%, 3.9%);
-  --popover-foreground: hsl(0, 0%, 98%);
-  --card: hsl(240, 10%, 3.9%);
-  --card-foreground: hsl(0, 0%, 98%);
-  --border: hsl(240, 3.7%, 15.9%);
-  --input: hsl(240, 3.7%, 15.9%);
-  --primary: hsl(207, 90%, 54%);
-  --primary-foreground: hsl(211, 100%, 99%);
-  --secondary: hsl(240, 3.7%, 15.9%);
-  --secondary-foreground: hsl(0, 0%, 98%);
-  --accent: hsl(240, 3.7%, 15.9%);
-  --accent-foreground: hsl(0, 0%, 98%);
-  --destructive: hsl(0, 62.8%, 30.6%);
-  --destructive-foreground: hsl(0, 0%, 98%);
-  --ring: hsl(240, 4.9%, 83.9%);
-  --radius: 0.5rem;
-
-  /* Dark mode chart colors */
-  --chart-1: hsl(207, 90%, 54%);
-  --chart-2: hsl(173, 58%, 39%);
-  --chart-3: hsl(197, 37%, 24%);
-  --chart-4: hsl(43, 74%, 66%);
-  --chart-5: hsl(27, 87%, 67%);
-}
-
-@layer base {
-  * {
-    @apply border-border;
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   body {
-    @apply font-sans antialiased bg-background text-foreground;
-    font-family: 'Inter', system-ui, sans-serif;
+    @apply bg-background text-foreground;
+    font-family: 'Inter', 'SF Pro Display', system-ui, -apple-system, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
-  /* Custom scrollbar styling for professional look */
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+  /* Monospace for data values — IPs, hashes, timestamps */
+  .font-data {
+    font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', monospace;
+    font-size: 0.8125em;
+    letter-spacing: -0.01em;
   }
 
-  ::-webkit-scrollbar-track {
-    background: hsl(60, 4.8%, 95.9%);
-  }
-
+  /* Scrollbar — minimal, theme-aware */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: hsl(25, 5.3%, 44.7%);
-    border-radius: 3px;
+    background: hsl(var(--border));
+    border-radius: 10px;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / 0.5); }
+
+  /* Text selection */
+  ::selection {
+    background: hsl(var(--primary) / 0.25);
+    color: hsl(var(--foreground));
+  }
+}
+
+/* ─── Severity utility classes ───────────────────────────────────────────────── */
+@layer utilities {
+  /* Severity text colors */
+  .text-sev-critical { color: hsl(var(--sev-critical)); }
+  .text-sev-high     { color: hsl(var(--sev-high)); }
+  .text-sev-medium   { color: hsl(var(--sev-medium)); }
+  .text-sev-low      { color: hsl(var(--sev-low)); }
+  .text-sev-info     { color: hsl(var(--sev-info)); }
+
+  /* Severity background fills (10% opacity) */
+  .bg-sev-critical { background-color: hsl(var(--sev-critical) / 0.12); }
+  .bg-sev-high     { background-color: hsl(var(--sev-high)     / 0.12); }
+  .bg-sev-medium   { background-color: hsl(var(--sev-medium)   / 0.12); }
+  .bg-sev-low      { background-color: hsl(var(--sev-low)      / 0.10); }
+
+  /* Severity left-border accent strip */
+  .border-sev-critical { border-color: hsl(var(--sev-critical)); }
+  .border-sev-high     { border-color: hsl(var(--sev-high)); }
+  .border-sev-medium   { border-color: hsl(var(--sev-medium)); }
+  .border-sev-low      { border-color: hsl(var(--sev-low)); }
+
+  /* Glow halos for critical indicators */
+  .glow-red    { box-shadow: 0 0 14px hsl(var(--sev-critical) / 0.5); }
+  .glow-orange { box-shadow: 0 0 14px hsl(var(--sev-high)     / 0.5); }
+  .glow-blue   { box-shadow: 0 0 14px hsl(var(--primary)      / 0.5); }
+  .glow-green  { box-shadow: 0 0 14px hsl(145 70% 52%         / 0.5); }
+
+  /* Glassmorphism surfaces */
+  .glass {
+    background: hsl(var(--card) / 0.65);
+    backdrop-filter: blur(14px) saturate(1.4);
+    -webkit-backdrop-filter: blur(14px) saturate(1.4);
+    border: 1px solid hsl(var(--border) / 0.6);
+  }
+  .glass-light {
+    background: rgba(255, 255, 255, 0.75);
+    backdrop-filter: blur(14px) saturate(1.4);
+    -webkit-backdrop-filter: blur(14px) saturate(1.4);
+    border: 1px solid rgba(0, 0, 0, 0.07);
   }
 
-  ::-webkit-scrollbar-thumb:hover {
-    background: hsl(20, 14.3%, 4.1%);
+  /* Pulse dot — live indicator */
+  .pulse-dot::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: hsl(145 70% 52%);
+    box-shadow: 0 0 0 0 hsl(145 70% 52% / 0.5);
+    animation: pulse-ring 1.8s ease-out infinite;
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+
+  /* Gradient text */
+  .gradient-text {
+    background: linear-gradient(135deg, hsl(var(--primary)), hsl(280 70% 66%));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+
+  /* Compact data table */
+  .data-table {
+    @apply w-full text-sm;
+  }
+  .data-table th {
+    @apply px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b border-border;
+  }
+  .data-table td {
+    @apply px-3 py-2 border-b border-border/50;
+  }
+  .data-table tbody tr:hover {
+    @apply bg-muted/40;
+  }
+
+  /* Metric card lift on hover */
+  .card-hover {
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+  }
+  .card-hover:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 24px hsl(var(--foreground) / 0.08);
+  }
+
+  /* Active nav item indicator */
+  .nav-active {
+    @apply bg-primary/10 text-primary font-medium;
+    box-shadow: inset 3px 0 0 hsl(var(--primary));
   }
 }
 
-/* Business intelligence specific styles */
-.processing-pipeline-step {
-  transition: all 0.3s ease;
+/* ─── Keyframe animations ───────────────────────────────────────────────────── */
+@keyframes pulse-ring {
+  0%   { box-shadow: 0 0 0 0 hsl(145 70% 52% / 0.5); }
+  70%  { box-shadow: 0 0 0 8px hsl(145 70% 52% / 0); }
+  100% { box-shadow: 0 0 0 0 hsl(145 70% 52% / 0); }
 }
 
-.processing-pipeline-step:hover {
-  transform: translateX(2px);
-}
-
-.metrics-card {
-  transition: all 0.2s ease;
-}
-
-.metrics-card:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-}
-
-.ai-model-card {
-  transition: all 0.2s ease;
-}
-
-.ai-model-card:hover {
-  transform: translateY(-1px);
-}
-
-/* Chart container styling */
-.recharts-wrapper {
-  font-family: 'Inter', system-ui, sans-serif;
-}
-
-.recharts-tooltip-wrapper {
-  font-family: 'Inter', system-ui, sans-serif;
-}
-
-/* File upload styling */
-.file-upload-zone {
-  transition: all 0.2s ease;
-}
-
-.file-upload-zone:hover {
-  background-color: hsl(207, 90%, 97%);
-}
-
-/* Loading animations */
 @keyframes pulse-slow {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.5;
-  }
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.45; }
+}
+.animate-pulse-slow { animation: pulse-slow 2.2s ease-in-out infinite; }
+
+@keyframes fade-in-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in-up { animation: fade-in-up 0.3s ease-out both; }
+
+@keyframes shimmer {
+  from { background-position: -200% 0; }
+  to   { background-position: 200% 0; }
+}
+.animate-shimmer {
+  background: linear-gradient(90deg,
+    hsl(var(--muted)) 25%,
+    hsl(var(--border)) 50%,
+    hsl(var(--muted)) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
 }
 
-.animate-pulse-slow {
-  animation: pulse-slow 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+/* ─── Status indicator dots ─────────────────────────────────────────────────── */
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.status-dot.online    { background: hsl(145 70% 48%); box-shadow: 0 0 6px hsl(145 70% 48% / 0.5); }
+.status-dot.degraded  { background: hsl(43 96% 52%);  box-shadow: 0 0 6px hsl(43 96% 52%  / 0.5); }
+.status-dot.offline   { background: hsl(0 84% 56%);   box-shadow: 0 0 6px hsl(0 84% 56%   / 0.5); }
+.status-dot.idle      { background: hsl(215 18% 48%); }
+
+/* ─── Recharts overrides — tighter, darker ──────────────────────────────────── */
+.recharts-wrapper,
+.recharts-tooltip-wrapper {
+  font-family: 'Inter', system-ui, sans-serif !important;
+}
+.recharts-cartesian-axis-tick-value {
+  font-size: 11px;
+  fill: hsl(var(--muted-foreground)) !important;
+}
+.recharts-tooltip-wrapper .recharts-default-tooltip {
+  background: hsl(var(--popover)) !important;
+  border: 1px solid hsl(var(--border)) !important;
+  border-radius: var(--radius) !important;
+  box-shadow: 0 8px 32px hsl(var(--foreground) / 0.15) !important;
 }
 
-/* Status indicator styles */
-.status-indicator {
-  box-shadow: 0 0 0 2px hsl(0, 0%, 100%);
+/* ─── React Flow graph ───────────────────────────────────────────────────────── */
+.react-flow__background { background: transparent; }
+.react-flow__edge-path { stroke-width: 1.5; }
+.react-flow__attribution { display: none; }
+
+/* ─── Misc component tweaks ─────────────────────────────────────────────────── */
+.metrics-card, .ai-model-card {
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.metrics-card:hover, .ai-model-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px hsl(var(--foreground) / 0.07);
 }
 
-.status-indicator.online {
-  background-color: hsl(142, 76%, 36%);
-}
+.file-upload-zone { transition: background 0.2s ease; }
+.file-upload-zone:hover { background: hsl(var(--primary) / 0.04); }
 
-.status-indicator.processing {
-  background-color: hsl(43, 96%, 56%);
-}
-
-.status-indicator.offline {
-  background-color: hsl(350, 89%, 60%);
-}
+.processing-pipeline-step { transition: transform 0.25s ease; }
+.processing-pipeline-step:hover { transform: translateX(2px); }
