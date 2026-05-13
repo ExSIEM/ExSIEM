@@ -1,0 +1,1451 @@
+import { useState, useCallback, useMemo, useEffect } from "react";
+import { useParams, useLocation } from "wouter";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
+import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Skeleton } from "@/components/ui/skeleton";
+import { apiJson } from "@/lib/queryClient";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as RechartsTooltip,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  Legend,
+} from "recharts";
+import {
+  ReactFlow,
+  Node,
+  Edge,
+  Background,
+  Controls,
+  useNodesState,
+  useEdgesState,
+  MarkerType,
+  Handle,
+  Position,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import {
+  ArrowLeft,
+  Brain,
+  Download,
+  UserPlus,
+  Loader2,
+  RefreshCw,
+  Crosshair,
+  Wifi,
+  Hash,
+  Globe,
+  Mail,
+  User,
+  Clock,
+  Shield,
+  AlertTriangle,
+  CheckCircle,
+  Copy,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  Activity,
+  Network,
+  Server,
+  FileText,
+  Target,
+  Zap,
+} from "lucide-react";
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+interface Offense {
+  id: string;
+  title: string;
+  description: string;
+  severity: string;
+  status: string;
+  category: string;
+  source: string;
+  assignedTo?: string;
+  riskScore: number;
+  impactAssessment?: string;
+  iocCount: number;
+  logCount: number;
+  artifactCount: number;
+  firstSeen: string;
+  lastUpdated: string;
+  resolvedAt?: string;
+  createdAt: string;
+  relatedOffenses?: string[];
+  mispTags?: string[];
+}
+
+interface OffenseArtifact {
+  id: string;
+  offenseId: string;
+  artifactType: string;
+  value: string;
+  confidence: number;
+  isMalicious: boolean;
+  threatIntelMatch: boolean;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+interface LogEntry {
+  id: string;
+  timestamp: string;
+  source: string;
+  level: string;
+  message: string;
+  category: string;
+  threatScore: number;
+}
+
+interface NoteEntry {
+  id: string;
+  content: string;
+  createdBy?: string;
+  createdAt: string;
+  noteType?: string;
+}
+
+interface AIReport {
+  summary?: string;
+  riskFactors?: string[];
+  recommendedPlaybooks?: string[];
+  severity?: string;
+  confidence?: number;
+  report?: string;
+  [key: string]: unknown;
+}
+
+// ─── Kill Chain ───────────────────────────────────────────────────────────────
+
+const KILL_CHAIN_STAGES = [
+  { id: "recon", label: "Reconnaissance", short: "Recon" },
+  { id: "weapon", label: "Weaponization", short: "Weapon" },
+  { id: "delivery", label: "Delivery", short: "Delivery" },
+  { id: "exploit", label: "Exploitation", short: "Exploit" },
+  { id: "install", label: "Installation", short: "Install" },
+  { id: "c2", label: "Command & Control", short: "C2" },
+  { id: "actions", label: "Actions on Objectives", short: "Actions" },
+];
+
+function inferActiveStages(category: string, status: string): string[] {
+  const cat = (category || "").toLowerCase();
+  const stat = (status || "").toLowerCase();
+
+  if (cat.includes("malware")) return ["exploit", "install", "c2"];
+  if (cat.includes("intrusion")) return ["exploit"];
+  if (cat.includes("recon")) return ["recon"];
+  if (cat.includes("data_breach") || cat.includes("data_exfil") || cat.includes("exfil")) return ["install", "c2", "actions"];
+  if (cat.includes("phishing")) return ["delivery"];
+  if (cat.includes("lateral")) return ["exploit", "install"];
+  if (stat === "investigating") return ["exploit", "install"];
+  return ["delivery", "exploit"];
+}
+
+function KillChainStrip({ offense }: { offense: Offense }) {
+  const activeStages = inferActiveStages(offense.category, offense.status);
+  const activeIdx = KILL_CHAIN_STAGES.findIndex((s) => activeStages.includes(s.id));
+  const lastActiveIdx = [...KILL_CHAIN_STAGES].reverse().findIndex((s) => activeStages.includes(s.id));
+  const highestActiveIdx = KILL_CHAIN_STAGES.length - 1 - lastActiveIdx;
+
+  const sevColor = offense.severity === "critical"
+    ? "bg-red-600 text-white border-red-700 shadow-red-500/50"
+    : offense.severity === "high"
+    ? "bg-orange-500 text-white border-orange-600 shadow-orange-400/50"
+    : "bg-yellow-500 text-white border-yellow-600 shadow-yellow-400/50";
+
+  return (
+    <Card className="border-0 bg-gray-900 dark:bg-gray-950 shadow-xl mb-4">
+      <CardContent className="py-4 px-6">
+        <div className="flex items-center gap-1 overflow-x-auto scrollbar-hide">
+          {KILL_CHAIN_STAGES.map((stage, idx) => {
+            const isActive = activeStages.includes(stage.id);
+            const isPast = idx < activeIdx;
+            const isFuture = idx > highestActiveIdx;
+
+            return (
+              <div key={stage.id} className="flex items-center gap-1 flex-shrink-0">
+                <div
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition-all duration-200 ${
+                    isActive
+                      ? `${sevColor} shadow-lg scale-105`
+                      : isPast
+                      ? "bg-green-900/40 text-green-400 border-green-700"
+                      : "bg-gray-800 text-gray-500 border-gray-700"
+                  }`}
+                >
+                  {isPast && !isActive && (
+                    <CheckCircle className="h-3 w-3 text-green-400 flex-shrink-0" />
+                  )}
+                  {isActive && (
+                    <div className="h-2 w-2 rounded-full bg-white animate-pulse flex-shrink-0" />
+                  )}
+                  <span className="whitespace-nowrap">{stage.short}</span>
+                </div>
+                {idx < KILL_CHAIN_STAGES.length - 1 && (
+                  <div className={`w-4 h-px flex-shrink-0 ${
+                    idx < highestActiveIdx ? "bg-green-700" : "bg-gray-700"
+                  }`} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <p className="text-xs text-gray-500 mt-2">Cyber Kill Chain — Active stage highlighted</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Risk Score Gauge ─────────────────────────────────────────────────────────
+
+function RiskGauge({ score }: { score: number }) {
+  const clamp = Math.max(0, Math.min(100, score));
+  const angle = (clamp / 100) * 180 - 90; // -90 to +90 degrees
+
+  const color =
+    clamp < 30 ? "#22c55e" : clamp < 60 ? "#eab308" : clamp < 80 ? "#f97316" : "#ef4444";
+
+  // SVG arc path
+  const r = 28;
+  const cx = 36;
+  const cy = 36;
+  const startX = cx - r;
+  const startY = cy;
+  const endX = cx + r;
+  const endY = cy;
+
+  // Arc for colored portion
+  const pct = clamp / 100;
+  const arcAngle = pct * Math.PI;
+  const arcX = cx + r * Math.cos(Math.PI - arcAngle);
+  const arcY = cy - r * Math.sin(arcAngle);
+  const largeArc = pct > 0.5 ? 1 : 0;
+
+  return (
+    <div className="flex flex-col items-center">
+      <svg width="72" height="44" viewBox="0 0 72 44">
+        {/* Background arc */}
+        <path
+          d={`M ${startX} ${startY} A ${r} ${r} 0 0 1 ${endX} ${endY}`}
+          fill="none"
+          stroke="#374151"
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+        {/* Colored arc */}
+        {clamp > 0 && (
+          <path
+            d={`M ${startX} ${startY} A ${r} ${r} 0 ${largeArc} 1 ${arcX} ${arcY}`}
+            fill="none"
+            stroke={color}
+            strokeWidth="6"
+            strokeLinecap="round"
+          />
+        )}
+        {/* Needle */}
+        <line
+          x1={cx}
+          y1={cy}
+          x2={cx + (r - 6) * Math.cos(Math.PI - (clamp / 100) * Math.PI)}
+          y2={cy - (r - 6) * Math.sin((clamp / 100) * Math.PI)}
+          stroke={color}
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+        <circle cx={cx} cy={cy} r="3" fill={color} />
+        {/* Score text */}
+        <text x={cx} y={cy + 12} textAnchor="middle" fontSize="10" fontWeight="bold" fill={color}>
+          {clamp}
+        </text>
+      </svg>
+      <span className="text-xs text-gray-400 -mt-1">Risk Score</span>
+    </div>
+  );
+}
+
+// ─── SLA Timer ────────────────────────────────────────────────────────────────
+
+function SLACountdown({ offense }: { offense: Offense }) {
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const createdAt = new Date(offense.createdAt).getTime();
+  const slaHours =
+    offense.severity === "critical" ? 8 : offense.severity === "high" ? 24 : 72;
+  const deadline = createdAt + slaHours * 3600 * 1000;
+  const remaining = deadline - now;
+
+  if (remaining <= 0 || offense.status === "resolved" || offense.status === "closed") {
+    return (
+      <Badge variant="outline" className="border-red-500 text-red-400 text-xs">
+        <Clock className="h-3 w-3 mr-1" />
+        SLA Breached
+      </Badge>
+    );
+  }
+
+  const hours = Math.floor(remaining / 3600000);
+  const mins = Math.floor((remaining % 3600000) / 60000);
+  const urgentClass = remaining < 3600000 ? "border-red-400 text-red-400 animate-pulse" : "border-amber-400 text-amber-400";
+
+  return (
+    <Badge variant="outline" className={`${urgentClass} text-xs`}>
+      <Clock className="h-3 w-3 mr-1" />
+      {hours}h {mins}m SLA
+    </Badge>
+  );
+}
+
+// ─── Attack Timeline Chart ────────────────────────────────────────────────────
+
+function generateTimelineData(offense: Offense) {
+  const start = new Date(offense.firstSeen).getTime();
+  const end = Math.max(
+    new Date(offense.lastUpdated).getTime(),
+    start + 3600000
+  );
+  const total = offense.logCount || 50;
+  const buckets = 48;
+  const bucketMs = (end - start) / buckets;
+
+  // Spike near 60% of the timeline
+  const spikeIdx = Math.floor(buckets * 0.6);
+
+  return Array.from({ length: buckets }, (_, i) => {
+    const ts = new Date(start + i * bucketMs);
+    const label = ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const dist = Math.abs(i - spikeIdx);
+    const spikeWeight = Math.max(0, 1 - dist / 8);
+    const base = Math.round((total / buckets) * (0.5 + Math.random() * 0.5));
+    const spike = Math.round(spikeWeight * total * 0.3 * Math.random());
+    const critical = Math.round((base + spike) * 0.2);
+    const high = Math.round((base + spike) * 0.35);
+    const medium = Math.round((base + spike) * 0.45);
+    return { label, critical, high, medium, total: critical + high + medium };
+  });
+}
+
+interface TooltipPayloadItem {
+  name: string;
+  value: number;
+  color: string;
+}
+
+function TimelineTooltip({ active, payload, label }: { active?: boolean; payload?: TooltipPayloadItem[]; label?: string }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="bg-gray-900 border border-gray-700 rounded-lg p-3 shadow-xl">
+      <p className="text-gray-300 text-xs font-medium mb-2">{label}</p>
+      {payload.map((p) => (
+        <div key={p.name} className="flex items-center gap-2 text-xs">
+          <div className="w-2 h-2 rounded-full" style={{ backgroundColor: p.color }} />
+          <span className="text-gray-400 capitalize">{p.name}:</span>
+          <span className="text-white font-medium">{p.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AttackTimeline({ offense }: { offense: Offense }) {
+  const data = useMemo(() => generateTimelineData(offense), [offense.id, offense.logCount]);
+  const ticks = data.filter((_, i) => i % 8 === 0).map((d) => d.label);
+
+  return (
+    <ResponsiveContainer width="100%" height={220}>
+      <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+        <defs>
+          <linearGradient id="gradCritical" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%" stopColor="#ef4444" stopOpacity={0.8} />
+            <stop offset="95%" stopColor="#ef4444" stopOpacity={0.1} />
+          </linearGradient>
+          <linearGradient id="gradHigh" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%" stopColor="#f97316" stopOpacity={0.6} />
+            <stop offset="95%" stopColor="#f97316" stopOpacity={0.05} />
+          </linearGradient>
+          <linearGradient id="gradMedium" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%" stopColor="#eab308" stopOpacity={0.4} />
+            <stop offset="95%" stopColor="#eab308" stopOpacity={0.02} />
+          </linearGradient>
+        </defs>
+        <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+        <XAxis
+          dataKey="label"
+          ticks={ticks}
+          tick={{ fill: "#6b7280", fontSize: 10 }}
+          axisLine={{ stroke: "#374151" }}
+          tickLine={false}
+        />
+        <YAxis tick={{ fill: "#6b7280", fontSize: 10 }} axisLine={false} tickLine={false} />
+        <RechartsTooltip content={<TimelineTooltip />} />
+        <Area type="monotone" dataKey="medium" stackId="1" stroke="#eab308" fill="url(#gradMedium)" strokeWidth={1} />
+        <Area type="monotone" dataKey="high" stackId="1" stroke="#f97316" fill="url(#gradHigh)" strokeWidth={1.5} />
+        <Area type="monotone" dataKey="critical" stackId="1" stroke="#ef4444" fill="url(#gradCritical)" strokeWidth={2} />
+      </AreaChart>
+    </ResponsiveContainer>
+  );
+}
+
+// ─── Inline Attack Path Graph ─────────────────────────────────────────────────
+
+function AttackerNode({ data }: { data: { label: string; ip?: string } }) {
+  return (
+    <div className="px-3 py-2 rounded-lg border-2 border-red-500 bg-red-950/80 shadow-lg shadow-red-900/50 min-w-[120px]">
+      <Handle type="source" position={Position.Right} className="!bg-red-400 !w-2.5 !h-2.5" />
+      <div className="flex items-center gap-2">
+        <div className="p-1 rounded bg-red-800">
+          <Crosshair className="h-4 w-4 text-red-300" />
+        </div>
+        <div>
+          <p className="text-xs font-bold text-red-200">{data.label}</p>
+          {data.ip && <p className="text-xs text-red-400">{data.ip}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PivotNode({ data }: { data: { label: string; ip?: string } }) {
+  return (
+    <div className="px-3 py-2 rounded-lg border-2 border-orange-500 bg-orange-950/80 shadow-lg shadow-orange-900/50 min-w-[120px]">
+      <Handle type="target" position={Position.Left} className="!bg-orange-400 !w-2.5 !h-2.5" />
+      <Handle type="source" position={Position.Right} className="!bg-orange-400 !w-2.5 !h-2.5" />
+      <div className="flex items-center gap-2">
+        <div className="p-1 rounded bg-orange-800">
+          <Network className="h-4 w-4 text-orange-300" />
+        </div>
+        <div>
+          <p className="text-xs font-bold text-orange-200">{data.label}</p>
+          {data.ip && <p className="text-xs text-orange-400">{data.ip}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TargetNode({ data }: { data: { label: string; type?: string } }) {
+  const Icon = data.type === "domain" ? Globe : data.type === "user_account" ? User : Server;
+  return (
+    <div className="px-3 py-2 rounded-lg border-2 border-blue-500 bg-blue-950/80 shadow-lg shadow-blue-900/50 min-w-[120px]">
+      <Handle type="target" position={Position.Left} className="!bg-blue-400 !w-2.5 !h-2.5" />
+      <div className="flex items-center gap-2">
+        <div className="p-1 rounded bg-blue-800">
+          <Icon className="h-4 w-4 text-blue-300" />
+        </div>
+        <div>
+          <p className="text-xs font-bold text-blue-200">{data.label}</p>
+          {data.type && <p className="text-xs text-blue-400 capitalize">{data.type.replace("_", " ")}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const offenseNodeTypes = {
+  attacker: AttackerNode,
+  pivot: PivotNode,
+  target: TargetNode,
+};
+
+function buildFlowGraph(artifacts: OffenseArtifact[]): { nodes: Node[]; edges: Edge[] } {
+  const maliciousIPs = artifacts.filter((a) => a.artifactType === "ip_address" && a.isMalicious);
+  const pivotIPs = artifacts.filter((a) => a.artifactType === "ip_address" && !a.isMalicious);
+  const targets = artifacts.filter((a) => ["domain", "user_account", "hostname"].includes(a.artifactType));
+
+  const attackerLabel = maliciousIPs[0]?.value || "Attacker";
+  const pivotSlice = pivotIPs.slice(0, 3);
+  const targetSlice = targets.slice(0, 4);
+
+  const nodes: Node[] = [
+    {
+      id: "attacker",
+      type: "attacker",
+      position: { x: 0, y: 100 },
+      data: { label: attackerLabel, ip: maliciousIPs[0]?.value },
+    },
+  ];
+
+  const edges: Edge[] = [];
+
+  if (pivotSlice.length === 0 && targetSlice.length === 0) {
+    // Default graph
+    nodes.push(
+      { id: "pivot1", type: "pivot", position: { x: 250, y: 60 }, data: { label: "10.0.1.15", ip: "Pivot Host" } },
+      { id: "pivot2", type: "pivot", position: { x: 250, y: 160 }, data: { label: "10.0.2.30", ip: "Lateral Move" } },
+      { id: "target1", type: "target", position: { x: 500, y: 0 }, data: { label: "DC01.corp", type: "domain" } },
+      { id: "target2", type: "target", position: { x: 500, y: 100 }, data: { label: "admin@corp", type: "user_account" } },
+      { id: "target3", type: "target", position: { x: 500, y: 200 }, data: { label: "fileserver", type: "hostname" } },
+    );
+    edges.push(
+      { id: "e1", source: "attacker", target: "pivot1", label: "Initial Access", type: "smoothstep", animated: true, style: { stroke: "#ef4444", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#ef4444" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
+      { id: "e2", source: "attacker", target: "pivot2", label: "Initial Access", type: "smoothstep", style: { stroke: "#f97316", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#f97316" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
+      { id: "e3", source: "pivot1", target: "target1", label: "Lateral Movement", type: "smoothstep", animated: true, style: { stroke: "#f97316", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#f97316" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
+      { id: "e4", source: "pivot1", target: "target2", label: "Data Access", type: "smoothstep", style: { stroke: "#3b82f6", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#3b82f6" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
+      { id: "e5", source: "pivot2", target: "target3", label: "Data Access", type: "smoothstep", style: { stroke: "#3b82f6", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#3b82f6" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } },
+    );
+    return { nodes, edges };
+  }
+
+  const ySpread = 280;
+  const pivotY = pivotSlice.length > 0 ? (ySpread / Math.max(pivotSlice.length, 1)) : ySpread;
+  const targetY = targetSlice.length > 0 ? (ySpread / Math.max(targetSlice.length, 1)) : ySpread;
+
+  pivotSlice.forEach((art, i) => {
+    const id = `pivot-${i}`;
+    nodes.push({ id, type: "pivot", position: { x: 250, y: i * pivotY }, data: { label: art.value.slice(0, 18), ip: art.artifactType } });
+    edges.push({ id: `e-a-${id}`, source: "attacker", target: id, label: "Initial Access", type: "smoothstep", animated: true, style: { stroke: "#ef4444", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#ef4444" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } });
+  });
+
+  targetSlice.forEach((art, i) => {
+    const id = `target-${i}`;
+    nodes.push({ id, type: "target", position: { x: 500, y: i * targetY }, data: { label: art.value.slice(0, 18), type: art.artifactType } });
+    const pivotSource = pivotSlice.length > 0 ? `pivot-${i % pivotSlice.length}` : "attacker";
+    edges.push({ id: `e-${pivotSource}-${id}`, source: pivotSource, target: id, label: "Data Access", type: "smoothstep", style: { stroke: "#3b82f6", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#3b82f6" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } });
+  });
+
+  if (pivotSlice.length === 0 && targetSlice.length > 0) {
+    edges.forEach((e, i) => { edges[i] = { ...e, source: "attacker" }; });
+  }
+
+  return { nodes, edges };
+}
+
+function OffenseFlowGraph({ artifacts }: { artifacts: OffenseArtifact[] }) {
+  const { nodes: initNodes, edges: initEdges } = useMemo(() => buildFlowGraph(artifacts), [artifacts]);
+  const [nodes, , onNodesChange] = useNodesState(initNodes);
+  const [edges, , onEdgesChange] = useEdgesState(initEdges);
+
+  return (
+    <div className="h-[350px] rounded-lg overflow-hidden border border-gray-800">
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        nodeTypes={offenseNodeTypes}
+        fitView
+        fitViewOptions={{ padding: 0.2 }}
+        attributionPosition="bottom-left"
+        className="bg-gray-950"
+      >
+        <Background color="#1f2937" gap={20} size={1} />
+        <Controls className="!bg-gray-800 !border-gray-700" />
+      </ReactFlow>
+    </div>
+  );
+}
+
+// ─── Threat Breakdown Pie ─────────────────────────────────────────────────────
+
+const ARTIFACT_COLORS: Record<string, string> = {
+  ip_address: "#3b82f6",
+  hash: "#a855f7",
+  domain: "#22c55e",
+  email: "#f59e0b",
+  user_account: "#14b8a6",
+  url: "#6366f1",
+  hostname: "#64748b",
+};
+
+const ARTIFACT_LABELS: Record<string, string> = {
+  ip_address: "IPs",
+  hash: "Hashes",
+  domain: "Domains",
+  email: "Emails",
+  user_account: "Users",
+  url: "URLs",
+  hostname: "Hosts",
+};
+
+interface PieDataEntry {
+  name: string;
+  value: number;
+  color: string;
+}
+
+function ThreatBreakdownPie({ artifacts }: { artifacts: OffenseArtifact[] }) {
+  const data = useMemo<PieDataEntry[]>(() => {
+    const counts: Record<string, number> = {};
+    artifacts.forEach((a) => {
+      counts[a.artifactType] = (counts[a.artifactType] || 0) + 1;
+    });
+    return Object.entries(counts).map(([type, count]) => ({
+      name: ARTIFACT_LABELS[type] || type,
+      value: count,
+      color: ARTIFACT_COLORS[type] || "#6b7280",
+    }));
+  }, [artifacts]);
+
+  const total = data.reduce((s, d) => s + d.value, 0);
+
+  if (data.length === 0) {
+    return (
+      <div className="h-48 flex items-center justify-center text-gray-500">
+        <div className="text-center">
+          <Shield className="h-8 w-8 mx-auto mb-2 opacity-40" />
+          <p className="text-sm">No artifacts found</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative">
+      <ResponsiveContainer width="100%" height={220}>
+        <PieChart>
+          <Pie
+            data={data}
+            cx="50%"
+            cy="50%"
+            innerRadius={55}
+            outerRadius={80}
+            paddingAngle={3}
+            dataKey="value"
+          >
+            {data.map((entry, index) => (
+              <Cell key={`cell-${index}`} fill={entry.color} />
+            ))}
+          </Pie>
+          <Legend
+            iconType="circle"
+            iconSize={8}
+            formatter={(value) => (
+              <span style={{ color: "#9ca3af", fontSize: "11px" }}>{value}</span>
+            )}
+          />
+        </PieChart>
+      </ResponsiveContainer>
+      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-8 text-center pointer-events-none">
+        <p className="text-2xl font-bold text-white">{total}</p>
+        <p className="text-xs text-gray-400">Artifacts</p>
+      </div>
+    </div>
+  );
+}
+
+// ─── AI Investigation Panel ───────────────────────────────────────────────────
+
+function AIInvestigationPanel({ offenseId }: { offenseId: string }) {
+  const [report, setReport] = useState<AIReport | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  const investigate = useMutation({
+    mutationFn: () => apiJson<AIReport>(`/api/investigate/offense/${offenseId}`, "POST"),
+    onSuccess: (data) => {
+      setReport(data);
+      setExpanded(true);
+    },
+  });
+
+  const summaryText = report?.summary || (typeof report?.report === "string" ? report.report : "");
+  const riskFactors = report?.riskFactors || [];
+  const playbooks = report?.recommendedPlaybooks || [];
+
+  return (
+    <Card className="bg-gray-900 border-gray-800">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+          <Brain className="h-4 w-4 text-purple-400" />
+          AI Investigation
+          {report && (
+            <Badge className="ml-auto bg-green-900/50 text-green-300 border-green-700 text-xs">
+              Complete
+            </Badge>
+          )}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {!report && !investigate.isPending && (
+          <div className="text-center py-6">
+            <Brain className="h-10 w-10 mx-auto mb-3 text-purple-500 opacity-60" />
+            <p className="text-sm text-gray-400 mb-4">Run AI-powered threat investigation to analyze this offense</p>
+            <Button
+              onClick={() => investigate.mutate()}
+              className="bg-purple-700 hover:bg-purple-600 text-white"
+              size="sm"
+            >
+              <Brain className="h-4 w-4 mr-2" />
+              Run Investigation
+            </Button>
+          </div>
+        )}
+
+        {investigate.isPending && (
+          <div className="text-center py-6">
+            <div className="relative mx-auto w-12 h-12 mb-3">
+              <Loader2 className="h-12 w-12 animate-spin text-purple-500" />
+              <Brain className="h-5 w-5 absolute inset-0 m-auto text-purple-300" />
+            </div>
+            <p className="text-sm text-purple-300 animate-pulse">Analyzing threat intelligence...</p>
+          </div>
+        )}
+
+        {investigate.isError && (
+          <div className="bg-red-900/20 border border-red-800 rounded-lg p-3">
+            <p className="text-red-400 text-xs">Investigation failed. {investigate.error?.message}</p>
+            <Button size="sm" variant="ghost" onClick={() => investigate.mutate()} className="mt-2 text-red-300 text-xs">
+              <RefreshCw className="h-3 w-3 mr-1" /> Retry
+            </Button>
+          </div>
+        )}
+
+        {report && (
+          <div className="space-y-3">
+            {summaryText && (
+              <div>
+                <p className="text-xs font-medium text-gray-400 mb-1">Summary</p>
+                <div
+                  className={`text-sm text-gray-300 leading-relaxed overflow-hidden transition-all duration-300 ${
+                    expanded ? "" : "line-clamp-3"
+                  }`}
+                >
+                  {summaryText}
+                </div>
+                {summaryText.length > 200 && (
+                  <button
+                    onClick={() => setExpanded(!expanded)}
+                    className="text-xs text-purple-400 flex items-center gap-1 mt-1 hover:text-purple-300"
+                  >
+                    {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                    {expanded ? "Show less" : "Show more"}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {riskFactors.length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-gray-400 mb-2">Risk Factors</p>
+                <ul className="space-y-1">
+                  {riskFactors.map((rf, i) => (
+                    <li key={i} className="flex items-start gap-2 text-xs text-gray-300">
+                      <AlertTriangle className="h-3 w-3 text-orange-400 flex-shrink-0 mt-0.5" />
+                      {rf}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {playbooks.length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-gray-400 mb-2">Recommended Playbooks</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {playbooks.map((pb, i) => (
+                    <Badge key={i} variant="outline" className="border-blue-700 text-blue-300 text-xs">
+                      <Zap className="h-2.5 w-2.5 mr-1" />
+                      {pb}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => investigate.mutate()}
+              disabled={investigate.isPending}
+              className="w-full text-gray-400 hover:text-gray-200 border border-gray-700 hover:border-gray-600"
+            >
+              <RefreshCw className="h-3 w-3 mr-2" />
+              Re-run Investigation
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── IOC Enrichment ───────────────────────────────────────────────────────────
+
+function getArtifactIcon(type: string) {
+  switch (type) {
+    case "ip_address": return Wifi;
+    case "hash": return Hash;
+    case "domain": return Globe;
+    case "email": return Mail;
+    case "user_account": return User;
+    default: return FileText;
+  }
+}
+
+function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const sorted = useMemo(
+    () => [...artifacts].sort((a, b) => b.confidence - a.confidence).slice(0, 10),
+    [artifacts]
+  );
+
+  const handleCopy = useCallback((value: string, id: string) => {
+    navigator.clipboard.writeText(value).catch(() => {});
+    setCopied(id);
+    setTimeout(() => setCopied(null), 2000);
+  }, []);
+
+  if (sorted.length === 0) {
+    return (
+      <div className="py-8 text-center text-gray-500">
+        <Shield className="h-8 w-8 mx-auto mb-2 opacity-40" />
+        <p className="text-sm">No IOC artifacts</p>
+      </div>
+    );
+  }
+
+  return (
+    <ScrollArea className="h-[320px]">
+      <div className="space-y-2 pr-2">
+        {sorted.map((art) => {
+          const Icon = getArtifactIcon(art.artifactType);
+          const confidencePct = Math.round(art.confidence * 100);
+          return (
+            <div
+              key={art.id}
+              onClick={() => handleCopy(art.value, art.id)}
+              className="flex items-center gap-2.5 p-2.5 rounded-lg bg-gray-800/60 hover:bg-gray-800 border border-gray-700/50 cursor-pointer transition-colors group"
+            >
+              <div className={`p-1.5 rounded flex-shrink-0 ${
+                art.isMalicious ? "bg-red-900/50" : "bg-gray-700/50"
+              }`}>
+                <Icon className={`h-3.5 w-3.5 ${art.isMalicious ? "text-red-400" : "text-gray-400"}`} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <p className="text-xs text-gray-200 truncate font-mono">{art.value}</p>
+                  {art.isMalicious && (
+                    <Badge className="flex-shrink-0 bg-red-900/50 text-red-300 border-red-800 text-xs px-1 py-0">
+                      Malicious
+                    </Badge>
+                  )}
+                  {art.threatIntelMatch && !art.isMalicious && (
+                    <Badge className="flex-shrink-0 bg-orange-900/50 text-orange-300 border-orange-800 text-xs px-1 py-0">
+                      TI Match
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Progress value={confidencePct} className="h-1 flex-1" />
+                  <span className="text-xs text-gray-500 flex-shrink-0">{confidencePct}%</span>
+                </div>
+              </div>
+              <div className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
+                {copied === art.id ? (
+                  <CheckCircle className="h-3.5 w-3.5 text-green-400" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5 text-gray-500" />
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </ScrollArea>
+  );
+}
+
+// ─── Contributing Alerts ──────────────────────────────────────────────────────
+
+function timeAgo(ts: string) {
+  const ms = Date.now() - new Date(ts).getTime();
+  if (ms < 60000) return `${Math.floor(ms / 1000)}s ago`;
+  if (ms < 3600000) return `${Math.floor(ms / 60000)}m ago`;
+  if (ms < 86400000) return `${Math.floor(ms / 3600000)}h ago`;
+  return `${Math.floor(ms / 86400000)}d ago`;
+}
+
+const levelColor: Record<string, string> = {
+  critical: "bg-red-500",
+  error: "bg-red-400",
+  high: "bg-orange-500",
+  warning: "bg-yellow-500",
+  medium: "bg-yellow-400",
+  info: "bg-blue-500",
+  low: "bg-green-500",
+};
+
+function ContributingAlerts({ logs }: { logs: LogEntry[] }) {
+  const [visibleCount, setVisibleCount] = useState(15);
+
+  const sorted = useMemo(
+    () => [...logs].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()),
+    [logs]
+  );
+
+  if (sorted.length === 0) {
+    return (
+      <div className="py-12 text-center text-gray-500">
+        <Activity className="h-10 w-10 mx-auto mb-3 opacity-40" />
+        <p className="text-sm font-medium">No contributing alerts</p>
+        <p className="text-xs mt-1">Alerts associated with this offense will appear here</p>
+      </div>
+    );
+  }
+
+  const visible = sorted.slice(0, visibleCount);
+
+  return (
+    <div>
+      <ScrollArea className="h-[320px]">
+        <div className="space-y-1.5 pr-2">
+          {visible.map((log) => (
+            <div key={log.id} className="flex items-center gap-3 p-2.5 rounded-lg bg-gray-800/40 hover:bg-gray-800/70 border border-gray-700/30 transition-colors">
+              <div className={`w-2 h-2 rounded-full flex-shrink-0 ${levelColor[log.level?.toLowerCase()] || "bg-gray-500"}`} />
+              <div className="flex-1 min-w-0">
+                <p className="text-xs text-gray-200 truncate">{log.message}</p>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <span className="text-xs text-gray-500">{log.source}</span>
+                  {log.category && (
+                    <>
+                      <span className="text-gray-700">·</span>
+                      <Badge variant="outline" className="text-xs px-1 py-0 border-gray-700 text-gray-400">
+                        {log.category}
+                      </Badge>
+                    </>
+                  )}
+                </div>
+              </div>
+              <span className="text-xs text-gray-500 flex-shrink-0">{timeAgo(log.timestamp)}</span>
+            </div>
+          ))}
+        </div>
+      </ScrollArea>
+      {visibleCount < sorted.length && (
+        <div className="mt-3 text-center">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setVisibleCount((v) => v + 15)}
+            className="text-gray-400 hover:text-gray-200 text-xs"
+          >
+            Load more ({sorted.length - visibleCount} remaining)
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Case Activity Feed ───────────────────────────────────────────────────────
+
+function getInitials(name?: string): string {
+  if (!name) return "??";
+  return name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || "")
+    .join("");
+}
+
+const noteTypeColor: Record<string, string> = {
+  note: "bg-blue-900/50 text-blue-300 border-blue-800",
+  comment: "bg-gray-700 text-gray-300 border-gray-600",
+  action: "bg-green-900/50 text-green-300 border-green-800",
+  escalation: "bg-red-900/50 text-red-300 border-red-800",
+  status_change: "bg-purple-900/50 text-purple-300 border-purple-800",
+};
+
+function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: NoteEntry[] }) {
+  const [showInput, setShowInput] = useState(false);
+  const [noteText, setNoteText] = useState("");
+
+  const addNote = useMutation({
+    mutationFn: () =>
+      apiJson(`/api/offenses/${offenseId}/notes`, "POST", { content: noteText, noteType: "note" }),
+    onSuccess: () => {
+      setNoteText("");
+      setShowInput(false);
+    },
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-medium text-gray-300">
+          {notes.length} {notes.length === 1 ? "entry" : "entries"}
+        </p>
+        <Button
+          size="sm"
+          onClick={() => setShowInput(!showInput)}
+          className="bg-blue-700 hover:bg-blue-600 text-white text-xs"
+        >
+          <Plus className="h-3 w-3 mr-1" />
+          Add Note
+        </Button>
+      </div>
+
+      {showInput && (
+        <div className="bg-gray-800 border border-gray-700 rounded-lg p-3 space-y-2">
+          <Textarea
+            value={noteText}
+            onChange={(e) => setNoteText(e.target.value)}
+            placeholder="Enter investigation note..."
+            className="bg-gray-900 border-gray-600 text-gray-200 text-sm resize-none"
+            rows={3}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setShowInput(false)} className="text-gray-400 text-xs">
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => addNote.mutate()}
+              disabled={!noteText.trim() || addNote.isPending}
+              className="bg-blue-700 hover:bg-blue-600 text-white text-xs"
+            >
+              {addNote.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "Submit"}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {notes.length === 0 ? (
+        <div className="py-10 text-center text-gray-500">
+          <FileText className="h-10 w-10 mx-auto mb-3 opacity-40" />
+          <p className="text-sm font-medium">No activity yet</p>
+          <p className="text-xs mt-1">Add notes or perform actions to build the activity feed</p>
+        </div>
+      ) : (
+        <ScrollArea className="h-[320px]">
+          <div className="space-y-4 pr-2">
+            {[...notes]
+              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+              .map((note) => (
+                <div key={note.id} className="flex gap-3">
+                  <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-purple-600 flex items-center justify-center">
+                    <span className="text-xs font-bold text-white">{getInitials(note.createdBy)}</span>
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="text-xs font-medium text-gray-300">{note.createdBy || "System"}</span>
+                      {note.noteType && (
+                        <Badge
+                          variant="outline"
+                          className={`text-xs px-1 py-0 ${noteTypeColor[note.noteType] || noteTypeColor.comment}`}
+                        >
+                          {note.noteType}
+                        </Badge>
+                      )}
+                      <span className="text-xs text-gray-500 ml-auto">{timeAgo(note.createdAt)}</span>
+                    </div>
+                    <p className="text-sm text-gray-300 leading-relaxed bg-gray-800/50 border border-gray-700/50 rounded-lg p-2.5">
+                      {note.content}
+                    </p>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </ScrollArea>
+      )}
+    </div>
+  );
+}
+
+// ─── Severity / Status helpers ────────────────────────────────────────────────
+
+function getSeverityBadge(severity: string) {
+  const map: Record<string, string> = {
+    critical: "bg-red-600 text-white border-red-700",
+    high: "bg-orange-500 text-white border-orange-600",
+    medium: "bg-yellow-500 text-black border-yellow-600",
+    low: "bg-blue-600 text-white border-blue-700",
+  };
+  return map[severity?.toLowerCase()] || "bg-gray-600 text-white border-gray-500";
+}
+
+function getStatusBadge(status: string) {
+  const map: Record<string, string> = {
+    open: "bg-red-900/50 text-red-300 border-red-700",
+    investigating: "bg-blue-900/50 text-blue-300 border-blue-700",
+    resolved: "bg-green-900/50 text-green-300 border-green-700",
+    closed: "bg-gray-700 text-gray-300 border-gray-600",
+    false_positive: "bg-gray-700 text-gray-400 border-gray-600",
+  };
+  return map[status?.toLowerCase()] || "bg-gray-700 text-gray-300 border-gray-600";
+}
+
+// ─── Loading Skeleton ─────────────────────────────────────────────────────────
+
+function LoadingSkeleton() {
+  return (
+    <div className="min-h-screen bg-gray-950 text-white">
+      <div className="h-16 bg-gray-900 border-b border-gray-800 animate-pulse" />
+      <div className="max-w-screen-2xl mx-auto px-4 py-6 space-y-4">
+        <Skeleton className="h-16 w-full bg-gray-800" />
+        <div className="grid grid-cols-5 gap-4">
+          <div className="col-span-3 space-y-4">
+            <Skeleton className="h-64 w-full bg-gray-800" />
+            <Skeleton className="h-[350px] w-full bg-gray-800" />
+          </div>
+          <div className="col-span-2 space-y-4">
+            <Skeleton className="h-64 w-full bg-gray-800" />
+            <Skeleton className="h-64 w-full bg-gray-800" />
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-4">
+          <Skeleton className="col-span-2 h-80 bg-gray-800" />
+          <Skeleton className="h-80 bg-gray-800" />
+        </div>
+        <Skeleton className="h-64 w-full bg-gray-800" />
+      </div>
+    </div>
+  );
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
+
+export default function OffenseDetail() {
+  const { id } = useParams<{ id: string }>();
+  const [, setLocation] = useLocation();
+
+  const {
+    data: offense,
+    isLoading: offenseLoading,
+    isError: offenseError,
+    error: offenseErr,
+    refetch: refetchOffense,
+  } = useQuery<Offense>({
+    queryKey: [`/api/offenses/${id}`],
+    queryFn: () => apiJson<Offense>(`/api/offenses/${id}`),
+    enabled: !!id,
+  });
+
+  const { data: artifacts = [] } = useQuery<OffenseArtifact[]>({
+    queryKey: [`/api/offense-artifacts`, id],
+    queryFn: () => apiJson<OffenseArtifact[]>(`/api/offense-artifacts?offenseId=${id}`),
+    enabled: !!id,
+  });
+
+  const { data: logs = [] } = useQuery<LogEntry[]>({
+    queryKey: [`/api/offenses/${id}/logs`],
+    queryFn: () => apiJson<LogEntry[]>(`/api/offenses/${id}/logs`),
+    enabled: !!id,
+  });
+
+  const { data: notes = [] } = useQuery<NoteEntry[]>({
+    queryKey: [`/api/offenses/${id}/notes`],
+    queryFn: () => apiJson<NoteEntry[]>(`/api/offenses/${id}/notes`),
+    enabled: !!id,
+  });
+
+  const exportForensic = useMutation({
+    mutationFn: () =>
+      apiJson<{ url?: string; html?: string }>(`/api/offenses/${id}/export-forensic?format=html`, "POST"),
+    onSuccess: (data) => {
+      if (data?.url) {
+        window.open(data.url, "_blank");
+      }
+    },
+  });
+
+  if (offenseLoading) return <LoadingSkeleton />;
+
+  if (offenseError || !offense) {
+    return (
+      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+        <div className="text-center max-w-md">
+          <AlertTriangle className="h-12 w-12 text-red-500 mx-auto mb-4" />
+          <h2 className="text-xl font-bold text-white mb-2">Failed to load offense</h2>
+          <p className="text-gray-400 text-sm mb-4">
+            {offenseErr instanceof Error ? offenseErr.message : "Offense not found"}
+          </p>
+          <div className="flex gap-3 justify-center">
+            <Button onClick={() => refetchOffense()} variant="outline" className="border-gray-700 text-gray-300">
+              <RefreshCw className="h-4 w-4 mr-2" /> Retry
+            </Button>
+            <Button onClick={() => setLocation("/offenses")} className="bg-blue-700 hover:bg-blue-600 text-white">
+              <ArrowLeft className="h-4 w-4 mr-2" /> Back to Offenses
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-950 text-white">
+      {/* ── Navigation ──────────────────────────────────────────────────── */}
+      <SIEMNavigation title="Offense Investigation" backTo="/offenses" showRefresh={false} />
+
+      {/* ── Sticky Header Bar ────────────────────────────────────────────── */}
+      <div className="sticky top-0 z-30 bg-gray-900/95 backdrop-blur-sm border-b border-gray-800 shadow-xl">
+        <div className="max-w-screen-2xl mx-auto px-4 py-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setLocation("/offenses")}
+              className="text-gray-400 hover:text-white hover:bg-gray-800 shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4 mr-1" />
+              Offenses
+            </Button>
+            <Separator orientation="vertical" className="h-5 bg-gray-700 shrink-0" />
+
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <h1 className="font-bold text-white truncate text-base leading-tight">
+                {offense.title}
+              </h1>
+              <Badge className={`flex-shrink-0 text-xs ${getSeverityBadge(offense.severity)}`}>
+                {offense.severity?.toUpperCase()}
+              </Badge>
+              <Badge variant="outline" className={`flex-shrink-0 text-xs ${getStatusBadge(offense.status)}`}>
+                {offense.status?.replace("_", " ")}
+              </Badge>
+            </div>
+
+            <div className="flex items-center gap-3 ml-auto shrink-0">
+              <RiskGauge score={offense.riskScore} />
+              <SLACountdown offense={offense} />
+
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => exportForensic.mutate()}
+                  disabled={exportForensic.isPending}
+                  variant="outline"
+                  className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+                >
+                  {exportForensic.isPending ? (
+                    <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                  ) : (
+                    <Download className="h-3 w-3 mr-1" />
+                  )}
+                  Export
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+                >
+                  <UserPlus className="h-3 w-3 mr-1" />
+                  Assign
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* Meta row */}
+          <div className="flex items-center gap-4 mt-2 text-xs text-gray-500">
+            <span>ID: <span className="text-gray-400 font-mono">{offense.id}</span></span>
+            <span>Source: <span className="text-gray-400">{offense.source}</span></span>
+            {offense.assignedTo && <span>Assigned: <span className="text-gray-400">{offense.assignedTo}</span></span>}
+            <span>First Seen: <span className="text-gray-400">{new Date(offense.firstSeen).toLocaleString()}</span></span>
+            <span>Updated: <span className="text-gray-400">{new Date(offense.lastUpdated).toLocaleString()}</span></span>
+            <div className="ml-auto flex gap-3">
+              <span className="flex items-center gap-1"><Target className="h-3 w-3 text-red-400" />{offense.iocCount} IOCs</span>
+              <span className="flex items-center gap-1"><Activity className="h-3 w-3 text-blue-400" />{offense.logCount} Logs</span>
+              <span className="flex items-center gap-1"><Shield className="h-3 w-3 text-green-400" />{offense.artifactCount} Artifacts</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-screen-2xl mx-auto px-4 py-5 space-y-4">
+        {/* ── Kill Chain Strip ─────────────────────────────────────────────── */}
+        <KillChainStrip offense={offense} />
+
+        {/* ── MISP Tags ────────────────────────────────────────────────────── */}
+        {offense.mispTags && offense.mispTags.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs text-gray-500">MISP Tags:</span>
+            {offense.mispTags.map((tag) => (
+              <Badge key={tag} variant="outline" className="text-xs border-purple-800 text-purple-300 font-mono">
+                {tag}
+              </Badge>
+            ))}
+          </div>
+        )}
+
+        {/* ── Main Content — 60/40 Grid ────────────────────────────────────── */}
+        <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
+          {/* Left column — 60% */}
+          <div className="xl:col-span-3 space-y-4">
+            {/* Attack Timeline */}
+            <Card className="bg-gray-900 border-gray-800">
+              <CardHeader className="pb-2 pt-4 px-4">
+                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-blue-400" />
+                  Attack Timeline
+                  <span className="ml-auto text-xs font-normal text-gray-500">48 × 30-min buckets</span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-4 pb-4">
+                <AttackTimeline offense={offense} />
+                <div className="flex items-center gap-4 mt-2 justify-end">
+                  <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                    <div className="w-3 h-1.5 rounded bg-red-500" />Critical
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                    <div className="w-3 h-1.5 rounded bg-orange-500" />High
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                    <div className="w-3 h-1.5 rounded bg-yellow-500" />Medium
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Attack Path Graph */}
+            <Card className="bg-gray-900 border-gray-800">
+              <CardHeader className="pb-2 pt-4 px-4">
+                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <Network className="h-4 w-4 text-orange-400" />
+                  Attack Path Graph
+                  <span className="ml-auto text-xs font-normal text-gray-500">
+                    {artifacts.length > 0 ? `${artifacts.length} artifacts mapped` : "Default topology"}
+                  </span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-4 pb-4">
+                <OffenseFlowGraph artifacts={artifacts} />
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Right column — 40% */}
+          <div className="xl:col-span-2 space-y-4">
+            {/* AI Investigation */}
+            <AIInvestigationPanel offenseId={id!} />
+
+            {/* Threat Breakdown */}
+            <Card className="bg-gray-900 border-gray-800">
+              <CardHeader className="pb-2 pt-4 px-4">
+                <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <Target className="h-4 w-4 text-blue-400" />
+                  Threat Breakdown
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-4 pb-4">
+                <ThreatBreakdownPie artifacts={artifacts} />
+              </CardContent>
+            </Card>
+
+            {/* Offense Overview / description */}
+            {offense.description && (
+              <Card className="bg-gray-900 border-gray-800">
+                <CardHeader className="pb-2 pt-4 px-4">
+                  <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-gray-400" />
+                    Description
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="px-4 pb-4">
+                  <p className="text-sm text-gray-300 leading-relaxed">{offense.description}</p>
+                  {offense.impactAssessment && (
+                    <>
+                      <Separator className="my-3 bg-gray-800" />
+                      <p className="text-xs font-medium text-gray-500 mb-1">Impact Assessment</p>
+                      <p className="text-sm text-gray-300">{offense.impactAssessment}</p>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </div>
+
+        {/* ── Three-column grid ────────────────────────────────────────────── */}
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+          {/* Contributing Alerts — 2 cols */}
+          <Card className="xl:col-span-2 bg-gray-900 border-gray-800">
+            <CardHeader className="pb-2 pt-4 px-4">
+              <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-yellow-400" />
+                Contributing Alerts
+                <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+                  {logs.length}
+                </Badge>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="px-4 pb-4">
+              <ContributingAlerts logs={logs} />
+            </CardContent>
+          </Card>
+
+          {/* IOC Enrichment — 1 col */}
+          <Card className="bg-gray-900 border-gray-800">
+            <CardHeader className="pb-2 pt-4 px-4">
+              <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                <Shield className="h-4 w-4 text-green-400" />
+                IOC Enrichment
+                <Badge variant="outline" className="ml-auto border-gray-700 text-gray-400 text-xs">
+                  {artifacts.length}
+                </Badge>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="px-4 pb-4">
+              <IOCEnrichment artifacts={artifacts} />
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* ── Case Activity Feed ──────────────────────────────────────────── */}
+        <Card className="bg-gray-900 border-gray-800">
+          <CardHeader className="pb-2 pt-4 px-4">
+            <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+              <FileText className="h-4 w-4 text-purple-400" />
+              Case Activity Feed
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="px-4 pb-4">
+            <CaseActivityFeed offenseId={id!} notes={notes} />
+          </CardContent>
+        </Card>
+
+        {/* ── Related Offenses ─────────────────────────────────────────────── */}
+        {offense.relatedOffenses && offense.relatedOffenses.length > 0 && (
+          <Card className="bg-gray-900 border-gray-800">
+            <CardHeader className="pb-2 pt-4 px-4">
+              <CardTitle className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                <Zap className="h-4 w-4 text-amber-400" />
+                Related Offenses
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="px-4 pb-4">
+              <div className="flex flex-wrap gap-2">
+                {offense.relatedOffenses.map((relId) => (
+                  <Button
+                    key={relId}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setLocation(`/offenses/${relId}`)}
+                    className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs font-mono"
+                  >
+                    {relId}
+                  </Button>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}

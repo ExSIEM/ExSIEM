@@ -54,7 +54,9 @@ import {
   Lock,
   LifeBuoy,
   Cpu,
-  Swords
+  Swords,
+  Radio,
+  CrosshairIcon
 } from "lucide-react";
 
 interface SystemStatus {
@@ -128,6 +130,13 @@ export default function Home() {
       icon: AlertTriangle,
       href: "/offenses",
       color: "bg-red-100 text-red-600 dark:bg-red-900/20"
+    },
+    {
+      title: "SOC Command Center",
+      description: "Real-time live operations center — breach risk, attack queues, analyst load",
+      icon: Radio,
+      href: "/soc-command-center",
+      color: "bg-rose-100 text-rose-600 dark:bg-rose-900/20"
     },
     {
       title: "AI Log Search",

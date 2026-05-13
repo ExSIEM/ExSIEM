@@ -4488,6 +4488,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // GET /api/offenses/:offenseId/timeline — unified event stream (activities + alerts) sorted by time
+  app.get("/api/offenses/:offenseId/timeline", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+
+      // Fetch activities and artifacts in parallel
+      const [activities, artifacts] = await Promise.all([
+        db.select().from(offenseActivities)
+          .where(eq(offenseActivities.offenseId, offenseId))
+          .orderBy(desc(offenseActivities.createdAt))
+          .limit(200),
+        db.select().from(offenseArtifacts)
+          .where(eq(offenseArtifacts.offenseId, offenseId))
+          .orderBy(desc(offenseArtifacts.firstSeen))
+          .limit(100),
+      ]);
+
+      // Merge into a single timeline
+      const events: any[] = [
+        // Offense created event
+        { id: `offense-created-${offenseId}`, type: "offense_created", timestamp: (offense as any).createdAt, title: "Offense Created", detail: (offense as any).title, severity: (offense as any).severity },
+        ...activities.map((a: any) => ({ id: a.id, type: "activity", timestamp: a.createdAt, title: a.activityType ?? "Activity", detail: a.description ?? "", severity: "info" })),
+        ...artifacts.map((a: any) => ({ id: a.id, type: "artifact", timestamp: a.firstSeen, title: `Artifact: ${a.artifactType}`, detail: a.value, severity: a.isMalicious ? "high" : "low", isMalicious: a.isMalicious })),
+      ];
+
+      // Sort by timestamp descending
+      events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      res.json({ events, total: events.length });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch timeline" });
+    }
+  });
+
   // Convenience sub-routes: /api/offenses/:id/artifacts and /api/offenses/:id/activities
   app.get("/api/offenses/:offenseId/artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {

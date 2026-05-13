@@ -1290,8 +1290,8 @@ export default function OffensesPage() {
                           size="sm"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleStatusChange(offense.id, 
-                              offense.status === "open" ? "investigating" : 
+                            handleStatusChange(offense.id,
+                              offense.status === "open" ? "investigating" :
                               offense.status === "investigating" ? "resolved" : "open"
                             );
                           }}
@@ -1300,6 +1300,16 @@ export default function OffensesPage() {
                            offense.status === "investigating" ? <CheckCircle className="h-3 w-3" /> :
                            <AlertCircle className="h-3 w-3" />}
                         </Button>
+                        <Link href={`/offenses/${offense.id}`}>
+                          <Button
+                            variant="default"
+                            size="sm"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-xs px-2"
+                          >
+                            Investigate
+                          </Button>
+                        </Link>
                       </div>
                     </div>
                   </div>

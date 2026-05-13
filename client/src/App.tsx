@@ -26,6 +26,7 @@ import Notifications from "@/pages/notifications";
 import NetworkHierarchy from "@/pages/network-hierarchy";
 import MFASetup from "@/pages/mfa-setup";
 import Offenses from "@/pages/offenses";
+import OffenseDetail from "@/pages/offense-detail";
 import Artifacts from "@/pages/artifacts";
 import IOCManagement from "@/pages/ioc-management";
 import OnboardingWizard from "@/pages/onboarding";
@@ -75,6 +76,7 @@ import UpdateCenter from "@/pages/update-center";
 import SupportPage from "@/pages/support";
 import LicensePage from "@/pages/license";
 import PurpleTeam from "@/pages/purple-team";
+import SocCommandCenter from "@/pages/soc-command-center";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -163,6 +165,7 @@ function Router() {
       <Route path="/network-hierarchy" component={NetworkHierarchy} />
       <Route path="/mfa-setup" component={MFASetup} />
       <Route path="/offenses" component={Offenses} />
+      <Route path="/offenses/:id" component={OffenseDetail} />
       <Route path="/artifacts" component={Artifacts} />
       <Route path="/ioc-management" component={IOCManagement} />
       <Route path="/onboarding" component={OnboardingWizard} />
@@ -200,6 +203,7 @@ function Router() {
       <Route path="/support" component={SupportPage} />
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
+      <Route path="/soc-command-center" component={SocCommandCenter} />
       <Route path="/attack-chains" component={AttackChains} />
       <Route path="/purple-team" component={PurpleTeam} />
       <Route path="/threat-hunting" component={ThreatHunting} />

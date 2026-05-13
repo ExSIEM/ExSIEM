@@ -1,0 +1,1083 @@
+import { useState, useCallback, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useLocation } from "wouter";
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as RechartsTooltip,
+  ResponsiveContainer,
+  RadialBarChart,
+  RadialBar,
+  BarChart,
+  Bar,
+  Cell,
+  PieChart,
+  Pie,
+} from "recharts";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import SIEMNavigation from "@/components/SIEMNavigation";
+import {
+  AlertTriangle,
+  Shield,
+  Activity,
+  Clock,
+  RefreshCw,
+  TrendingUp,
+  TrendingDown,
+  Minus,
+  ChevronRight,
+  CheckCircle2,
+  AlertCircle,
+  Zap,
+  Target,
+  Users,
+  BarChart2,
+} from "lucide-react";
+
+// ─── TypeScript Interfaces ────────────────────────────────────────────────────
+
+interface Offense {
+  id: string;
+  title: string;
+  severity: string;
+  status: string;
+  riskScore: number;
+  category: string;
+  source: string;
+  assignedTo?: string;
+  iocCount: number;
+  logCount: number;
+  firstSeen: string;
+  lastUpdated: string;
+  createdAt: string;
+}
+
+interface AttackChain {
+  id: string;
+  name?: string;
+  title?: string;
+  chainName?: string;
+  tenantId: string;
+  status: string;
+  severity: string;
+  stage: number;
+  stageCount: number;
+  affectedAssets?: number;
+  targetAssets?: string[];
+  firstAlertAt?: string;
+  startedAt?: string;
+  firstObservedAt?: string;
+  createdAt: string;
+  killChainProgress?: number;
+}
+
+interface AttackChainsResponse {
+  chains: AttackChain[];
+  total: number;
+}
+
+interface DrivingFactor {
+  name: string;
+  weight: number;
+  value: number;
+  description: string;
+}
+
+interface BreachLikelihood {
+  probability1h: number;
+  probability4h: number;
+  probability24h: number;
+  riskLevel: string;
+  drivingFactors: DrivingFactor[];
+  recommendations: string[];
+  computedAt: string;
+}
+
+// ─── Helper Functions ─────────────────────────────────────────────────────────
+
+function severityColor(severity: string): string {
+  switch (severity?.toLowerCase()) {
+    case "critical": return "#ef4444";
+    case "high":     return "#f97316";
+    case "medium":   return "#eab308";
+    case "low":      return "#3b82f6";
+    default:         return "#6b7280";
+  }
+}
+
+function severityBg(severity: string): string {
+  switch (severity?.toLowerCase()) {
+    case "critical": return "bg-red-500/10 text-red-400 border-red-500/30";
+    case "high":     return "bg-orange-500/10 text-orange-400 border-orange-500/30";
+    case "medium":   return "bg-yellow-500/10 text-yellow-400 border-yellow-500/30";
+    case "low":      return "bg-blue-500/10 text-blue-400 border-blue-500/30";
+    default:         return "bg-gray-500/10 text-gray-400 border-gray-500/30";
+  }
+}
+
+function riskScoreColor(score: number): string {
+  if (score >= 80) return "bg-red-500";
+  if (score >= 60) return "bg-orange-500";
+  if (score >= 40) return "bg-yellow-500";
+  return "bg-blue-500";
+}
+
+function probabilityColor(pct: number): string {
+  if (pct > 70) return "#ef4444";
+  if (pct > 40) return "#f97316";
+  return "#22c55e";
+}
+
+function timeAgo(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const mins  = Math.floor(diff / 60_000);
+  const hours = Math.floor(diff / 3_600_000);
+  const days  = Math.floor(diff / 86_400_000);
+  if (mins < 1)   return "just now";
+  if (mins < 60)  return `${mins}m ago`;
+  if (hours < 24) return `${hours}h ago`;
+  return `${days}d ago`;
+}
+
+/** SLA hours by severity. Returns hours remaining (negative = breached). */
+function slaHoursRemaining(offense: Offense): number {
+  const slaMap: Record<string, number> = {
+    critical: 8,
+    high:     24,
+    medium:   72,
+    low:      168,
+  };
+  const slaHours = slaMap[offense.severity?.toLowerCase()] ?? 72;
+  const created  = new Date(offense.createdAt).getTime();
+  const deadline = created + slaHours * 3_600_000;
+  return (deadline - Date.now()) / 3_600_000;
+}
+
+function formatSla(hours: number): { label: string; color: string } {
+  if (hours < 0)  return { label: `BREACHED ${Math.abs(hours).toFixed(1)}h`, color: "text-red-500" };
+  if (hours < 2)  return { label: `${(hours * 60).toFixed(0)}m left`, color: "text-red-400" };
+  if (hours < 8)  return { label: `${hours.toFixed(1)}h left`, color: "text-orange-400" };
+  return { label: `${hours.toFixed(0)}h left`, color: "text-green-400" };
+}
+
+/** Build 7-day timeline data bucketed by day-of-week */
+function buildTimeline(offenses: Offense[]) {
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const now  = new Date();
+  const buckets: Record<string, { label: string; critical: number; high: number; medium: number; low: number }> = {};
+
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    const key = d.toDateString();
+    buckets[key] = { label: days[d.getDay()], critical: 0, high: 0, medium: 0, low: 0 };
+  }
+
+  for (const o of offenses) {
+    const key = new Date(o.createdAt).toDateString();
+    if (buckets[key]) {
+      const sev = o.severity?.toLowerCase() as keyof typeof buckets[typeof key];
+      if (sev === "critical" || sev === "high" || sev === "medium" || sev === "low") {
+        buckets[key][sev]++;
+      }
+    }
+  }
+
+  return Object.values(buckets);
+}
+
+/** Compute mean time to detect: avg(createdAt - firstSeen) in hours */
+function computeMTTD(offenses: Offense[]): string {
+  const deltas = offenses
+    .filter((o) => o.firstSeen && o.createdAt)
+    .map((o) => (new Date(o.createdAt).getTime() - new Date(o.firstSeen).getTime()) / 3_600_000)
+    .filter((d) => d >= 0);
+  if (!deltas.length) return "N/A";
+  const avg = deltas.reduce((a, b) => a + b, 0) / deltas.length;
+  if (avg < 1) return `${(avg * 60).toFixed(0)}m`;
+  return `${avg.toFixed(1)}h`;
+}
+
+/** Aggregate offenses by category */
+function buildCategoryData(offenses: Offense[]) {
+  const counts: Record<string, { count: number; dominant: string; scores: number[] }> = {};
+  for (const o of offenses) {
+    const cat = o.category || "unknown";
+    if (!counts[cat]) counts[cat] = { count: 0, dominant: o.severity, scores: [] };
+    counts[cat].count++;
+    counts[cat].scores.push(o.riskScore ?? 0);
+  }
+  return Object.entries(counts)
+    .map(([name, d]) => ({
+      name,
+      count:  d.count,
+      fill:   severityColor(d.dominant),
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/** Analyst workload from assignedTo */
+function buildAnalystWorkload(offenses: Offense[]) {
+  const map: Record<string, number> = {};
+  for (const o of offenses) {
+    if (["open", "investigating"].includes(o.status?.toLowerCase())) {
+      const analyst = o.assignedTo || "__unassigned__";
+      map[analyst] = (map[analyst] ?? 0) + 1;
+    }
+  }
+  const entries = Object.entries(map).sort((a, b) => b[1] - a[1]);
+  const total   = entries.reduce((s, [, n]) => s + n, 0);
+  return { entries, total };
+}
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+function SkeletonCard({ height = "h-40" }: { height?: string }) {
+  return (
+    <Card className="border border-gray-200 dark:border-gray-700">
+      <CardContent className={`p-4 ${height}`}>
+        <Skeleton className="h-full w-full rounded-lg" />
+      </CardContent>
+    </Card>
+  );
+}
+
+function DataUnavailableBadge() {
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 border border-gray-300 dark:border-gray-600">
+      <AlertCircle className="h-3 w-3" /> Data unavailable
+    </span>
+  );
+}
+
+/** Single radial gauge for breach probability */
+function BreachGauge({
+  label,
+  pct,
+}: {
+  label: string;
+  pct: number;
+}) {
+  const color = probabilityColor(pct);
+  const data  = [{ name: label, value: pct, fill: color }];
+
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <div style={{ width: 110, height: 90 }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <RadialBarChart
+            cx="50%"
+            cy="80%"
+            innerRadius={30}
+            outerRadius={48}
+            startAngle={180}
+            endAngle={0}
+            data={data}
+          >
+            <RadialBar dataKey="value" cornerRadius={4} background={{ fill: "#1f2937" }} />
+          </RadialBarChart>
+        </ResponsiveContainer>
+      </div>
+      <p className="text-2xl font-black leading-none" style={{ color }}>
+        {pct.toFixed(0)}%
+      </p>
+      <p className="text-xs text-gray-500 dark:text-gray-400 text-center">{label}</p>
+    </div>
+  );
+}
+
+/** Custom tooltip for the area timeline */
+function TimelineTooltip({ active, payload, label }: { active?: boolean; payload?: { name: string; value: number; fill: string }[]; label?: string }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="bg-gray-900 border border-gray-700 rounded-lg p-3 text-xs shadow-xl">
+      <p className="font-semibold text-gray-200 mb-1">{label}</p>
+      {payload.map((p) => (
+        <div key={p.name} className="flex items-center gap-2 capitalize">
+          <span className="inline-block w-2 h-2 rounded-full" style={{ background: p.fill }} />
+          <span className="text-gray-400">{p.name}</span>
+          <span className="font-bold text-white ml-auto">{p.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
+
+export default function SocCommandCenter() {
+  const [, setLocation] = useLocation();
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
+
+  const refetchInterval = autoRefresh ? 15_000 : false;
+
+  // ── Data fetching ──────────────────────────────────────────────────────────
+
+  const {
+    data: offensesRaw,
+    isLoading: offensesLoading,
+    isError: offensesError,
+    dataUpdatedAt: offensesUpdatedAt,
+  } = useQuery<Offense[]>({
+    queryKey: ["/api/offenses"],
+    refetchInterval,
+    staleTime: 10_000,
+    retry: 1,
+  });
+
+  const {
+    data: attackChainsRaw,
+    isLoading: chainsLoading,
+    isError: chainsError,
+  } = useQuery<AttackChainsResponse>({
+    queryKey: ["/api/attack-chains/active"],
+    refetchInterval,
+    staleTime: 10_000,
+    retry: 1,
+  });
+
+  const {
+    data: breachData,
+    isLoading: breachLoading,
+    isError: breachError,
+  } = useQuery<BreachLikelihood>({
+    queryKey: ["/api/breach-likelihood"],
+    refetchInterval,
+    staleTime: 10_000,
+    retry: 1,
+  });
+
+  // Update last-refresh timestamp when data arrives
+  useMemo(() => {
+    if (offensesUpdatedAt) setLastRefresh(new Date(offensesUpdatedAt));
+  }, [offensesUpdatedAt]);
+
+  // ── Derived data ────────────────────────────────────────────────────────────
+
+  const offenses: Offense[] = offensesRaw ?? [];
+  const chains: AttackChain[] = attackChainsRaw?.chains ?? [];
+  const chainsTotal = attackChainsRaw?.total ?? chains.length;
+
+  const openOffenses  = offenses.filter((o) => o.status?.toLowerCase() === "open");
+  const criticalActive = offenses.filter(
+    (o) =>
+      o.severity?.toLowerCase() === "critical" &&
+      ["open", "investigating"].includes(o.status?.toLowerCase()),
+  );
+  const priorityQueue = offenses
+    .filter((o) => ["open", "investigating"].includes(o.status?.toLowerCase()))
+    .sort((a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0))
+    .slice(0, 15);
+
+  const timelineData    = useMemo(() => buildTimeline(offenses), [offenses]);
+  const categoryData    = useMemo(() => buildCategoryData(offenses), [offenses]);
+  const analystWorkload = useMemo(() => buildAnalystWorkload(offenses), [offenses]);
+  const mttd            = useMemo(() => computeMTTD(offenses), [offenses]);
+
+  const breach24h  = breachData?.probability24h ?? 0;
+  const breach4h   = breachData?.probability4h  ?? 0;
+  const breach1h   = breachData?.probability1h  ?? 0;
+  const factors    = breachData?.drivingFactors?.slice(0, 3) ?? [];
+
+  const handleManualRefresh = useCallback(() => setLastRefresh(new Date()), []);
+
+  const isInitialLoad = offensesLoading && !offensesRaw;
+
+  // ── Render ──────────────────────────────────────────────────────────────────
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+      {/* ── Navigation ── */}
+      <SIEMNavigation title="SOC Command Center" showRefresh={false}>
+        <div className="flex items-center gap-3">
+          {/* Live badge */}
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-green-500/10 border border-green-500/30">
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+            </span>
+            <span className="text-xs font-semibold text-green-400 tracking-wider">LIVE</span>
+          </div>
+
+          {/* Last refresh */}
+          <span className="text-xs text-gray-500 dark:text-gray-400">
+            Refreshed {timeAgo(lastRefresh.toISOString())}
+          </span>
+
+          {/* Auto-refresh toggle */}
+          <Button
+            size="sm"
+            variant={autoRefresh ? "default" : "outline"}
+            onClick={() => { setAutoRefresh((v) => !v); handleManualRefresh(); }}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${autoRefresh ? "animate-spin [animation-duration:3s]" : ""}`} />
+            {autoRefresh ? "Auto" : "Paused"}
+          </Button>
+        </div>
+      </SIEMNavigation>
+
+      <div className="container mx-auto px-4 py-6 space-y-6 max-w-[1600px]">
+
+        {/* ══ Top Metrics Row ══════════════════════════════════════════════════ */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+
+          {/* Open Offenses */}
+          <MetricCard
+            loading={isInitialLoad}
+            title="Open Offenses"
+            value={openOffenses.length}
+            icon={<AlertTriangle className="h-5 w-5" />}
+            colorClass={
+              openOffenses.some((o) => o.severity?.toLowerCase() === "critical")
+                ? "text-red-400"
+                : openOffenses.some((o) => o.severity?.toLowerCase() === "high")
+                ? "text-orange-400"
+                : "text-blue-400"
+            }
+            trend={openOffenses.length > 10 ? "up" : openOffenses.length < 5 ? "down" : "neutral"}
+            subtitle={`${criticalActive.length} critical`}
+            error={offensesError}
+          />
+
+          {/* Critical Active */}
+          <MetricCard
+            loading={isInitialLoad}
+            title="Critical Active"
+            value={criticalActive.length}
+            icon={<Zap className="h-5 w-5 text-red-400" />}
+            colorClass="text-red-400"
+            cardClass={criticalActive.length > 0 ? "border-red-500/40 bg-red-500/5" : ""}
+            trend={criticalActive.length > 3 ? "up" : "neutral"}
+            subtitle="needs immediate action"
+            error={offensesError}
+          />
+
+          {/* Breach Risk 24h */}
+          <MetricCard
+            loading={breachLoading && !breachData}
+            title="Breach Risk 24h"
+            value={`${breach24h.toFixed(0)}%`}
+            icon={<Shield className="h-5 w-5" />}
+            colorClass={
+              breach24h > 70 ? "text-red-400" : breach24h > 40 ? "text-orange-400" : "text-green-400"
+            }
+            trend={breach24h > 70 ? "up" : breach24h < 30 ? "down" : "neutral"}
+            subtitle={breachData?.riskLevel ?? "—"}
+            error={breachError}
+          />
+
+          {/* Active Attack Chains */}
+          <MetricCard
+            loading={chainsLoading && !attackChainsRaw}
+            title="Attack Chains"
+            value={chainsTotal}
+            icon={<Target className="h-5 w-5 text-purple-400" />}
+            colorClass={chainsTotal > 0 ? "text-purple-400" : "text-green-400"}
+            trend={chainsTotal > 2 ? "up" : "neutral"}
+            subtitle={chainsTotal === 0 ? "All clear" : "active chains"}
+            error={chainsError}
+          />
+
+          {/* MTTD */}
+          <MetricCard
+            loading={isInitialLoad}
+            title="Mean Time to Detect"
+            value={mttd}
+            icon={<Clock className="h-5 w-5 text-cyan-400" />}
+            colorClass="text-cyan-400"
+            trend="neutral"
+            subtitle="avg detection lag"
+            error={offensesError}
+          />
+        </div>
+
+        {/* ══ Two-Column Main Section ══════════════════════════════════════════ */}
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+
+          {/* Left column — 60% = 3/5 */}
+          <div className="lg:col-span-3 space-y-5">
+
+            {/* Offense Severity Timeline */}
+            <Card className="border border-gray-200 dark:border-gray-700">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <BarChart2 className="h-4 w-4 text-blue-400" />
+                    Offense Severity Timeline — Last 7 Days
+                  </CardTitle>
+                  {offensesError && <DataUnavailableBadge />}
+                </div>
+              </CardHeader>
+              <CardContent>
+                {isInitialLoad ? (
+                  <Skeleton className="h-48 w-full rounded-lg" />
+                ) : (
+                  <ResponsiveContainer width="100%" height={200}>
+                    <AreaChart data={timelineData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                      <defs>
+                        {(["critical", "high", "medium", "low"] as const).map((sev) => (
+                          <linearGradient key={sev} id={`grad-${sev}`} x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%"  stopColor={severityColor(sev)} stopOpacity={0.4} />
+                            <stop offset="95%" stopColor={severityColor(sev)} stopOpacity={0.05} />
+                          </linearGradient>
+                        ))}
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" opacity={0.4} />
+                      <XAxis dataKey="label" tick={{ fill: "#9ca3af", fontSize: 11 }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fill: "#9ca3af", fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                      <RechartsTooltip content={<TimelineTooltip />} />
+                      {(["low", "medium", "high", "critical"] as const).map((sev) => (
+                        <Area
+                          key={sev}
+                          type="monotone"
+                          dataKey={sev}
+                          stackId="1"
+                          stroke={severityColor(sev)}
+                          fill={`url(#grad-${sev})`}
+                          strokeWidth={1.5}
+                          dot={false}
+                        />
+                      ))}
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+                {/* Legend */}
+                <div className="flex gap-4 mt-2 justify-end flex-wrap">
+                  {(["critical", "high", "medium", "low"] as const).map((sev) => (
+                    <div key={sev} className="flex items-center gap-1.5 text-xs capitalize text-gray-400">
+                      <span className="inline-block w-3 h-2 rounded-sm" style={{ background: severityColor(sev) }} />
+                      {sev}
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Priority Queue */}
+            <Card className="border border-gray-200 dark:border-gray-700">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-orange-400" />
+                    Priority Queue — Unresolved Offenses
+                  </CardTitle>
+                  <div className="flex items-center gap-2">
+                    {offensesError && <DataUnavailableBadge />}
+                    <Badge variant="outline" className="text-xs">
+                      {priorityQueue.length} offense{priorityQueue.length !== 1 ? "s" : ""}
+                    </Badge>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                {isInitialLoad ? (
+                  <div className="p-4 space-y-3">
+                    {[1, 2, 3].map((i) => <Skeleton key={i} className="h-16 w-full rounded-lg" />)}
+                  </div>
+                ) : priorityQueue.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-12 text-center">
+                    <CheckCircle2 className="h-10 w-10 text-green-400 mb-3" />
+                    <p className="font-semibold text-green-400">All Clear</p>
+                    <p className="text-sm text-gray-500 mt-1">No open or investigating offenses</p>
+                  </div>
+                ) : (
+                  <div className="max-h-[460px] overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
+                    {priorityQueue.map((offense) => {
+                      const sla     = slaHoursRemaining(offense);
+                      const slaFmt  = formatSla(sla);
+                      const score   = offense.riskScore ?? 0;
+
+                      return (
+                        <div
+                          key={offense.id}
+                          className="flex items-stretch gap-0 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer transition-colors"
+                          onClick={() => setLocation(`/offenses/${offense.id}`)}
+                        >
+                          {/* Severity strip */}
+                          <div
+                            className="w-1 flex-shrink-0 rounded-l"
+                            style={{ background: severityColor(offense.severity) }}
+                          />
+                          <div className="flex-1 px-4 py-3 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="font-semibold text-sm text-gray-900 dark:text-gray-100 truncate leading-tight">
+                                {offense.title}
+                              </p>
+                              <div className="flex items-center gap-1.5 flex-shrink-0">
+                                <Badge className={`text-xs border ${severityBg(offense.severity)} capitalize`}>
+                                  {offense.severity}
+                                </Badge>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 mt-1 flex-wrap">
+                              <span className="text-xs text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded capitalize">
+                                {offense.category}
+                              </span>
+                              {offense.source && (
+                                <span className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[140px]">
+                                  {offense.source}
+                                </span>
+                              )}
+                              <span className={`text-xs font-medium ml-auto ${slaFmt.color}`}>
+                                SLA: {slaFmt.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 mt-2">
+                              <span className="text-xs text-gray-500 w-14 flex-shrink-0">Risk {score}</span>
+                              <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${riskScoreColor(score)}`}
+                                  style={{ width: `${score}%` }}
+                                />
+                              </div>
+                              <ChevronRight className="h-3.5 w-3.5 text-gray-400 flex-shrink-0" />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Right column — 40% = 2/5 */}
+          <div className="lg:col-span-2 space-y-5">
+
+            {/* Breach Likelihood Gauges */}
+            <Card className="border border-gray-200 dark:border-gray-700">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <Shield className="h-4 w-4 text-red-400" />
+                    Breach Likelihood
+                  </CardTitle>
+                  {breachError && <DataUnavailableBadge />}
+                </div>
+              </CardHeader>
+              <CardContent>
+                {(breachLoading && !breachData) ? (
+                  <Skeleton className="h-32 w-full rounded-lg" />
+                ) : breachError && !breachData ? (
+                  <div className="flex flex-col items-center py-8 text-center text-gray-500">
+                    <AlertCircle className="h-8 w-8 mb-2 text-gray-400" />
+                    <p className="text-sm">Breach likelihood data unavailable</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex justify-around items-end py-2">
+                      <BreachGauge label="1 Hour"   pct={breach1h}  />
+                      <BreachGauge label="4 Hours"  pct={breach4h}  />
+                      <BreachGauge label="24 Hours" pct={breach24h} />
+                    </div>
+                    {factors.length > 0 && (
+                      <div className="mt-4 border-t border-gray-100 dark:border-gray-800 pt-3 space-y-2">
+                        <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">
+                          Top Driving Factors
+                        </p>
+                        {factors.map((f, i) => (
+                          <div key={i} className="space-y-0.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-gray-700 dark:text-gray-300 font-medium truncate max-w-[70%]">
+                                {f.name}
+                              </span>
+                              <span className="text-gray-500 dark:text-gray-400 font-mono">
+                                w:{(f.weight * 100).toFixed(0)}%
+                              </span>
+                            </div>
+                            <div className="h-1 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-orange-500 to-red-500"
+                                style={{ width: `${Math.min(f.value * 100, 100)}%` }}
+                              />
+                            </div>
+                            {f.description && (
+                              <p className="text-xs text-gray-400 leading-tight">{f.description}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Active Attack Chains */}
+            <Card className="border border-gray-200 dark:border-gray-700">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <Target className="h-4 w-4 text-purple-400" />
+                    Active Attack Chains
+                  </CardTitle>
+                  <div className="flex items-center gap-2">
+                    {chainsError && <DataUnavailableBadge />}
+                    <Badge variant="outline" className="text-xs">{chainsTotal} active</Badge>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                {(chainsLoading && !attackChainsRaw) ? (
+                  <div className="p-4 space-y-3">
+                    <Skeleton className="h-14 w-full rounded-lg" />
+                    <Skeleton className="h-14 w-full rounded-lg" />
+                  </div>
+                ) : chains.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-10 text-center">
+                    <CheckCircle2 className="h-10 w-10 text-green-400 mb-3" />
+                    <p className="font-semibold text-green-400">No Active Chains</p>
+                    <p className="text-sm text-gray-500 mt-1">No kill chains detected</p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-gray-100 dark:divide-gray-800 max-h-[360px] overflow-y-auto">
+                    {chains.slice(0, 10).map((chain) => {
+                      const chainName    = chain.name ?? chain.title ?? chain.chainName ?? `Chain ${chain.id.slice(0, 8)}`;
+                      const started      = chain.firstAlertAt ?? chain.startedAt ?? chain.firstObservedAt ?? chain.createdAt;
+                      const stage        = chain.stage ?? Math.round((chain.killChainProgress ?? 0) * 7 / 100);
+                      const stageCount   = chain.stageCount ?? 7;
+                      const pct          = stageCount > 0 ? Math.round((stage / stageCount) * 100) : 0;
+                      const assetCount   = chain.affectedAssets ?? chain.targetAssets?.length ?? 0;
+
+                      return (
+                        <div key={chain.id} className="px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="font-semibold text-sm text-gray-900 dark:text-gray-100 truncate leading-tight">
+                              {chainName}
+                            </p>
+                            <Badge className={`text-xs border flex-shrink-0 ${severityBg(chain.severity)} capitalize`}>
+                              {chain.severity}
+                            </Badge>
+                          </div>
+                          <div className="mt-2 space-y-1.5">
+                            <div className="flex items-center gap-2 text-xs text-gray-500">
+                              <span>Stage {stage}/{stageCount}</span>
+                              <div className="flex-1 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-gradient-to-r from-purple-500 to-red-500"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <span className="font-mono">{pct}%</span>
+                            </div>
+                            <div className="flex items-center justify-between text-xs text-gray-500">
+                              <span>{assetCount > 0 ? `${assetCount} asset${assetCount !== 1 ? "s" : ""}` : "No assets"}</span>
+                              <span>{timeAgo(started)}</span>
+                            </div>
+                          </div>
+                          <div className="mt-2">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-6 text-xs px-2"
+                              onClick={() => setLocation("/attack-chains")}
+                            >
+                              View
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+
+        {/* ══ Bottom Full-Width Section ════════════════════════════════════════ */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+          {/* Attack Source Table */}
+          <Card className="border border-gray-200 dark:border-gray-700">
+            <CardHeader className="pb-2">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-orange-400" />
+                  Attack Source Intelligence
+                </CardTitle>
+                {offensesError && <DataUnavailableBadge />}
+              </div>
+            </CardHeader>
+            <CardContent className="p-0">
+              <AttackSourceTable offenses={offenses} loading={isInitialLoad} />
+            </CardContent>
+          </Card>
+
+          {/* Category Breakdown */}
+          <Card className="border border-gray-200 dark:border-gray-700">
+            <CardHeader className="pb-2">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-blue-400" />
+                  Offense Category Breakdown
+                </CardTitle>
+                {offensesError && <DataUnavailableBadge />}
+              </div>
+            </CardHeader>
+            <CardContent>
+              {isInitialLoad ? (
+                <Skeleton className="h-48 w-full rounded-lg" />
+              ) : categoryData.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-10 text-gray-500">
+                  <BarChart2 className="h-8 w-8 mb-2 text-gray-400" />
+                  <p className="text-sm">No offense data to display</p>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height={220}>
+                  <BarChart
+                    data={categoryData.slice(0, 10)}
+                    layout="vertical"
+                    margin={{ top: 0, right: 16, left: 8, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#374151" opacity={0.3} horizontal={false} />
+                    <XAxis type="number" tick={{ fill: "#9ca3af", fontSize: 10 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={90}
+                      tick={{ fill: "#9ca3af", fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(v: string) => v.replace(/_/g, " ").slice(0, 14)}
+                    />
+                    <RechartsTooltip
+                      contentStyle={{ background: "#111827", border: "1px solid #374151", borderRadius: 8 }}
+                      labelStyle={{ color: "#e5e7eb", fontWeight: 600 }}
+                      itemStyle={{ color: "#9ca3af" }}
+                    />
+                    <Bar dataKey="count" radius={[0, 4, 4, 0]} maxBarSize={18}>
+                      {categoryData.slice(0, 10).map((entry, idx) => (
+                        <Cell key={idx} fill={entry.fill} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* ══ Analyst Workload Strip ══════════════════════════════════════════ */}
+        <Card className="border border-gray-200 dark:border-gray-700">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold flex items-center gap-2">
+              <Users className="h-4 w-4 text-cyan-400" />
+              Analyst Workload
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {isInitialLoad ? (
+              <Skeleton className="h-10 w-full rounded-lg" />
+            ) : (
+              <AnalystWorkloadStrip workload={analystWorkload} />
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ─── Metric Card ──────────────────────────────────────────────────────────────
+
+interface MetricCardProps {
+  loading: boolean;
+  title: string;
+  value: string | number;
+  icon: React.ReactNode;
+  colorClass: string;
+  cardClass?: string;
+  trend: "up" | "down" | "neutral";
+  subtitle: string;
+  error: boolean;
+}
+
+function MetricCard({
+  loading,
+  title,
+  value,
+  icon,
+  colorClass,
+  cardClass = "",
+  trend,
+  subtitle,
+  error,
+}: MetricCardProps) {
+  const TrendIcon =
+    trend === "up"   ? <TrendingUp   className="h-4 w-4 text-red-400" /> :
+    trend === "down" ? <TrendingDown className="h-4 w-4 text-green-400" /> :
+                       <Minus         className="h-4 w-4 text-gray-400" />;
+
+  if (loading) return <SkeletonCard height="h-28" />;
+
+  return (
+    <Card className={`border border-gray-200 dark:border-gray-700 ${cardClass}`}>
+      <CardContent className="p-4">
+        <div className="flex items-start justify-between">
+          <div className={colorClass}>{icon}</div>
+          <div className="flex items-center gap-1">
+            {error && <DataUnavailableBadge />}
+            {TrendIcon}
+          </div>
+        </div>
+        <p className={`text-3xl font-black mt-2 leading-none ${colorClass}`}>
+          {String(value)}
+        </p>
+        <p className="text-xs font-semibold text-gray-600 dark:text-gray-300 mt-1">{title}</p>
+        <p className="text-xs text-gray-500 dark:text-gray-400 capitalize mt-0.5 truncate">{subtitle}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Attack Source Table ──────────────────────────────────────────────────────
+
+interface SourceRow {
+  rank: number;
+  source: string;
+  type: string;
+  count: number;
+  severity: string;
+  lastSeen: string;
+}
+
+function AttackSourceTable({ offenses, loading }: { offenses: Offense[]; loading: boolean }) {
+  const rows: SourceRow[] = useMemo(() => {
+    const map: Record<string, { count: number; severity: string; lastSeen: string; type: string }> = {};
+    for (const o of offenses) {
+      const src = o.source;
+      if (!src) continue;
+      if (!map[src]) {
+        map[src] = { count: 0, severity: o.severity, lastSeen: o.lastUpdated ?? o.createdAt, type: o.category ?? "unknown" };
+      }
+      map[src].count++;
+      if (new Date(o.lastUpdated ?? o.createdAt) > new Date(map[src].lastSeen)) {
+        map[src].lastSeen = o.lastUpdated ?? o.createdAt;
+      }
+    }
+    return Object.entries(map)
+      .sort((a, b) => b[1].count - a[1].count)
+      .slice(0, 10)
+      .map(([source, d], i) => ({
+        rank:     i + 1,
+        source,
+        type:     d.type,
+        count:    d.count,
+        severity: d.severity,
+        lastSeen: d.lastSeen,
+      }));
+  }, [offenses]);
+
+  if (loading) {
+    return (
+      <div className="p-4 space-y-2">
+        {[1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-8 w-full rounded" />)}
+      </div>
+    );
+  }
+
+  if (rows.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center py-12 text-center text-gray-500">
+        <Activity className="h-8 w-8 mb-2 text-gray-400" />
+        <p className="text-sm font-medium">No attack source data</p>
+        <p className="text-xs mt-1">Populate offense sources to see intelligence</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="border-b border-gray-100 dark:border-gray-800">
+            {["#", "Source", "Type", "Count", "Severity", "Last Seen"].map((h) => (
+              <th key={h} className="px-3 py-2 text-left font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-50 dark:divide-gray-800/60">
+          {rows.map((row) => (
+            <tr key={row.source} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
+              <td className="px-3 py-2 font-mono text-gray-400">{row.rank}</td>
+              <td className="px-3 py-2 font-mono text-gray-700 dark:text-gray-300 max-w-[140px] truncate">{row.source}</td>
+              <td className="px-3 py-2 capitalize text-gray-500">{row.type}</td>
+              <td className="px-3 py-2 font-bold text-gray-800 dark:text-gray-200">{row.count}</td>
+              <td className="px-3 py-2">
+                <Badge className={`text-xs border ${severityBg(row.severity)} capitalize`}>{row.severity}</Badge>
+              </td>
+              <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{timeAgo(row.lastSeen)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ─── Analyst Workload Strip ───────────────────────────────────────────────────
+
+function AnalystWorkloadStrip({
+  workload,
+}: {
+  workload: { entries: [string, number][]; total: number };
+}) {
+  const { entries, total } = workload;
+
+  if (total === 0) {
+    return (
+      <div className="flex items-center gap-2 text-sm text-gray-500">
+        <CheckCircle2 className="h-4 w-4 text-green-400" />
+        No active offense assignments
+      </div>
+    );
+  }
+
+  const maxCount = Math.max(...entries.map(([, n]) => n), 1);
+
+  return (
+    <div className="flex flex-wrap gap-3 items-end">
+      {entries.map(([analyst, count]) => {
+        const label = analyst === "__unassigned__" ? "Unassigned" : analyst;
+        const pct   = Math.round((count / maxCount) * 100);
+        const isUnassigned = analyst === "__unassigned__";
+
+        return (
+          <div key={analyst} className="flex flex-col items-center gap-1 min-w-[70px]">
+            <div className="text-xs font-bold text-gray-700 dark:text-gray-200">{count}</div>
+            <div className="w-full h-12 bg-gray-100 dark:bg-gray-800 rounded-t-md flex items-end overflow-hidden">
+              <div
+                className={`w-full rounded-t-md transition-all ${isUnassigned ? "bg-gray-400 dark:bg-gray-600" : "bg-blue-500"}`}
+                style={{ height: `${pct}%` }}
+              />
+            </div>
+            <div
+              className={`text-xs text-center leading-tight truncate w-full ${
+                isUnassigned ? "text-gray-500" : "text-gray-700 dark:text-gray-300"
+              }`}
+              title={label}
+            >
+              {label.length > 10 ? label.slice(0, 9) + "…" : label}
+            </div>
+          </div>
+        );
+      })}
+      <div className="ml-auto text-xs text-gray-400 self-center">
+        {total} total open
+      </div>
+    </div>
+  );
+}
