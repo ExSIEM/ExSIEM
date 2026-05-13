@@ -205,6 +205,75 @@ The uninstaller creates a final database backup before removing data (unless `--
 
 ---
 
+## AI Harness — Hardware-Aware Adaptive Model Routing
+
+ExSIEM v0.8.3 ships a full AI control plane that detects your hardware at startup, selects the smallest capable model for each security task, escalates automatically when confidence is too low, and learns from analyst corrections over time.
+
+### Hardware Tier Classification
+
+The harness reads CPU, RAM, GPU vendor, VRAM (via `nvidia-smi`/`rocm-smi`), and multi-GPU topology to assign one of six tiers:
+
+| Tier | Condition | Typical Hardware |
+|---|---|---|
+| `cpu_small` | No GPU detected | Cloud VMs, containers, laptops |
+| `gpu_small` | GPU with 6–12 GB VRAM | RTX 3060/3070, GTX 1080 Ti |
+| `gpu_medium` | GPU with 13–24 GB VRAM | RTX 4080/4090, Intel Arc A770 |
+| `gpu_large` | GPU with 25–55 GB VRAM | A100 40 GB, L40 48 GB |
+| `enterprise_large` | GPU >55 GB VRAM or multi-GPU | H100 80 GB, dual A100, NVLink |
+| `remote_managed` | Cloud API only (no local model) | Always reachable regardless of local tier |
+
+### Small-First Routing
+
+Every AI task (log parsing, severity scoring, MITRE mapping, attack-chain reasoning, executive summary, …) has a routing policy with a minimum tier, preferred tier, confidence threshold, and escalation rules. The router:
+
+1. Selects the **smallest compatible model** on the current hardware
+2. Validates output (JSON schema + confidence score extraction)
+3. If confidence < threshold or output is invalid → retries once with a stricter schema prompt
+4. If still insufficient → escalates to the next tier model
+5. Writes a full audit row to `ai_inference_events` (escalation chain, latency, confidence)
+
+### Dashboard
+
+Navigate to `/ai-harness` in the UI to see:
+- Detected hardware profile and tier badge
+- Per-task routing policy table (strategy, min/max tier, confidence threshold)
+- 24h performance metrics (total inferences, escalation rate, avg confidence/latency)
+- Analyst feedback stats and pending improvement recommendations
+
+### Mock Hardware (Testing & CI)
+
+Override detected hardware without touching nvidia-smi:
+
+```bash
+# Simulate an enterprise H100 80 GB server
+EXSIEM_HARDWARE_TIER_OVERRIDE=enterprise_large npm run dev
+
+# Simulate a specific GPU by VRAM
+EXSIEM_MOCK_GPU_VRAM_GB=40 npm run dev          # → gpu_large (A100 40 GB)
+EXSIEM_MOCK_GPU_VRAM_GB=16 npm run dev          # → gpu_medium (RTX 4080)
+
+# Simulate multi-GPU (always → enterprise_large)
+EXSIEM_MOCK_GPU_COUNT=2 EXSIEM_MOCK_GPU_VRAM_GB=40 npm run dev
+
+# Run hardware simulation test suite (94 assertions, no DB needed)
+npx tsx tests/harness-hardware.test.ts
+```
+
+### Analyst Feedback Loop
+
+After any AI-assisted analysis, analysts can rate results (correct / partial / incorrect) via `POST /api/ai/harness/feedback`. The system accumulates feedback and automatically generates improvement recommendations:
+
+| Pattern | Recommendation | Threshold |
+|---|---|---|
+| >30% incorrect for a model+task | Use stronger model | 10 events |
+| >50% false positives for a task | Add context (known-benign patterns) | 10 events |
+| Small model achieves ≥95% correct | Use weaker model (save compute) | 20 events |
+| Repeated invalid JSON from a model | Revise prompt for that task | 5 health events |
+
+View and approve/reject recommendations at `/ai-harness` or via `GET /api/ai/harness/recommendations`.
+
+---
+
 ## Development Setup
 
 ```bash
