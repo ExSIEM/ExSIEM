@@ -77,6 +77,7 @@ import SupportPage from "@/pages/support";
 import LicensePage from "@/pages/license";
 import PurpleTeam from "@/pages/purple-team";
 import SocCommandCenter from "@/pages/soc-command-center";
+import AppShell from "@/components/AppShell";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -143,6 +144,7 @@ function Router() {
 
   return (
     <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
+    <AppShell>
     <Switch>
       <Route path="/" component={Home} />
       <Route path="/dashboard" component={UnifiedDashboard} />
@@ -221,6 +223,7 @@ function Router() {
       <Route path="/license" component={LicensePage} />
       <Route component={NotFound} />
     </Switch>
+    </AppShell>
     </WebSocketProvider>
   );
 }

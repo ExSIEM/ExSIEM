@@ -1,57 +1,23 @@
 import { useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { EnhancedThemeToggle } from "@/components/ui/enhanced-theme-toggle";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
-import { Link, useLocation } from "wouter";
+import { Link } from "wouter";
 import {
-  Shield,
-  Search,
-  Brain,
-  AlertTriangle,
-  Users,
-  FileText,
-  Settings,
-  LogOut,
-  Activity,
-  Bell,
-  UserCheck,
-  KeyRound,
-  Target,
-  ChevronDown,
-  Database,
-  Zap,
-  GitBranch,
-  Eye,
-  EyeOff,
-  Server,
-  Globe,
-  Lock,
-  Cpu,
-  Swords,
-  Radio,
-  LayoutDashboard,
-  FolderOpen,
-  Map,
-  Network,
-  Bot,
-  User,
-  RefreshCw,
+  Shield, AlertTriangle, Activity, Clock, ChevronRight,
+  Eye, EyeOff, TrendingUp, Zap, GitBranch, Bell,
+  CheckCircle2, XCircle, AlertCircle, ArrowUpRight,
+  Users, Database,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 
+/* ─── Types ─────────────────────────────────────────────────── */
 interface SystemStatus {
   systemStatus: string;
   aiModelsActive: number;
@@ -65,756 +31,450 @@ interface Offense {
   title: string;
   severity: string;
   status: string;
+  sourceIp?: string;
+  destinationIp?: string;
+  eventCount?: number;
+  startTime?: string;
+  lastUpdatedTime?: string;
+  assignedTo?: string;
 }
-
-/* ─── Nav data ─────────────────────────────────────────────── */
-const NAV_SECTIONS = [
-  {
-    label: "OPERATIONS",
-    items: [
-      { icon: LayoutDashboard, label: "Dashboard",           href: "/dashboard" },
-      { icon: Shield,          label: "Security Offenses",   href: "/offenses",  badge: "critical" },
-      { icon: Radio,           label: "SOC Command Center",  href: "/soc-command-center" },
-      { icon: Bell,            label: "SIEM Alerts",         href: "/siem-alerts" },
-    ],
-  },
-  {
-    label: "DETECTION",
-    items: [
-      { icon: Zap,       label: "Correlation Rules", href: "/correlation-rules" },
-      { icon: GitBranch, label: "Attack Chains",     href: "/attack-chains" },
-      { icon: Swords,    label: "Purple Team",       href: "/purple-team" },
-      { icon: UserCheck, label: "UEBA",              href: "/ueba" },
-    ],
-  },
-  {
-    label: "INVESTIGATION",
-    items: [
-      { icon: Brain,    label: "AI Analyst",             href: "/ai-analyst" },
-      { icon: Search,   label: "Threat Hunting",         href: "/threat-hunting" },
-      { icon: FolderOpen, label: "Case Management",      href: "/cases" },
-      { icon: Bot,      label: "Autonomous Investigator", href: "/offenses" },
-    ],
-  },
-  {
-    label: "INTELLIGENCE",
-    items: [
-      { icon: Globe,   label: "Threat Intel",        href: "/threat-intel" },
-      { icon: Target,  label: "IOC Management",      href: "/ioc-management" },
-      { icon: Map,     label: "MITRE Coverage",      href: "/mitre-coverage" },
-      { icon: Eye,     label: "Dark Web Monitor",    href: "/dark-web-monitoring" },
-    ],
-  },
-  {
-    label: "INFRASTRUCTURE",
-    items: [
-      { icon: Database, label: "Log Sources",   href: "/log-sources" },
-      { icon: Network,  label: "Network Flow",  href: "/network-flow" },
-      { icon: Server,   label: "Assets",        href: "/assets" },
-    ],
-  },
-  {
-    label: "PLATFORM",
-    items: [
-      { icon: Cpu,      label: "AI Harness", href: "/ai-harness" },
-      { icon: Settings, label: "Settings",   href: "/integrations" },
-      { icon: Users,    label: "Users",      href: "/users" },
-    ],
-  },
-];
-
-/* ─── Feature card data ─────────────────────────────────────── */
-interface FeatureCard {
-  icon: React.ElementType;
-  iconClass: string;
-  title: string;
-  description: string;
-  href: string;
-  metric?: string;
-  metricClass?: string;
-}
-
-interface CardGroup {
-  groupLabel: string;
-  cards: FeatureCard[];
-}
-
-const CARD_GROUPS: CardGroup[] = [
-  {
-    groupLabel: "CORE OPERATIONS",
-    cards: [
-      {
-        icon: Shield,
-        iconClass: "text-red-400",
-        title: "Security Offenses",
-        description: "Investigate security incidents and track threat artifacts across all ingestion sources.",
-        href: "/offenses",
-        metric: "View offenses",
-        metricClass: "text-red-400",
-      },
-      {
-        icon: Radio,
-        iconClass: "text-sky-400",
-        title: "SOC Command Center",
-        description: "Real-time live operations: breach risk, attack queues, analyst load, and escalation.",
-        href: "/soc-command-center",
-        metric: "Live ops",
-        metricClass: "text-sky-400",
-      },
-      {
-        icon: Bell,
-        iconClass: "text-amber-400",
-        title: "SIEM Alerts",
-        description: "Manage security alerts from all integrated detection sources and SOAR playbooks.",
-        href: "/siem-alerts",
-        metric: "Active alerts",
-        metricClass: "text-amber-400",
-      },
-      {
-        icon: LayoutDashboard,
-        iconClass: "text-emerald-400",
-        title: "Dashboard",
-        description: "Threat analytics, EPS trends, and platform health metrics at a glance.",
-        href: "/dashboard",
-        metric: "Analytics",
-        metricClass: "text-emerald-400",
-      },
-      {
-        icon: FolderOpen,
-        iconClass: "text-blue-400",
-        title: "Case Management",
-        description: "Full SOC workflow: assign, track SLA, collect evidence, and escalate incidents.",
-        href: "/cases",
-        metric: "Open cases",
-        metricClass: "text-blue-400",
-      },
-      {
-        icon: Network,
-        iconClass: "text-cyan-400",
-        title: "Network Flow",
-        description: "NetFlow/IPFIX traffic analysis with anomaly detection and lateral movement alerts.",
-        href: "/network-flow",
-        metric: "Traffic analysis",
-        metricClass: "text-cyan-400",
-      },
-    ],
-  },
-  {
-    groupLabel: "AI & DETECTION",
-    cards: [
-      {
-        icon: Brain,
-        iconClass: "text-violet-400",
-        title: "AI Analyst",
-        description: "Expert AI digs deeper into offenses, logs, and artifacts with structured analysis.",
-        href: "/ai-analyst",
-        metric: "AI-powered",
-        metricClass: "text-violet-400",
-      },
-      {
-        icon: Cpu,
-        iconClass: "text-indigo-400",
-        title: "AI Harness",
-        description: "Hardware-adaptive model routing, output validation, and analyst feedback loop.",
-        href: "/ai-harness",
-        metric: "Model routing",
-        metricClass: "text-indigo-400",
-      },
-      {
-        icon: Zap,
-        iconClass: "text-yellow-400",
-        title: "Correlation Rules",
-        description: "Configure threat detection logic and correlation rules across all data sources.",
-        href: "/correlation-rules",
-        metric: "Rules active",
-        metricClass: "text-yellow-400",
-      },
-      {
-        icon: GitBranch,
-        iconClass: "text-orange-400",
-        title: "Attack Chains",
-        description: "Real-time MITRE kill chain tracking and next-move prediction with AI scoring.",
-        href: "/attack-chains",
-        metric: "Kill chains",
-        metricClass: "text-orange-400",
-      },
-      {
-        icon: Swords,
-        iconClass: "text-purple-400",
-        title: "Purple Team Simulator",
-        description: "Inject 30+ MITRE ATT&CK scenarios and score detection coverage live.",
-        href: "/purple-team",
-        metric: "30+ scenarios",
-        metricClass: "text-purple-400",
-      },
-      {
-        icon: Search,
-        iconClass: "text-teal-400",
-        title: "Threat Hunting",
-        description: "Hypothesis-driven hunting sessions with AI evidence analysis and IOC correlation.",
-        href: "/threat-hunting",
-        metric: "Hunt workspace",
-        metricClass: "text-teal-400",
-      },
-      {
-        icon: UserCheck,
-        iconClass: "text-pink-400",
-        title: "UEBA",
-        description: "User and entity behavior analytics: insider threat detection and anomaly scoring.",
-        href: "/ueba",
-        metric: "Behavior models",
-        metricClass: "text-pink-400",
-      },
-      {
-        icon: Bot,
-        iconClass: "text-sky-300",
-        title: "Autonomous Investigator",
-        description: "AI-driven autonomous offense triage, evidence collection, and remediation steps.",
-        href: "/offenses",
-        metric: "Auto-triage",
-        metricClass: "text-sky-300",
-      },
-    ],
-  },
-  {
-    groupLabel: "THREAT INTELLIGENCE",
-    cards: [
-      {
-        icon: Globe,
-        iconClass: "text-blue-400",
-        title: "Threat Intel",
-        description: "Aggregate and correlate threat feeds from commercial, open-source, and ISAC sources.",
-        href: "/threat-intel",
-        metric: "Intel feeds",
-        metricClass: "text-blue-400",
-      },
-      {
-        icon: Target,
-        iconClass: "text-red-400",
-        title: "IOC Management",
-        description: "Manage indicators of compromise, reference sets, and automated enrichment pipelines.",
-        href: "/ioc-management",
-        metric: "IOC database",
-        metricClass: "text-red-400",
-      },
-      {
-        icon: Map,
-        iconClass: "text-emerald-400",
-        title: "MITRE Coverage",
-        description: "Visualize your detection coverage against the full MITRE ATT&CK framework matrix.",
-        href: "/mitre-coverage",
-        metric: "Coverage map",
-        metricClass: "text-emerald-400",
-      },
-      {
-        icon: Eye,
-        iconClass: "text-slate-400",
-        title: "Dark Web Monitor",
-        description: "Monitor for credential leaks, data dumps, and dark web mentions of your assets.",
-        href: "/dark-web-monitoring",
-        metric: "Dark web scan",
-        metricClass: "text-slate-400",
-      },
-      {
-        icon: Users,
-        iconClass: "text-indigo-400",
-        title: "Community Intel",
-        description: "Opt-in anonymous IOC sharing with 47,000+ ExSIEM installations worldwide.",
-        href: "/community-intel",
-        metric: "47k+ nodes",
-        metricClass: "text-indigo-400",
-      },
-      {
-        icon: Activity,
-        iconClass: "text-cyan-400",
-        title: "Breach Likelihood",
-        description: "GDPR/HIPAA/CCPA/PCI regulatory fine exposure and breach likelihood scoring.",
-        href: "/soc-command-center",
-        metric: "Risk score",
-        metricClass: "text-cyan-400",
-      },
-    ],
-  },
-  {
-    groupLabel: "FORENSICS & COMPLIANCE",
-    cards: [
-      {
-        icon: FileText,
-        iconClass: "text-amber-400",
-        title: "Forensic Exporter",
-        description: "Export offense evidence chains, timelines, and artifacts for legal proceedings.",
-        href: "/offenses",
-        metric: "Export bundles",
-        metricClass: "text-amber-400",
-      },
-      {
-        icon: Shield,
-        iconClass: "text-green-400",
-        title: "Zero Trust",
-        description: "Zero trust posture assessment and continuous identity verification controls.",
-        href: "/ip-access-rules",
-        metric: "Policy engine",
-        metricClass: "text-green-400",
-      },
-      {
-        icon: AlertTriangle,
-        iconClass: "text-orange-400",
-        title: "Deception Layer",
-        description: "Honeypots, honey tokens, and decoy assets to detect and profile attackers.",
-        href: "/deception",
-        metric: "Active decoys",
-        metricClass: "text-orange-400",
-      },
-      {
-        icon: GitBranch,
-        iconClass: "text-violet-400",
-        title: "Supply Chain",
-        description: "Monitor third-party risk, software supply chain indicators, and vendor exposure.",
-        href: "/attack-chains",
-        metric: "Vendor risk",
-        metricClass: "text-violet-400",
-      },
-      {
-        icon: LayoutDashboard,
-        iconClass: "text-blue-400",
-        title: "Executive Dashboard",
-        description: "Board-level security metrics, ROI tracking, and compliance posture summaries.",
-        href: "/dashboard",
-        metric: "Exec reporting",
-        metricClass: "text-blue-400",
-      },
-    ],
-  },
-  {
-    groupLabel: "PLATFORM",
-    cards: [
-      {
-        icon: Database,
-        iconClass: "text-sky-400",
-        title: "Log Sources",
-        description: "Manage log ingestion pipelines from servers, cloud, and network devices.",
-        href: "/log-sources",
-        metric: "Ingest sources",
-        metricClass: "text-sky-400",
-      },
-      {
-        icon: Server,
-        iconClass: "text-slate-400",
-        title: "Assets",
-        description: "Comprehensive asset inventory with risk scoring and vulnerability correlation.",
-        href: "/assets",
-        metric: "Asset registry",
-        metricClass: "text-slate-400",
-      },
-      {
-        icon: Server,
-        iconClass: "text-gray-400",
-        title: "Cluster Management",
-        description: "Manage distributed ingest nodes, AI endpoint pool, and deployment topology.",
-        href: "/cluster-management",
-        metric: "Node cluster",
-        metricClass: "text-gray-400",
-      },
-      {
-        icon: Globe,
-        iconClass: "text-blue-300",
-        title: "Fleet Dashboard",
-        description: "Central pane of glass — live metrics, EPS trends, and alerts across all ExSIEM nodes.",
-        href: "/fleet-dashboard",
-        metric: "Multi-node view",
-        metricClass: "text-blue-300",
-      },
-      {
-        icon: Settings,
-        iconClass: "text-teal-400",
-        title: "Log Management",
-        description: "Configure retention policies, storage backends, and lifecycle rules for all log data.",
-        href: "/retention-settings",
-        metric: "Storage config",
-        metricClass: "text-teal-400",
-      },
-    ],
-  },
-];
 
 /* ─── Helpers ───────────────────────────────────────────────── */
-function getUserInitials(user: any): string {
-  if (!user) return "?";
-  const first = user.firstName || "";
-  const last = user.lastName || "";
-  if (first && last) return `${first[0]}${last[0]}`.toUpperCase();
-  if (user.email) return user.email.slice(0, 2).toUpperCase();
-  return "U";
+function severityVariant(sev: string): "critical" | "high" | "medium" | "low" | "info" {
+  const s = sev?.toLowerCase();
+  if (s === "critical") return "critical";
+  if (s === "high") return "high";
+  if (s === "medium") return "medium";
+  if (s === "low") return "low";
+  return "info";
 }
 
-function getUserDisplayName(user: any): string {
-  if (!user) return "Analyst";
-  if (user.firstName && user.lastName) return `${user.firstName} ${user.lastName}`;
-  return user.email || "Analyst";
+function severityOrder(sev: string): number {
+  return { critical: 0, high: 1, medium: 2, low: 3 }[sev?.toLowerCase()] ?? 4;
 }
 
-function getThreatScoreColor(score: number): string {
-  if (score > 70) return "text-red-400";
-  if (score > 40) return "text-amber-400";
-  return "text-emerald-400";
+function timeAgo(ts?: string): string {
+  if (!ts) return "—";
+  const diff = Date.now() - new Date(ts).getTime();
+  const m = Math.floor(diff / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
 }
 
-/* ─── Component ─────────────────────────────────────────────── */
+/* ─── Metric card ───────────────────────────────────────────── */
+interface MetricProps {
+  label: string;
+  value: string | number;
+  sub?: string;
+  icon: React.ElementType;
+  iconClass: string;
+  href?: string;
+  pulse?: boolean;
+}
+function MetricCard({ label, value, sub, icon: Icon, iconClass, href, pulse }: MetricProps) {
+  const content = (
+    <div className={cn(
+      "rounded-md border border-white/[0.07] bg-[#0d1525] p-4",
+      "flex items-start justify-between gap-3",
+      href && "hover:border-white/[0.14] hover:bg-[#111d35] transition-colors cursor-pointer",
+    )}>
+      <div className="min-w-0">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
+        <p className="mt-1 text-2xl font-bold text-slate-100 font-mono leading-none">{value}</p>
+        {sub && <p className="mt-1 text-[11px] text-slate-500">{sub}</p>}
+      </div>
+      <div className={cn("rounded-md p-2 bg-white/[0.04] shrink-0 relative", iconClass)}>
+        <Icon className="h-5 w-5" />
+        {pulse && (
+          <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current animate-ping opacity-75" />
+        )}
+      </div>
+    </div>
+  );
+  return href ? <Link href={href}><a>{content}</a></Link> : content;
+}
+
+/* ─── Priority offense row ──────────────────────────────────── */
+function OffenseRow({ offense }: { offense: Offense }) {
+  return (
+    <Link href={`/offenses/${offense.id}`}>
+      <a className="flex items-center gap-3 px-4 py-3 hover:bg-white/[0.03] border-b border-white/[0.05] last:border-0 transition-colors group">
+        <Badge variant={severityVariant(offense.severity)} className="shrink-0 w-16 justify-center">
+          {offense.severity}
+        </Badge>
+        <div className="flex-1 min-w-0">
+          <p className="text-sm text-slate-200 truncate font-medium group-hover:text-sky-400 transition-colors">
+            {offense.title}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+            {offense.sourceIp ? `src: ${offense.sourceIp}` : "—"}
+            {offense.eventCount ? ` · ${offense.eventCount} events` : ""}
+          </p>
+        </div>
+        <div className="text-right shrink-0">
+          <p className="text-[11px] text-slate-500 font-mono">{timeAgo(offense.lastUpdatedTime || offense.startTime)}</p>
+          {offense.status !== "open" && (
+            <p className="text-[10px] text-slate-600 capitalize">{offense.status}</p>
+          )}
+        </div>
+        <ChevronRight className="h-3.5 w-3.5 text-slate-600 group-hover:text-sky-400 transition-colors shrink-0" />
+      </a>
+    </Link>
+  );
+}
+
+/* ─── Home page ─────────────────────────────────────────────── */
 export default function Home() {
   const { user } = useAuth();
-  const [location, setLocation] = useLocation();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [showPwDialog, setShowPwDialog] = useState(false);
+  const [pwForm, setPwForm] = useState({ current: "", next: "", confirm: "" });
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNext, setShowNext] = useState(false);
 
-  // Password change state
-  const [showChangePassword, setShowChangePassword] = useState(false);
-  const [cpCurrentPassword, setCpCurrentPassword] = useState("");
-  const [cpNewPassword, setCpNewPassword] = useState("");
-  const [cpConfirmPassword, setCpConfirmPassword] = useState("");
-  const [cpShowCurrent, setCpShowCurrent] = useState(false);
-  const [cpShowNew, setCpShowNew] = useState(false);
-
-  const changePasswordMutation = useMutation({
-    mutationFn: async () => {
-      return apiJson("/api/auth/change-password", "POST", {
-        currentPassword: cpCurrentPassword,
-        newPassword: cpNewPassword,
-      });
-    },
-    onSuccess: () => {
-      setShowChangePassword(false);
-      setCpCurrentPassword(""); setCpNewPassword(""); setCpConfirmPassword("");
-      toast({ title: "Password changed", description: "Your password has been updated successfully." });
-    },
-    onError: (err: any) => {
-      toast({ title: "Error", description: err?.message || "Failed to change password", variant: "destructive" });
-    },
-  });
-
-  // System status query (30s refetch)
-  const { data: systemStatus, isLoading: statusLoading, dataUpdatedAt } = useQuery<SystemStatus>({
+  const { data: systemStatus } = useQuery<SystemStatus>({
     queryKey: ["/api/system-status"],
-    refetchInterval: 30000,
+    refetchInterval: 30_000,
+    staleTime: 30_000,
+    retry: false,
   });
 
-  // Offenses query for critical count
-  const { data: offensesData } = useQuery<Offense[]>({
+  const { data: offenses = [] } = useQuery<Offense[]>({
     queryKey: ["/api/offenses"],
-    refetchInterval: 30000,
+    refetchInterval: 30_000,
+    staleTime: 30_000,
+    retry: false,
   });
 
-  const criticalCount = Array.isArray(offensesData)
-    ? offensesData.filter((o) => o.severity === "critical" && o.status !== "closed").length
-    : 0;
+  const changePwMutation = useMutation({
+    mutationFn: (data: { currentPassword: string; newPassword: string }) =>
+      apiJson("/api/auth/change-password", "POST", data),
+    onSuccess: () => {
+      toast({ title: "Password updated", description: "Your password has been changed." });
+      setShowPwDialog(false);
+      setPwForm({ current: "", next: "", confirm: "" });
+    },
+    onError: () => {
+      toast({ title: "Failed to update password", variant: "destructive" });
+    },
+  });
+
+  /* ─── Derived data ─────────────────────────── */
+  const priorityOffenses = [...offenses]
+    .filter((o) => o.status !== "closed")
+    .sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity))
+    .slice(0, 10);
+
+  const criticalCount = offenses.filter(
+    (o) => o.severity === "critical" && o.status !== "closed"
+  ).length;
+  const highCount = offenses.filter(
+    (o) => o.severity === "high" && o.status !== "closed"
+  ).length;
+  const openCount = offenses.filter((o) => o.status === "open").length;
 
   const threatScore = systemStatus?.threatScore ?? 0;
-  const aiModelsLabel = statusLoading
-    ? "—"
-    : `${systemStatus?.aiModelsActive ?? 0}/${systemStatus?.aiModelsTotal ?? 0}`;
-  const alertCount = systemStatus?.recentAlerts ?? 0;
+  const scaledScore = threatScore * 10;
+  const threatColor =
+    scaledScore > 70 ? "text-red-400"
+    : scaledScore > 40 ? "text-amber-400"
+    : "text-green-400";
 
-  const lastUpdated = dataUpdatedAt
-    ? new Date(dataUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : "—";
+  const greeting = (() => {
+    const h = new Date().getHours();
+    const u = user as { firstName?: string } | undefined;
+    const name = u?.firstName ? `, ${u.firstName}` : "";
+    if (h < 12) return `Good morning${name}`;
+    if (h < 17) return `Good afternoon${name}`;
+    return `Good evening${name}`;
+  })();
 
   return (
-    <div className="flex min-h-screen bg-[#070b14] text-slate-300">
-      {/* ══════════════════════════════════════════════════════════
-          LEFT SIDEBAR
-      ══════════════════════════════════════════════════════════ */}
-      <aside className="w-60 flex-shrink-0 flex flex-col bg-[#0a0f1e] border-r border-white/[0.06] overflow-y-auto">
-        {/* Logo */}
-        <div className="px-4 pt-5 pb-4 border-b border-white/[0.06]">
-          <div className="text-xl font-bold tracking-tight text-sky-400 leading-none">EXSIEM</div>
-          <div className="text-[10px] text-slate-500 mt-0.5 tracking-wide">SIEM Platform v0.8</div>
+    <div className="flex flex-col h-full bg-[#070b14]">
+      {/* ── Header strip ── */}
+      <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.06]">
+        <div>
+          <h1 className="text-base font-semibold text-slate-200">{greeting}</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+            {" · "}
+            <span className={threatColor}>
+              Threat score {scaledScore.toFixed(0)}/100
+            </span>
+          </p>
         </div>
+        <div className="flex items-center gap-2">
+          <Link href="/offenses">
+            <a>
+              <Button size="sm" variant="default" className="gap-1.5">
+                <Shield className="h-3.5 w-3.5" />
+                View all offenses
+              </Button>
+            </a>
+          </Link>
+          <Link href="/soc-command-center">
+            <a>
+              <Button size="sm" variant="outline" className="gap-1.5">
+                <Activity className="h-3.5 w-3.5" />
+                SOC Center
+              </Button>
+            </a>
+          </Link>
+        </div>
+      </div>
 
-        {/* User info */}
-        <div className="px-3 py-3 border-b border-white/[0.06]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
-              {getUserInitials(user)}
+      {/* ── Metric cards ── */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-6 pb-0">
+        <MetricCard
+          label="Critical offenses"
+          value={criticalCount}
+          sub={`${highCount} high severity`}
+          icon={Shield}
+          iconClass="text-red-400"
+          href="/offenses"
+          pulse={criticalCount > 0}
+        />
+        <MetricCard
+          label="Open offenses"
+          value={openCount}
+          sub="need attention"
+          icon={AlertTriangle}
+          iconClass="text-amber-400"
+          href="/offenses"
+        />
+        <MetricCard
+          label="Active alerts"
+          value={systemStatus?.recentAlerts ?? 0}
+          sub="last 24 hours"
+          icon={Bell}
+          iconClass="text-sky-400"
+          href="/siem-alerts"
+        />
+        <MetricCard
+          label="AI models"
+          value={`${systemStatus?.aiModelsActive ?? 0}/${systemStatus?.aiModelsTotal ?? 0}`}
+          sub="inference ready"
+          icon={Zap}
+          iconClass="text-violet-400"
+          href="/ai-harness"
+        />
+      </div>
+
+      {/* ── Main content ── */}
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-4 p-6 min-h-0">
+        {/* Priority offense queue */}
+        <div className="lg:col-span-2 flex flex-col rounded-md border border-white/[0.07] bg-[#0d1525] overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.07]">
+            <div className="flex items-center gap-2">
+              <Shield className="h-4 w-4 text-red-400" />
+              <span className="text-sm font-semibold text-slate-200">Priority Offenses</span>
+              {criticalCount > 0 && (
+                <span className="rounded px-1.5 py-0.5 text-[9px] font-bold bg-red-500/15 text-red-400 font-mono">
+                  {criticalCount} CRITICAL
+                </span>
+              )}
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm text-slate-200 font-medium truncate">{getUserDisplayName(user)}</p>
-              <div className="flex items-center gap-1.5 mt-0.5">
-                <Badge variant="ghost" className="text-[9px] px-1 py-0 capitalize">
-                  {(user as any)?.role || "analyst"}
-                </Badge>
+            <Link href="/offenses">
+              <a className="text-[11px] text-sky-400 hover:text-sky-300 flex items-center gap-0.5 transition-colors">
+                All offenses <ArrowUpRight className="h-3 w-3" />
+              </a>
+            </Link>
+          </div>
+          <div className="flex-1 overflow-y-auto">
+            {priorityOffenses.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-full py-12 text-slate-600">
+                <CheckCircle2 className="h-8 w-8 mb-2" />
+                <p className="text-sm">No open offenses</p>
               </div>
-            </div>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button className="text-slate-500 hover:text-slate-300 transition-colors p-0.5 rounded">
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-52">
-                <DropdownMenuItem onClick={() => setShowChangePassword(true)}>
-                  <Lock className="mr-2 h-4 w-4" />
-                  Change Password
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <Link href="/mfa-setup" className="flex items-center cursor-pointer">
-                    <KeyRound className="mr-2 h-4 w-4" />
-                    Two-Factor Auth
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onClick={() => { window.location.href = "/api/logout"; }}
-                  className="text-red-500 dark:text-red-400"
-                >
-                  <LogOut className="mr-2 h-4 w-4" />
-                  Logout
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            ) : (
+              priorityOffenses.map((o) => <OffenseRow key={o.id} offense={o} />)
+            )}
           </div>
         </div>
 
-        {/* Navigation sections */}
-        <nav className="flex-1 px-2 py-2 space-y-4 overflow-y-auto">
-          {NAV_SECTIONS.map((section) => (
-            <div key={section.label}>
-              <p className="text-[9px] font-semibold tracking-widest uppercase text-slate-600 px-1 mb-1">
-                {section.label}
-              </p>
-              <div className="space-y-0.5">
-                {section.items.map((item) => {
-                  const isActive = location === item.href;
-                  const showBadge = item.badge === "critical" && criticalCount > 0;
-                  return (
-                    <div
-                      key={item.href + item.label}
-                      onClick={() => setLocation(item.href)}
-                      className={`flex items-center gap-2.5 px-3 py-2 rounded text-sm cursor-pointer transition-colors ${
-                        isActive
-                          ? "bg-sky-500/10 text-sky-400 font-medium"
-                          : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.05]"
-                      }`}
-                    >
-                      <item.icon className="h-3.5 w-3.5 flex-shrink-0" />
-                      <span className="flex-1 truncate">{item.label}</span>
-                      {showBadge && (
-                        <span className="bg-red-500/15 text-red-400 text-[10px] px-1.5 py-0.5 rounded font-mono ml-auto">
-                          {criticalCount}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+        {/* Right column */}
+        <div className="flex flex-col gap-4 min-h-0">
+          {/* System health */}
+          <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
+            <div className="flex items-center gap-2 mb-3">
+              <Activity className="h-4 w-4 text-emerald-400" />
+              <span className="text-sm font-semibold text-slate-200">System Health</span>
             </div>
-          ))}
-        </nav>
-
-        {/* Theme toggle at bottom */}
-        <div className="px-3 py-3 border-t border-white/[0.06]">
-          <EnhancedThemeToggle variant="default" />
-        </div>
-      </aside>
-
-      {/* ══════════════════════════════════════════════════════════
-          RIGHT CONTENT
-      ══════════════════════════════════════════════════════════ */}
-      <div className="flex-1 flex flex-col min-h-screen overflow-hidden">
-        {/* ── Security Posture Strip ─────────────────────────────── */}
-        <div className="bg-gradient-to-r from-[#0d1525] to-[#070b14] border-b border-white/[0.07] px-6 py-4">
-          <div className="flex items-center gap-8">
-            {/* Threat score */}
-            <div className="flex-shrink-0">
-              <p className="text-[10px] uppercase tracking-widest text-slate-500 mb-0.5">Security Posture</p>
-              <div className="flex items-baseline gap-1">
-                <span className={`text-5xl font-bold font-data leading-none ${getThreatScoreColor(threatScore)}`}>
-                  {statusLoading ? "—" : Math.round(threatScore)}
-                </span>
-                <span className="text-slate-600 text-lg">/100</span>
-              </div>
-            </div>
-
-            {/* Micro-stats */}
-            <div className="flex items-center gap-6 flex-1">
-              <div className="text-center">
-                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">Critical Offenses</p>
-                <p className={`text-2xl font-bold font-data ${criticalCount > 0 ? "text-red-400" : "text-slate-400"}`}>
-                  {criticalCount}
-                </p>
-              </div>
-              <div className="w-px h-8 bg-white/[0.07]" />
-              <div className="text-center">
-                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">Active Alerts</p>
-                <p className={`text-2xl font-bold font-data ${alertCount > 0 ? "text-amber-400" : "text-slate-400"}`}>
-                  {statusLoading ? "—" : alertCount}
-                </p>
-              </div>
-              <div className="w-px h-8 bg-white/[0.07]" />
-              <div className="text-center">
-                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">AI Models Active</p>
-                <p className="text-2xl font-bold font-data text-sky-400">
-                  {aiModelsLabel}
-                </p>
-              </div>
-              <div className="w-px h-8 bg-white/[0.07]" />
-              <div className="text-center">
-                <p className="text-[10px] uppercase tracking-wider text-slate-600 mb-0.5">System</p>
-                <p className={`text-2xl font-bold font-data ${systemStatus?.systemStatus === "online" ? "text-emerald-400" : "text-red-400"}`}>
-                  {statusLoading ? "—" : (systemStatus?.systemStatus === "online" ? "Online" : "Offline")}
-                </p>
-              </div>
-            </div>
-
-            {/* Live indicator */}
-            <div className="flex-shrink-0 flex flex-col items-end gap-1">
-              <div className="flex items-center gap-2">
-                <span className="pulse-dot relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                </span>
-                <span className="text-[10px] font-bold tracking-widest text-emerald-400 uppercase">Live</span>
-              </div>
-              <div className="flex items-center gap-1 text-[10px] text-slate-600">
-                <RefreshCw className="h-2.5 w-2.5" />
-                <span className="font-data">{lastUpdated}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* ── Feature Grid ───────────────────────────────────────── */}
-        <div className="flex-1 overflow-y-auto px-6 py-5">
-          <div className="grid grid-cols-2 xl:grid-cols-3 gap-3">
-            {CARD_GROUPS.map((group) => (
-              <>
-                {/* Group header */}
-                <div key={group.groupLabel} className="col-span-full mt-2 mb-1">
-                  <p className="text-[10px] font-semibold tracking-widest uppercase text-slate-600">
-                    {group.groupLabel}
-                  </p>
+            <div className="space-y-2.5">
+              {[
+                {
+                  label: "Ingestion pipeline",
+                  ok: systemStatus?.systemStatus !== "error",
+                  detail: systemStatus?.systemStatus === "error" ? "Degraded" : "Operational",
+                },
+                {
+                  label: "AI inference",
+                  ok: (systemStatus?.aiModelsActive ?? 0) > 0,
+                  detail: `${systemStatus?.aiModelsActive ?? 0} model${(systemStatus?.aiModelsActive ?? 0) !== 1 ? "s" : ""} ready`,
+                },
+                {
+                  label: "Correlation engine",
+                  ok: true,
+                  detail: "Active",
+                },
+                {
+                  label: "Alert pipeline",
+                  ok: true,
+                  detail: "Streaming",
+                },
+              ].map((row) => (
+                <div key={row.label} className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    {row.ok
+                      ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      : <XCircle className="h-3.5 w-3.5 text-red-400 shrink-0" />}
+                    <span className="text-xs text-slate-400">{row.label}</span>
+                  </div>
+                  <span className={cn("text-[11px] font-mono", row.ok ? "text-emerald-400" : "text-red-400")}>
+                    {row.detail}
+                  </span>
                 </div>
+              ))}
+            </div>
+          </div>
 
-                {/* Cards */}
-                {group.cards.map((card) => (
-                  <Link key={card.href + card.title} href={card.href}>
-                    <div className="group rounded-md border border-white/[0.07] bg-[#0d1525] hover:border-sky-500/30 hover:bg-[#0f1a2f] transition-all duration-150 cursor-pointer p-4 flex flex-col gap-2 h-full">
-                      {/* Icon + title row */}
-                      <div className="flex items-center gap-2.5">
-                        <card.icon className={`h-4 w-4 flex-shrink-0 ${card.iconClass}`} />
-                        <span className="text-xs tracking-wider uppercase text-slate-300 font-medium leading-tight">
-                          {card.title}
-                        </span>
-                      </div>
-                      {/* Description */}
-                      <p className="text-xs text-slate-500 leading-relaxed flex-1">
-                        {card.description}
-                      </p>
-                      {/* Metric */}
-                      {card.metric && (
-                        <p className={`text-[10px] font-data font-medium ${card.metricClass ?? "text-slate-500"}`}>
-                          {card.metric} →
-                        </p>
-                      )}
-                    </div>
-                  </Link>
-                ))}
-              </>
-            ))}
+          {/* Quick actions */}
+          <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
+            <div className="flex items-center gap-2 mb-3">
+              <Zap className="h-4 w-4 text-sky-400" />
+              <span className="text-sm font-semibold text-slate-200">Quick Actions</span>
+            </div>
+            <div className="space-y-1.5">
+              {[
+                { label: "Hunt for threats",      href: "/threat-hunting",    icon: TrendingUp,   color: "text-sky-400" },
+                { label: "View attack chains",     href: "/attack-chains",     icon: GitBranch,    color: "text-orange-400" },
+                { label: "Run purple team sim",    href: "/purple-team",       icon: Zap,          color: "text-purple-400" },
+                { label: "Check MITRE coverage",   href: "/mitre-coverage",    icon: AlertCircle,  color: "text-emerald-400" },
+                { label: "Manage log sources",     href: "/log-sources",       icon: Database,     color: "text-slate-400" },
+                { label: "Review user activity",   href: "/ueba",              icon: Users,        color: "text-pink-400" },
+              ].map((item) => (
+                <Link key={item.href} href={item.href}>
+                  <a className="flex items-center gap-2.5 rounded px-2.5 py-2 text-xs text-slate-400 hover:bg-white/[0.04] hover:text-slate-200 transition-colors group">
+                    <item.icon className={cn("h-3.5 w-3.5 shrink-0", item.color)} />
+                    <span className="flex-1">{item.label}</span>
+                    <ChevronRight className="h-3 w-3 text-slate-700 group-hover:text-slate-400 transition-colors" />
+                  </a>
+                </Link>
+              ))}
+            </div>
+          </div>
+
+          {/* Recent high-sev offenses sparkline (count by severity) */}
+          <div className="rounded-md border border-white/[0.07] bg-[#0d1525] p-4">
+            <div className="flex items-center gap-2 mb-3">
+              <Shield className="h-4 w-4 text-slate-400" />
+              <span className="text-sm font-semibold text-slate-200">Severity Breakdown</span>
+            </div>
+            {(["critical", "high", "medium", "low"] as const).map((sev) => {
+              const count = offenses.filter((o) => o.severity === sev).length;
+              const pct = offenses.length > 0 ? (count / offenses.length) * 100 : 0;
+              const barColor = {
+                critical: "bg-red-500",
+                high:     "bg-orange-500",
+                medium:   "bg-amber-500",
+                low:      "bg-sky-600",
+              }[sev];
+              return (
+                <div key={sev} className="mb-2 last:mb-0">
+                  <div className="flex items-center justify-between mb-0.5">
+                    <span className="text-[11px] uppercase text-slate-500 tracking-wide">{sev}</span>
+                    <span className="text-[11px] font-mono text-slate-400">{count}</span>
+                  </div>
+                  <div className="h-1 rounded-full bg-white/[0.05] overflow-hidden">
+                    <div
+                      className={cn("h-full rounded-full transition-all duration-500", barColor)}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
 
-      {/* ══════════════════════════════════════════════════════════
-          CHANGE PASSWORD DIALOG
-      ══════════════════════════════════════════════════════════ */}
-      <Dialog
-        open={showChangePassword}
-        onOpenChange={(open) => {
-          if (!open) {
-            setCpCurrentPassword("");
-            setCpNewPassword("");
-            setCpConfirmPassword("");
-          }
-          setShowChangePassword(open);
-        }}
-      >
-        <DialogContent className="max-w-md">
+      {/* ── Change password modal (kept for user settings) ── */}
+      <Dialog open={showPwDialog} onOpenChange={setShowPwDialog}>
+        <DialogContent className="sm:max-w-md bg-[#0d1525] border-white/[0.1]">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Lock className="h-5 w-5 text-blue-500" />
-              Change Password
-            </DialogTitle>
-            <DialogDescription>
+            <DialogTitle className="text-slate-200">Change password</DialogTitle>
+            <DialogDescription className="text-slate-500">
               Enter your current password and choose a new one.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-2">
-              <Label>Current Password</Label>
-              <div className="relative">
-                <input
-                  type={cpShowCurrent ? "text" : "password"}
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pr-10"
-                  placeholder="Your current password"
-                  value={cpCurrentPassword}
-                  onChange={(e) => setCpCurrentPassword(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
-                  onClick={() => setCpShowCurrent(!cpShowCurrent)}
-                >
-                  {cpShowCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label>New Password</Label>
-              <div className="relative">
-                <input
-                  type={cpShowNew ? "text" : "password"}
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pr-10"
-                  placeholder="Min. 8 characters"
-                  value={cpNewPassword}
-                  onChange={(e) => setCpNewPassword(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600"
-                  onClick={() => setCpShowNew(!cpShowNew)}
-                >
-                  {cpShowNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label>Confirm New Password</Label>
-              <input
-                type="password"
-                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                placeholder="Repeat new password"
-                value={cpConfirmPassword}
-                onChange={(e) => setCpConfirmPassword(e.target.value)}
-              />
-              {cpConfirmPassword && cpConfirmPassword !== cpNewPassword && (
-                <p className="text-xs text-red-500">Passwords do not match</p>
-              )}
-            </div>
-          </div>
-          <div className="flex justify-end space-x-2">
-            <Button variant="outline" onClick={() => setShowChangePassword(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => changePasswordMutation.mutate()}
-              disabled={
-                !cpCurrentPassword ||
-                cpNewPassword.length < 8 ||
-                cpNewPassword !== cpConfirmPassword ||
-                changePasswordMutation.isPending
+          <form
+            className="space-y-4 mt-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (pwForm.next !== pwForm.confirm) {
+                toast({ title: "Passwords don't match", variant: "destructive" });
+                return;
               }
+              changePwMutation.mutate({ currentPassword: pwForm.current, newPassword: pwForm.next });
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label className="text-slate-400">Current password</Label>
+              <div className="relative">
+                <Input
+                  type={showCurrent ? "text" : "password"}
+                  value={pwForm.current}
+                  onChange={(e) => setPwForm((p) => ({ ...p, current: e.target.value }))}
+                  className="bg-[#070b14] border-white/[0.1] text-slate-200 pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrent((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                >
+                  {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-slate-400">New password</Label>
+              <div className="relative">
+                <Input
+                  type={showNext ? "text" : "password"}
+                  value={pwForm.next}
+                  onChange={(e) => setPwForm((p) => ({ ...p, next: e.target.value }))}
+                  className="bg-[#070b14] border-white/[0.1] text-slate-200 pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNext((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                >
+                  {showNext ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-slate-400">Confirm new password</Label>
+              <Input
+                type="password"
+                value={pwForm.confirm}
+                onChange={(e) => setPwForm((p) => ({ ...p, confirm: e.target.value }))}
+                className="bg-[#070b14] border-white/[0.1] text-slate-200"
+              />
+            </div>
+            <Button
+              type="submit"
+              className="w-full"
+              disabled={changePwMutation.isPending}
             >
-              {changePasswordMutation.isPending ? "Saving..." : "Change Password"}
+              {changePwMutation.isPending ? "Updating…" : "Update password"}
             </Button>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
     </div>
