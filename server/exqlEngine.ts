@@ -26,13 +26,18 @@
  *   auth  firewall  web / proxy  dns  endpoint / edr
  *   cloud  email_logs / email  vpn  database / db
  *   malware  intrusion / ids  phishing
+ *   waf  dlp  vuln / scanner  container / k8s / docker
+ *   winlog / windows  sysmon  linux / syslog  network_flow / netflow
+ *   application / app_logs  iam  audit  cdn  api  osquery
  *
  * SHORTCUTS:
  *   ip:X.X.X.X       user:name         hostname:name     port:N
  *   hash:MD5/SHA256  mitre:TXXXX       cve:CVE-XXXX-N    proto:tcp
  *   severity:high    category:malware  action:block      net:10.0.0.0/24
  *   app:nginx        domain:evil.com   email:user@x.com  process:cmd.exe
- *   asn:AS15169      tag:critical      rule:rule-name    A OR B  A AND B
+ *   asn:AS15169      tag:critical      rule:rule-name    country:US
+ *   org:finance      os:windows        actor:APT28       ttp:T1078
+ *   sig:sigma-id     score:>80         A OR B  A AND B
  *
  * PIPES:
  *   where <field> <op> <value>    top N <field>         rare N <field>
@@ -46,14 +51,20 @@
  *   rex "(?P<name>pattern)" from field                  mvexpand <field>
  *   delta <field> [as <name>]     accum <field> [as <name>]
  *   addtotals [col=name]          transpose [header_field=<f>]
+ *   bin <field> span=N [as name]  replace field pattern=r with=s
+ *   coalesce f1 f2 as result      concatv f1 f2 as res [sep=,]
+ *   split field [delim=,]         urldecode field [as name]
+ *   base64decode field [as name]  len field [as name]
+ *   risk f1=w1 f2=w2 as score     lookup iocs on field [as prefix]
  *
  * WHERE OPERATORS:
  *   =  !=  >  <  >=  <=  contains  not_contains  regex  not_regex
  *   in  between N and M  is_null  is_not_null  starts_with  ends_with
  *
  * STATS FUNCTIONS:
- *   count  avg  sum  min  max  distinct  dc
- *   p50/median  p90  p95  p99  stddev  variance  range  values
+ *   count  avg/mean  sum  min  max  distinct/dc  first  last
+ *   p50/median  p90  p95  p99  stddev  variance  range
+ *   values  list  mode  sumsq
  *
  * TIME RANGES:
  *   last 1m / 30m / 1h / 24h / 7d / 30d / 90d / 180d
@@ -115,7 +126,8 @@ type PipeType =
   | "stats" | "enrich" | "dedup" | "table" | "eval" | "search" | "rename"
   | "sample" | "fillnull" | "fields" | "extract" | "timechart" | "format"
   | "streamstats" | "eventstats" | "mvexpand" | "rex" | "delta" | "accum"
-  | "addtotals" | "transpose" | "ioclookup";
+  | "addtotals" | "transpose" | "ioclookup" | "bin" | "replace" | "coalesce"
+  | "concatv" | "split" | "urldecode" | "base64decode" | "len" | "risk" | "lookup";
 
 interface Pipe {
   type: PipeType;
@@ -262,7 +274,21 @@ function parseExQL(rawQuery: string): ParsedQuery {
   else if (/^(?:database|db)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_database",  operator: "=", value: "database" }); }
   else if (/^malware\b/i.test(baseSegment))         { source = "logs"; filters.push({ field: "_virtual_malware",   operator: "=", value: "malware" }); }
   else if (/^(?:intrusion|ids|ips)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" }); }
-  else if (/^phishing\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_phishing",  operator: "=", value: "phishing" }); }
+  else if (/^phishing\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_phishing",   operator: "=", value: "phishing" }); }
+  else if (/^waf\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_waf",        operator: "=", value: "waf" }); }
+  else if (/^dlp\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_dlp",        operator: "=", value: "dlp" }); }
+  else if (/^(?:vuln|vulnerability|scanner)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_vuln", operator: "=", value: "vuln" }); }
+  else if (/^(?:container|k8s|kubernetes|docker)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_container", operator: "=", value: "container" }); }
+  else if (/^(?:winlog|windows|winevent)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_winlog", operator: "=", value: "winlog" }); }
+  else if (/^sysmon\b/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_sysmon",     operator: "=", value: "sysmon" }); }
+  else if (/^(?:linux|syslog)\b/i.test(baseSegment)){ source = "logs"; filters.push({ field: "_virtual_linux",      operator: "=", value: "linux" }); }
+  else if (/^(?:network_flow|netflow|flow)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_netflow", operator: "=", value: "netflow" }); }
+  else if (/^(?:application|app_logs?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_application", operator: "=", value: "application" }); }
+  else if (/^iam\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_iam",        operator: "=", value: "iam" }); }
+  else if (/^audit\b/i.test(baseSegment))           { source = "logs"; filters.push({ field: "_virtual_audit",      operator: "=", value: "audit" }); }
+  else if (/^cdn\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_cdn",        operator: "=", value: "cdn" }); }
+  else if (/^(?:api|api_gateway)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_api",   operator: "=", value: "api" }); }
+  else if (/^osquery\b/i.test(baseSegment))         { source = "logs"; filters.push({ field: "_virtual_osquery",    operator: "=", value: "osquery" }); }
 
   // ── Shortcuts ──
 
@@ -381,6 +407,49 @@ function parseExQL(rawQuery: string): ParsedQuery {
     filters.push({ field: "_rule", operator: "=", value: ruleShortcut[1] });
   }
 
+  // country:US / country:China — message contains country
+  const countryShortcut = baseSegment.match(/\bcountry:([\w .\-]+?)(?=\s|$|\|)/i);
+  if (countryShortcut) {
+    filters.push({ field: "message", operator: "contains", value: countryShortcut[1] });
+  }
+
+  // org:finance / dept:hr — user department or category filter
+  const orgShortcut = baseSegment.match(/\b(?:org|dept):(\S+)/i);
+  if (orgShortcut) {
+    filters.push({ field: "_org", operator: "=", value: orgShortcut[1] });
+  }
+
+  // os:windows / os:linux — operating system in message
+  const osShortcut = baseSegment.match(/\bos:(windows|linux|macos|mac|unix|android|ios|solaris|freebsd)\b/i);
+  if (osShortcut) {
+    filters.push({ field: "message", operator: "contains", value: osShortcut[1] });
+  }
+
+  // actor:APT28 — threat actor name in message
+  const actorShortcut = baseSegment.match(/\bactor:(\S+)/i);
+  if (actorShortcut) {
+    filters.push({ field: "message", operator: "contains", value: actorShortcut[1] });
+  }
+
+  // ttp:T1078 — alias for mitre:
+  const ttpShortcut = baseSegment.match(/\bttp:(T\d{4}(?:\.\d{3})?)/i);
+  if (ttpShortcut) {
+    filters.push({ field: "mitreTechnique", operator: "contains", value: ttpShortcut[1].toUpperCase() });
+  }
+
+  // sig:sigma-rule-id — Sigma rule ID in message
+  const sigShortcut = baseSegment.match(/\bsig:(\S+)/i);
+  if (sigShortcut) {
+    filters.push({ field: "message", operator: "contains", value: sigShortcut[1] });
+  }
+
+  // score:N or score:>N — risk/threat score filter
+  const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i);
+  if (scoreShortcut) {
+    const op = (scoreShortcut[1] || ">=") as any;
+    filters.push({ field: "threatScore", operator: op || ">=", value: scoreShortcut[2] });
+  }
+
   // ── key=value filters ──
   const kvMatches = baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*"?([^"\s|]+)"?/g);
   for (const m of kvMatches) {
@@ -418,6 +487,14 @@ function parseExQL(rawQuery: string): ParsedQuery {
     .replace(/\basn:AS\d+/gi, "")
     .replace(/\btag:\S+/gi, "")
     .replace(/\brule:\S+/gi, "")
+    .replace(/\bcountry:\S+/gi, "")
+    .replace(/\b(?:org|dept):\S+/gi, "")
+    .replace(/\bos:\S+/gi, "")
+    .replace(/\bactor:\S+/gi, "")
+    .replace(/\bttp:T\d+/gi, "")
+    .replace(/\bsig:\S+/gi, "")
+    .replace(/\bscore:[><=!]*\d+/gi, "")
+    .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
     .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
     .trim();
@@ -653,6 +730,116 @@ function parseExQL(rawQuery: string): ParsedQuery {
         pipes.push({ type: "ioclookup", args: { field: lookupField } });
         break;
       }
+      // bin field span=10 [as bucket_name] — bucket numeric field into equal-width bins
+      case "bin":
+      case "bucket": {
+        const binField = normalizeField(parts[1] || "threatScore");
+        const spanMatch2 = seg.match(/span=(\d+(?:\.\d+)?)/i);
+        const asMatch = seg.match(/\bas\s+(\w+)/i);
+        const span = parseFloat(spanMatch2?.[1] || "10");
+        pipes.push({ type: "bin", args: { field: binField, span, as: asMatch?.[1] || `${binField}_bin` } });
+        break;
+      }
+      // replace field pattern=regex replacement=str [as name]
+      // OR: replace "old" with "new" in field
+      case "replace": {
+        const replaceMatch = seg.match(/replace\s+(\w+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
+          || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+(\w+)/i);
+        if (replaceMatch) {
+          const fieldIdx = seg.includes(" in ") ? 2 : 0;
+          const patIdx = fieldIdx === 2 ? 0 : 1;
+          const repIdx = fieldIdx === 2 ? 1 : 2;
+          pipes.push({ type: "replace", args: {
+            field: normalizeField(replaceMatch[fieldIdx + 1]),
+            pattern: replaceMatch[patIdx + 1],
+            replacement: replaceMatch[repIdx + 1],
+            as: seg.match(/\bas\s+(\w+)/i)?.[1],
+          }});
+        }
+        break;
+      }
+      // coalesce f1 f2 [f3] as result — first non-null/non-empty value
+      case "coalesce": {
+        const asM = seg.match(/\bas\s+(\w+)/i);
+        const asName2 = asM?.[1] || "coalesced";
+        const fieldList2 = parts.slice(1)
+          .filter(p => !p.match(/^as$/i) && p !== asName2)
+          .map(f => normalizeField(f));
+        if (fieldList2.length > 0) {
+          pipes.push({ type: "coalesce", args: { fields: fieldList2, as: asName2 } });
+        }
+        break;
+      }
+      // concatv f1 f2 [f3] as result [sep=","] — concatenate field values
+      case "concatv":
+      case "concat": {
+        const asM2 = seg.match(/\bas\s+(\w+)/i);
+        const sepM = seg.match(/sep="?([^"]+)"?/i);
+        const asName3 = asM2?.[1] || "concat_result";
+        const sep = sepM?.[1] ?? " ";
+        const fieldList3 = parts.slice(1)
+          .filter(p => !p.match(/^as$/i) && p !== asName3 && !p.match(/^sep=/i))
+          .map(f => normalizeField(f));
+        if (fieldList3.length > 0) {
+          pipes.push({ type: "concatv", args: { fields: fieldList3, as: asName3, sep } });
+        }
+        break;
+      }
+      // split field [delim=","] [as name] — split string into array
+      case "split": {
+        const splitField = normalizeField(parts[1] || "message");
+        const delimM = seg.match(/delim="?([^"]+)"?/i);
+        const splitAs = seg.match(/\bas\s+(\w+)/i)?.[1] || `${splitField}_parts`;
+        pipes.push({ type: "split", args: { field: splitField, delim: delimM?.[1] ?? ",", as: splitAs } });
+        break;
+      }
+      // urldecode field [as name] — URL-decode field value
+      case "urldecode": {
+        const udField = normalizeField(parts[1] || "message");
+        const udAs = seg.match(/\bas\s+(\w+)/i)?.[1] || `${udField}_decoded`;
+        pipes.push({ type: "urldecode", args: { field: udField, as: udAs } });
+        break;
+      }
+      // base64decode field [as name] — base64-decode field value
+      case "base64decode":
+      case "b64decode": {
+        const b64Field = normalizeField(parts[1] || "message");
+        const b64As = seg.match(/\bas\s+(\w+)/i)?.[1] || `${b64Field}_decoded`;
+        pipes.push({ type: "base64decode", args: { field: b64Field, as: b64As } });
+        break;
+      }
+      // len field [as name] — length of string field
+      case "len":
+      case "length": {
+        const lenField = normalizeField(parts[1] || "message");
+        const lenAs = seg.match(/\bas\s+(\w+)/i)?.[1] || `${lenField}_len`;
+        pipes.push({ type: "len", args: { field: lenField, as: lenAs } });
+        break;
+      }
+      // risk field=weight [field2=weight2] as score — compute weighted risk score
+      case "risk": {
+        const asM3 = seg.match(/\bas\s+(\w+)/i);
+        const riskAs = asM3?.[1] || "risk_score";
+        const weights: Record<string, number> = {};
+        for (const m of seg.matchAll(/(\w+)=([\d.]+)/g)) {
+          if (m[1].toLowerCase() !== "as") weights[normalizeField(m[1])] = parseFloat(m[2]);
+        }
+        pipes.push({ type: "risk", args: { weights, as: riskAs } });
+        break;
+      }
+      // lookup <source> on <field> [as prefix] — enrich from another SIEM source
+      case "lookup": {
+        // lookup iocs on sourceIp as ioc_
+        const lookupMatch = seg.match(/lookup\s+(\w+)\s+on\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        if (lookupMatch) {
+          pipes.push({ type: "lookup", args: {
+            source: lookupMatch[1].toLowerCase(),
+            field: normalizeField(lookupMatch[2]),
+            prefix: lookupMatch[3] || lookupMatch[1] + "_",
+          }});
+        }
+        break;
+      }
     }
   }
 
@@ -804,7 +991,8 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         const domainFilters = parsed.filters.filter(f => f.field === "_domain");
         const emailFilters = parsed.filters.filter(f => f.field === "_email");
         const ruleFilters = parsed.filters.filter(f => f.field === "_rule");
-        const specialFields = new Set(["_cidr", "_domain", "_email", "_rule", ...virtualFilters.map(f => f.field)]);
+        const orgFilters = parsed.filters.filter(f => f.field === "_org");
+        const specialFields = new Set(["_cidr", "_domain", "_email", "_rule", "_org", ...virtualFilters.map(f => f.field)]);
         const regularFilters = parsed.filters.filter(f => !specialFields.has(f.field) && f.field !== "sourceIp" && f.field !== "destinationIp");
 
         // Virtual source category matching
@@ -891,6 +1079,95 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
                 ilike(securityLogs.message, "%phishing%"), ilike(securityLogs.source, "%proofpoint%"),
                 ilike(securityLogs.category, "%spear%"), ilike(securityLogs.category, "%social%"),
               )); break;
+            case "_virtual_waf":
+              conditions.push(or(
+                ilike(securityLogs.source, "%waf%"), ilike(securityLogs.category, "%waf%"),
+                ilike(securityLogs.source, "%modsecurity%"), ilike(securityLogs.source, "%cloudflare%"),
+                ilike(securityLogs.source, "%imperva%"), ilike(securityLogs.source, "%f5%"),
+                ilike(securityLogs.category, "%web.application%"), ilike(securityLogs.source, "%akamai%"),
+              )); break;
+            case "_virtual_dlp":
+              conditions.push(or(
+                ilike(securityLogs.source, "%dlp%"), ilike(securityLogs.category, "%dlp%"),
+                ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.source, "%symantec%"),
+                ilike(securityLogs.category, "%data.leak%"), ilike(securityLogs.source, "%forcepoint%"),
+              )); break;
+            case "_virtual_vuln":
+              conditions.push(or(
+                ilike(securityLogs.source, "%nessus%"), ilike(securityLogs.source, "%qualys%"),
+                ilike(securityLogs.source, "%openvas%"), ilike(securityLogs.source, "%rapid7%"),
+                ilike(securityLogs.category, "%vulnerability%"), ilike(securityLogs.source, "%tenable%"),
+                ilike(securityLogs.category, "%vuln%"), ilike(securityLogs.source, "%nexpose%"),
+              )); break;
+            case "_virtual_container":
+              conditions.push(or(
+                ilike(securityLogs.source, "%docker%"), ilike(securityLogs.source, "%kubernetes%"),
+                ilike(securityLogs.source, "%k8s%"), ilike(securityLogs.source, "%container%"),
+                ilike(securityLogs.category, "%container%"), ilike(securityLogs.source, "%kubelet%"),
+                ilike(securityLogs.source, "%podman%"), ilike(securityLogs.source, "%containerd%"),
+              )); break;
+            case "_virtual_winlog":
+              conditions.push(or(
+                ilike(securityLogs.source, "%windows%"), ilike(securityLogs.source, "%winlog%"),
+                ilike(securityLogs.source, "%eventlog%"), ilike(securityLogs.source, "%winevent%"),
+                ilike(securityLogs.source, "%Security%"), ilike(securityLogs.source, "%System%"),
+                ilike(securityLogs.source, "%Application%"), ilike(securityLogs.source, "%powershell%"),
+              )); break;
+            case "_virtual_sysmon":
+              conditions.push(or(
+                ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.source, "%Microsoft-Windows-Sysmon%"),
+                ilike(securityLogs.category, "%sysmon%"), ilike(securityLogs.message, "%ProcessCreate%"),
+              )); break;
+            case "_virtual_linux":
+              conditions.push(or(
+                ilike(securityLogs.source, "%syslog%"), ilike(securityLogs.source, "%linux%"),
+                ilike(securityLogs.source, "%journald%"), ilike(securityLogs.source, "%rsyslog%"),
+                ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.source, "%kern%"),
+                ilike(securityLogs.source, "%systemd%"), ilike(securityLogs.source, "%dmesg%"),
+              )); break;
+            case "_virtual_netflow":
+              conditions.push(or(
+                ilike(securityLogs.source, "%netflow%"), ilike(securityLogs.category, "%netflow%"),
+                ilike(securityLogs.source, "%ipfix%"), ilike(securityLogs.source, "%sflow%"),
+                ilike(securityLogs.category, "%flow%"), ilike(securityLogs.source, "%flow%"),
+                eq(securityLogs.protocol, "netflow"),
+              )); break;
+            case "_virtual_application":
+              conditions.push(or(
+                ilike(securityLogs.source, "%application%"), ilike(securityLogs.category, "%application%"),
+                ilike(securityLogs.source, "%app%"), ilike(securityLogs.source, "%tomcat%"),
+                ilike(securityLogs.source, "%jboss%"), ilike(securityLogs.source, "%iis%"),
+              )); break;
+            case "_virtual_iam":
+              conditions.push(or(
+                ilike(securityLogs.source, "%iam%"), ilike(securityLogs.category, "%iam%"),
+                ilike(securityLogs.source, "%identity%"), ilike(securityLogs.source, "%activedirectory%"),
+                ilike(securityLogs.source, "%azuread%"), ilike(securityLogs.category, "%privilege%"),
+                ilike(securityLogs.source, "%group.policy%"), ilike(securityLogs.source, "%okta%"),
+              )); break;
+            case "_virtual_audit":
+              conditions.push(or(
+                ilike(securityLogs.source, "%audit%"), ilike(securityLogs.category, "%audit%"),
+                ilike(securityLogs.source, "%auditd%"), ilike(securityLogs.category, "%compliance%"),
+                ilike(securityLogs.source, "%compliance%"), ilike(securityLogs.category, "%change%"),
+              )); break;
+            case "_virtual_cdn":
+              conditions.push(or(
+                ilike(securityLogs.source, "%cdn%"), ilike(securityLogs.category, "%cdn%"),
+                ilike(securityLogs.source, "%cloudfront%"), ilike(securityLogs.source, "%fastly%"),
+                ilike(securityLogs.source, "%akamai%"), ilike(securityLogs.source, "%cloudflare%"),
+              )); break;
+            case "_virtual_api":
+              conditions.push(or(
+                ilike(securityLogs.source, "%api%"), ilike(securityLogs.category, "%api%"),
+                ilike(securityLogs.source, "%api.gateway%"), ilike(securityLogs.source, "%kong%"),
+                ilike(securityLogs.source, "%apigee%"), ilike(securityLogs.source, "%aws.api%"),
+              )); break;
+            case "_virtual_osquery":
+              conditions.push(or(
+                ilike(securityLogs.source, "%osquery%"), ilike(securityLogs.category, "%osquery%"),
+                ilike(securityLogs.source, "%kolide%"), ilike(securityLogs.source, "%fleet%"),
+              )); break;
           }
         }
 
@@ -915,6 +1192,14 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           conditions.push(or(
             ilike(securityLogs.source, `%${escapeLike(rf.value)}%`),
             ilike(securityLogs.message, `%${escapeLike(rf.value)}%`),
+          ));
+        }
+
+        // org/dept: shortcut — category or user contains org name
+        for (const of_ of orgFilters) {
+          conditions.push(or(
+            ilike(securityLogs.category, `%${escapeLike(of_.value)}%`),
+            ilike(securityLogs.user, `%${escapeLike(of_.value)}%`),
           ));
         }
 
@@ -1574,6 +1859,124 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     result = [...result, totals];
   }
 
+  // bin/bucket — bucket numeric field into equal-width bins
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "bin") {
+      const { field, span, as: asName } = pipe.args;
+      result = result.map(r => {
+        const val = Number(r[field] ?? 0);
+        const bin = Math.floor(val / span) * span;
+        return { ...r, [asName]: `${bin}-${bin + span}` };
+      });
+    }
+  }
+
+  // replace — regex replacement in a string field
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "replace") {
+      const { field, pattern, replacement, as: asName } = pipe.args;
+      try {
+        const re = new RegExp(pattern, "gi");
+        const targetField = asName || field;
+        result = result.map(r => {
+          const val = String(r[field] ?? "");
+          return { ...r, [targetField]: val.replace(re, replacement ?? "") };
+        });
+      } catch { /* invalid regex */ }
+    }
+  }
+
+  // coalesce — first non-null/non-empty value across fields
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "coalesce") {
+      const { fields, as: asName } = pipe.args;
+      result = result.map(r => {
+        const val = (fields as string[]).reduce((found: any, f: string) => {
+          if (found !== null && found !== undefined && found !== "") return found;
+          const v = r[f];
+          return (v !== null && v !== undefined && v !== "") ? v : null;
+        }, null);
+        return { ...r, [asName]: val };
+      });
+    }
+  }
+
+  // concatv — concatenate multiple field values into one
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "concatv") {
+      const { fields, as: asName, sep } = pipe.args;
+      result = result.map(r => {
+        const parts2 = (fields as string[]).map((f: string) => r[f] ?? "").join(sep);
+        return { ...r, [asName]: parts2 };
+      });
+    }
+  }
+
+  // split — split string field into an array (stored as comma-joined string)
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "split") {
+      const { field, delim, as: asName } = pipe.args;
+      result = result.map(r => {
+        const val = String(r[field] ?? "");
+        return { ...r, [asName]: val.split(delim).map((s: string) => s.trim()) };
+      });
+    }
+  }
+
+  // urldecode — URL-decode a field
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "urldecode") {
+      const { field, as: asName } = pipe.args;
+      result = result.map(r => {
+        try {
+          return { ...r, [asName]: decodeURIComponent(String(r[field] ?? "").replace(/\+/g, " ")) };
+        } catch {
+          return { ...r, [asName]: r[field] };
+        }
+      });
+    }
+  }
+
+  // base64decode — base64-decode a field
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "base64decode") {
+      const { field, as: asName } = pipe.args;
+      result = result.map(r => {
+        try {
+          return { ...r, [asName]: Buffer.from(String(r[field] ?? ""), "base64").toString("utf8") };
+        } catch {
+          return { ...r, [asName]: null };
+        }
+      });
+    }
+  }
+
+  // len — string length of a field
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "len") {
+      const { field, as: asName } = pipe.args;
+      result = result.map(r => ({ ...r, [asName]: String(r[field] ?? "").length }));
+    }
+  }
+
+  // risk — compute weighted risk score from multiple numeric fields
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "risk") {
+      const { weights, as: asName } = pipe.args;
+      result = result.map(r => {
+        let score = 0;
+        let totalWeight = 0;
+        for (const [f, w] of Object.entries(weights as Record<string, number>)) {
+          const val = Number(r[f] ?? 0);
+          score += val * w;
+          totalWeight += w;
+        }
+        const normalized = totalWeight > 0 ? Math.min(100, Math.round(score / totalWeight)) : 0;
+        return { ...r, [asName]: normalized };
+      });
+    }
+  }
+
   // mvexpand — expand a JSON array field into one row per element
   for (const pipe of pipes) {
     if ((pipe.type as string) === "mvexpand") {
@@ -1736,8 +2139,14 @@ async function executeAggregation(
     case "stddev":   aggExpr = sql<number>`stddev_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;             aggLabel = `stddev_${aggField}`; break;
     case "variance": aggExpr = sql<number>`var_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;                aggLabel = `variance_${aggField}`; break;
     case "range":    aggExpr = sql<number>`(max("${sql.raw(aggDbCol)}"::numeric) - min("${sql.raw(aggDbCol)}"::numeric))::numeric(10,2)`; aggLabel = `range_${aggField}`; break;
-    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct "${sql.raw(aggDbCol)}"), ',')`;       aggLabel = `values_${aggField}`; break;
-    default:         aggExpr = sql<number>`count(*)::int`;                                                          aggLabel = "count"; break;
+    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct "${sql.raw(aggDbCol)}"), ',')`;              aggLabel = `values_${aggField}`; break;
+    case "list":     aggExpr = sql<string>`array_to_string(array_agg("${sql.raw(aggDbCol)}"), ',')`;                      aggLabel = `list_${aggField}`; break;
+    case "first":    aggExpr = sql<string>`(array_agg("${sql.raw(aggDbCol)}" ORDER BY ctid ASC))[1]`;                     aggLabel = `first_${aggField}`; break;
+    case "last":     aggExpr = sql<string>`(array_agg("${sql.raw(aggDbCol)}" ORDER BY ctid DESC))[1]`;                    aggLabel = `last_${aggField}`; break;
+    case "mean":     aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`;                                   aggLabel = `mean_${aggField}`; break;
+    case "mode":     aggExpr = sql<string>`mode() within group (order by "${sql.raw(aggDbCol)}")`;                         aggLabel = `mode_${aggField}`; break;
+    case "sumsq":    aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}"::numeric * "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `sumsq_${aggField}`; break;
+    default:         aggExpr = sql<number>`count(*)::int`;                                                                aggLabel = "count"; break;
   }
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
@@ -1811,7 +2220,7 @@ async function executeTimechart(
 // ── Syntax Help ──────────────────────────────────────────────────────────────
 
 export const EXQL_SYNTAX_HELP = {
-  version: "3.0",
+  version: "3.1",
   examples: [
     // ── Threat Hunting ──────────────────────────────────────────────────────
     { category: "Threat Hunting", query: "firewall action=block last 1h | count by sourceIp | head 20", description: "Top 20 IPs blocked by firewall in last hour" },
@@ -1942,6 +2351,99 @@ export const EXQL_SYNTAX_HELP = {
     { category: "Advanced Analytics", query: "firewall last 24h | where level = error | accum threatScore as running_risk | tail 1 | table running_risk", description: "Cumulative risk score across firewall errors today" },
     { category: "Advanced Analytics", query: "logs last 24h | stats count by source | transpose header_field=source", description: "Pivot log source counts into wide format (transpose)" },
     { category: "Advanced Analytics", query: "endpoint last 7d | mvexpand message | where message contains .exe | count by hostname", description: "Expand log messages and count exe references per host" },
+    // ── WAF / Web App Firewall ────────────────────────────────────────────────
+    { category: "WAF", query: "waf last 1h | count by category | sort count desc | head 10", description: "Top WAF block categories" },
+    { category: "WAF", query: "waf last 6h | where action = block | count by sourceIp | head 20", description: "Top IPs blocked by WAF" },
+    { category: "WAF", query: "waf last 24h | where message regex \"(sql|union|select|insert|drop)\" | count by sourceIp | head 10", description: "SQL injection attempts via WAF" },
+    { category: "WAF", query: "waf | where message contains xss last 1h | count by sourceIp | ioclookup sourceIp", description: "XSS attacks with IOC enrichment" },
+    { category: "WAF", query: "waf last 7d | timechart span=1h count by category", description: "WAF block trend by attack category" },
+    // ── Container / Kubernetes ────────────────────────────────────────────────
+    { category: "Container / K8s", query: "container last 1h | where message contains exec | count by sourceIp | head 20", description: "Container exec events (kubectl exec detection)" },
+    { category: "Container / K8s", query: "k8s last 24h | where level = error | count by source | head 10", description: "Kubernetes error events by source" },
+    { category: "Container / K8s", query: "container | where message contains privileged last 6h | table timestamp,user,message", description: "Privileged container creation events" },
+    { category: "Container / K8s", query: "k8s last 1h | where message contains secret OR message contains configmap | count by user | head 10", description: "Secret/ConfigMap access in K8s" },
+    { category: "Container / K8s", query: "container | rex \"(?P<image>[\\w./\\-:]+)\" from message | top 20 image", description: "Top container images in security events" },
+    // ── Windows / Sysmon ─────────────────────────────────────────────────────
+    { category: "Windows / Sysmon", query: "sysmon last 1h | where message contains EventID=1 | count by user | head 10", description: "Sysmon ProcessCreate events by user (EventID 1)" },
+    { category: "Windows / Sysmon", query: "sysmon last 24h | where message contains EventID=3 | count by destinationIp | head 10", description: "Sysmon NetworkConnect events to external IPs" },
+    { category: "Windows / Sysmon", query: "winlog last 1h | where message contains EventID=4625 | count by sourceIp | head 10", description: "Windows failed logon (Event 4625) by source IP" },
+    { category: "Windows / Sysmon", query: "winlog last 24h | where message contains EventID=4720 | table timestamp,user,message", description: "User account created (Event 4720)" },
+    { category: "Windows / Sysmon", query: "sysmon last 24h | where message contains EventID=11 | rex \"(?P<file>[\\w:.\\\\]+)\" from message | top 20 file", description: "File creation events — top paths (EventID 11)" },
+    { category: "Windows / Sysmon", query: "winlog last 4h | where message contains EventID=4688 | where message not_contains svchost | count by user", description: "New process creation excluding svchost" },
+    { category: "Windows / Sysmon", query: "winlog last 7d | where message contains EventID=7045 | table timestamp,user,message", description: "New service installed (Event 7045)" },
+    // ── Linux / Syslog ────────────────────────────────────────────────────────
+    { category: "Linux / Syslog", query: "linux last 1h | where message contains sudo | count by user | head 10", description: "Sudo usage by user (privilege escalation tracking)" },
+    { category: "Linux / Syslog", query: "linux last 24h | where message contains FAILED | count by sourceIp | head 10", description: "Linux authentication failures by source" },
+    { category: "Linux / Syslog", query: "linux last 6h | where message contains crontab OR message contains at | count by user", description: "Cron/at persistence attempts" },
+    { category: "Linux / Syslog", query: "linux | where message contains useradd OR message contains passwd last 24h | table timestamp,user,message", description: "User account manipulation on Linux" },
+    { category: "Linux / Syslog", query: "linux last 24h | where message contains iptables OR message contains ufw | table timestamp,sourceIp,message", description: "Firewall rule changes on Linux hosts" },
+    // ── IAM / Identity ────────────────────────────────────────────────────────
+    { category: "IAM / Identity", query: "iam last 24h | where message contains CreateRole OR message contains AttachRolePolicy | count by user | head 10", description: "IAM role escalation events" },
+    { category: "IAM / Identity", query: "iam last 1h | where level = critical | table timestamp,user,message", description: "Critical IAM events in last hour" },
+    { category: "IAM / Identity", query: "iam last 7d | stats distinct(user) by sourceIp | sort distinct_user desc | head 10", description: "IPs managing many different IAM identities" },
+    { category: "IAM / Identity", query: "iam | where message contains MFADelete OR message contains DisableMFA last 24h | timeline", description: "MFA deletion or disabling events" },
+    // ── Vulnerability / Scanner ───────────────────────────────────────────────
+    { category: "Vulnerability", query: "vuln last 24h | where level = critical | count by hostname | head 20", description: "Critical vulns by host (last 24h)" },
+    { category: "Vulnerability", query: "vuln last 7d | stats p99(threatScore) as p99_score by source | sort p99_score desc | head 10", description: "P99 vuln severity by scanner" },
+    { category: "Vulnerability", query: "vuln | where message contains CVSS last 30d | rex \"CVSS:(\\d+\\.\\d+)\" from message | stats avg(CVSS) by hostname | sort avg_CVSS desc | head 20", description: "Average CVSS score extracted per host" },
+    // ── OSQuery / Fleet ───────────────────────────────────────────────────────
+    { category: "OSQuery", query: "osquery last 1h | where message contains processes | count by hostname | head 10", description: "OSQuery process query hits by host" },
+    { category: "OSQuery", query: "osquery last 24h | where message contains listening_ports | count by sourceIp | head 10", description: "Hosts with open ports changes (osquery)" },
+    { category: "OSQuery", query: "osquery | where message contains users | where level = warn last 1h | table timestamp,hostname,message", description: "Unusual user account activity detected by OSQuery" },
+    // ── API Security ──────────────────────────────────────────────────────────
+    { category: "API Security", query: "api last 1h | where level = error | count by sourceIp | head 20", description: "API error rate by source IP" },
+    { category: "API Security", query: "api last 24h | where message contains 401 OR message contains 403 | count by user | head 10", description: "API authentication/authorization failures" },
+    { category: "API Security", query: "api last 6h | stats count by sourceIp | sort count desc | where count > 1000 | head 10", description: "API abuse — IPs making 1000+ requests" },
+    { category: "API Security", query: "api last 1h | where message contains injection OR message contains traversal | table timestamp,sourceIp,message", description: "API injection and traversal attempts" },
+    // ── DLP / Data Loss Prevention ────────────────────────────────────────────
+    { category: "DLP", query: "dlp last 24h | count by user | sort count desc | head 20", description: "DLP policy violations by user" },
+    { category: "DLP", query: "dlp last 7d | where level = critical | table timestamp,user,message | head 50", description: "Critical DLP events this week" },
+    { category: "DLP", query: "dlp | where message contains credit_card OR message contains ssn last 24h | count by user | head 10", description: "PII/financial data exfiltration events" },
+    // ── NetFlow / Traffic Analysis ────────────────────────────────────────────
+    { category: "NetFlow", query: "netflow last 1h | stats sum(port) as total_bytes by sourceIp | sort total_bytes desc | head 10", description: "Top talkers by bytes transferred (NetFlow)" },
+    { category: "NetFlow", query: "netflow last 4h | where action = allow | count by destinationIp | head 10", description: "Top destination IPs in flow data" },
+    { category: "NetFlow", query: "network_flow last 24h | stats distinct(destinationIp) by sourceIp | sort distinct_destinationIp desc | head 10", description: "Hosts connecting to most unique destinations (scanner/recon)" },
+    // ── CDN Access ────────────────────────────────────────────────────────────
+    { category: "CDN", query: "cdn last 1h | where level = error | count by sourceIp | head 10", description: "CDN edge errors by source IP" },
+    { category: "cdn", query: "cdn last 24h | where action = block | count by category | head 10", description: "CDN blocked request categories" },
+    // ── Audit / Compliance ────────────────────────────────────────────────────
+    { category: "Audit", query: "audit last 7d | where message contains delete OR message contains drop | count by user | head 10", description: "Destructive action audit trail" },
+    { category: "Audit", query: "audit last 30d | where user != system | timechart span=1d count", description: "Daily human-initiated change events (30 days)" },
+    { category: "Audit", query: "audit this year | where level = critical | count by user | sort count desc | head 20", description: "Critical audit events by user this year" },
+    // ── Field Transformation ──────────────────────────────────────────────────
+    { category: "Field Transform", query: "logs last 1h | len message as msg_len | stats avg(msg_len) as avg_len by source | sort avg_len desc | head 10", description: "Average log message length by source (len pipe)" },
+    { category: "Field Transform", query: "web last 24h | urldecode message as decoded_url | where decoded_url contains select | count by sourceIp", description: "URL-decoded SQL injection detection" },
+    { category: "Field Transform", query: "endpoint last 6h | base64decode message as decoded | where decoded contains powershell | table timestamp,sourceIp,decoded", description: "Base64-decoded command execution detection" },
+    { category: "Field Transform", query: "logs last 24h | bin threatScore span=10 as score_range | count by score_range | sort score_range asc", description: "Threat score distribution in 10-point buckets (bin)" },
+    { category: "Field Transform", query: "logs last 1h | replace message pattern=\"(password|secret|token)\" with=\"[REDACTED]\" | table timestamp,sourceIp,message", description: "Redact sensitive strings from log messages (replace)" },
+    { category: "Field Transform", query: "logs last 24h | coalesce user sourceIp hostname as subject | count by subject | head 20", description: "Coalesce identity fields into unified subject" },
+    { category: "Field Transform", query: "logs last 1h | concatv sourceIp destinationIp as flow_pair sep=\" -> \" | count by flow_pair | head 20", description: "Build IP flow pairs from source/destination fields" },
+    // ── Risk Scoring ──────────────────────────────────────────────────────────
+    { category: "Risk Scoring", query: "blade:profiles | risk riskScore=0.6 anomalyCount=0.4 as composite_risk | sort composite_risk desc | head 10", description: "Composite user risk — weighted riskScore + anomalyCount" },
+    { category: "Risk Scoring", query: "firewall last 4h | risk threatScore=0.7 port=0.3 as fw_risk | where fw_risk > 50 | count by sourceIp | head 10", description: "Firewall-derived risk score above threshold" },
+    // ── Sigma Rule Emulation ──────────────────────────────────────────────────
+    { category: "Sigma / ATT&CK", query: "winlog last 24h | where message contains EventID=4103 OR message contains EventID=4104 | where message contains EncodedCommand | count by user", description: "PowerShell encoded command (Sigma: win_powershell_encoded_param)" },
+    { category: "Sigma / ATT&CK", query: "sysmon last 24h | where message contains EventID=1 | where message contains wscript OR message contains cscript | count by hostname", description: "WSH script execution (Sigma: win_script_exec)" },
+    { category: "Sigma / ATT&CK", query: "ttp:T1003 last 24h | count by user", description: "Credential access technique (T1003) by user" },
+    { category: "Sigma / ATT&CK", query: "ttp:T1055 last 7d | timeline", description: "Process injection technique (T1055) timeline" },
+    { category: "Sigma / ATT&CK", query: "ttp:T1110 last 1h | count by sourceIp | where count > 10", description: "Brute force (T1110) — sources with 10+ attempts" },
+    { category: "Sigma / ATT&CK", query: "ttp:T1071 last 24h | count by protocol | sort count desc", description: "Application layer protocol C2 (T1071) by protocol" },
+    // ── Threat Actor / Campaign ───────────────────────────────────────────────
+    { category: "Threat Actor", query: "actor:APT28 last 30d | timeline", description: "Events attributed to APT28 in last 30 days" },
+    { category: "Threat Actor", query: "actor:Lazarus last 7d | count by category | sort count desc", description: "Lazarus Group TTPs by category" },
+    { category: "Threat Actor", query: "actor:Cozy_Bear last 90d | count by sourceIp | head 10", description: "CozyBear IPs seen this quarter" },
+    // ── VPN / Remote Advanced ─────────────────────────────────────────────────
+    { category: "VPN / Remote", query: "vpn last 24h | stats first(sourceIp) as first_ip, last(sourceIp) as last_ip by user | table user,first_ip,last_ip", description: "VPN user's first and last source IP seen today" },
+    { category: "VPN / Remote", query: "vpn last 7d | bin threatScore span=5 as risk_band | count by risk_band | sort risk_band asc", description: "VPN connection risk distribution (5-point bins)" },
+    // ── Database Advanced ─────────────────────────────────────────────────────
+    { category: "Database", query: "database last 24h | rex \"table=(?P<tbl>\\w+)\" from message | top 10 tbl", description: "Most accessed database tables (rex extraction)" },
+    { category: "Database", query: "database last 1h | where message contains SELECT | stats count by user | sort count desc | head 10", description: "Most active SELECT users in database" },
+    { category: "Database", query: "database | where message contains GRANT OR message contains REVOKE last 24h | table timestamp,user,message", description: "Database privilege changes (GRANT/REVOKE)" },
+    { category: "Database", query: "database last 7d | stats p95(threatScore) as p95_threat by source | sort p95_threat desc", description: "P95 threat score by database source" },
+    // ── Application Logs ──────────────────────────────────────────────────────
+    { category: "Application", query: "application last 1h | where level = error | count by source | head 10", description: "Application error rate by service" },
+    { category: "Application", query: "app_logs last 24h | where message contains exception | rex \"Exception: (?P<exc>[\\w.]+)\" from message | top 10 exc", description: "Top Java/app exceptions (rex extraction)" },
+    { category: "Application", query: "application last 6h | stats stddev(threatScore) as variability by source | sort variability desc | head 10", description: "Services with most variable threat scores (anomaly detection)" },
   ],
   pipes: [
     { name: "where",        syntax: "where <field> <op> <value>",                      description: "Filter rows — see operators section for all ops" },
@@ -1974,6 +2476,16 @@ export const EXQL_SYNTAX_HELP = {
     { name: "addtotals",    syntax: "addtotals [col=name]",                             description: "Append a totals row summing all numeric columns" },
     { name: "transpose",    syntax: "transpose [header_field=<field>]",                 description: "Pivot rows to columns — first field becomes column headers" },
     { name: "mvexpand",     syntax: "mvexpand <field>",                                 description: "Expand a JSON array field into one row per element" },
+    { name: "bin / bucket", syntax: "bin <field> span=N [as name]",                    description: "Bucket a numeric field into equal-width ranges" },
+    { name: "replace",      syntax: 'replace <field> pattern="regex" with="str"',      description: "Regex-replace substring in field value" },
+    { name: "coalesce",     syntax: "coalesce f1 f2 f3 as result",                     description: "Return first non-null/non-empty value across fields" },
+    { name: "concatv",      syntax: 'concatv f1 f2 as result [sep=" "]',               description: "Concatenate multiple field values into one string" },
+    { name: "split",        syntax: 'split field [delim=","] [as name]',               description: "Split field value on delimiter into array" },
+    { name: "urldecode",    syntax: "urldecode field [as name]",                        description: "URL-decode a field (converts %XX and + encoding)" },
+    { name: "base64decode", syntax: "base64decode field [as name]",                     description: "Base64-decode a field to reveal obfuscated payloads" },
+    { name: "len",          syntax: "len field [as name]",                              description: "Compute string length of a field" },
+    { name: "risk",         syntax: "risk field1=weight1 field2=weight2 as score",      description: "Weighted composite risk score from numeric fields" },
+    { name: "lookup",       syntax: "lookup iocs|assets on <field> [as prefix]",        description: "Enrich rows by joining field value against iocs or assets" },
   ],
   operators: [
     { op: "=",              description: "Exact match" },
@@ -2005,6 +2517,12 @@ export const EXQL_SYNTAX_HELP = {
     { fn: "variance", description: "Population variance" },
     { fn: "range",    description: "Difference between max and min (max-min)" },
     { fn: "values",   description: "Comma-separated list of distinct values" },
+    { fn: "list",     description: "Comma-separated list of all values (including duplicates)" },
+    { fn: "first",    description: "First value in group by row order" },
+    { fn: "last",     description: "Last value in group by row order" },
+    { fn: "mean",     description: "Alias for avg — arithmetic mean" },
+    { fn: "mode",     description: "Most frequently occurring value in group" },
+    { fn: "sumsq",    description: "Sum of squared values (for variance calculation)" },
   ],
   shortcuts: [
     { shortcut: "ip:X.X.X.X",            description: "Filter sourceIp OR destinationIp (any direction)" },
@@ -2025,6 +2543,13 @@ export const EXQL_SYNTAX_HELP = {
     { shortcut: "asn:AS15169",            description: "Filter messages containing ASN identifier" },
     { shortcut: "tag:value",              description: "Filter by category or tag value" },
     { shortcut: "rule:rule-name",         description: "Filter messages or source containing rule name" },
+    { shortcut: "country:US",             description: "Filter messages containing country name or code" },
+    { shortcut: "org:finance / dept:hr",  description: "Filter by organization/department in user or category" },
+    { shortcut: "os:windows",             description: "Filter messages containing OS type (windows/linux/macos)" },
+    { shortcut: "actor:APT28",            description: "Filter messages containing threat actor name" },
+    { shortcut: "ttp:T1078",              description: "Alias for mitre: shortcut — MITRE TTP filter" },
+    { shortcut: "sig:sigma-rule-id",      description: "Filter messages containing a Sigma rule identifier" },
+    { shortcut: "score:>80",              description: "Filter by threat/risk score with operator (>=, >, =)" },
     { shortcut: "mitre:TXXXX",            description: "Filter by MITRE ATT&CK technique ID" },
     { shortcut: "blade:anomalies",        description: "Query BLADE UEBA anomaly table" },
     { shortcut: "blade:profiles",         description: "Query BLADE UEBA user profile table" },
@@ -2069,5 +2594,19 @@ export const EXQL_SYNTAX_HELP = {
     { source: "malware",         description: "Malware/AV detection events (virtual — antivirus/threat category)" },
     { source: "intrusion / ids / ips", description: "IDS/IPS alerts (virtual — snort/suricata/zeek)" },
     { source: "phishing",        description: "Phishing detection events (virtual — proofpoint/social engineering)" },
+    { source: "waf",             description: "Web Application Firewall events (virtual — modsecurity/cloudflare/imperva/f5)" },
+    { source: "dlp",             description: "Data Loss Prevention events (virtual — symantec/forcepoint)" },
+    { source: "vuln / vulnerability / scanner", description: "Vulnerability scanner findings (virtual — nessus/qualys/openvas/rapid7)" },
+    { source: "container / k8s / kubernetes / docker", description: "Container & orchestration events (virtual — docker/k8s/kubelet)" },
+    { source: "winlog / windows / winevent", description: "Windows Event Log (virtual — Security/System/Application channels)" },
+    { source: "sysmon",          description: "Windows Sysmon events (virtual — process/network/file creation events)" },
+    { source: "linux / syslog",  description: "Linux system logs (virtual — syslog/journald/auditd/rsyslog)" },
+    { source: "network_flow / netflow / flow", description: "Network flow records (virtual — NetFlow/IPFIX/sFlow)" },
+    { source: "application / app_logs", description: "Application-level logs (virtual — tomcat/jboss/iis)" },
+    { source: "iam",             description: "Identity & Access Management events (virtual — AD/AzureAD/Okta/IAM policy changes)" },
+    { source: "audit",           description: "General audit trail events (virtual — auditd/compliance/change management)" },
+    { source: "cdn",             description: "CDN access logs (virtual — cloudfront/fastly/akamai/cloudflare)" },
+    { source: "api / api_gateway", description: "API gateway logs (virtual — kong/apigee/aws api gateway)" },
+    { source: "osquery",         description: "OSQuery endpoint telemetry (virtual — kolide/fleet/osquery)" },
   ],
 };
