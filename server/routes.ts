@@ -3490,8 +3490,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Upload files — content_developer and above
-  app.post("/api/files/upload", uploadLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation,
+  // Upload files — all authenticated users (analysts upload evidence/screenshots)
+  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation,
     (req: any, res: any, next: any) => {
       upload.single('file')(req, res, (err: any) => {
         if (err && err.code === 'LIMIT_FILE_SIZE') {
