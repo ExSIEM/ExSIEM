@@ -930,6 +930,7 @@ Type any of these as the **first word** to filter logs by category — no table 
 | `users` | `users` | User accounts (credentials never returned) |
 | `playbooks` | `soar_playbooks` | SOAR automation playbooks |
 | `agents` | `agents` | Log collection agents |
+| `tenants` | `tenants` | Tenant records — analysts see own tenant, superadmins can search all |
 
 ---
 
@@ -1024,6 +1025,7 @@ tag:suspicious        category or message tag
 ```
 since:2024-01-01      events on or after this date
 before:2024-12-31     events before this date
+tenant:Acme Corp      switch to tenants source, filter by tenant name (analysts: own tenant only)
 ```
 
 **Time Ranges**

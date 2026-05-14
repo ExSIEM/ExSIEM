@@ -78,7 +78,7 @@ import { db } from "./db";
 import { createHash } from "crypto";
 import {
   securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries,
-  networkAssets, correlationRules, users, soarPlaybooks, agents,
+  networkAssets, correlationRules, users, soarPlaybooks, agents, tenants,
 } from "@shared/schema";
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
@@ -104,7 +104,7 @@ export interface ExQLResult {
 
 type ExQLSource =
   | "logs" | "alerts" | "offenses" | "anomalies" | "profiles" | "iocs"
-  | "assets" | "rules" | "users" | "playbooks" | "agents";
+  | "assets" | "rules" | "users" | "playbooks" | "agents" | "tenants";
 
 interface ParsedQuery {
   source: ExQLSource;
@@ -266,6 +266,7 @@ function parseExQL(rawQuery: string): ParsedQuery {
   else if (/^users?\b(?!:)/i.test(baseSegment))      { source = "users"; }
   else if (/^playbooks?\b/i.test(baseSegment))       { source = "playbooks"; }
   else if (/^agents?\b/i.test(baseSegment))          { source = "agents"; }
+  else if (/^tenants?\b/i.test(baseSegment))         { source = "tenants"; }
   // Virtual sources — all map to securityLogs with category/source OR conditions
   else if (/^auth\b/i.test(baseSegment))            { source = "logs"; filters.push({ field: "_virtual_auth",      operator: "=", value: "auth" }); }
   else if (/^firewall\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_firewall",  operator: "=", value: "firewall" }); }
@@ -615,6 +616,13 @@ function parseExQL(rawQuery: string): ParsedQuery {
   const idShortcut = baseSegment.match(/\bid:(\S+)/i);
   if (idShortcut) filters.push({ field: "message", operator: "contains", value: idShortcut[1] });
 
+  // tenant:name — switch to tenants source and filter by name (superadmin only)
+  const tenantShortcut = baseSegment.match(/\btenant:([\w.\- ]+?)(?=\s|$|\|)/i);
+  if (tenantShortcut) {
+    source = "tenants";
+    filters.push({ field: "_tenant_name", operator: "=", value: tenantShortcut[1].trim() });
+  }
+
   // ── key=value filters ──
   const kvMatches = baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*"?([^"\s|]+)"?/g);
   for (const m of kvMatches) {
@@ -632,7 +640,8 @@ function parseExQL(rawQuery: string): ParsedQuery {
   // ── Keyword search (OR / AND) ──
   const keywordPart = baseSegment
     // strip virtual source keywords
-    .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|mitre:[A-Z0-9.]+)\b/gi, "")
+    .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?|mitre:[A-Z0-9.]+)\b/gi, "")
+    .replace(/\btenant:[\w.\- ]+/gi, "")
     .replace(/\b(auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing)\b/gi, "")
     .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
     .replace(/\b(ssh|sftp|rdp|smb|ftp|telnet|ldap|activedirectory|ad_logs?|kerberos|saml|sso|oauth|oidc|aws|cloudtrail|azure|azuread|entra|gcp|googlecloud|bigquery)\b/gi, "")
@@ -2194,6 +2203,37 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           agentVersion: agents.agentVersion, status: agents.status,
           lastSeen: agents.lastSeen, lastIpAddress: agents.lastIpAddress, createdAt: agents.createdAt,
         }).from(agents).where(and(...conditions)).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        rows = applyPostProcessing(rows, parsed.pipes);
+        break;
+      }
+
+      case "tenants": {
+        // Tenant query — scoped to the caller's own tenant unless _tenant_name filter present.
+        // Analysts can query their own tenant; superadmins can search across all tenants.
+        const conditions: any[] = [];
+        const tenantNameFilter = parsed.filters.find(f => f.field === "_tenant_name");
+        if (tenantNameFilter) {
+          conditions.push(ilike(tenants.name, `%${escapeLike(tenantNameFilter.value)}%`));
+        } else {
+          // Default: return only the caller's own tenant record
+          conditions.push(eq(tenants.id, tenantId));
+        }
+        for (const f of parsed.filters.filter(f => f.field !== "_tenant_name")) {
+          if (f.field === "name" || f.field === "message") conditions.push(ilike(tenants.name, `%${escapeLike(f.value)}%`));
+          else if (f.field === "contactEmail" || f.field === "email") conditions.push(ilike(tenants.contactEmail, `%${escapeLike(f.value)}%`));
+          else if (f.field === "alertThreshold") conditions.push(eq(tenants.alertThreshold, f.value));
+        }
+        const where = conditions.length > 0 ? and(...conditions) : undefined;
+        const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(tenants).where(where);
+        totalCount = cnt?.count || 0;
+        const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
+        const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
+        const orderCol = sortPipe?.args?.direction === "asc" ? asc(tenants.createdAt) : desc(tenants.createdAt);
+        rows = await db.select({
+          id: tenants.id, name: tenants.name, contactEmail: tenants.contactEmail,
+          alertThreshold: tenants.alertThreshold, emailEnabled: tenants.emailEnabled,
+          autoOffenseThreshold: tenants.autoOffenseThreshold, createdAt: tenants.createdAt,
+        }).from(tenants).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -3951,6 +3991,7 @@ export const EXQL_SYNTAX_HELP = {
     { shortcut: "bytes:>1000000",      description: "Bytes transferred threshold" },
     { shortcut: "since:2024-01-01",    description: "Events since a specific date" },
     { shortcut: "before:2024-12-31",   description: "Events before a specific date" },
+    { shortcut: "tenant:Acme Corp",    description: "Filter/switch to a specific tenant by name (analysts: own tenant only; superadmins: any tenant)" },
   ],
   sources: [
     { source: "logs",            description: "Security log events (default source)" },
@@ -3964,6 +4005,7 @@ export const EXQL_SYNTAX_HELP = {
     { source: "users",           description: "User accounts (safe fields only)" },
     { source: "playbooks",       description: "SOAR automation playbooks" },
     { source: "agents",          description: "Log collection agents" },
+    { source: "tenants",         description: "Tenant records — analysts see their own, superadmins can search all" },
     { source: "auth",            description: "Authentication events (virtual — maps to logs with auth/login filters)" },
     { source: "firewall",        description: "Firewall events (virtual — maps to logs with firewall category filters)" },
     { source: "web / proxy",     description: "Web/proxy traffic (virtual — maps to logs with http/proxy filters)" },

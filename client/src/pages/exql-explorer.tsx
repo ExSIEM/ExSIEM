@@ -80,6 +80,7 @@ const CATEGORY_META: Record<string, { icon: React.ElementType; color: string }> 
   "Sequence Detection":    { icon: Search,    color: "text-fuchsia-500" },
   "Multi-Field Analytics": { icon: BarChart3, color: "text-violet-400" },
   "Eval Expressions":      { icon: FileCode,  color: "text-lime-500" },
+  "Tenant Management":     { icon: Layers,    color: "text-slate-300" },
 };
 
 // ── severity coloring ──────────────────────────────────────────────────────
