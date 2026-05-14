@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { Cpu, Zap, RefreshCw, CheckCircle, XCircle, AlertTriangle, TrendingUp } from "lucide-react";
+import { RoleGuard } from "@/components/RoleGuard";
 
 // ── Tier badge ────────────────────────────────────────────────────────────────
 
@@ -97,6 +98,7 @@ export default function AiHarnessPage() {
   const fbStats = fbStatsQuery.data;
 
   return (
+    <RoleGuard minimum="content_developer" fallback="page">
     <div className="container mx-auto p-6 space-y-6 max-w-7xl">
       <div className="flex items-center justify-between">
         <div>
@@ -392,5 +394,6 @@ export default function AiHarnessPage() {
         </div>
       </div>
     </div>
+    </RoleGuard>
   );
 }

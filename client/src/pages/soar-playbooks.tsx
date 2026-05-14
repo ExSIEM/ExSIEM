@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
 import { 
   Zap, 
   Plus, 
@@ -237,6 +238,7 @@ export default function SoarPlaybooksPage() {
     : 0;
 
   return (
+    <RoleGuard minimum="content_developer" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation 
         title="SOAR Playbooks" 
@@ -679,5 +681,6 @@ export default function SoarPlaybooksPage() {
         </Tabs>
       </div>
     </div>
+    </RoleGuard>
   );
 }

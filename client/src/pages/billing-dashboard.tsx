@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
 import { 
   DollarSign, 
   TrendingUp,
@@ -148,6 +149,7 @@ export default function BillingDashboard() {
   };
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-950">
       <SIEMNavigation title="Billing & Usage" icon={DollarSign} />
 
@@ -612,5 +614,6 @@ export default function BillingDashboard() {
         </Tabs>
       </div>
     </div>
+    </RoleGuard>
   );
 }

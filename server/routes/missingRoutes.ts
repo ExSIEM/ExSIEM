@@ -14,6 +14,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
 import { enforceTenantIsolation, apiLimiter } from "../security";
+import { requireAdmin } from "../rbac";
 import { storage } from "../storage";
 import {
   roles, users, securityLogs, aiInsights, offenses, alerts,
@@ -92,7 +93,7 @@ const roleUpdateSchema = z.object({
   displayName: z.string().max(100).optional(),
 }).strict();
 
-router.patch("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const existing = await storage.getRole(req.params.id);
@@ -113,7 +114,7 @@ router.patch("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: 
   }
 });
 
-router.delete("/roles/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const existing = await storage.getRole(req.params.id);

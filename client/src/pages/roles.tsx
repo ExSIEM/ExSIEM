@@ -47,6 +47,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
 
 // Available permissions
 const AVAILABLE_PERMISSIONS = [
@@ -321,6 +322,7 @@ export default function RolesPage() {
   }
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation 
         title="Access Control" 
@@ -1040,5 +1042,6 @@ export default function RolesPage() {
         </Tabs>
       </div>
     </div>
+    </RoleGuard>
   );
 }

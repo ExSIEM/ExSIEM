@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
 import {
   Shield,
   Search,
@@ -169,6 +170,7 @@ export default function SecurityAuditLogs() {
   }
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
       <SIEMNavigation title="Security Audit Logs" icon={Shield} backTo="/">
         <Button
@@ -539,5 +541,6 @@ export default function SecurityAuditLogs() {
         </Tabs>
       </main>
     </div>
+    </RoleGuard>
   );
 }

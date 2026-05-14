@@ -39,6 +39,7 @@ import {
 import { SiGooglecloud } from "react-icons/si";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import type { LogStorageConfig, LogStorageBucket } from "@shared/schema";
+import { RoleGuard } from "@/components/RoleGuard";
 
 type StorageBackend = "local" | "gcs" | "s3" | "azure_blob" | "minio";
 type BucketRole = "hot" | "warm" | "cold" | "frozen" | "ingest" | "export" | "general";
@@ -424,6 +425,7 @@ export default function StorageSettingsPage() {
   }
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
       <SIEMNavigation title="Storage Settings" icon={Database} />
       <main className="container mx-auto px-4 py-6">
@@ -1219,5 +1221,6 @@ export default function StorageSettingsPage() {
         </div>
       </main>
     </div>
+    </RoleGuard>
   );
 }

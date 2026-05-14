@@ -40,6 +40,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import { RuleTesterDialog } from "@/components/RuleTesterDialog";
+import { RoleGuard } from "@/components/RoleGuard";
 
 interface CorrelationRule {
   id: string;
@@ -343,6 +344,7 @@ export default function CorrelationRules() {
   const activeRules = safeRules.filter((r: CorrelationRule) => r?.isEnabled).length;
 
   return (
+    <RoleGuard minimum="content_developer" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="Correlation Rules" />
       
@@ -1037,5 +1039,6 @@ export default function CorrelationRules() {
         onClose={() => setTestRule(null)}
       />
     </div>
+    </RoleGuard>
   );
 }

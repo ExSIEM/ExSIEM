@@ -3,6 +3,7 @@ import express from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { createChildLogger } from "./logger";
+import { requireAdmin, requireContentDev } from "./rbac";
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -2440,8 +2441,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Create or update storage configuration
-  app.post("/api/storage/config", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  // Create or update storage configuration — admin only
+  app.post("/api/storage/config", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -3222,7 +3223,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ai-models", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // SSRF guard: reject private/loopback endpoints before storing.
@@ -3243,7 +3244,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/ai-models/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/ai-models/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -3489,8 +3490,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Upload files
-  app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation,
+  // Upload files — content_developer and above
+  app.post("/api/files/upload", uploadLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation,
     (req: any, res: any, next: any) => {
       upload.single('file')(req, res, (err: any) => {
         if (err && err.code === 'LIMIT_FILE_SIZE') {
@@ -3677,8 +3678,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Generate report with authentication
-  app.post("/api/reports/generate", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  // Generate report — content_developer and above
+  app.post("/api/reports/generate", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || null;
@@ -3854,7 +3855,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/notification-channels', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -4000,7 +4001,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/network-segments', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -4204,7 +4205,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/network-assets', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -5924,7 +5925,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/iocs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/iocs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const iocData = {
         ...req.body,
@@ -5974,7 +5975,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/iocs/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       
@@ -7955,7 +7956,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/playbooks", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
@@ -7989,7 +7990,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
@@ -8006,7 +8007,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
@@ -8279,7 +8280,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -8307,7 +8308,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       const tenantId = (req as any).tenantId;
@@ -8338,7 +8339,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const existing = await storage.getSoarPlaybook(req.params.id);
@@ -8553,7 +8554,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ── SOAR Playbook Import ─────────────────────────────────────────────────────
-  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;

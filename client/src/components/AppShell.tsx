@@ -1,34 +1,46 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import {
   LayoutDashboard, Shield, Radio, Bell, Zap, GitBranch, Swords, UserCheck,
   Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
-  Activity, AlertTriangle, RefreshCw, User,
+  Activity, RefreshCw, User, Lock,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
+import { useRole, type Role } from "@/hooks/useRole";
 import { Button } from "@/components/ui/button";
-import { useQueryClient } from "@tanstack/react-query";
 
 /* ─── Sidebar context ───────────────────────────────────────── */
-interface ShellCtx {
-  collapsed: boolean;
-  toggle: () => void;
-}
+interface ShellCtx { collapsed: boolean; toggle: () => void; }
 const ShellContext = createContext<ShellCtx>({ collapsed: false, toggle: () => {} });
 export function useShell() { return useContext(ShellContext); }
 
 /* ─── Nav definition ────────────────────────────────────────── */
-const NAV_SECTIONS = [
+interface NavItem {
+  icon: React.ElementType;
+  label: string;
+  href: string;
+  /** Minimum role required to see this item. Omit = all roles. */
+  minRole?: Role;
+  badge?: "critical";
+}
+
+interface NavSection {
+  label: string;
+  minRole?: Role;
+  items: NavItem[];
+}
+
+const NAV_SECTIONS: NavSection[] = [
   {
     label: "OPERATIONS",
     items: [
       { icon: LayoutDashboard, label: "Dashboard",          href: "/dashboard" },
-      { icon: Shield,          label: "Security Offenses",  href: "/offenses" },
+      { icon: Shield,          label: "Security Offenses",  href: "/offenses", badge: "critical" },
       { icon: Radio,           label: "SOC Command Center", href: "/soc-command-center" },
       { icon: Bell,            label: "SIEM Alerts",        href: "/siem-alerts" },
     ],
@@ -45,19 +57,19 @@ const NAV_SECTIONS = [
   {
     label: "INVESTIGATION",
     items: [
-      { icon: Brain,     label: "AI Analyst",             href: "/ai-analyst" },
-      { icon: Search,    label: "Threat Hunting",          href: "/threat-hunting" },
-      { icon: FolderOpen,label: "Case Management",         href: "/cases" },
-      { icon: Bot,       label: "Autonomous Investigator", href: "/offenses" },
+      { icon: Brain,      label: "AI Analyst",             href: "/ai-analyst" },
+      { icon: Search,     label: "Threat Hunting",          href: "/threat-hunting" },
+      { icon: FolderOpen, label: "Case Management",         href: "/cases" },
+      { icon: Bot,        label: "Autonomous Investigator", href: "/offenses" },
     ],
   },
   {
     label: "INTELLIGENCE",
     items: [
-      { icon: Globe,  label: "Threat Intel",    href: "/threat-intel" },
-      { icon: Target, label: "IOC Management",  href: "/ioc-management" },
-      { icon: Map,    label: "MITRE Coverage",  href: "/mitre-coverage" },
-      { icon: Eye,    label: "Dark Web Monitor",href: "/dark-web-monitoring" },
+      { icon: Globe,  label: "Threat Intel",     href: "/threat-intel" },
+      { icon: Target, label: "IOC Management",   href: "/ioc-management" },
+      { icon: Map,    label: "MITRE Coverage",   href: "/mitre-coverage" },
+      { icon: Eye,    label: "Dark Web Monitor", href: "/dark-web-monitoring" },
     ],
   },
   {
@@ -69,14 +81,24 @@ const NAV_SECTIONS = [
     ],
   },
   {
+    /* PLATFORM is admin-only */
     label: "PLATFORM",
+    minRole: "admin",
     items: [
-      { icon: Cpu,      label: "AI Harness", href: "/ai-harness" },
-      { icon: Settings, label: "Settings",   href: "/integrations" },
-      { icon: Users,    label: "Users",      href: "/users" },
+      { icon: Cpu,      label: "AI Harness",   href: "/ai-harness",   minRole: "admin" },
+      { icon: Settings, label: "Settings",     href: "/integrations", minRole: "admin" },
+      { icon: Users,    label: "Users",        href: "/users",        minRole: "admin" },
     ],
   },
 ];
+
+/* ─── Role badge colours ────────────────────────────────────── */
+const ROLE_CHIP: Record<string, { bg: string; text: string; label: string }> = {
+  superadmin:        { bg: "bg-red-500/20",     text: "text-red-400",    label: "SUPER ADMIN" },
+  admin:             { bg: "bg-amber-500/15",   text: "text-amber-400",  label: "ADMIN" },
+  content_developer: { bg: "bg-violet-500/15",  text: "text-violet-400", label: "CONTENT DEV" },
+  analyst:           { bg: "bg-sky-500/15",     text: "text-sky-400",    label: "ANALYST" },
+};
 
 /* ─── Sidebar ───────────────────────────────────────────────── */
 interface SidebarProps {
@@ -85,6 +107,16 @@ interface SidebarProps {
 }
 function Sidebar({ collapsed, criticalCount }: SidebarProps) {
   const [location] = useLocation();
+  const { canAccess, role } = useRole();
+  const chip = ROLE_CHIP[role] ?? ROLE_CHIP.analyst;
+
+  const visibleSections = NAV_SECTIONS
+    .filter((s) => !s.minRole || canAccess(s.minRole))
+    .map((s) => ({
+      ...s,
+      items: s.items.filter((item) => !item.minRole || canAccess(item.minRole)),
+    }))
+    .filter((s) => s.items.length > 0);
 
   return (
     <nav
@@ -102,16 +134,33 @@ function Sidebar({ collapsed, criticalCount }: SidebarProps) {
       )}>
         <Shield className="h-5 w-5 text-sky-400 shrink-0" />
         {!collapsed && (
-          <span className="text-sm font-bold text-sky-400 tracking-wider">
-            EXSIEM
+          <div className="min-w-0">
+            <span className="text-sm font-bold text-sky-400 tracking-wider">
+              EXSIEM
+            </span>
             <span className="ml-1 text-[10px] font-mono text-slate-500">v0.8</span>
-          </span>
+          </div>
         )}
       </div>
 
+      {/* Role chip (expanded only) */}
+      {!collapsed && (
+        <div className="px-3 pt-3 pb-0">
+          <div className={cn(
+            "flex items-center gap-1.5 rounded px-2 py-1",
+            chip.bg,
+          )}>
+            <Lock className={cn("h-2.5 w-2.5 shrink-0", chip.text)} />
+            <span className={cn("text-[9px] font-bold tracking-[0.1em]", chip.text)}>
+              {chip.label}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Nav sections */}
       <div className="flex-1 py-2 space-y-0.5">
-        {NAV_SECTIONS.map((section) => (
+        {visibleSections.map((section) => (
           <div key={section.label}>
             {!collapsed && (
               <p className="px-3 pt-3 pb-1 text-[9px] font-semibold tracking-[0.12em] text-slate-600 uppercase select-none">
@@ -121,12 +170,12 @@ function Sidebar({ collapsed, criticalCount }: SidebarProps) {
             {collapsed && <div className="my-1 mx-2 border-t border-white/[0.05]" />}
             {section.items.map((item) => {
               const isActive = location === item.href || location.startsWith(item.href + "/");
-              const isCritical = item.href === "/offenses";
+              const isCriticalBadge = item.badge === "critical";
               return (
-                <Link key={item.href} href={item.href}>
+                <Link key={`${section.label}-${item.href}`} href={item.href}>
                   <a
                     className={cn(
-                      "flex items-center gap-2.5 mx-1.5 rounded",
+                      "relative flex items-center gap-2.5 mx-1.5 rounded",
                       "text-xs font-medium transition-colors duration-100",
                       collapsed ? "justify-center h-9 w-9 mx-auto" : "h-8 px-2.5",
                       isActive
@@ -139,13 +188,13 @@ function Sidebar({ collapsed, criticalCount }: SidebarProps) {
                     {!collapsed && (
                       <span className="flex-1 truncate">{item.label}</span>
                     )}
-                    {!collapsed && isCritical && criticalCount > 0 && (
+                    {!collapsed && isCriticalBadge && criticalCount > 0 && (
                       <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold bg-red-500/20 text-red-400 font-mono">
                         {criticalCount > 99 ? "99+" : criticalCount}
                       </span>
                     )}
-                    {collapsed && isCritical && criticalCount > 0 && (
-                      <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-red-500" />
+                    {collapsed && isCriticalBadge && criticalCount > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500" />
                     )}
                   </a>
                 </Link>
@@ -174,6 +223,7 @@ interface SystemStatus {
 
 function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
   const { user } = useAuth();
+  const { roleLabel } = useRole();
   const [location] = useLocation();
 
   const { data: systemStatus } = useQuery<SystemStatus>({
@@ -185,7 +235,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 
   const score = (systemStatus?.threatScore ?? 0) * 10;
   const threat =
-    score > 70 ? { dot: "bg-red-500", text: "text-red-400", label: "HIGH RISK" }
+    score > 70 ? { dot: "bg-red-500",   text: "text-red-400",   label: "HIGH RISK" }
     : score > 40 ? { dot: "bg-amber-500", text: "text-amber-400", label: "ELEVATED" }
     : { dot: "bg-green-500", text: "text-green-400", label: "NOMINAL" };
 
@@ -198,7 +248,6 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
     return null;
   })();
 
-  // Derive a readable page label from the route
   const pageLabel = location === "/"
     ? "Operations Center"
     : location.slice(1).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -228,8 +277,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           "border border-white/10 bg-white/[0.04]",
           "text-slate-500 text-xs cursor-pointer",
           "hover:border-white/20 hover:bg-white/[0.07]",
-          "transition-colors select-none",
-          "ml-2 w-56",
+          "transition-colors select-none ml-2 w-56",
         )}>
           <Search className="h-3 w-3 shrink-0" />
           <span>Search offenses, alerts, IPs…</span>
@@ -266,7 +314,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           </Link>
         )}
 
-        {/* User avatar */}
+        {/* User avatar + role tooltip */}
         <Link href="/">
           <a
             className={cn(
@@ -275,7 +323,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
               "text-sky-400 text-[10px] font-bold",
               "flex items-center justify-center cursor-pointer",
             )}
-            title={(user as { email?: string } | undefined)?.email ?? "Profile"}
+            title={`${(user as { email?: string } | undefined)?.email ?? "Profile"} · ${roleLabel}`}
           >
             {initials ?? <User className="h-3.5 w-3.5" />}
           </a>
@@ -286,17 +334,9 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 }
 
 /* ─── AppShell ──────────────────────────────────────────────── */
-interface AppShellProps {
-  children: React.ReactNode;
-}
-
-export default function AppShell({ children }: AppShellProps) {
+export default function AppShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("sidebar-collapsed") === "true";
-    } catch {
-      return false;
-    }
+    try { return localStorage.getItem("sidebar-collapsed") === "true"; } catch { return false; }
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();
