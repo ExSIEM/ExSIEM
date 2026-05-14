@@ -3,6 +3,7 @@ import express from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { createChildLogger } from "./logger";
+import { requireAdmin, requireContentDev } from "./rbac";
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
@@ -36,6 +37,13 @@ import enterpriseRoutes from './enterpriseRoutes';
 import securityRoutes from './securityRoutes';
 import { registerApiKeyRoutes } from "./apiKeyRoutes";
 import { registerBackupRoutes } from "./backupRoutes";
+import { registerAiHarnessRoutes } from "./aiHarnessRoutes";
+import { registerAttackChainRoutes } from "./attackChainRoutes";
+import { registerInvestigatorRoutes } from "./investigatorRoutes";
+import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
+import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
+import { handleForensicExportRequest } from "./forensicExporter";
+import { detectAndNormalize, autoNormalizeMany } from "./autoLogNormalizer";
 import entityProfilingRoutes from "./entityProfilingRoutes";
 import featureRoutes from "./routes/featureRoutes";
 import missingRoutes from "./routes/missingRoutes";
@@ -79,14 +87,24 @@ const upload = multer({
   },
 });
 
-// Block SSRF targets: loopback, private ranges, link-local, cloud metadata
-function isAllowedFetchUrl(raw: string): boolean {
+// Local AI model types that legitimately run on the same host — exempt from SSRF check
+const LOCAL_AI_MODEL_TYPES = new Set([
+  "local", "ollama", "vllm", "llamafile", "gguf", "transformers", "onnx", "tensorrt",
+]);
+
+// Block SSRF targets: loopback, private ranges, link-local, cloud metadata.
+// Local AI model types (Ollama, vLLM, etc.) are exempt when LOCAL_AI_ALLOWED=true
+// or when explicitly flagged as a local model type in the request body.
+function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
   const h = url.hostname.toLowerCase();
-  // Reject loopback / localhost
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+  // Local AI model types (Ollama, vLLM, llamafile, etc.) run on the same host —
+  // allow loopback/private addresses for these types so local setups work.
+  const isLocalModelType = modelType && LOCAL_AI_MODEL_TYPES.has(modelType);
+  // Reject loopback / localhost (unless this is an explicitly local model type)
+  if (!isLocalModelType && (h === 'localhost' || h === '127.0.0.1' || h === '::1')) return false;
   // Reject private / link-local / metadata ranges
   const privatePatterns = [
     /^10\.\d+\.\d+\.\d+$/,
@@ -168,13 +186,13 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
         
         results.success++;
       } catch (error: any) {
-        results.errors.push(`Line ${i + 1}: ${error.message}`);
+        results.errors.push(`Line ${i + 1}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    
+
     return results;
   } catch (error: any) {
-    throw new Error(`CSV processing failed: ${error.message}`);
+    throw new Error(`CSV processing failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -230,7 +248,7 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
         await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
         syncedCount++;
       } catch (error: any) {
-        errors.push(`Failed to create IOC ${attribute.value}: ${error.message}`);
+        errors.push(`Failed to create IOC ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
 
@@ -253,9 +271,9 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
   } catch (error: any) {
     return {
       success: false,
-      message: `Failed to sync from MISP: ${error.message}`,
+      message: `Failed to sync from MISP: ${error instanceof Error ? error.message : String(error)}`,
       syncedCount: 0,
-      error: error.message
+      error: error instanceof Error ? error.message : String(error)
     };
   }
 }
@@ -276,8 +294,9 @@ async function testAiModel(model: any) {
         modelInfo: testResult.modelInfo
       };
     } else if (model.modelType === "custom_api" && model.endpoint) {
-      // SSRF guard: reject private/loopback addresses before making the request
-      if (!isAllowedFetchUrl(model.endpoint)) {
+      // SSRF guard: reject private/loopback addresses before making the request.
+      // custom_api is not a local AI type, so no exemption here.
+      if (!isAllowedFetchUrl(model.endpoint, model.modelType)) {
         return {
           success: false,
           message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)",
@@ -421,9 +440,9 @@ async function testAiModel(model: any) {
     const responseTime = Date.now() - startTime;
     return {
       success: false,
-      message: `Connection failed: ${error.message}`,
+      message: `Connection failed: ${error instanceof Error ? error.message : String(error)}`,
       responseTime,
-      error: error.message,
+      error: error instanceof Error ? error.message : String(error),
     };
   }
 }
@@ -1194,7 +1213,7 @@ async function seedAllTenantsDetectionRules(): Promise<void> {
   try {
     const { tenants: tenantsTable } = await import("@shared/schema");
     const allTenants = await db.select({ id: tenantsTable.id }).from(tenantsTable);
-    await Promise.all(allTenants.map(t => seedDefaultDetectionRules(t.id)));
+    await Promise.all(allTenants.map((t: { id: string }) => seedDefaultDetectionRules(t.id)));
   } catch { /* non-fatal */ }
 }
 
@@ -1235,6 +1254,45 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerAiHarnessRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerAttackChainRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerInvestigatorRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+  registerBreachLikelihoodRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+
+  // POST /api/offenses/:id/export-forensic — tamper-evident forensic evidence bundle
+  app.post("/api/offenses/:id/export-forensic", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    const format = (req.query.format as string) || "json";
+    if (!["json", "html", "both"].includes(format)) {
+      return res.status(400).json({ error: "format must be json, html, or both" });
+    }
+    await handleForensicExportRequest(
+      req.params.id,
+      req.user?.tenantId,
+      req.user?.claims?.sub ?? req.user?.id ?? "unknown",
+      format as "json" | "html" | "both",
+      res
+    );
+  });
+
+  // POST /api/logs/normalize-auto — zero-parser LLM log normalization
+  app.post("/api/logs/normalize-auto", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { line, lines } = req.body;
+      const tenantId = req.user?.tenantId;
+      if (lines && Array.isArray(lines)) {
+        const results = await autoNormalizeMany(lines, tenantId);
+        return res.json({ results, total: results.length });
+      }
+      if (typeof line === "string") {
+        const result = await detectAndNormalize(line, tenantId);
+        return res.json(result);
+      }
+      return res.status(400).json({ error: "Provide 'line' (string) or 'lines' (string[])" });
+    } catch (err: any) {
+      res.status(500).json({ error: "Normalization failed", detail: err.message });
+    }
+  });
   app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
   app.use('/api', apiLimiter, featureRoutes);
   app.use('/api', apiLimiter, missingRoutes);
@@ -1266,7 +1324,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       auditLog(SecurityEvents.LOGIN_SUCCESS, { userId }, req);
       res.json(safeUser);
     } catch (error: any) {
-      auditLog(SecurityEvents.LOGIN_FAILURE, { error: error.message }, req);
+      auditLog(SecurityEvents.LOGIN_FAILURE, { error: error instanceof Error ? error.message : String(error) }, req);
       routeLog.error("Error fetching user:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch user" });
     }
@@ -2383,8 +2441,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Create or update storage configuration
-  app.post("/api/storage/config", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  // Create or update storage configuration — admin only
+  app.post("/api/storage/config", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -2538,7 +2596,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio') {
         // Test S3/MinIO connection
@@ -2554,15 +2612,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
             throw new Error('MinIO credentials are required');
           }
-          
+
           // In production, this would use aws-sdk to test connection
-          testResult = { 
-            success: true, 
+          testResult = {
+            success: true,
             message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
             details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 'azure_blob') {
         // Test Azure Blob connection
@@ -2570,15 +2628,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (!azureStorageAccountName || !bucketName) {
             throw new Error('Azure storage account name and container name are required');
           }
-          
+
           // In production, this would use @azure/storage-blob to test connection
-          testResult = { 
-            success: true, 
+          testResult = {
+            success: true,
             message: `Azure Blob Storage connection configured`,
             details: { account: azureStorageAccountName, container: bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
@@ -3007,7 +3065,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (bucket.storageBackend === 's3' || bucket.storageBackend === 'minio') {
         try {
@@ -3020,28 +3078,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (bucket.storageBackend === 'minio' && (!bucket.minioAccessKey || !bucket.minioSecretKey)) {
             throw new Error('MinIO credentials are not configured');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `${bucket.storageBackend.toUpperCase()} connection configured (credentials validated)`,
             details: { bucket: bucket.bucketName, region: bucket.bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `${bucket.storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (bucket.storageBackend === 'azure_blob') {
         try {
           if (!bucket.azureAccountName || !bucket.bucketName) {
             throw new Error('Azure storage account name and container name are required');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `Azure Blob Storage connection configured`,
             details: { account: bucket.azureAccountName, container: bucket.bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${bucket.storageBackend}`, details: {} };
@@ -3108,7 +3166,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           }
         } catch (error: any) {
-          testResult = { success: false, message: `GCS connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `GCS connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 's3' || storageBackend === 'minio') {
         try {
@@ -3121,28 +3179,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (storageBackend === 'minio' && (!minioAccessKey || !minioSecretKey)) {
             throw new Error('MinIO credentials are required');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `${storageBackend.toUpperCase()} connection configured (credentials validated)`,
             details: { bucket: bucketName, region: bucketRegion || 'us-east-1' }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `${storageBackend.toUpperCase()} connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else if (storageBackend === 'azure_blob') {
         try {
           if (!azureAccountName || !bucketName) {
             throw new Error('Azure storage account name and container name are required');
           }
-          
-          testResult = { 
-            success: true, 
+
+          testResult = {
+            success: true,
             message: `Azure Blob Storage connection configured`,
             details: { account: azureAccountName, container: bucketName }
           };
         } catch (error: any) {
-          testResult = { success: false, message: `Azure connection failed: ${error.message}`, details: {} };
+          testResult = { success: false, message: `Azure connection failed: ${error instanceof Error ? error.message : String(error)}`, details: {} };
         }
       } else {
         testResult = { success: false, message: `Unsupported storage backend: ${storageBackend}`, details: {} };
@@ -3165,12 +3223,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/ai-models", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ai-models", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      // SSRF guard: reject private/loopback endpoints before storing
-      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
-        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      // SSRF guard: reject private/loopback endpoints before storing.
+      // Local model types (ollama, vllm, etc.) are exempt — they run on this host.
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, req.body.modelType)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
       routeLog.info("Creating AI model with data:", JSON.stringify(req.body, null, 2));
       const modelData = insertAiModelSchema.parse({
@@ -3185,7 +3244,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/ai-models/:id", isAuthenticated, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/ai-models/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -3195,9 +3254,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!existingModel) return res.status(404).json({ message: "Model not found" });
       if (!assertTenantAccess(req, res, (existingModel as any).tenantId, "Model")) return;
       
-      // SSRF guard: reject private/loopback endpoints before storing
-      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint)) {
-        return res.status(400).json({ message: "Endpoint URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" });
+      // SSRF guard: reject private/loopback endpoints before storing.
+      // Resolve modelType from the patch body or existing model for the exemption check.
+      const effectiveModelType = req.body.modelType ?? (existingModel as any).modelType;
+      if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, effectiveModelType)) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
       // Whitelist mutable fields — prevent tenantId/id/createdAt injection
       const {
@@ -3429,7 +3490,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Upload files
+  // Upload files — all authenticated users (analysts upload evidence/screenshots)
   app.post("/api/files/upload", uploadLimiter, isAuthenticated, enforceTenantIsolation,
     (req: any, res: any, next: any) => {
       upload.single('file')(req, res, (err: any) => {
@@ -3617,8 +3678,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Generate report with authentication
-  app.post("/api/reports/generate", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  // Generate report — content_developer and above
+  app.post("/api/reports/generate", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub || null;
@@ -3794,7 +3855,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/notification-channels', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/notification-channels', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -3940,7 +4001,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-segments', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/network-segments', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -4144,7 +4205,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/network-assets', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -4428,6 +4489,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // GET /api/offenses/:offenseId/timeline — unified event stream (activities + alerts) sorted by time
+  app.get("/api/offenses/:offenseId/timeline", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { offenseId } = req.params;
+      const offense = await storage.getOffense(offenseId);
+      if (!offense) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
+
+      // Fetch activities and artifacts in parallel
+      const [activities, artifacts] = await Promise.all([
+        db.select().from(offenseActivities)
+          .where(eq(offenseActivities.offenseId, offenseId))
+          .orderBy(desc(offenseActivities.createdAt))
+          .limit(200),
+        db.select().from(offenseArtifacts)
+          .where(eq(offenseArtifacts.offenseId, offenseId))
+          .orderBy(desc(offenseArtifacts.firstSeen))
+          .limit(100),
+      ]);
+
+      // Merge into a single timeline
+      const events: any[] = [
+        // Offense created event
+        { id: `offense-created-${offenseId}`, type: "offense_created", timestamp: (offense as any).createdAt, title: "Offense Created", detail: (offense as any).title, severity: (offense as any).severity },
+        ...activities.map((a: any) => ({ id: a.id, type: "activity", timestamp: a.createdAt, title: a.activityType ?? "Activity", detail: a.description ?? "", severity: "info" })),
+        ...artifacts.map((a: any) => ({ id: a.id, type: "artifact", timestamp: a.firstSeen, title: `Artifact: ${a.artifactType}`, detail: a.value, severity: a.isMalicious ? "high" : "low", isMalicious: a.isMalicious })),
+      ];
+
+      // Sort by timestamp descending
+      events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      res.json({ events, total: events.length });
+    } catch (error: any) {
+      res.status(500).json({ message: "Failed to fetch timeline" });
+    }
+  });
+
   // Convenience sub-routes: /api/offenses/:id/artifacts and /api/offenses/:id/activities
   app.get("/api/offenses/:offenseId/artifacts", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -4669,13 +4766,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const note = await storage.getOffenseNote(id);
-      
+
       if (!note) {
         return res.status(404).json({ message: "Note not found" });
       }
-      
+
       // Ensure tenant isolation
-      if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
+      if (!assertTenantAccess(req, res, (note as any).tenantId, "Note")) return;
       
       res.json(note);
     } catch (error: any) {
@@ -5756,7 +5853,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           await storage.createIocEntry({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
           importedCount++;
         } catch (error: any) {
-          errors.push(`Failed to import ${attribute.value}: ${error.message}`);
+          errors.push(`Failed to import ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
       
@@ -5828,7 +5925,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/iocs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/iocs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const iocData = {
         ...req.body,
@@ -5878,7 +5975,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/iocs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/iocs/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       
@@ -6187,7 +6284,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
               testResult = { success: false, message: `Okta returned HTTP ${resp.status}. Check your domain.` };
             }
           } catch (err: any) {
-            testResult = { success: false, message: `Cannot reach Okta: ${err.message}` };
+            testResult = { success: false, message: `Cannot reach Okta: ${err instanceof Error ? err.message : String(err)}` };
           }
           break;
         }
@@ -6213,7 +6310,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
               testResult = { success: false, message: `Duo returned HTTP ${resp.status}` };
             }
           } catch (err: any) {
-            testResult = { success: false, message: `Cannot reach Duo: ${err.message}` };
+            testResult = { success: false, message: `Cannot reach Duo: ${err instanceof Error ? err.message : String(err)}` };
           }
           break;
         }
@@ -6233,7 +6330,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
               testResult = { success: false, message: `Azure AD returned HTTP ${resp.status}. Check your tenant ID.` };
             }
           } catch (err: any) {
-            testResult = { success: false, message: `Cannot reach Azure AD: ${err.message}` };
+            testResult = { success: false, message: `Cannot reach Azure AD: ${err instanceof Error ? err.message : String(err)}` };
           }
           break;
         }
@@ -6273,8 +6370,8 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       auditLog(SecurityEvents.MFA_CONFIGURATION, { 
         provider: req.body.provider, 
         success: false,
-        error: error.message,
-        userId: req.user?.claims?.sub 
+        error: error instanceof Error ? error.message : String(error),
+        userId: req.user?.claims?.sub
       }, req);
       
       res.status(500).json({ message: "Failed to configure enterprise MFA" });
@@ -6829,13 +6926,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       await auditLog({
         event: SecurityEvents.AI_DASHBOARD_GENERATED,
         success: false,
-        details: `AI dashboard generation failed: ${error.message}`,
+        details: `AI dashboard generation failed: ${error instanceof Error ? error.message : String(error)}`,
         userId: req.user?.claims?.sub
       }, req);
       
       res.status(500).json({ 
         message: "Failed to generate dashboard", 
-        error: error.message,
+        error: error instanceof Error ? error.message : String(error),
         suggestion: "Try simplifying your prompt or check if the requested data sources are available."
       });
     }
@@ -7105,14 +7202,14 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       await auditLog({
         event: SecurityEvents.SECURITY_ALERT,
         success: false,
-        details: `AI dashboard preview generation failed: ${error.message}`,
+        details: `AI dashboard preview generation failed: ${error instanceof Error ? error.message : String(error)}`,
         userId: req.user?.claims?.sub,
         ip: req.ip
       }, req);
 
       res.status(500).json({ 
         message: "Failed to generate dashboard preview with AI",
-        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
       });
     }
   });
@@ -7192,7 +7289,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       
       res.status(500).json({ 
         message: "Failed to regenerate dashboard with AI",
-        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
       });
     }
   });
@@ -7271,7 +7368,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       routeLog.error("Error generating AI dashboard preview:", { error: error?.message });
       res.status(500).json({ 
         message: "Failed to generate preview",
-        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+        error: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.message : String(error)) : undefined
       });
     }
   });
@@ -7859,7 +7956,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/playbooks", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user.claims.sub;
@@ -7893,7 +7990,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
@@ -7910,7 +8007,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
@@ -8183,7 +8280,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
@@ -8211,7 +8308,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.patch("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = req.user?.claims?.sub;
       const tenantId = (req as any).tenantId;
@@ -8242,7 +8339,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.delete("/api/soar/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const existing = await storage.getSoarPlaybook(req.params.id);
@@ -8293,7 +8390,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         triggerEntityId,
         triggerEntityType,
         inputData,
-      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err?.message }));
+      ).catch(err => routeLog.error(`Playbook ${req.params.id} execution error:`, { error: err instanceof Error ? err.message : String(err) }));
     } catch (error: any) {
       routeLog.error("Error executing playbook:", { error: error?.message });
       res.status(500).json({ message: "Failed to execute playbook" });
@@ -8355,7 +8452,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             undefined,
             eventType,
             { eventType, severity, ...eventData, autoTriggered: true },
-          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}:`, { error: (err as any)?.message }));
+          ).catch(err => routeLog.error(`Auto-trigger failed for ${playbook.name}:`, { error: err instanceof Error ? err.message : String(err) }));
         }
       }
     } catch (err) {
@@ -8457,7 +8554,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ── SOAR Playbook Import ─────────────────────────────────────────────────────
-  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soar/playbooks/import", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;

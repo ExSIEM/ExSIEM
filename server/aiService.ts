@@ -274,8 +274,9 @@ export async function callAIForAnalysis(
     return { success: false, threats: [], error: `Unsupported model type: ${modelType}`, isRuleBased: true };
 
   } catch (error: any) {
-    aiLog.error("callAIForAnalysis failed", { modelType, model: model.name, error: error.message });
-    return { success: false, threats: [], error: error.message };
+    const msg = error instanceof Error ? error.message : String(error);
+    aiLog.error("callAIForAnalysis failed", { modelType, model: model.name, error: msg });
+    return { success: false, threats: [], error: msg };
   }
 }
 

@@ -130,6 +130,7 @@ export class OriService {
         "Content-Type": "application/json",
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!response.ok) {
@@ -147,7 +148,8 @@ export class OriService {
     // Test API token by making a simple API call
     try {
       const testResponse = await fetch(`${this.baseUrl}/projects`, {
-        headers: { "Authorization": `Bearer ${apiToken}` }
+        headers: { "Authorization": `Bearer ${apiToken}` },
+        signal: AbortSignal.timeout(15_000),
       });
       
       if (!testResponse.ok) {

@@ -1,7 +1,7 @@
 import { Switch, Route, useLocation } from "wouter";
 import { useEffect } from "react";
 import { queryClient } from "./lib/queryClient";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/useAuth";
@@ -26,10 +26,12 @@ import Notifications from "@/pages/notifications";
 import NetworkHierarchy from "@/pages/network-hierarchy";
 import MFASetup from "@/pages/mfa-setup";
 import Offenses from "@/pages/offenses";
+import OffenseDetail from "@/pages/offense-detail";
 import Artifacts from "@/pages/artifacts";
 import IOCManagement from "@/pages/ioc-management";
 import OnboardingWizard from "@/pages/onboarding";
 import AIAnalyst from "@/pages/ai-analyst";
+import AiHarness from "@/pages/ai-harness";
 import APIDocumentation from "@/pages/api-documentation";
 import StorageSettings from "@/pages/storage-settings";
 import RetentionSettings from "@/pages/retention-settings";
@@ -72,6 +74,10 @@ import ClusterManagement from "@/pages/cluster-management";
 import FleetDashboard from "@/pages/fleet-dashboard";
 import UpdateCenter from "@/pages/update-center";
 import SupportPage from "@/pages/support";
+import LicensePage from "@/pages/license";
+import PurpleTeam from "@/pages/purple-team";
+import SocCommandCenter from "@/pages/soc-command-center";
+import AppShell from "@/components/AppShell";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -96,7 +102,17 @@ function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
   const userData = user as { id?: string; tenantId?: string } | undefined;
 
-  if (isLoading) {
+  const { data: licenseStatus, isLoading: licenseLoading } = useQuery<{
+    valid: boolean;
+    type: string;
+  }>({
+    queryKey: ["/api/license/status"],
+    enabled: isAuthenticated,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  if (isLoading || (isAuthenticated && licenseLoading)) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-gray-50 dark:bg-gray-900" data-testid="auth-loading">
         <div className="text-center">
@@ -116,8 +132,19 @@ function Router() {
     );
   }
 
+  // Authenticated but no valid license — show license activation wall
+  if (licenseStatus && !licenseStatus.valid) {
+    return (
+      <Switch>
+        <Route path="/license" component={LicensePage} />
+        <Route component={LicensePage} />
+      </Switch>
+    );
+  }
+
   return (
     <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
+    <AppShell>
     <Switch>
       <Route path="/" component={Home} />
       <Route path="/dashboard" component={UnifiedDashboard} />
@@ -140,10 +167,12 @@ function Router() {
       <Route path="/network-hierarchy" component={NetworkHierarchy} />
       <Route path="/mfa-setup" component={MFASetup} />
       <Route path="/offenses" component={Offenses} />
+      <Route path="/offenses/:id" component={OffenseDetail} />
       <Route path="/artifacts" component={Artifacts} />
       <Route path="/ioc-management" component={IOCManagement} />
       <Route path="/onboarding" component={OnboardingWizard} />
       <Route path="/ai-analyst" component={AIAnalyst} />
+      <Route path="/ai-harness" component={AiHarness} />
       <Route path="/api-documentation" component={APIDocumentation} />
       <Route path="/storage-settings" component={StorageSettings} />
       <Route path="/retention-settings" component={RetentionSettings} />
@@ -176,7 +205,9 @@ function Router() {
       <Route path="/support" component={SupportPage} />
       <Route path="/mobile" component={MobileDashboard} />
       <Route path="/mobile-install" component={MobileInstall} />
+      <Route path="/soc-command-center" component={SocCommandCenter} />
       <Route path="/attack-chains" component={AttackChains} />
+      <Route path="/purple-team" component={PurpleTeam} />
       <Route path="/threat-hunting" component={ThreatHunting} />
       <Route path="/breach-calculator" component={BreachCalculator} />
       <Route path="/soc-metrics" component={SOCMetrics} />
@@ -189,8 +220,10 @@ function Router() {
       <Route path="/fleet-dashboard" component={FleetDashboard} />
       <Route path="/about" component={UpdateCenter} />
       <Route path="/update-center" component={UpdateCenter} />
+      <Route path="/license" component={LicensePage} />
       <Route component={NotFound} />
     </Switch>
+    </AppShell>
     </WebSocketProvider>
   );
 }

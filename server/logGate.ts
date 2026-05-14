@@ -15,7 +15,7 @@ import { createHash } from 'crypto';
 import { parseLogLine } from './logParsers';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { checkSourceRate } from './sourceRateLimiter';
 import { registerGateStats } from './gateStatsRegistry';
@@ -432,7 +432,7 @@ export async function gateLog(
       if (rule.categoryFilter && !rule.categoryFilter.test(category)) continue;
       if (rule.pattern.test(text)) {
         // Update match count fire-and-forget
-        db.execute(`UPDATE gate_rules SET match_count = COALESCE(match_count,0)+1, last_match_at=NOW() WHERE id='${rule.id}'`).catch(() => {});
+        db.execute(sql`UPDATE gate_rules SET match_count = COALESCE(match_count,0)+1, last_match_at=NOW() WHERE id=${rule.id}`).catch(() => {});
         if (rule.type === 'drop') {
           gateStats.droppedTenantRule++;
           return { action: 'drop', reason: `tenant-rule:${rule.id}`, level, category, message: text, parsedFields: {}, isDuplicate: false };

@@ -95,7 +95,7 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
         errors++;
         // Don't log pg_trgm failures (might not be available)
         if (!stmt.includes("pg_trgm")) {
-          dlog.warn(`${stmt.substring(0, 80)}... → ${err.message}`);
+          dlog.warn(`${stmt.substring(0, 80)}... → ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }
@@ -184,6 +184,7 @@ export function startPartitionScheduler(): void {
       ensureDailyPartitions(7).catch(() => {});
       scheduleNext();
     }, msUntilMidnight());
+    _partitionTimer.unref();
   };
   scheduleNext();
 }

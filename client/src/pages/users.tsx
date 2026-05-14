@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
+import { RoleGuard } from "@/components/RoleGuard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -43,11 +44,11 @@ const createUserSchema = insertUserSchema.extend({
   email: z.string().email("Valid email is required"),
   firstName: z.string().min(1, "First name is required"),
   lastName: z.string().min(1, "Last name is required"),
-  role: z.enum(["admin", "analyst"])
+  role: z.enum(["admin", "content_developer", "analyst"])
 });
 
 const updateUserSchema = createUserSchema.partial().extend({
-  role: z.enum(["admin", "analyst"]).optional()
+  role: z.enum(["admin", "content_developer", "analyst"]).optional()
 });
 
 type CreateUserForm = z.infer<typeof createUserSchema>;
@@ -66,27 +67,7 @@ export default function Users() {
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
 
-  // Redirect if not admin
-  if (currentUser && (currentUser as any).role !== 'admin') {
-    return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
-        <Card className="max-w-md w-full">
-          <CardHeader>
-            <CardTitle className="text-red-600">Access Denied</CardTitle>
-            <CardDescription>
-              You need administrator privileges to access user management.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button onClick={() => setLocation("/")} className="w-full">
-              <ArrowLeft className="mr-2 h-4 w-4" />
-              Return Home
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
+  // Role guard is handled by <RoleGuard minimum="admin"> below
 
   const { data: users = [] as any[], isLoading, error: usersError } = useQuery<any[]>({
     queryKey: ["/api/users"],
@@ -95,6 +76,24 @@ export default function Users() {
   if (usersError) {
     if (isUnauthorizedError(usersError as Error)) {
       setTimeout(() => { window.location.href = "/api/login"; }, 500);
+    } else {
+      return (
+        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
+          <Card className="max-w-md w-full">
+            <CardHeader>
+              <CardTitle className="text-red-600">Failed to Load Users</CardTitle>
+              <CardDescription>
+                {(usersError as Error)?.message || "An unexpected error occurred while fetching users."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button onClick={() => window.location.reload()} className="w-full">
+                Retry
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      );
     }
   }
 
@@ -240,7 +239,7 @@ export default function Users() {
       email: user.email || "",
       firstName: user.firstName || "",
       lastName: user.lastName || "",
-      role: (user.role || "analyst") as "admin" | "analyst"
+      role: (user.role || "analyst") as "admin" | "content_developer" | "analyst"
     });
   };
 
@@ -267,8 +266,9 @@ export default function Users() {
   }
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      <SIEMNavigation 
+      <SIEMNavigation
         title="User Management" 
         icon={UsersIcon}
         backTo="/"
@@ -344,6 +344,7 @@ export default function Users() {
                           </FormControl>
                           <SelectContent>
                             <SelectItem value="analyst">Analyst</SelectItem>
+                            <SelectItem value="content_developer">Content Developer</SelectItem>
                             <SelectItem value="admin">Administrator</SelectItem>
                           </SelectContent>
                         </Select>
@@ -487,8 +488,8 @@ export default function Users() {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>
-                          {user.role === 'admin' ? 'Administrator' : 'Analyst'}
+                        <Badge variant={user.role === 'admin' ? 'default' : user.role === 'content_developer' ? 'outline' : 'secondary'}>
+                          {user.role === 'admin' ? 'Administrator' : user.role === 'content_developer' ? 'Content Dev' : 'Analyst'}
                         </Badge>
                       </TableCell>
                       <TableCell>
@@ -603,6 +604,7 @@ export default function Users() {
                       </FormControl>
                       <SelectContent>
                         <SelectItem value="analyst">Analyst</SelectItem>
+                        <SelectItem value="content_developer">Content Developer</SelectItem>
                         <SelectItem value="admin">Administrator</SelectItem>
                       </SelectContent>
                     </Select>
@@ -702,5 +704,6 @@ export default function Users() {
         </DialogContent>
       </Dialog>
     </div>
+    </RoleGuard>
   );
 }

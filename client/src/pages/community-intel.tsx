@@ -425,7 +425,7 @@ export default function CommunityIntel() {
       toast({ title: "Welcome to the Community Network!", description: "You are now sharing and receiving community threat intelligence." });
     },
     onError: (err: any) => {
-      toast({ title: "Failed to opt in", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to opt in", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -437,7 +437,7 @@ export default function CommunityIntel() {
       toast({ title: "Left the Community Network", description: "You will no longer share or receive community IOCs." });
     },
     onError: (err: any) => {
-      toast({ title: "Failed to opt out", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to opt out", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -449,7 +449,7 @@ export default function CommunityIntel() {
       toast({ title: "Sync complete", description: data?.message ?? "Community feed updated." });
     },
     onError: (err: any) => {
-      toast({ title: "Sync failed", description: err.message, variant: "destructive" });
+      toast({ title: "Sync failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -1045,7 +1045,7 @@ export default function CommunityIntel() {
                         queryClient.invalidateQueries({ queryKey: ["/api/community/config"] });
                         toast({ title: "Settings updated" });
                       } catch (err: any) {
-                        toast({ title: "Update failed", description: err.message, variant: "destructive" });
+                        toast({ title: "Update failed", description: err?.message || 'Operation failed', variant: "destructive" });
                       }
                     }}
                   >
@@ -1076,7 +1076,7 @@ export default function CommunityIntel() {
                         queryClient.invalidateQueries({ queryKey: ["/api/community/config"] });
                         toast({ title: "Settings updated" });
                       } catch (err: any) {
-                        toast({ title: "Update failed", description: err.message, variant: "destructive" });
+                        toast({ title: "Update failed", description: err?.message || 'Operation failed', variant: "destructive" });
                       }
                     }}
                   >

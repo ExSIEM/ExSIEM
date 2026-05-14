@@ -144,7 +144,7 @@ function decryptSensitiveFields(tableName: string, record: any, key: Buffer): an
       try {
         out[field] = decryptValue(val.slice("__ENCRYPTED__".length), key);
       } catch (err: any) {
-        throw new Error(`Failed to decrypt ${tableName}.${field}: ${err.message} (wrong passphrase?)`);
+        throw new Error(`Failed to decrypt ${tableName}.${field}: ${err instanceof Error ? err.message : String(err)} (wrong passphrase?)`);
       }
     }
   }
@@ -226,8 +226,8 @@ export async function createSecureBackup(
         metadata.tables.push(name);
         metadata.totalRecords += processed.length;
       } catch (err: any) {
-        secureLog.error(`Failed to export ${name}`, { error: err.message });
-        metadata.tables.push(`${name} (error: ${err.message})`);
+        secureLog.error(`Failed to export ${name}`, { error: err instanceof Error ? err.message : String(err) });
+        metadata.tables.push(`${name} (error: ${err instanceof Error ? err.message : String(err)})`);
       }
     }
 
@@ -283,8 +283,8 @@ export async function createSecureBackup(
     return metadata;
   } catch (error: any) {
     metadata.status = "failed";
-    metadata.error = error.message;
-    secureLog.error(`Secure backup ${backupId} failed`, { error: error.message });
+    metadata.error = error instanceof Error ? error.message : String(error);
+    secureLog.error(`Secure backup ${backupId} failed`, { error: error instanceof Error ? error.message : String(error) });
     key.fill(0);
     return metadata;
   }
@@ -326,7 +326,7 @@ export async function verifyBackupPassphrase(
       },
     };
   } catch (error: any) {
-    return { valid: false, error: error.message };
+    return { valid: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -372,7 +372,7 @@ export async function decryptBackup(
       tables: decryptedTables,
     };
   } catch (error: any) {
-    secureLog.error("Backup decryption failed", { error: error.message });
+    secureLog.error("Backup decryption failed", { error: error instanceof Error ? error.message : String(error) });
     return null;
   }
 }

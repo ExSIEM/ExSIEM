@@ -325,7 +325,7 @@ reg({
       const exec = await executePlaybook(String(params.playbookId), ctx.tenantId, "ai-analyst");
       return { actionName: "run_playbook", success: true, duration: Date.now() - t0, summary: `Playbook executed`, data: exec };
     } catch (err: any) {
-      return { actionName: "run_playbook", success: false, duration: Date.now() - t0, summary: `Failed: ${err.message}`, data: null };
+      return { actionName: "run_playbook", success: false, duration: Date.now() - t0, summary: `Failed: ${err instanceof Error ? err.message : String(err)}`, data: null };
     }
   },
 });
@@ -481,7 +481,7 @@ export async function investigate(query: string, context: InvestigationContext):
       log.info("LLM plan", { actions: plan.length, model: modelUsed });
     }
   } catch (err: any) {
-    log.warn("LLM planning failed, regex fallback", { error: err.message });
+    log.warn("LLM planning failed, regex fallback", { error: err instanceof Error ? err.message : String(err) });
   }
 
   if (plan.length === 0) plan = regexFallback(query, context);
@@ -495,10 +495,10 @@ export async function investigate(query: string, context: InvestigationContext):
       const result = await action.execute(step.params || {}, context);
       results.push(result);
       if (context.offenseId) {
-        await db.insert(offenseActivities).values({ offenseId: context.offenseId, activityType: "comment_added", description: `AI: ${result.summary}`, userId: context.userId, metadata: { action: step.action, params: step.params } } as any).catch(() => {});
+        await db.insert(offenseActivities).values({ offenseId: context.offenseId, activityType: "comment_added", description: `AI: ${result.summary}`, userId: context.userId, metadata: { action: step.action, params: step.params } } as any).catch((e: any) => { log.debug("Failed to log offense activity", { error: e?.message }); });
       }
     } catch (err: any) {
-      results.push({ actionName: step.action, success: false, summary: `Action did not complete: ${err.message}`, data: null, duration: 0 });
+      results.push({ actionName: step.action, success: false, summary: `Action did not complete: ${err instanceof Error ? err.message : String(err)}`, data: null, duration: 0 });
     }
   }
 
@@ -513,7 +513,7 @@ export async function investigate(query: string, context: InvestigationContext):
     );
     if (synth?.content) { synthesizedReport = synth.content; if (!modelUsed) modelUsed = synth.modelUsed; }
   } catch (err: any) {
-    log.warn("LLM synthesis failed", { error: err.message });
+    log.warn("LLM synthesis failed", { error: err instanceof Error ? err.message : String(err) });
   }
 
   if (!synthesizedReport) synthesizedReport = buildFallbackReport(query, results);

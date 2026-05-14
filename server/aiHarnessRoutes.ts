@@ -1,0 +1,259 @@
+/**
+ * AI Harness Routes
+ *
+ * Exposes /api/ai/harness/* endpoints for hardware profiling,
+ * task policy inspection, inference metrics, feedback, and
+ * improvement recommendations.
+ */
+
+import { Router, Express } from "express";
+import { db } from "./db";
+import { aiInferenceEvents } from "@shared/schema";
+import { eq, and, desc, gte, sql, count, avg } from "drizzle-orm";
+import { getHardwareProfile, invalidateHardwareCache } from "./aiHarnessProfiler";
+import { getAllTaskPolicies } from "./aiTaskPolicies";
+import { routeWithFallback } from "./aiSmallFirstRouter";
+import {
+  submitFeedback,
+  getPendingRecommendations,
+  updateRecommendationStatus,
+  getFeedbackStats,
+} from "./aiFeedbackService";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("ai-harness-routes");
+
+export function registerAiHarnessRoutes(
+  app: Express,
+  isAuthenticated: (...a: any[]) => any,
+  enforceTenantIsolation: (...a: any[]) => any,
+  apiLimiter: (...a: any[]) => any
+): void {
+  const router = Router();
+
+  const mw = [apiLimiter, isAuthenticated, enforceTenantIsolation];
+
+  // ── GET /api/ai/harness/hardware ──────────────────────────────────────────
+  router.get("/hardware", ...mw, async (req: any, res: any) => {
+    try {
+      const forceRefresh = req.query.refresh === "1";
+      if (forceRefresh) invalidateHardwareCache();
+      const profile = await getHardwareProfile(forceRefresh);
+      res.json(profile);
+    } catch (err) {
+      log.error("hardware endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to retrieve hardware profile" });
+    }
+  });
+
+  // ── GET /api/ai/harness/config ────────────────────────────────────────────
+  router.get("/config", ...mw, async (req: any, res: any) => {
+    try {
+      const [policies, profile] = await Promise.all([
+        getAllTaskPolicies(),
+        getHardwareProfile(),
+      ]);
+      res.json({ policies, hardwareProfile: profile });
+    } catch (err) {
+      log.error("config endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to retrieve harness config" });
+    }
+  });
+
+  // ── GET /api/ai/harness/metrics ───────────────────────────────────────────
+  router.get("/metrics", ...mw, async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.tenantId;
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+      const [totalRow] = await db
+        .select({ total: count() })
+        .from(aiInferenceEvents)
+        .where(
+          and(
+            eq(aiInferenceEvents.tenantId, tenantId),
+            gte(aiInferenceEvents.createdAt, since)
+          )
+        );
+
+      const [escalatedRow] = await db
+        .select({ cnt: count() })
+        .from(aiInferenceEvents)
+        .where(
+          and(
+            eq(aiInferenceEvents.tenantId, tenantId),
+            eq(aiInferenceEvents.escalated, true),
+            gte(aiInferenceEvents.createdAt, since)
+          )
+        );
+
+      const [avgRow] = await db
+        .select({
+          avgConf: avg(aiInferenceEvents.confidence),
+          avgLatency: avg(aiInferenceEvents.latencyMs),
+        })
+        .from(aiInferenceEvents)
+        .where(
+          and(
+            eq(aiInferenceEvents.tenantId, tenantId),
+            gte(aiInferenceEvents.createdAt, since)
+          )
+        );
+
+      const byTask = await db
+        .select({
+          taskType: aiInferenceEvents.taskType,
+          cnt: count(),
+          escalatedCnt: sql<number>`SUM(CASE WHEN ${aiInferenceEvents.escalated} THEN 1 ELSE 0 END)`,
+          avgConf: avg(aiInferenceEvents.confidence),
+        })
+        .from(aiInferenceEvents)
+        .where(
+          and(
+            eq(aiInferenceEvents.tenantId, tenantId),
+            gte(aiInferenceEvents.createdAt, since)
+          )
+        )
+        .groupBy(aiInferenceEvents.taskType);
+
+      const recent = await db
+        .select()
+        .from(aiInferenceEvents)
+        .where(eq(aiInferenceEvents.tenantId, tenantId))
+        .orderBy(desc(aiInferenceEvents.createdAt))
+        .limit(50);
+
+      const total = totalRow?.total ?? 0;
+      const escalated = escalatedRow?.cnt ?? 0;
+
+      res.json({
+        totalInferences24h: total,
+        escalations24h: escalated,
+        escalationRate: total > 0 ? escalated / total : 0,
+        avgConfidence: Number(avgRow?.avgConf ?? 0),
+        avgLatencyMs: Number(avgRow?.avgLatency ?? 0),
+        byTask,
+        recent,
+      });
+    } catch (err) {
+      log.error("metrics endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to retrieve metrics" });
+    }
+  });
+
+  // ── GET /api/ai/harness/recommendations ──────────────────────────────────
+  router.get("/recommendations", ...mw, async (req: any, res: any) => {
+    try {
+      const recs = await getPendingRecommendations(req.tenantId);
+      res.json(recs);
+    } catch (err) {
+      log.error("recommendations endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to retrieve recommendations" });
+    }
+  });
+
+  // ── PATCH /api/ai/harness/recommendations/:id ─────────────────────────────
+  router.patch("/recommendations/:id", ...mw, async (req: any, res: any) => {
+    try {
+      const { id } = req.params;
+      const { status } = req.body;
+      if (!["approved", "rejected"].includes(status)) {
+        return res.status(400).json({ error: "status must be approved or rejected" });
+      }
+      const userId: string = req.user?.claims?.sub ?? "unknown";
+      await updateRecommendationStatus(id, status, userId);
+      res.json({ ok: true });
+    } catch (err) {
+      log.error("recommendations patch error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to update recommendation" });
+    }
+  });
+
+  // ── POST /api/ai/harness/feedback ─────────────────────────────────────────
+  router.post("/feedback", ...mw, async (req: any, res: any) => {
+    try {
+      const {
+        inferenceEventId,
+        rating,
+        correctedSeverity,
+        falsePositive,
+        falseNegative,
+        notes,
+      } = req.body;
+
+      if (!inferenceEventId || !["correct", "incorrect", "partial"].includes(rating)) {
+        return res.status(400).json({
+          error: "inferenceEventId and rating (correct|incorrect|partial) are required",
+        });
+      }
+
+      const event = await submitFeedback({
+        inferenceEventId,
+        tenantId: req.tenantId,
+        analystId: req.user?.claims?.sub ?? "unknown",
+        rating,
+        correctedSeverity,
+        falsePositive,
+        falseNegative,
+        notes,
+      });
+
+      res.json(event);
+    } catch (err) {
+      log.error("feedback endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to submit feedback" });
+    }
+  });
+
+  // ── GET /api/ai/harness/feedback/stats ────────────────────────────────────
+  router.get("/feedback/stats", ...mw, async (req: any, res: any) => {
+    try {
+      const stats = await getFeedbackStats(req.tenantId);
+      res.json(stats);
+    } catch (err) {
+      log.error("feedback stats endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to retrieve feedback stats" });
+    }
+  });
+
+  // ── GET /api/ai/harness/inferences ────────────────────────────────────────
+  router.get("/inferences", ...mw, async (req: any, res: any) => {
+    try {
+      const rows = await db
+        .select()
+        .from(aiInferenceEvents)
+        .where(eq(aiInferenceEvents.tenantId, req.tenantId))
+        .orderBy(desc(aiInferenceEvents.createdAt))
+        .limit(50);
+      res.json(rows);
+    } catch (err) {
+      log.error("inferences endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Failed to retrieve inference events" });
+    }
+  });
+
+  // ── POST /api/ai/harness/route  (admin/debug only) ────────────────────────
+  router.post("/route", ...mw, async (req: any, res: any) => {
+    try {
+      const { taskType, input, strategy } = req.body;
+      if (!taskType || !input) {
+        return res.status(400).json({ error: "taskType and input are required" });
+      }
+
+      const result = await routeWithFallback({
+        taskType,
+        input,
+        tenantId: req.tenantId,
+        userId: req.user?.claims?.sub,
+        strategy,
+      });
+
+      res.json(result);
+    } catch (err) {
+      log.error("route endpoint error", { error: (err as Error).message });
+      res.status(500).json({ error: "Routing failed", detail: (err as Error).message });
+    }
+  });
+
+  app.use("/api/ai/harness", router);
+}

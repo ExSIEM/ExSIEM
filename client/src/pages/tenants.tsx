@@ -20,6 +20,7 @@ import BindPlaneStatus from "@/components/BindPlaneStatus";
 import { Link } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import type { RetentionPolicy } from "@shared/schema";
+import { RoleGuard } from "@/components/RoleGuard";
 
 const formatDays = (days: number) => {
   if (days >= 365) {
@@ -58,7 +59,7 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
       setShowAssign(false);
     },
     onError: (error: Error) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -331,6 +332,7 @@ export default function TenantsPage() {
   }
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation 
         title="Tenant Management" 
@@ -709,5 +711,6 @@ export default function TenantsPage() {
         )}
       </div>
     </div>
+    </RoleGuard>
   );
 }

@@ -716,7 +716,7 @@ export function startSupplyChainMonitor(): void {
     }
 
     // First scan after 90 seconds, then every 15 minutes
-    setTimeout(cycle, 90_000);
+    setTimeout(cycle, 90_000).unref();
     scanTimer = setInterval(cycle, SCAN_INTERVAL_MS);
     scanTimer.unref();
 

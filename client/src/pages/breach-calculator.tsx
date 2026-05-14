@@ -738,7 +738,7 @@ export default function BreachCalculator() {
       toast({ title: "Assessment created", description: "Regulatory exposure calculated." });
     },
     onError: (err: any) => {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -752,7 +752,7 @@ export default function BreachCalculator() {
       toast({ title: "Assessment updated", description: "Regulatory exposure recalculated." });
     },
     onError: (err: any) => {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({ title: "Error", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

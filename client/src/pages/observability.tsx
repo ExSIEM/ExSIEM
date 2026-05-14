@@ -156,12 +156,15 @@ export default function ObservabilityPage() {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ mode }),
-      }).then(r => r.json()),
+      }).then(r => {
+        if (!r.ok) throw new Error(`${r.status}: ${r.statusText}`);
+        return r.json();
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/enterprise/ai-resource'] });
       toast({ title: 'AI Resource Mode Updated', description: 'Mode change takes effect immediately.' });
     },
-    onError: (e: any) => toast({ title: 'Error', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: 'Error', description: e?.message || 'Operation failed', variant: 'destructive' }),
   });
 
   const { data, isLoading, refetch, isFetching } = useQuery<ObservabilityData>({
@@ -175,7 +178,7 @@ export default function ObservabilityPage() {
       toast({ title: "Success", description: "Dead letter queue retry initiated" });
       refetch();
     } catch (error: any) {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   };
 

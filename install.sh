@@ -588,6 +588,7 @@ DB_NODE_IP=${local_ip}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${_db_install_id}
 EXSIEM_REGISTRATION_URL=
+EXSIEM_LICENSE_KEY=
 EOF
     chmod 600 "$INSTALL_DIR/.env" 2>/dev/null || true
 }
@@ -825,6 +826,9 @@ EXSIEM_INSTALL_ID=${install_id}
 # Set EXSIEM_REGISTRATION_URL to your webhook/CRM endpoint to receive install registrations.
 # Example: https://hooks.zapier.com/hooks/catch/XXXXX/YYYYY/
 EXSIEM_REGISTRATION_URL=
+# License key — obtain from https://exsiem.com/register or use your support key.
+# Air-gapped installations use an offline key issued by Arkus.
+EXSIEM_LICENSE_KEY=
 
 # ── Distributed cluster (unused in standalone) ────────────────────────────────
 # AI_ENDPOINTS=http://ai1:11434/v1,http://ai2:11434/v1
@@ -890,6 +894,7 @@ CLUSTER_KEY=${CLUSTER_KEY}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
+EXSIEM_LICENSE_KEY=
 EOF
 
             if [[ -n "$AI_ENDPOINTS" ]]; then
@@ -949,6 +954,7 @@ DB_POOL_MAX=${db_pool_max}
 EXSIEM_OFFLINE=${OFFLINE_MODE}
 EXSIEM_INSTALL_ID=${install_id}
 EXSIEM_REGISTRATION_URL=
+EXSIEM_LICENSE_KEY=
 EOF
             ;;
 

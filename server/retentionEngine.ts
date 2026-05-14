@@ -108,7 +108,7 @@ async function enforceRetentionForTenant(tenantId: string, retentionDays: number
 async function runRetentionEnforcement(): Promise<void> {
   try {
     // Get all tenants
-    const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+    const allTenants = await db.select({ id: tenants.id, name: tenants.name }).from(tenants).limit(5000);
 
     for (const tenant of allTenants) {
       // Get retention policy for this tenant
@@ -138,7 +138,7 @@ async function runRetentionEnforcement(): Promise<void> {
       }
     }
   } catch (err: any) {
-    rlog.error(" Enforcement error:", err.message);
+    rlog.error(" Enforcement error:", err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -150,7 +150,7 @@ export function startRetentionEnforcement(): void {
   const INTERVAL = 60 * 60 * 1000; // Every hour
 
   // First run after 5 minutes (let system stabilize)
-  setTimeout(runRetentionEnforcement, 5 * 60 * 1000);
+  setTimeout(runRetentionEnforcement, 5 * 60 * 1000).unref();
   retentionTimer = setInterval(runRetentionEnforcement, INTERVAL);
   retentionTimer.unref();
 

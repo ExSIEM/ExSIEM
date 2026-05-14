@@ -320,7 +320,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
     scored = await updateSmartScores();
 
   } catch (err: any) {
-    log.error(`Alert stitching error:`, err.message);
+    log.error(`Alert stitching error:`, err instanceof Error ? err.message : String(err));
   }
 
   return { stitched, newOffenses, scored };
@@ -435,7 +435,7 @@ async function updateSmartScores(): Promise<number> {
 
       // Time compression: how many alerts per minute
       const timeSpanMs = relatedAlerts.length > 1
-        ? Math.max(1, new Date(relatedAlerts[0].createdAt!).getTime() - new Date(relatedAlerts[relatedAlerts.length - 1].createdAt!).getTime())
+        ? Math.max(1, Math.abs(new Date(relatedAlerts[0].createdAt!).getTime() - new Date(relatedAlerts[relatedAlerts.length - 1].createdAt!).getTime()))
         : STITCH_WINDOW_MS;
       const alertsPerMinute = relatedAlerts.length / (timeSpanMs / 60000);
 
@@ -471,7 +471,7 @@ async function updateSmartScores(): Promise<number> {
       scored++;
     }
   } catch (err: any) {
-    log.error(`Scoring error:`, err.message);
+    log.error(`Scoring error:`, err instanceof Error ? err.message : String(err));
   }
 
   return scored;
@@ -490,7 +490,7 @@ export function startAlertStitching(): void {
   }
 
   // First run after 15 seconds
-  setTimeout(cycle, 15_000);
+  setTimeout(cycle, 15_000).unref();
   stitchTimer = setInterval(cycle, STITCH_CYCLE_MS);
   stitchTimer.unref();
 

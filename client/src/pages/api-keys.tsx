@@ -49,6 +49,11 @@ export default function ApiKeys() {
   const [showKeyDialog, setShowKeyDialog] = useState(false);
   const [rawKey, setRawKey] = useState("");
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
 
   useEffect(() => {
     if (!user) {
@@ -78,7 +83,7 @@ export default function ApiKeys() {
         window.location.href = "/api/login";
         return;
       }
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -95,7 +100,7 @@ export default function ApiKeys() {
         window.location.href = "/api/login";
         return;
       }
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -115,7 +120,6 @@ export default function ApiKeys() {
     await navigator.clipboard.writeText(rawKey);
     setCopied(true);
     toast({ title: "Copied", description: "API key copied to clipboard." });
-    setTimeout(() => setCopied(false), 2000);
   };
 
   const toggleScope = (scope: string) => {

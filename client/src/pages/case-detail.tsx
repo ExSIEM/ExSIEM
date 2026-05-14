@@ -251,7 +251,7 @@ function AddEvidenceDialog({
       onClose();
     },
     onError: (err: any) => {
-      toast({ title: "Failed to add evidence", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to add evidence", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -385,7 +385,7 @@ export default function CaseDetailPage() {
       toast({ title: "Case updated" });
     },
     onError: (err: any) => {
-      toast({ title: "Update failed", description: err.message, variant: "destructive" });
+      toast({ title: "Update failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -398,7 +398,7 @@ export default function CaseDetailPage() {
       toast({ title: "Comment added" });
     },
     onError: (err: any) => {
-      toast({ title: "Failed to add comment", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to add comment", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -410,7 +410,7 @@ export default function CaseDetailPage() {
       toast({ title: "Evidence removed" });
     },
     onError: (err: any) => {
-      toast({ title: "Failed to remove evidence", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to remove evidence", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

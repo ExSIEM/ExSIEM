@@ -1,0 +1,508 @@
+/**
+ * ExSIEM Purple Team Routes
+ *
+ * REST API for the built-in attack simulator.  All endpoints require
+ * authentication + tenant isolation.
+ *
+ * INTEGRATION — Add to server/index.ts:
+ *   import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
+ *   registerPurpleTeamRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
+ *
+ * Endpoints:
+ *   GET  /api/purple-team/scenarios          — list all scenarios (optional ?tactic=TA0006)
+ *   GET  /api/purple-team/scenarios/:id      — single scenario detail
+ *   POST /api/purple-team/run                — run simulation
+ *   GET  /api/purple-team/runs               — list recent runs for tenant
+ *   GET  /api/purple-team/runs/:id           — get specific run result
+ *   GET  /api/purple-team/coverage           — aggregate coverage matrix by MITRE tactic
+ */
+
+import type { Express, Request, Response } from "express";
+import { z } from "zod";
+import { createChildLogger } from "./logger";
+import {
+  getAllScenarios,
+  getScenarioById,
+  getScenariosByTactic,
+  runSimulation,
+  getSimulationRun,
+  getRecentRuns,
+  type PurpleTeamScenario,
+  type SimulationRun,
+  type ScenarioResult,
+} from "./purpleTeamEngine";
+
+const log = createChildLogger("purple-team-routes");
+
+// ── Zod validation schemas ─────────────────────────────────────────────────────
+
+const runSimulationSchema = z.object({
+  scenarioIds: z.union([
+    z.literal("all"),
+    z.array(z.string().min(1)).min(1),
+  ]),
+  dryRun: z.boolean().optional().default(false),
+  delayMs: z.number().int().min(500).max(30000).optional().default(2000),
+});
+
+// ── Route helpers ──────────────────────────────────────────────────────────────
+
+function getTenantId(req: Request): string {
+  const user = (req as any).user as { tenantId?: string; id?: string } | undefined;
+  return user?.tenantId ?? user?.id ?? "default";
+}
+
+function validateQuery(schema: z.ZodTypeAny, data: unknown): { success: true; data: any } | { success: false; error: string } {
+  const result = schema.safeParse(data);
+  if (result.success) return { success: true, data: result.data };
+  return { success: false, error: result.error.issues.map((i) => i.message).join("; ") };
+}
+
+// ── Coverage matrix builder ────────────────────────────────────────────────────
+
+interface TacticCoverage {
+  tacticId: string;
+  tacticName: string;
+  totalScenarios: number;
+  detectedCount: number;
+  partialCount: number;
+  missedCount: number;
+  coveragePercent: number; // 0-100
+  scenarios: Array<{
+    scenarioId: string;
+    name: string;
+    mitreId: string;
+    difficulty: string;
+    lastResult: "detected" | "partial" | "missed" | "never_run";
+    lastCoverageScore: number;
+  }>;
+}
+
+function buildCoverageMatrix(
+  tenantId: string,
+  recentRuns: SimulationRun[]
+): TacticCoverage[] {
+  const scenarios = getAllScenarios();
+
+  // Build a map of scenarioId → most recent result across all completed runs
+  const latestResults = new Map<string, ScenarioResult>();
+  const sortedRuns = [...recentRuns]
+    .filter((r) => r.status === "complete")
+    .sort((a, b) => (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0));
+
+  for (const run of sortedRuns) {
+    for (const result of run.results) {
+      if (!latestResults.has(result.scenarioId)) {
+        latestResults.set(result.scenarioId, result);
+      }
+    }
+  }
+
+  // Group scenarios by tactic
+  const tacticMap = new Map<string, { name: string; scenarios: PurpleTeamScenario[] }>();
+  for (const scenario of scenarios) {
+    const existing = tacticMap.get(scenario.tacticId);
+    if (existing) {
+      existing.scenarios.push(scenario);
+    } else {
+      tacticMap.set(scenario.tacticId, {
+        name: scenario.tacticName,
+        scenarios: [scenario],
+      });
+    }
+  }
+
+  const matrix: TacticCoverage[] = [];
+
+  for (const [tacticId, { name, scenarios: tacticScenarios }] of tacticMap) {
+    let detectedCount = 0;
+    let partialCount = 0;
+    let missedCount = 0;
+
+    const scenarioSummaries = tacticScenarios.map((scenario) => {
+      const result = latestResults.get(scenario.id);
+      let lastResult: "detected" | "partial" | "missed" | "never_run" = "never_run";
+      let lastCoverageScore = 0;
+
+      if (result) {
+        if (result.detected) {
+          lastResult = "detected";
+          detectedCount++;
+        } else if (result.partial) {
+          lastResult = "partial";
+          partialCount++;
+        } else {
+          lastResult = "missed";
+          missedCount++;
+        }
+        lastCoverageScore = result.coverageScore;
+      }
+
+      return {
+        scenarioId: scenario.id,
+        name: scenario.name,
+        mitreId: scenario.mitreId,
+        difficulty: scenario.difficulty,
+        lastResult,
+        lastCoverageScore,
+      };
+    });
+
+    const runCount = detectedCount + partialCount + missedCount;
+    const maxPts = runCount * 100;
+    const earnedPts = detectedCount * 100 + partialCount * 50;
+    const coveragePercent = maxPts > 0 ? Math.round((earnedPts / maxPts) * 100) : 0;
+
+    matrix.push({
+      tacticId,
+      tacticName: name,
+      totalScenarios: tacticScenarios.length,
+      detectedCount,
+      partialCount,
+      missedCount,
+      coveragePercent,
+      scenarios: scenarioSummaries,
+    });
+  }
+
+  // Sort by coverage percent ascending (weakest coverage first) for prioritisation
+  matrix.sort((a, b) => a.coveragePercent - b.coveragePercent);
+
+  return matrix;
+}
+
+// ── Route registration ─────────────────────────────────────────────────────────
+
+export function registerPurpleTeamRoutes(
+  app: Express,
+  isAuthenticated: (...a: any[]) => any,
+  enforceTenantIsolation: (...a: any[]) => any,
+  apiLimiter: (...a: any[]) => any
+): void {
+
+  // ── GET /api/purple-team/scenarios ──────────────────────────────────────────
+  // Returns all scenarios; optional ?tactic=TA0006 filter.
+  app.get(
+    "/api/purple-team/scenarios",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    (req: Request, res: Response) => {
+      try {
+        const tactic = req.query.tactic as string | undefined;
+        const category = req.query.category as string | undefined;
+        const difficulty = req.query.difficulty as string | undefined;
+
+        let scenarios = tactic
+          ? getScenariosByTactic(tactic)
+          : getAllScenarios();
+
+        if (category) {
+          scenarios = scenarios.filter((s) => s.category === category);
+        }
+
+        if (difficulty) {
+          scenarios = scenarios.filter((s) => s.difficulty === difficulty);
+        }
+
+        // Strip logTemplates from list view to keep response lean
+        const summary = scenarios.map(({ logTemplates: _omitted, ...rest }) => rest);
+
+        res.json({
+          scenarios: summary,
+          total: summary.length,
+          filters: { tactic, category, difficulty },
+        });
+      } catch (err: any) {
+        log.error("GET /api/purple-team/scenarios failed", { error: err.message });
+        res.status(500).json({ error: "Failed to retrieve scenarios" });
+      }
+    }
+  );
+
+  // ── GET /api/purple-team/scenarios/:id ─────────────────────────────────────
+  // Full scenario detail including log templates.
+  app.get(
+    "/api/purple-team/scenarios/:id",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    (req: Request, res: Response) => {
+      try {
+        const scenario = getScenarioById(req.params.id);
+        if (!scenario) {
+          return res.status(404).json({ error: "Scenario not found", id: req.params.id });
+        }
+        res.json({ scenario });
+      } catch (err: any) {
+        log.error("GET /api/purple-team/scenarios/:id failed", {
+          id: req.params.id,
+          error: err.message,
+        });
+        res.status(500).json({ error: "Failed to retrieve scenario" });
+      }
+    }
+  );
+
+  // ── POST /api/purple-team/run ───────────────────────────────────────────────
+  // Kick off a simulation run.
+  // Body: { scenarioIds: string[] | "all", dryRun?: boolean, delayMs?: number }
+  // Returns the SimulationRun (status="running") immediately; scoring happens async.
+  app.post(
+    "/api/purple-team/run",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = runSimulationSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "Invalid request body",
+            details: parsed.error.issues.map((i) => ({
+              path: i.path.join("."),
+              message: i.message,
+            })),
+          });
+        }
+
+        const { scenarioIds, dryRun, delayMs } = parsed.data;
+        const tenantId = getTenantId(req);
+
+        // Resolve "all" to every known scenario ID
+        const resolvedIds: string[] =
+          scenarioIds === "all"
+            ? getAllScenarios().map((s) => s.id)
+            : scenarioIds;
+
+        // Validate all requested IDs exist before starting
+        const unknownIds = resolvedIds.filter((id) => !getScenarioById(id));
+        if (unknownIds.length > 0) {
+          return res.status(400).json({
+            error: "Unknown scenario IDs",
+            unknownIds,
+          });
+        }
+
+        log.info("Purple team run requested", {
+          tenantId,
+          scenarioCount: resolvedIds.length,
+          dryRun,
+          user: (req as any).user?.email,
+        });
+
+        // Run asynchronously so we can return 202 quickly (simulations can take delayMs × N seconds)
+        const simulationPromise = runSimulation(tenantId, resolvedIds, { dryRun, delayMs });
+
+        // Return 202 Accepted with the preliminary run object.
+        // The client should poll GET /api/purple-team/runs/:id to get results.
+        simulationPromise
+          .then((run) => {
+            log.info("Purple team run completed asynchronously", {
+              runId: run.id,
+              tenantId,
+              coverage: run.overallCoverageScore,
+            });
+          })
+          .catch((err) => {
+            log.error("Purple team run failed asynchronously", {
+              tenantId,
+              error: err.message,
+            });
+          });
+
+        // Give the promise 200 ms to settle — for small/dry runs it will resolve quickly
+        const preliminaryRun = await Promise.race([
+          simulationPromise,
+          sleep(200).then(() => null),
+        ]);
+
+        if (preliminaryRun) {
+          // Run finished within the 200 ms window (e.g. dryRun with few scenarios)
+          res.status(200).json({ run: preliminaryRun });
+        } else {
+          // Still running — client must poll
+          res.status(202).json({
+            message: "Simulation started. Poll /api/purple-team/runs/:id for results.",
+            scenarioCount: resolvedIds.length,
+            estimatedSeconds: Math.ceil((resolvedIds.length * delayMs) / 1000),
+            dryRun,
+          });
+        }
+      } catch (err: any) {
+        log.error("POST /api/purple-team/run failed", { error: err.message });
+        res.status(500).json({ error: "Failed to start simulation", detail: err.message });
+      }
+    }
+  );
+
+  // ── GET /api/purple-team/runs ───────────────────────────────────────────────
+  // List recent simulation runs for the authenticated tenant.
+  // Optional ?limit=N (default 20, max 50).
+  app.get(
+    "/api/purple-team/runs",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    (req: Request, res: Response) => {
+      try {
+        const tenantId = getTenantId(req);
+        const rawLimit = parseInt(req.query.limit as string ?? "20", 10);
+        const limit = isNaN(rawLimit) ? 20 : Math.min(rawLimit, 50);
+
+        const runs = getRecentRuns(tenantId, limit);
+
+        // Return a summary for list view (omit per-scenario result details to keep it compact)
+        const summaries = runs.map((run) => ({
+          id: run.id,
+          tenantId: run.tenantId,
+          status: run.status,
+          startedAt: run.startedAt,
+          completedAt: run.completedAt,
+          overallCoverageScore: run.overallCoverageScore,
+          totalScenariosRun: run.totalScenariosRun,
+          detectedCount: run.detectedCount,
+          missedCount: run.missedCount,
+          partialCount: run.partialCount,
+        }));
+
+        res.json({ runs: summaries, total: summaries.length });
+      } catch (err: any) {
+        log.error("GET /api/purple-team/runs failed", { error: err.message });
+        res.status(500).json({ error: "Failed to retrieve simulation runs" });
+      }
+    }
+  );
+
+  // ── GET /api/purple-team/runs/:id ──────────────────────────────────────────
+  // Get a specific simulation run with full per-scenario results.
+  app.get(
+    "/api/purple-team/runs/:id",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    async (req: Request, res: Response) => {
+      try {
+        const tenantId = getTenantId(req);
+        const run = await getSimulationRun(req.params.id);
+
+        if (!run) {
+          return res.status(404).json({
+            error: "Simulation run not found",
+            id: req.params.id,
+          });
+        }
+
+        // Enforce tenant isolation — a run from another tenant is 404 not 403
+        // to avoid leaking the existence of other tenants' runs.
+        if (run.tenantId !== tenantId) {
+          return res.status(404).json({
+            error: "Simulation run not found",
+            id: req.params.id,
+          });
+        }
+
+        res.json({ run });
+      } catch (err: any) {
+        log.error("GET /api/purple-team/runs/:id failed", {
+          id: req.params.id,
+          error: err.message,
+        });
+        res.status(500).json({ error: "Failed to retrieve simulation run" });
+      }
+    }
+  );
+
+  // ── GET /api/purple-team/coverage ─────────────────────────────────────────
+  // Returns an aggregate coverage matrix keyed by MITRE tactic.
+  // Each tactic entry shows % detected across all scenarios in that tactic.
+  app.get(
+    "/api/purple-team/coverage",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    (req: Request, res: Response) => {
+      try {
+        const tenantId = getTenantId(req);
+        const rawLimit = parseInt(req.query.historyLimit as string ?? "10", 10);
+        const historyLimit = isNaN(rawLimit) ? 10 : Math.min(rawLimit, 50);
+
+        const recentRuns = getRecentRuns(tenantId, historyLimit);
+        const matrix = buildCoverageMatrix(tenantId, recentRuns);
+
+        const allScenarios = getAllScenarios();
+        const neverRun = allScenarios.filter(
+          (s) => !recentRuns.some((r) => r.scenarioIds.includes(s.id))
+        );
+
+        // Overall stats
+        const totalScenarios = allScenarios.length;
+        let totalDetected = 0;
+        let totalPartial = 0;
+        let totalMissed = 0;
+        for (const tactic of matrix) {
+          totalDetected += tactic.detectedCount;
+          totalPartial += tactic.partialCount;
+          totalMissed += tactic.missedCount;
+        }
+        const totalTested = totalDetected + totalPartial + totalMissed;
+        const overallCoverage =
+          totalTested > 0
+            ? Math.round(((totalDetected * 100 + totalPartial * 50) / (totalTested * 100)) * 100)
+            : 0;
+
+        // Tactic-level summary for quick dashboard widgets
+        const tacticSummary = matrix.map((t) => ({
+          tacticId: t.tacticId,
+          tacticName: t.tacticName,
+          totalScenarios: t.totalScenarios,
+          coveragePercent: t.coveragePercent,
+          detectedCount: t.detectedCount,
+          partialCount: t.partialCount,
+          missedCount: t.missedCount,
+        }));
+
+        res.json({
+          overallCoverage,
+          totalScenarios,
+          totalTested,
+          totalDetected,
+          totalPartial,
+          totalMissed,
+          neverRunCount: neverRun.length,
+          neverRunScenarios: neverRun.map((s) => ({
+            id: s.id,
+            name: s.name,
+            mitreId: s.mitreId,
+            tacticId: s.tacticId,
+            tacticName: s.tacticName,
+            difficulty: s.difficulty,
+          })),
+          tacticSummary,
+          matrix,
+          generatedAt: new Date().toISOString(),
+        });
+      } catch (err: any) {
+        log.error("GET /api/purple-team/coverage failed", { error: err.message });
+        res.status(500).json({ error: "Failed to generate coverage matrix" });
+      }
+    }
+  );
+
+  log.info("Purple team routes registered", {
+    routes: [
+      "GET /api/purple-team/scenarios",
+      "GET /api/purple-team/scenarios/:id",
+      "POST /api/purple-team/run",
+      "GET /api/purple-team/runs",
+      "GET /api/purple-team/runs/:id",
+      "GET /api/purple-team/coverage",
+    ],
+  });
+}
+
+// ── Utility ────────────────────────────────────────────────────────────────────
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

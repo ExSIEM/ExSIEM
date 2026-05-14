@@ -52,7 +52,7 @@ export default function ThreatIntelHub() {
         description: `${data.feeds || 0} feeds polled, ${data.totalIngested || 0} IOCs processed, ${data.totalMatched || 0} log matches`,
       });
     },
-    onError: (err: any) => toast({ title: "Poll Failed", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Poll Failed", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const addFeedMutation = useMutation({
@@ -63,7 +63,7 @@ export default function ThreatIntelHub() {
       setShowAddFeed(false);
       setNewFeed({ name: "", type: "taxii", url: "", apiKey: "", isEnabled: true, pollIntervalMinutes: 60 });
     },
-    onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Failed", description: err?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const deleteFeedMutation = useMutation({

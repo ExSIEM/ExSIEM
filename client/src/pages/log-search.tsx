@@ -119,8 +119,8 @@ export default function LogSearchPage() {
   const loadSavedData = () => {
     const history = localStorage.getItem('logSearchHistory');
     const saved = localStorage.getItem('savedSearches');
-    if (history) setQueryHistory(JSON.parse(history));
-    if (saved) setSavedSearches(JSON.parse(saved));
+    if (history) { try { setQueryHistory(JSON.parse(history)); } catch { localStorage.removeItem('logSearchHistory'); } }
+    if (saved) { try { setSavedSearches(JSON.parse(saved)); } catch { localStorage.removeItem('savedSearches'); } }
   };
 
   const saveQueryToHistory = (query: string) => {
@@ -179,7 +179,7 @@ export default function LogSearchPage() {
     onError: (error) => {
       toast({
         title: "Search Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -208,7 +208,7 @@ export default function LogSearchPage() {
     onError: (error) => {
       toast({
         title: "Failed to Create Offense",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },

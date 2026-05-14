@@ -330,7 +330,7 @@ export default function AiTaskAssignmentsPage() {
       closeDialog();
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -344,7 +344,7 @@ export default function AiTaskAssignmentsPage() {
       closeDialog();
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -357,7 +357,7 @@ export default function AiTaskAssignmentsPage() {
       toast({ title: "Success", description: "Task assignment deleted" });
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

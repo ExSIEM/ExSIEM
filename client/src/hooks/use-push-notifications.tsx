@@ -35,7 +35,7 @@ export function usePushNotifications() {
 
     const savedPrefs = localStorage.getItem('notificationPreferences');
     if (savedPrefs) {
-      setPreferences(JSON.parse(savedPrefs));
+      try { setPreferences(JSON.parse(savedPrefs)); } catch { localStorage.removeItem('notificationPreferences'); }
     }
   }, []);
 

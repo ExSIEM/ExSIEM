@@ -118,13 +118,13 @@ export class AILoadBalancer {
   
   private constructor() {
     // Start health checker
-    this.healthCheckInterval = setInterval(() => this.checkAllModels(), 30000);
-    
+    this.healthCheckInterval = setInterval(() => this.checkAllModels(), 30000).unref();
+
     // Start queue processor
-    this.queueProcessorInterval = setInterval(() => this.processQueue(), 100);
-    
+    this.queueProcessorInterval = setInterval(() => this.processQueue(), 100).unref();
+
     // Reset rate limits every minute
-    this.rateLimitResetInterval = setInterval(() => this.resetRateLimits(), 60000);
+    this.rateLimitResetInterval = setInterval(() => this.resetRateLimits(), 60000).unref();
   }
   
   static getInstance(): AILoadBalancer {

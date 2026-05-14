@@ -10,7 +10,8 @@
     "start": "NODE_ENV=production node --env-file-if-exists=.env dist/index.js",
     "check": "tsc",
     "db:push": "drizzle-kit push",
-    "db:migrate": "drizzle-kit push"
+    "db:migrate": "drizzle-kit push",
+    "db:push:force": "drizzle-kit push --force"
   },
   "dependencies": {
     "@clickhouse/client": "^1.18.3",
@@ -137,6 +138,7 @@
     "drizzle-kit": "^0.30.4",
     "esbuild": "^0.25.0",
     "postcss": "^8.4.47",
+    "puppeteer": "^24.43.1",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.19.1",
     "typescript": "5.6.3",

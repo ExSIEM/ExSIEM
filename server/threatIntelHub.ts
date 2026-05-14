@@ -310,8 +310,8 @@ export async function pollFeed(feed: ThreatFeed, tenantId: string): Promise<{ in
     return { ingested: normalized.length, matched };
   } catch (err: any) {
     feed.status = "error";
-    feed.lastError = err.message;
-    log.error(`Feed poll failed: ${feed.name}`, { error: err.message });
+    feed.lastError = err instanceof Error ? err.message : String(err);
+    log.error(`Feed poll failed: ${feed.name}`, { error: err instanceof Error ? err.message : String(err) });
     return { ingested: 0, matched: 0 };
   }
 }
@@ -352,7 +352,7 @@ export async function runThreatIntelCycle(): Promise<{ feeds: number; totalInges
       }
     }
   } catch (err: any) {
-    log.error("Threat intel cycle failed", { error: err.message });
+    log.error("Threat intel cycle failed", { error: err instanceof Error ? err.message : String(err) });
   }
 
   if (feedsPolled > 0) {
@@ -365,7 +365,7 @@ export async function runThreatIntelCycle(): Promise<{ feeds: number; totalInges
 export function startThreatIntelHub(): void {
   log.info("Threat Intelligence Hub starting", { feeds: feedRegistry.filter(f => f.isEnabled).length });
 
-  setTimeout(() => runThreatIntelCycle(), 60_000); // First run after 1 minute
+  setTimeout(() => runThreatIntelCycle(), 60_000).unref(); // First run after 1 minute
   cycleTimer = setInterval(() => runThreatIntelCycle(), 30 * 60 * 1000); // Every 30 min
   cycleTimer.unref();
 }

@@ -169,7 +169,7 @@ export default function AiModelsPage() {
     onError: (error) => {
       toast({
         title: "Error",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -191,7 +191,7 @@ export default function AiModelsPage() {
     onError: (error) => {
       toast({
         title: "Test Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
       setTestingModel(null);
@@ -236,7 +236,7 @@ export default function AiModelsPage() {
     onError: (error) => {
       toast({
         title: "Error",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },

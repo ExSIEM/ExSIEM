@@ -185,7 +185,7 @@ function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
     }
   };
 
-  const threatEvents = stats?.threatEvents || [];
+  const threatEvents = Array.isArray(stats?.threatEvents) ? stats.threatEvents : [];
 
   return (
     <Card>

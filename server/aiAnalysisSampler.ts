@@ -98,7 +98,7 @@ export const _dedupCleanupTimer = setInterval(() => {
   for (const [k, v] of dedupWindow) {
     if (v.firstSeen < cutoff) dedupWindow.delete(k);
   }
-}, 10_000);
+}, 10_000).unref();
 
 // ── Per-tenant rate caps ───────────────────────────────────────────────────
 

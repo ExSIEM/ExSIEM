@@ -100,7 +100,7 @@ async function updateRelevanceScores(): Promise<number> {
       updated++;
     }
   } catch (err: any) {
-    alog.error(" Relevance update error:", err.message);
+    alog.error(" Relevance update error:", err instanceof Error ? err.message : String(err));
   }
 
   return updated;
@@ -194,7 +194,7 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
       }
     }
   } catch (err: any) {
-    alog.error(" Cross-case correlation error:", { message: err.message, stack: err.stack?.split('\n')[1] });
+    alog.error(" Cross-case correlation error:", { message: err instanceof Error ? err.message : String(err), stack: err.stack?.split('\n')[1] });
   }
 
   return { correlated, offensesLinked };
@@ -240,7 +240,7 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
       `);
     }
   } catch (err: any) {
-    alog.error(" Retention error:", err.message);
+    alog.error(" Retention error:", err instanceof Error ? err.message : String(err));
   }
 
   return { expired, expiresSet };
@@ -260,25 +260,25 @@ async function runArtifactLifecycle(): Promise<void> {
       );
     }
   } catch (err: any) {
-    alog.error(" Cycle error:", err.message);
+    alog.error(" Cycle error:", err instanceof Error ? err.message : String(err));
   }
 }
 
 // ── Periodic Runners ─────────────────────────────────────────────────────────
 
-let correlationTimer: NodeJS.Timeout | null;
-let lifecycleTimer: NodeJS.Timeout | null;
+let correlationTimer: NodeJS.Timeout | null = null;
+let lifecycleTimer: NodeJS.Timeout | null = null;
 
 export function startArtifactLifecycle(): void {
   // Cross-case correlation: every 5 minutes
   const CORRELATION_INTERVAL = 5 * 60 * 1000;
-  setTimeout(() => correlateArtifactsAcrossCases().catch((e: any) => alog.debug("Background task failed", { error: e?.message })), 45_000);
+  setTimeout(() => correlateArtifactsAcrossCases().catch((e: any) => alog.debug("Background task failed", { error: e?.message })), 45_000).unref();
   correlationTimer = setInterval(() => correlateArtifactsAcrossCases().catch((e: any) => alog.debug("Background task failed", { error: e?.message })), CORRELATION_INTERVAL);
   correlationTimer.unref();
 
   // Relevance decay + retention: every hour
   const LIFECYCLE_INTERVAL = 60 * 60 * 1000;
-  setTimeout(runArtifactLifecycle, 3 * 60 * 1000);
+  setTimeout(runArtifactLifecycle, 3 * 60 * 1000).unref();
   lifecycleTimer = setInterval(runArtifactLifecycle, LIFECYCLE_INTERVAL);
   lifecycleTimer.unref();
 

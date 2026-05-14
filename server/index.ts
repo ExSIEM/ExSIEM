@@ -8,7 +8,8 @@ import { requestContext, auditMiddleware, performanceMiddleware } from "./middle
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
-import { getSessionStore } from "./auth";
+import { getSessionStore, getSession } from "./auth";
+import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
@@ -63,7 +64,12 @@ import { registerUpdateRoutes, initUpdateChecker } from "./updateService";
 import { initWebPush } from "./webPushService";
 import { registerPushRoutes, initPushSchema } from "./pushRoutes";
 import { registerSupportRoutes } from "./supportRoutes";
+import { registerLicenseRoutes } from "./licenseRoutes";
+import { licenseGate } from "./middleware/licenseGate";
 import { retryPendingPings } from "./registrationPing";
+import { seedDefaultPolicies } from "./aiTaskPolicies";
+import { getHardwareProfile } from "./aiHarnessProfiler";
+import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
 
 // ── Process-level error handlers ─────────────────────────────────────────────
 // Catch async errors that escape all route try/catch blocks
@@ -109,11 +115,23 @@ async function startServer(): Promise<void> {
   app.use(performanceMiddleware);
   app.use(PerformanceMonitor.apiPerformanceMiddleware());
 
+  // Initialize session + passport BEFORE any route that requires authentication
+  // (license, push, update routes all call isAuthenticated, so session must be ready first)
+  app.use(getSession());
+  app.use(passport.initialize());
+  app.use(passport.session());
+
   // Register update routes early (before catch-all /api handlers in registerRoutes)
   registerUpdateRoutes(app);
 
   // Register push notification routes early (VAPID public key endpoint has no auth)
   registerPushRoutes(app);
+
+  // License activation routes (exempt from license gate — must register first)
+  registerLicenseRoutes(app);
+
+  // License gate — blocks unlicensed API access after the exempt license/auth routes
+  app.use(licenseGate);
 
   // Registration / support routes
   registerSupportRoutes(app);
@@ -214,6 +232,16 @@ async function startServer(): Promise<void> {
       startPartitionScheduler();
     }
 
+    // Seed AI harness task policies (no-op if already present) and warm hardware cache
+    if (workerId() <= 1) {
+      seedDefaultPolicies().catch((err: any) =>
+        startLog.warn("[AI Harness] Policy seeding skipped", { error: err?.message })
+      );
+      getHardwareProfile().catch((err: any) =>
+        startLog.warn("[AI Harness] Hardware profile warm-up skipped", { error: err?.message })
+      );
+    }
+
     // Detect hardware (cached) then auto-discover all local AI servers
     // (Ollama, LM Studio, Jan, vLLM, llama.cpp, GPT4All, text-gen-webui)
     const hw = detectHardware();
@@ -308,6 +336,9 @@ async function startServer(): Promise<void> {
 
       // Start update checker (polls GitHub releases every 6h)
       initUpdateChecker();
+
+      // Start predictive breach likelihood scheduler (5-minute cycle)
+      startBreachLikelihoodScheduler();
     }
 
     // Start ingest-mode heartbeat + log forwarding (only runs when EXSIEM_MODE=ingest)
@@ -329,7 +360,7 @@ async function startServer(): Promise<void> {
         totalWritten:  s.totalWritten,
         totalDropped:  s.totalDropped,
       });
-    }, 5_000);
+    }, 5_000).unref();
 
     // Graceful shutdown — stop all engines and flush buffers before exit
     const gracefulShutdown = async (signal: string) => {

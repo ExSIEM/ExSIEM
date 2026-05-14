@@ -125,6 +125,9 @@ class BatchLogWriter {
     if (!entry.id) (entry as any).id = randomUUID();
     if (!entry.timestamp) entry.timestamp = new Date();
 
+    // Pre-write hook: fires immediately for streaming correlation (sub-100ms detection)
+    if (this.preWriteCallback) this.preWriteCallback(entry);
+
     lane.buffer.push(entry);
     this.stats.totalEnqueued++;
     this.stats.queueDepths[priority] = lane.buffer.length;
@@ -279,7 +282,7 @@ class BatchLogWriter {
         setImmediate(() => this.onFlushCallback!(batch, priority));
       }
     } catch (err: any) {
-      writerLog.error(`[BatchWriter] Flush error (${priority}):`, { error: (err.message as any)?.message });
+      writerLog.error(`[BatchWriter] Flush error (${priority}):`, { error: err instanceof Error ? err.message : String(err) });
       // Re-queue failed batch (best-effort, capped to prevent memory explosion)
       const requeued = Math.min(batch.length, lane.maxSize - lane.buffer.length);
       if (requeued > 0) {
@@ -300,6 +303,12 @@ class BatchLogWriter {
   }
   
   private onFlushCallback: ((batch: BatchLogEntry[], priority: LogPriority) => void) | null = null;
+
+  /** Called synchronously for each log immediately when enqueued — before any batching delay. */
+  onPreWrite(callback: (entry: BatchLogEntry) => void): void {
+    this.preWriteCallback = callback;
+  }
+  private preWriteCallback: ((entry: BatchLogEntry) => void) | null = null;
 
   /** Flush all lanes immediately (e.g. on graceful shutdown) */
   async flushAll(): Promise<void> {

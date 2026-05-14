@@ -1,16 +1,18 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
-  Search, Play, Clock, HelpCircle, Terminal, Table, BarChart3,
-  ChevronRight, Loader2, AlertTriangle, Zap, BookOpen, Copy, X
+  Search, Play, Clock, HelpCircle, Terminal, BarChart3,
+  ChevronRight, ChevronDown, Loader2, AlertTriangle, Zap,
+  Copy, X, Download, Bookmark, BookOpen, Filter, Database,
+  Shield, Users, Server, Network, Layers, FileCode, Bot,
+  ChevronUp, Lock, Globe, Mail, Cloud, Activity, Cpu, Bug,
 } from "lucide-react";
 
 interface ExQLResult {
@@ -21,32 +23,126 @@ interface ExQLResult {
   executionMs: number;
   columns: string[];
   aggregation?: { groupBy: string; values: Record<string, number> };
+  timechart?: { buckets: Array<{ bucket: string; count: number }> };
+  format?: string;
   error?: string;
 }
+
+interface SyntaxHelp {
+  version: string;
+  examples: Array<{ category: string; query: string; description: string }>;
+  pipes: Array<{ name: string; syntax: string; description: string }>;
+  operators: Array<{ op: string; description: string }>;
+  shortcuts: Array<{ shortcut: string; description: string }>;
+  sources: Array<{ source: string; description: string }>;
+}
+
+// ── category metadata ──────────────────────────────────────────────────────
+
+const CATEGORY_META: Record<string, { icon: React.ElementType; color: string }> = {
+  "Threat Hunting":        { icon: Search,    color: "text-red-400" },
+  "Incident Response":     { icon: Shield,    color: "text-amber-400" },
+  "User Behavior":         { icon: Users,     color: "text-violet-400" },
+  "Network Analysis":      { icon: Network,   color: "text-cyan-400" },
+  "Detection Engineering": { icon: FileCode,  color: "text-emerald-400" },
+  "IOC / Threat Intel":    { icon: Database,  color: "text-orange-400" },
+  "Infrastructure":        { icon: Server,    color: "text-blue-400" },
+  "Compliance":            { icon: Layers,    color: "text-slate-400" },
+  "Lateral Movement":      { icon: Activity,  color: "text-pink-400" },
+  "Persistence":           { icon: Lock,      color: "text-yellow-400" },
+  "Exfiltration":          { icon: Globe,     color: "text-rose-400" },
+  "Credential Attacks":    { icon: Lock,      color: "text-purple-400" },
+  "Malware":               { icon: Bug,       color: "text-red-500" },
+  "Phishing":              { icon: Mail,      color: "text-amber-500" },
+  "Cloud Security":        { icon: Cloud,     color: "text-sky-400" },
+  "VPN / Remote":          { icon: Globe,     color: "text-teal-400" },
+  "Database":              { icon: Database,  color: "text-indigo-400" },
+  "Advanced Analytics":    { icon: BarChart3, color: "text-fuchsia-400" },
+};
+
+// ── severity coloring ──────────────────────────────────────────────────────
+
+function severityClass(val: string): string {
+  const v = String(val).toLowerCase();
+  if (v === "critical" || v === "error")   return "text-red-400 bg-red-500/10 border border-red-500/20";
+  if (v === "high" || v === "warn")        return "text-amber-400 bg-amber-500/10 border border-amber-500/20";
+  if (v === "medium" || v === "info")      return "text-cyan-400 bg-cyan-500/10 border border-cyan-500/20";
+  if (v === "low" || v === "informational") return "text-slate-400 bg-slate-500/10 border border-slate-500/20";
+  if (v === "true" || v === "active" || v === "open") return "text-emerald-400 bg-emerald-500/10 border border-emerald-500/20";
+  if (v === "false" || v === "inactive" || v === "closed") return "text-slate-500 bg-slate-600/10 border border-slate-600/20";
+  return "";
+}
+
+const BADGE_COLS = new Set(["level", "severity", "status", "threatLevel", "criticality", "riskLevel", "isEnabled", "isActive"]);
+
+function formatCellValue(col: string, val: any): { display: string; isBadge: boolean; badgeClass: string } {
+  if (val === null || val === undefined) return { display: "—", isBadge: false, badgeClass: "" };
+  if (typeof val === "object") return { display: JSON.stringify(val).substring(0, 120), isBadge: false, badgeClass: "" };
+  const display = String(val).substring(0, 180);
+  if (BADGE_COLS.has(col)) {
+    return { display, isBadge: true, badgeClass: severityClass(display) };
+  }
+  return { display, isBadge: false, badgeClass: "" };
+}
+
+// ── CSV export ──────────────────────────────────────────────────────────────
+
+function exportCSV(result: ExQLResult) {
+  if (!result.rows.length) return;
+  const header = result.columns.join(",");
+  const lines = result.rows.map(row =>
+    result.columns.map(col => {
+      const v = row[col];
+      if (v === null || v === undefined) return "";
+      const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+      return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
+    }).join(",")
+  );
+  const blob = new Blob([header + "\n" + lines.join("\n")], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "exql-results.csv"; a.click();
+  URL.revokeObjectURL(url);
+}
+
+function exportJSON(result: ExQLResult) {
+  const blob = new Blob([JSON.stringify(result.rows, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "exql-results.json"; a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ── Main component ──────────────────────────────────────────────────────────
 
 export default function ExQLExplorer() {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<ExQLResult | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [showHelp, setShowHelp] = useState(false);
+  const [expandedRow, setExpandedRow] = useState<number | null>(null);
+  const [activeCategory, setActiveCategory] = useState<string | null>(null);
+  const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { toast } = useToast();
 
-  const { data: syntax } = useQuery<any>({
-    queryKey: ["/api/exql/syntax"],
-  });
+  const { data: syntax } = useQuery<SyntaxHelp>({ queryKey: ["/api/exql/syntax"] });
+
+  const categories = syntax
+    ? Array.from(new Set(syntax.examples.map(e => e.category)))
+    : [];
 
   const executeMutation = useMutation({
-    mutationFn: async (q: string) => {
-      return apiJson<ExQLResult>("/api/exql/execute", "POST", { query: q });
-    },
-    onSuccess: (data) => {
+    mutationFn: async (q: string) => apiJson<ExQLResult>("/api/exql/execute", "POST", { query: q }),
+    onSuccess: (data, q) => {
       setResult(data);
-      if (data.success && !history.includes(query)) {
-        setHistory(prev => [query, ...prev].slice(0, 20));
+      setExpandedRow(null);
+      if (data.success && !history.includes(q)) {
+        setHistory(prev => [q, ...prev].slice(0, 30));
       }
     },
     onError: (error: any) => {
-      toast({ title: "Query Failed", description: error.message, variant: "destructive" });
+      toast({ title: "Query Failed", description: error?.message || "Operation failed", variant: "destructive" });
     },
   });
 
@@ -63,226 +159,420 @@ export default function ExQLExplorer() {
     }
   };
 
-  const severityColor = (level: string) => {
-    switch (level) {
-      case "critical": case "error": return "text-red-600 bg-red-50 dark:bg-red-950";
-      case "high": case "warn": return "text-orange-600 bg-orange-50 dark:bg-orange-950";
-      case "medium": case "info": return "text-blue-600 bg-blue-50 dark:bg-blue-950";
-      default: return "text-gray-600 bg-gray-50 dark:bg-gray-900";
-    }
+  const loadQuery = (q: string) => {
+    setQuery(q);
+    setTimeout(() => textareaRef.current?.focus(), 50);
   };
 
+  const copyQuery = (q: string) => {
+    navigator.clipboard.writeText(q);
+    setCopiedQuery(q);
+    setTimeout(() => setCopiedQuery(null), 1500);
+  };
+
+  // Group examples by category
+  const examplesByCategory = syntax?.examples.reduce<Record<string, typeof syntax.examples>>((acc, ex) => {
+    (acc[ex.category] ||= []).push(ex);
+    return acc;
+  }, {}) ?? {};
+
+  const filteredExamples = activeCategory ? (examplesByCategory[activeCategory] || []) : (syntax?.examples ?? []);
+
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-screen bg-[#070b14] text-slate-200">
       <SIEMNavigation title="ExQL Query Explorer" />
 
-      <div className="container mx-auto py-6 px-4 space-y-4">
-        {/* Query Input */}
-        <Card>
-          <CardContent className="pt-4 pb-3">
-            <div className="flex items-start gap-3">
-              <Terminal className="h-5 w-5 text-emerald-600 mt-2.5 shrink-0" />
-              <div className="flex-1 space-y-2">
-                <Textarea
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder='source=firewall level=error last 24h | top 10 sourceIp'
-                  className="font-mono text-sm min-h-[60px] resize-none border-emerald-200 focus:border-emerald-500 dark:border-emerald-800"
-                  rows={2}
-                />
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>Ctrl+Enter to run</span>
-                    <span>•</span>
-                    <button onClick={() => setShowHelp(!showHelp)} className="flex items-center gap-1 hover:text-emerald-600">
-                      <HelpCircle className="h-3 w-3" />
-                      {showHelp ? "Hide" : "Show"} syntax help
-                    </button>
-                  </div>
+      <div className="max-w-screen-2xl mx-auto py-4 px-4 space-y-3">
+
+        {/* ── Query Input ─────────────────────────────────────────────── */}
+        <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
+          <div className="flex items-start gap-3">
+            <Terminal className="h-5 w-5 text-cyan-400 mt-2.5 shrink-0" />
+            <div className="flex-1 space-y-2">
+              <Textarea
+                ref={textareaRef}
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="source=firewall action=block last 1h | count by sourceIp | head 20"
+                className="font-mono text-sm min-h-[72px] resize-none bg-[#080d1c] border-slate-600/50
+                           focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/30 text-slate-100
+                           placeholder:text-slate-600"
+                rows={3}
+              />
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-3 text-xs text-slate-500">
+                  <kbd className="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-400 font-mono text-[10px]">Ctrl+Enter</kbd>
+                  <span>to run</span>
+                  <span className="text-slate-600">•</span>
+                  <button onClick={() => setShowHelp(!showHelp)} className="flex items-center gap-1 hover:text-cyan-400 transition-colors">
+                    <HelpCircle className="h-3 w-3" />
+                    {showHelp ? "Hide" : "Syntax"} help
+                  </button>
+                  {query && (
+                    <>
+                      <span className="text-slate-600">•</span>
+                      <button onClick={() => setQuery("")} className="hover:text-red-400 transition-colors flex items-center gap-1">
+                        <X className="h-3 w-3" /> Clear
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {result?.success && (
+                    <>
+                      <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
+                        onClick={() => exportCSV(result)}>
+                        <Download className="h-3.5 w-3.5 mr-1" /> CSV
+                      </Button>
+                      <Button size="sm" variant="ghost" className="h-7 text-xs text-slate-400 hover:text-cyan-400"
+                        onClick={() => exportJSON(result)}>
+                        <Download className="h-3.5 w-3.5 mr-1" /> JSON
+                      </Button>
+                    </>
+                  )}
                   <Button
                     onClick={handleExecute}
                     disabled={executeMutation.isPending || !query.trim()}
-                    className="bg-emerald-600 hover:bg-emerald-700"
                     size="sm"
+                    className="bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-400 border border-cyan-500/30
+                               hover:border-cyan-400/50 disabled:opacity-40 h-8"
                   >
-                    {executeMutation.isPending ? (
-                      <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Running...</>
-                    ) : (
-                      <><Play className="h-4 w-4 mr-1" /> Run Query</>
-                    )}
+                    {executeMutation.isPending
+                      ? <><Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />Running…</>
+                      : <><Play className="h-3.5 w-3.5 mr-1.5" />Run Query</>
+                    }
                   </Button>
                 </div>
               </div>
             </div>
-          </CardContent>
-        </Card>
+          </div>
+        </div>
 
-        {/* Syntax Help */}
+        {/* ── Syntax Help ─────────────────────────────────────────────── */}
         {showHelp && syntax && (
-          <Card>
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between">
-                <CardTitle className="text-base flex items-center gap-2">
-                  <BookOpen className="h-4 w-4" /> ExQL Syntax Reference
-                </CardTitle>
-                <Button variant="ghost" size="sm" onClick={() => setShowHelp(false)}><X className="h-4 w-4" /></Button>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div>
-                <p className="text-sm font-medium mb-2">Example Queries</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {syntax.examples?.map((ex: any, i: number) => (
-                    <button
-                      key={i}
-                      onClick={() => setQuery(ex.query)}
-                      className="text-left p-2 rounded border hover:bg-emerald-50 dark:hover:bg-emerald-950 transition-colors"
-                    >
-                      <code className="text-xs font-mono text-emerald-700 dark:text-emerald-300">{ex.query}</code>
-                      <p className="text-xs text-muted-foreground mt-0.5">{ex.description}</p>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-sm font-medium mb-2">Pipes</p>
-                  <div className="space-y-1">
-                    {syntax.pipes?.map((p: any) => (
-                      <div key={p.name} className="text-xs">
-                        <code className="font-mono text-emerald-700 dark:text-emerald-300">{p.syntax}</code>
-                        <span className="text-muted-foreground ml-2">— {p.description}</span>
-                      </div>
-                    ))}
+          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-cyan-400" /> ExQL Syntax Reference v{syntax.version}
+              </h3>
+              <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-slate-500 hover:text-slate-300"
+                onClick={() => setShowHelp(false)}><X className="h-3.5 w-3.5" /></Button>
+            </div>
+
+            <Tabs defaultValue="shortcuts">
+              <TabsList className="bg-slate-800/50 border border-slate-700/50 h-8">
+                {["shortcuts", "pipes", "sources", "operators"].map(t => (
+                  <TabsTrigger key={t} value={t}
+                    className="text-xs capitalize data-[state=active]:bg-cyan-500/20 data-[state=active]:text-cyan-400 h-7">
+                    {t}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+
+              <TabsContent value="shortcuts" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                {syntax.shortcuts.map(s => (
+                  <div key={s.shortcut} className="flex gap-2 text-xs">
+                    <code className="font-mono text-cyan-400 shrink-0 min-w-[160px]">{s.shortcut}</code>
+                    <span className="text-slate-500">{s.description}</span>
                   </div>
-                </div>
-                <div>
-                  <p className="text-sm font-medium mb-2">Shortcuts</p>
-                  <div className="space-y-1">
-                    {syntax.shortcuts?.map((s: any) => (
-                      <div key={s.shortcut} className="text-xs">
-                        <code className="font-mono text-emerald-700 dark:text-emerald-300">{s.shortcut}</code>
-                        <span className="text-muted-foreground ml-2">— {s.description}</span>
-                      </div>
-                    ))}
+                ))}
+              </TabsContent>
+
+              <TabsContent value="pipes" className="mt-3 space-y-1.5">
+                {syntax.pipes.map(p => (
+                  <div key={p.name} className="flex gap-3 text-xs">
+                    <code className="font-mono text-emerald-400 shrink-0 w-[280px]">{p.syntax}</code>
+                    <span className="text-slate-500">— {p.description}</span>
                   </div>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+                ))}
+              </TabsContent>
+
+              <TabsContent value="sources" className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                {syntax.sources.map(s => (
+                  <div key={s.source} className="flex gap-2 text-xs">
+                    <code className="font-mono text-violet-400 shrink-0 min-w-[140px]">{s.source}</code>
+                    <span className="text-slate-500">{s.description}</span>
+                  </div>
+                ))}
+              </TabsContent>
+
+              <TabsContent value="operators" className="mt-3 space-y-1.5">
+                {syntax.operators.map(o => (
+                  <div key={o.op} className="flex gap-2 text-xs">
+                    <code className="font-mono text-amber-400 shrink-0 min-w-[120px]">{o.op}</code>
+                    <span className="text-slate-500">— {o.description}</span>
+                  </div>
+                ))}
+              </TabsContent>
+            </Tabs>
+          </div>
         )}
 
-        {/* Results */}
+        {/* ── Query Templates ──────────────────────────────────────────── */}
+        <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-300 flex items-center gap-2">
+              <Zap className="h-4 w-4 text-amber-400" /> Query Templates
+            </h3>
+            <div className="flex gap-1.5 flex-wrap">
+              <button
+                onClick={() => setActiveCategory(null)}
+                className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
+                  activeCategory === null
+                    ? "bg-slate-600/60 text-slate-200"
+                    : "text-slate-500 hover:text-slate-300"
+                }`}
+              >All</button>
+              {categories.map(cat => {
+                const meta = CATEGORY_META[cat];
+                const Icon = meta?.icon ?? Filter;
+                return (
+                  <button
+                    key={cat}
+                    onClick={() => setActiveCategory(activeCategory === cat ? null : cat)}
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] transition-colors ${
+                      activeCategory === cat
+                        ? "bg-slate-600/60 text-slate-200"
+                        : "text-slate-500 hover:text-slate-300"
+                    }`}
+                  >
+                    <Icon className={`h-3 w-3 ${meta?.color ?? "text-slate-400"}`} />
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-52 overflow-y-auto pr-1">
+            {filteredExamples.map((ex, i) => {
+              const meta = CATEGORY_META[ex.category];
+              const Icon = meta?.icon ?? Filter;
+              return (
+                <button
+                  key={i}
+                  onClick={() => loadQuery(ex.query)}
+                  className="text-left p-2.5 rounded border border-slate-700/50 hover:border-cyan-500/30
+                             hover:bg-cyan-500/5 transition-all group"
+                >
+                  <div className="flex items-start justify-between gap-2 mb-1">
+                    <div className={`flex items-center gap-1 text-[10px] ${meta?.color ?? "text-slate-400"}`}>
+                      <Icon className="h-3 w-3 shrink-0" /> {ex.category}
+                    </div>
+                    <button
+                      onClick={e => { e.stopPropagation(); copyQuery(ex.query); }}
+                      className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-500 hover:text-cyan-400"
+                      title="Copy query"
+                    >
+                      {copiedQuery === ex.query ? <ChevronDown className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    </button>
+                  </div>
+                  <code className="text-[11px] font-mono text-cyan-300 block truncate">{ex.query}</code>
+                  <p className="text-[10px] text-slate-500 mt-0.5 leading-tight">{ex.description}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ── Results ─────────────────────────────────────────────────── */}
         {result && (
-          <Card>
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between">
-                <CardTitle className="text-base flex items-center gap-2">
-                  {result.success ? (
-                    <><Zap className="h-4 w-4 text-emerald-600" /> {result.totalCount.toLocaleString()} results</>
-                  ) : (
-                    <><AlertTriangle className="h-4 w-4 text-red-600" /> Query Error</>
-                  )}
-                </CardTitle>
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Clock className="h-3 w-3" /> {result.executionMs}ms
-                  {result.columns.length > 0 && <span>• {result.columns.length} columns</span>}
-                </div>
+          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg overflow-hidden">
+            {/* Result header */}
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-700/50">
+              <div className="flex items-center gap-3">
+                {result.success ? (
+                  <>
+                    <Zap className="h-4 w-4 text-cyan-400" />
+                    <span className="text-sm font-medium text-slate-200">
+                      {result.totalCount.toLocaleString()} results
+                    </span>
+                    {result.rows.length < result.totalCount && (
+                      <span className="text-xs text-slate-500">
+                        (showing {result.rows.length.toLocaleString()})
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="h-4 w-4 text-red-400" />
+                    <span className="text-sm font-medium text-red-400">Query Error</span>
+                  </>
+                )}
               </div>
-            </CardHeader>
-            <CardContent>
-              {result.error ? (
-                <div className="p-3 rounded bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 text-sm font-mono">
+              <div className="flex items-center gap-3 text-xs text-slate-500">
+                <Clock className="h-3 w-3" />
+                <span>{result.executionMs}ms</span>
+                {result.columns.length > 0 && (
+                  <span className="text-slate-600">• {result.columns.length} col{result.columns.length !== 1 ? "s" : ""}</span>
+                )}
+              </div>
+            </div>
+
+            {result.error ? (
+              <div className="p-4">
+                <div className="bg-red-500/10 border border-red-500/20 rounded p-3 text-sm font-mono text-red-300">
                   {result.error}
                 </div>
-              ) : result.aggregation ? (
-                /* Aggregation results — bar chart style */
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">Grouped by: <strong>{result.aggregation.groupBy}</strong></p>
-                  <div className="space-y-1">
-                    {Object.entries(result.aggregation.values).slice(0, 25).map(([key, count]) => {
-                      const maxCount = Math.max(...Object.values(result.aggregation!.values));
-                      const pct = (count / maxCount) * 100;
-                      return (
-                        <div key={key} className="flex items-center gap-2 text-sm">
-                          <span className="w-40 truncate font-mono text-xs">{key || "(empty)"}</span>
-                          <div className="flex-1 bg-gray-100 dark:bg-gray-800 rounded h-5 overflow-hidden">
-                            <div className="h-full bg-emerald-500 rounded" style={{ width: `${pct}%` }} />
-                          </div>
-                          <span className="w-16 text-right font-mono text-xs">{count.toLocaleString()}</span>
+              </div>
+            ) : result.aggregation ? (
+              /* ── Aggregation bar chart ── */
+              <div className="p-4 space-y-2">
+                <p className="text-xs text-slate-500 mb-3">
+                  Grouped by <span className="text-cyan-400 font-mono">{result.aggregation.groupBy}</span>
+                  {" · "}{Object.keys(result.aggregation.values).length} groups
+                </p>
+                <div className="space-y-1.5 max-h-96 overflow-y-auto">
+                  {Object.entries(result.aggregation.values).map(([key, count], i) => {
+                    const maxCount = Math.max(...Object.values(result.aggregation!.values));
+                    const pct = (count / maxCount) * 100;
+                    const COLORS = [
+                      "bg-cyan-500", "bg-blue-500", "bg-violet-500", "bg-amber-500",
+                      "bg-emerald-500", "bg-rose-500", "bg-orange-500", "bg-teal-500",
+                    ];
+                    const bar = COLORS[i % COLORS.length];
+                    return (
+                      <div key={key} className="flex items-center gap-3 text-xs">
+                        <span className="w-44 truncate font-mono text-slate-300 shrink-0">{key || "(empty)"}</span>
+                        <div className="flex-1 bg-slate-800 rounded h-5 overflow-hidden">
+                          <div className={`h-full ${bar} rounded opacity-70`} style={{ width: `${pct}%` }} />
                         </div>
-                      );
-                    })}
-                  </div>
+                        <span className="w-16 text-right font-mono text-slate-400 shrink-0">{count.toLocaleString()}</span>
+                        <span className="w-10 text-right text-slate-600 shrink-0 text-[10px]">{pct.toFixed(1)}%</span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ) : (
-                /* Table results */
-                <div className="overflow-x-auto max-h-[500px] overflow-y-auto">
-                  <table className="w-full text-xs">
-                    <thead className="sticky top-0 bg-gray-50 dark:bg-gray-900">
-                      <tr>
-                        {result.columns.slice(0, 12).map(col => (
-                          <th key={col} className="text-left p-2 font-medium text-muted-foreground border-b">
-                            {col}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.rows.slice(0, 200).map((row, i) => (
-                        <tr key={i} className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800">
-                          {result.columns.slice(0, 12).map(col => {
-                            const val = (row as any)[col];
-                            const display = val === null || val === undefined ? "—"
-                              : typeof val === "object" ? JSON.stringify(val).substring(0, 100)
-                              : String(val).substring(0, 200);
-                            const isLevel = col === "level" || col === "severity";
+              </div>
+            ) : (
+              /* ── Table results ── */
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-[#080d1c] border-b border-slate-700/50">
+                      <th className="text-left px-2 py-2 font-medium text-slate-500 w-8">#</th>
+                      {result.columns.slice(0, 14).map(col => (
+                        <th key={col} className="text-left px-2 py-2 font-medium text-slate-400 whitespace-nowrap">
+                          {col}
+                        </th>
+                      ))}
+                      {result.columns.length > 14 && (
+                        <th className="text-slate-600 px-2 py-2">+{result.columns.length - 14} more</th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.rows.slice(0, 200).map((row, i) => (
+                      <>
+                        <tr
+                          key={i}
+                          className={`border-b border-slate-700/30 cursor-pointer transition-colors ${
+                            expandedRow === i
+                              ? "bg-cyan-500/5 border-cyan-500/20"
+                              : "hover:bg-slate-700/20"
+                          }`}
+                          onClick={() => setExpandedRow(expandedRow === i ? null : i)}
+                        >
+                          <td className="px-2 py-1.5 text-slate-600 font-mono w-8">
+                            {expandedRow === i
+                              ? <ChevronUp className="h-3 w-3 text-cyan-400" />
+                              : <ChevronRight className="h-3 w-3" />
+                            }
+                          </td>
+                          {result.columns.slice(0, 14).map(col => {
+                            const { display, isBadge, badgeClass } = formatCellValue(col, (row as any)[col]);
                             return (
-                              <td key={col} className="p-2 font-mono whitespace-nowrap">
-                                {isLevel ? (
-                                  <Badge variant="outline" className={`text-[10px] ${severityColor(display)}`}>{display}</Badge>
-                                ) : display}
+                              <td key={col} className="px-2 py-1.5 font-mono whitespace-nowrap max-w-[220px] truncate">
+                                {isBadge && badgeClass ? (
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${badgeClass}`}>{display}</span>
+                                ) : (
+                                  <span className="text-slate-300">{display}</span>
+                                )}
                               </td>
                             );
                           })}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {result.rows.length >= 200 && (
-                    <p className="text-center text-xs text-muted-foreground py-2">Showing 200 of {result.totalCount.toLocaleString()} results. Refine your query for more.</p>
-                  )}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                        {expandedRow === i && (
+                          <tr key={`${i}-expand`} className="bg-[#080d1c] border-b border-cyan-500/20">
+                            <td colSpan={result.columns.slice(0, 14).length + 2} className="px-4 py-3">
+                              <div className="flex items-start justify-between mb-2">
+                                <span className="text-xs text-cyan-400 font-medium">Row {i + 1} — Full Record</span>
+                                <button
+                                  onClick={() => navigator.clipboard.writeText(JSON.stringify(row, null, 2))}
+                                  className="text-slate-500 hover:text-cyan-400 text-xs flex items-center gap-1"
+                                >
+                                  <Copy className="h-3 w-3" /> Copy JSON
+                                </button>
+                              </div>
+                              <pre className="text-xs font-mono text-slate-300 bg-[#070b14] rounded p-3 overflow-x-auto max-h-64 whitespace-pre-wrap">
+                                {JSON.stringify(row, null, 2)}
+                              </pre>
+                            </td>
+                          </tr>
+                        )}
+                      </>
+                    ))}
+                  </tbody>
+                </table>
+                {result.rows.length === 0 && (
+                  <div className="py-12 text-center text-slate-500 text-sm">
+                    No results matched your query.
+                  </div>
+                )}
+                {result.rows.length >= 200 && (
+                  <div className="text-center text-xs text-slate-500 py-3 border-t border-slate-700/30">
+                    Showing 200 of {result.totalCount.toLocaleString()} results — refine your query or use <code className="text-cyan-400 font-mono">head N</code> to limit output
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
-        {/* Query History */}
+        {/* ── Bottom tabs: History & Bookmarks ────────────────────────── */}
         {history.length > 0 && (
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm flex items-center gap-2">
-                <Clock className="h-4 w-4" /> Recent Queries
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-1">
-                {history.map((h, i) => (
+          <div className="bg-[#0d1525] border border-slate-700/50 rounded-lg p-4">
+            <div className="flex items-center gap-2 mb-3">
+              <Clock className="h-4 w-4 text-slate-400" />
+              <span className="text-sm font-medium text-slate-300">Recent Queries</span>
+              <span className="text-xs text-slate-600">({history.length})</span>
+              <button
+                onClick={() => setHistory([])}
+                className="ml-auto text-xs text-slate-600 hover:text-red-400 transition-colors"
+              >Clear</button>
+            </div>
+            <div className="space-y-1 max-h-48 overflow-y-auto">
+              {history.map((h, i) => (
+                <div key={i} className="flex items-center gap-2 group">
                   <button
-                    key={i}
-                    onClick={() => { setQuery(h); executeMutation.mutate(h); }}
-                    className="w-full text-left p-1.5 rounded text-xs font-mono hover:bg-emerald-50 dark:hover:bg-emerald-950 flex items-center gap-2"
+                    onClick={() => { loadQuery(h); executeMutation.mutate(h); }}
+                    className="flex-1 text-left py-1 px-2 rounded text-xs font-mono hover:bg-slate-700/30
+                               flex items-center gap-2 text-slate-400 hover:text-cyan-300 transition-colors"
                   >
-                    <ChevronRight className="h-3 w-3 text-emerald-600 shrink-0" />
+                    <ChevronRight className="h-3 w-3 text-cyan-600 shrink-0" />
                     <span className="truncate">{h}</span>
                   </button>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
+                  <button
+                    onClick={() => copyQuery(h)}
+                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-cyan-400 transition-all"
+                    title="Copy"
+                  >
+                    {copiedQuery === h ? <Zap className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  </button>
+                  <button
+                    onClick={() => loadQuery(h)}
+                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-amber-400 transition-all"
+                    title="Load without running"
+                  >
+                    <Bookmark className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
+
       </div>
     </div>
   );

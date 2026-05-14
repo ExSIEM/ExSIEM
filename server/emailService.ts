@@ -162,7 +162,7 @@ Severity Breakdown:
 Recent Threats:
 ${insights.slice(0, 5).map(insight => `
 • ${insight.title}
-  Severity: ${insight.severity.toUpperCase()} | Confidence: ${insight.confidence}%
+  Severity: ${insight.severity?.toUpperCase() ?? 'UNKNOWN'} | Confidence: ${insight.confidence}%
   ${insight.description}
 `).join('\n')}
 

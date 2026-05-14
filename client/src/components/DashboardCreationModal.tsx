@@ -219,7 +219,7 @@ export function DashboardCreationModal({
         status: 'error',
         progress: 0,
         message: 'Generation failed',
-        error: error.message,
+        error: error?.message || 'Generation failed',
       });
       toast({
         title: "Generation Failed",

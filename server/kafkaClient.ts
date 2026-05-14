@@ -205,7 +205,7 @@ class KafkaService {
           const key   = message.key?.toString() || "";
           await handler(value, key);
         } catch (err: any) {
-          kLog.error("Consumer handler error", { topic, error: err.message });
+          kLog.error("Consumer handler error", { topic, error: err instanceof Error ? err.message : String(err) });
         }
       },
     });

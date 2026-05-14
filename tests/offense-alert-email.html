@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ExSIEM — Security Threat Alert</title>
+</head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:Arial,sans-serif">
+<div style="max-width:800px;margin:0 auto;padding:20px">
+  <!-- Header -->
+  <div style="background:linear-gradient(135deg,#1e1b4b,#312e81);color:white;padding:32px;border-radius:12px 12px 0 0;text-align:center">
+    <div style="font-size:28px;font-weight:900;letter-spacing:2px">🛡️ ExSIEM</div>
+    <div style="font-size:18px;margin-top:6px;opacity:0.9">Security Operations Center — Threat Alert Report</div>
+    <div style="margin-top:12px;opacity:0.7;font-size:13px">Generated: Wed, 13 May 2026 01:07:10 GMT</div>
+    <div style="margin-top:4px;opacity:0.7;font-size:13px">AI Harness Hardware Tier: <strong>ENTERPRISE_LARGE</strong></div>
+  </div>
+
+  <!-- Summary metrics -->
+  <div style="background:white;padding:24px;border:1px solid #e5e7eb;display:flex;gap:0">
+    <div style="flex:1;text-align:center;border-right:1px solid #e5e7eb;padding:12px">
+      <div style="font-size:36px;font-weight:900;color:#dc2626">7</div>
+      <div style="font-size:12px;text-transform:uppercase;color:#6b7280;letter-spacing:1px">Critical</div>
+    </div>
+    <div style="flex:1;text-align:center;border-right:1px solid #e5e7eb;padding:12px">
+      <div style="font-size:36px;font-weight:900;color:#ea580c">4</div>
+      <div style="font-size:12px;text-transform:uppercase;color:#6b7280;letter-spacing:1px">High</div>
+    </div>
+    <div style="flex:1;text-align:center;border-right:1px solid #e5e7eb;padding:12px">
+      <div style="font-size:36px;font-weight:900;color:#ca8a04">1</div>
+      <div style="font-size:12px;text-transform:uppercase;color:#6b7280;letter-spacing:1px">Medium</div>
+    </div>
+    <div style="flex:1;text-align:center;border-right:1px solid #e5e7eb;padding:12px">
+      <div style="font-size:36px;font-weight:900;color:#7c3aed">12</div>
+      <div style="font-size:12px;text-transform:uppercase;color:#6b7280;letter-spacing:1px">IOCs Matched</div>
+    </div>
+    <div style="flex:1;text-align:center;border-right:1px solid #e5e7eb;padding:12px">
+      <div style="font-size:36px;font-weight:900;color:#0369a1">240</div>
+      <div style="font-size:12px;text-transform:uppercase;color:#6b7280;letter-spacing:1px">Log Events</div>
+    </div>
+    <div style="flex:1;text-align:center;padding:12px">
+      <div style="font-size:36px;font-weight:900;color:#dc2626">84.6</div>
+      <div style="font-size:12px;text-transform:uppercase;color:#6b7280;letter-spacing:1px">Avg Risk Score</div>
+    </div>
+  </div>
+
+  <!-- Offense table -->
+  <div style="background:white;border:1px solid #e5e7eb;border-top:none">
+    <div style="background:#f9fafb;padding:14px 16px;border-bottom:1px solid #e5e7eb">
+      <div style="font-size:15px;font-weight:700;color:#111827">Active Offenses</div>
+    </div>
+    <table style="width:100%;border-collapse:collapse">
+      <thead>
+        <tr style="background:#f9fafb;border-bottom:2px solid #e5e7eb">
+          <th style="padding:10px 12px;text-align:left;font-size:12px;text-transform:uppercase;color:#6b7280">Offense</th>
+          <th style="padding:10px 12px;text-align:left;font-size:12px;text-transform:uppercase;color:#6b7280">Severity</th>
+          <th style="padding:10px 12px;text-align:center;font-size:12px;text-transform:uppercase;color:#6b7280">Risk</th>
+          <th style="padding:10px 12px;text-align:center;font-size:12px;text-transform:uppercase;color:#6b7280">IOCs</th>
+          <th style="padding:10px 12px;text-align:center;font-size:12px;text-transform:uppercase;color:#6b7280">Logs</th>
+          <th style="padding:10px 12px;text-align:left;font-size:12px;text-transform:uppercase;color:#6b7280">Key Artifacts</th>
+        </tr>
+      </thead>
+      <tbody>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1110.001] SSH Brute Force — Eastern European Botnet</td>
+        <td style="padding:10px 12px"><span style="background:#ea580c;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">high</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#ea580c">75</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">185.220.101.42, rule:repeated_ssh_authentication_failures, mitre:T1110.001</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1486] Ransomware — LockBit 3.0 Lateral Movement</td>
+        <td style="padding:10px 12px"><span style="background:#dc2626;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">critical</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">95</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">a3c489d4c9c42a3b7ddbe03a9c8be1a1d123b4cf5e9d0f2a1b3c4d5e6f7a8b9c, rule:ransomware_file_extension_mass-rename, mitre:T1486</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1190] SQL Injection — Customer Portal (OWASP A03)</td>
+        <td style="padding:10px 12px"><span style="background:#dc2626;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">critical</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">95</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">203.0.113.88, rule:sql_injection_attempt_detected, mitre:T1190</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1566.002] APT29 — Cozy Bear Phishing & Credential Harvest</td>
+        <td style="padding:10px 12px"><span style="background:#dc2626;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">critical</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">95</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">microsoftonline-auth-secure.ru, rule:phishing-derived_credential_use, mitre:T1566.002</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1496] Cryptominer — XMRig on Cloud Instance</td>
+        <td style="padding:10px 12px"><span style="background:#ea580c;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">high</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#ea580c">75</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">pool.supportxmr.com, rule:cryptocurrency_mining_detected, mitre:T1496</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1052.001] Insider Threat — Finance Employee Data Exfil</td>
+        <td style="padding:10px 12px"><span style="background:#ea580c;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">high</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#ea580c">75</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">https://personal-dropbox.io/upload/finance-q1, rule:insider_data_exfiltration_via_usb, mitre:T1052.001</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1505.003] Zero-Day Web Shell — CVE-2025-1234 (Apache)</td>
+        <td style="padding:10px 12px"><span style="background:#dc2626;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">critical</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">95</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678, rule:web_shell_upload_and_execution, mitre:T1505.003</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1498.001] DDoS — SYN Flood from Mirai Botnet</td>
+        <td style="padding:10px 12px"><span style="background:#ea580c;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">high</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#ea580c">75</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">195.123.220.1, rule:distributed_denial_of_service_attack, mitre:T1498.001</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1068] Privilege Escalation — Dirty Pipe (CVE-2022-0847)</td>
+        <td style="padding:10px 12px"><span style="background:#dc2626;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">critical</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">95</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">c0ffee1234abcdef5678901234567890abcdef1234567890123456789abcdef12, rule:linux_kernel_privilege_escalation, mitre:T1068</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1195.002] Supply Chain — SolarWinds-Style 3rd-Party Compromise</td>
+        <td style="padding:10px 12px"><span style="background:#dc2626;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">critical</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">95</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">updates-softwarevendor-cdn.net, rule:supply_chain_software_compromise, mitre:T1195.002</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1046] Port Scan — Nmap Aggressive Recon</td>
+        <td style="padding:10px 12px"><span style="background:#ca8a04;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">medium</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#ca8a04">50</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">192.168.100.200, rule:network_reconnaissance_scan, mitre:T1046</td>
+      </tr>
+      <tr style="border-bottom:1px solid #e5e7eb">
+        <td style="padding:10px 12px;font-weight:600;color:#111827">[T1048.003] Data Breach — PII Exfiltration via DNS Tunneling</td>
+        <td style="padding:10px 12px"><span style="background:#dc2626;color:white;padding:2px 8px;border-radius:4px;font-size:11px;text-transform:uppercase;font-weight:700">critical</span></td>
+        <td style="padding:10px 12px;text-align:center;font-weight:700;color:#dc2626">95</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">1</td>
+        <td style="padding:10px 12px;text-align:center;color:#374151">20</td>
+        <td style="padding:10px 12px;font-size:12px;color:#6b7280;max-width:200px">data-exfil-tunnel.xn--nxasmq6b.com, rule:dns_tunneling_data_exfiltration, mitre:T1048.003</td>
+      </tr></tbody>
+    </table>
+  </div>
+
+  <!-- AI Model Info -->
+  <div style="background:#eff6ff;border:1px solid #bfdbfe;border-top:none;padding:16px">
+    <div style="font-size:13px;color:#1e40af">
+      <strong>🤖 AI Analysis:</strong> All severity scores and IOC correlations were produced by the ExSIEM AI Harness
+      running on <strong>enterprise_large</strong> hardware tier. Small-first routing selected the optimal model for each task.
+      Analyst review recommended for all CRITICAL offenses.
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <div style="background:#1e1b4b;color:#a5b4fc;padding:16px;text-align:center;border-radius:0 0 12px 12px;font-size:12px">
+    ExSIEM v0.8.3 — Open Source SIEM Platform — This is an automated security alert.
+    <br>To unsubscribe, update notification settings in the ExSIEM console.
+  </div>
+</div>
+</body>
+</html>

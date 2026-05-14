@@ -215,7 +215,7 @@ class AIStreamClassifier {
         this.stats.heuristicOnly++;
       }
     } catch (err: any) {
-      aiLog.warn("AI classification failed, using heuristics", { error: err.message });
+      aiLog.warn("AI classification failed, using heuristics", { error: err instanceof Error ? err.message : String(err) });
       results = batch.map(l => heuristicClassify(l.message, l.level));
       this.stats.errors++;
       // Open circuit breaker
@@ -260,7 +260,7 @@ class AIStreamClassifier {
     // Write to Kafka for downstream consumers
     if (kafka.isEnabled) {
       kafka.publishAIResult(msg).catch(err =>
-        aiLog.error("Kafka AI result publish failed", { error: err.message })
+        aiLog.error("Kafka AI result publish failed", { error: err instanceof Error ? err.message : String(err) })
       );
     }
 
@@ -273,7 +273,7 @@ class AIStreamClassifier {
         ai_confidence:      result.confidence,
         ai_action:          result.recommendedAction,
       }).catch(err =>
-        aiLog.error("ClickHouse AI enrichment write failed", { error: err.message })
+        aiLog.error("ClickHouse AI enrichment write failed", { error: err instanceof Error ? err.message : String(err) })
       );
     }
   }

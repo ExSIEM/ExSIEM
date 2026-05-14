@@ -31,6 +31,7 @@ import {
   Zap
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
 
 interface Integration {
   id: string;
@@ -182,6 +183,7 @@ export default function Integrations() {
   }, {});
 
   return (
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="Integrations" />
       
@@ -484,5 +486,6 @@ export default function Integrations() {
         </DialogContent>
       </Dialog>
     </div>
+    </RoleGuard>
   );
 }

@@ -1,7 +1,7 @@
+import { useLocation } from "wouter";
+import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, RefreshCw } from "lucide-react";
-import { Link, useLocation } from "wouter";
-import { useQueryClient } from "@tanstack/react-query";
+import { cn } from "@/lib/utils";
 
 interface SIEMNavigationProps {
   title: string;
@@ -9,83 +9,52 @@ interface SIEMNavigationProps {
   children?: React.ReactNode;
   backTo?: string;
   showBack?: boolean;
-  showRefresh?: boolean;
+  showRefresh?: boolean;  // kept for API compat, handled by AppShell now
 }
 
-export default function SIEMNavigation({ 
-  title, 
-  icon: Icon, 
-  children, 
-  backTo = "/", 
-  showBack = true, 
-  showRefresh = true 
+export default function SIEMNavigation({
+  title,
+  icon: Icon,
+  children,
+  backTo = "/",
+  showBack = true,
 }: SIEMNavigationProps) {
-  const [location] = useLocation();
-  const queryClient = useQueryClient();
+  const [, navigate] = useLocation();
 
   const handleBack = () => {
     if (window.history.length > 1) {
       window.history.back();
     } else {
-      window.location.href = backTo;
+      navigate(backTo);
     }
   };
 
-  const handleRefresh = () => {
-    // Invalidate all queries to refresh data
-    queryClient.invalidateQueries();
-    // Also refresh the page if needed
-    window.location.reload();
-  };
-
   return (
-    <header className="border-b bg-white dark:bg-gray-800 shadow-sm">
-      <div className="container mx-auto px-4 py-4">
-        <div className="flex justify-between items-center">
-          <div className="flex items-center space-x-4">
-            {showBack && (
-              <div className="flex items-center space-x-2">
-                <Button 
-                  variant="ghost" 
-                  size="sm" 
-                  onClick={handleBack}
-                  data-testid="button-back"
-                  className="flex items-center space-x-2"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                  <span>Back</span>
-                </Button>
-                
-                {showRefresh && (
-                  <Button 
-                    variant="ghost" 
-                    size="sm" 
-                    onClick={handleRefresh}
-                    data-testid="button-refresh"
-                    className="flex items-center space-x-2"
-                  >
-                    <RefreshCw className="h-4 w-4" />
-                    <span>Refresh</span>
-                  </Button>
-                )}
-              </div>
-            )}
-            
-            <div className="flex items-center space-x-2">
-              {Icon && <Icon className="h-8 w-8 text-blue-600" />}
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-                {title}
-              </h1>
-            </div>
-          </div>
-          
-          {children && (
-            <div className="flex items-center space-x-2">
-              {children}
-            </div>
-          )}
-        </div>
-      </div>
-    </header>
+    <div className={cn(
+      "flex items-center gap-2.5 px-4 h-11 shrink-0",
+      "bg-[#0a1020] border-b border-white/[0.07]",
+    )}>
+      {showBack && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={handleBack}
+          aria-label="Go back"
+          className="text-slate-500 hover:text-slate-200 shrink-0 -ml-1"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
+      )}
+
+      {Icon && <Icon className="h-4 w-4 text-sky-400 shrink-0" />}
+
+      <h2 className="text-sm font-semibold text-slate-200 tracking-wide truncate flex-1">
+        {title}
+      </h2>
+
+      {children && (
+        <div className="flex items-center gap-2 shrink-0">{children}</div>
+      )}
+    </div>
   );
 }

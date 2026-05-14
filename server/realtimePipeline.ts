@@ -276,6 +276,48 @@ function nextAlertNumber(tenantId: string): number {
   return next;
 }
 
+// ── Sub-second streaming correlator ─────────────────────────────────────────
+// Called synchronously for every log via batchLogWriter.onPreWrite().
+// Evaluates only threshold=1 (single-event) rules — no DB needed.
+// Broadcasts RULE_MATCH_IMMEDIATE via WebSocket in <5ms, then queues the
+// threshold check so the batch path still creates the alert in the DB.
+
+let streamingMatchCount = 0;
+
+function evaluateLogImmediate(entry: BatchLogEntry): void {
+  if (compiledRules.length === 0) return;
+  const tenantId = entry.tenantId || "";
+
+  for (const rule of compiledRules) {
+    if (!rule.enabled) continue;
+    if (rule.threshold !== 1) continue; // multi-event rules handled by batch path
+    if (!evaluateRule(entry, rule)) continue;
+
+    streamingMatchCount++;
+    pipelineStats.correlationMatches++;
+
+    // Immediate WebSocket broadcast — UI shows alert before DB write
+    wsManager.broadcastToTenant(tenantId, "RULE_MATCH_IMMEDIATE", {
+      ruleId: rule.id,
+      ruleName: rule.name,
+      severity: rule.severity,
+      message: entry.message?.substring(0, 300) ?? "",
+      source: entry.source ?? "unknown",
+      timestamp: (entry.timestamp instanceof Date ? entry.timestamp : new Date()).toISOString(),
+      tenantId,
+    });
+
+    // Async DB write (non-blocking — keeps enqueue() synchronous)
+    setImmediate(() => {
+      fireIfThresholdMet(rule, entry).catch((err: any) =>
+        plog.error("Immediate threshold check failed", { error: err?.message })
+      );
+    });
+  }
+}
+
+export function getStreamingMatchCount(): number { return streamingMatchCount; }
+
 // ── In-process caches to avoid per-log DB round-trips at 500K+ EPS ───────────
 // AI model list changes rarely — refresh every 60 s
 let _aiModelCache: any[] | null = null;
@@ -394,7 +436,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       await Promise.allSettled(
         ruleMatches.map(({ rule, log }) =>
           fireIfThresholdMet(rule, log).catch((err: any) =>
-            plog.error(" Threshold check failed:", err.message)
+            plog.error(" Threshold check failed:", err instanceof Error ? err.message : String(err))
           )
         )
       );
@@ -438,8 +480,9 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
           )
           ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
           DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
-        `).catch((err: any) => plog.debug("IOC alert creation failed", { error: err.message }));
-        pipelineStats.alertsCreated++;
+        `)
+          .then(() => { pipelineStats.alertsCreated++; })
+          .catch((err: any) => plog.debug("IOC alert creation failed", { error: err instanceof Error ? err.message : String(err) }));
       }
     }
   }
@@ -526,7 +569,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     try {
       wsManager.broadcastToTenant(tenantId, "alert_created", alert);
     } catch (err: any) {
-      plog.warn("WebSocket alert broadcast failed", { error: err.message });
+      plog.warn("WebSocket alert broadcast failed", { error: err instanceof Error ? err.message : String(err) });
     }
 
     // Check SOAR playbook triggers — enrich alert with trigger log fields for variable resolution
@@ -548,7 +591,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       await createOffenseFromAlert(alert, tenantId, triggerLog);
     }
   } catch (err: any) {
-    plog.error(" createAlertFromRule error:", err.message);
+    plog.error(" createAlertFromRule error:", err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -601,10 +644,10 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
     try {
       wsManager.broadcastToTenant(tenantId, "offense_created", offense);
     } catch (err: any) {
-      plog.warn("WebSocket offense broadcast failed", { error: err.message });
+      plog.warn("WebSocket offense broadcast failed", { error: err instanceof Error ? err.message : String(err) });
     }
   } catch (err: any) {
-    plog.error(" createOffenseFromAlert error:", err.message);
+    plog.error(" createOffenseFromAlert error:", err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -751,10 +794,10 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
       try {
         wsManager.broadcastToTenant(tenantId, "ai_insight", insight);
       } catch (err: any) {
-        plog.warn("WebSocket insight broadcast failed", { error: err.message });
+        plog.warn("WebSocket insight broadcast failed", { error: err instanceof Error ? err.message : String(err) });
       }
     } catch (err: any) {
-      plog.error(" saveAIInsight error:", err.message);
+      plog.error(" saveAIInsight error:", err instanceof Error ? err.message : String(err));
     }
   }
 }
@@ -766,10 +809,15 @@ export function startRealtimePipeline(): void {
   refreshCorrelationRules().catch(err => plog.warn("Rule refresh failed", { error: (err as any)?.message }));
   refreshIocCache().catch(() => { /* non-critical on startup */ });
 
+  // Sub-second path: evaluate single-event rules synchronously before any batch delay
+  batchLogWriter.onPreWrite((entry) => {
+    try { evaluateLogImmediate(entry); } catch { /* never let this crash enqueue() */ }
+  });
+
   // Hook into the batch writer's post-flush callback
   batchLogWriter.onFlush((batch, priority) => {
     processFlushBatch(batch, priority).catch(err => {
-      plog.error(" processFlushBatch error:", err.message);
+      plog.error(" processFlushBatch error:", err instanceof Error ? err.message : String(err));
     });
   });
 
@@ -881,6 +929,6 @@ async function dispatchAlertNotifications(alert: any, tenantId: string): Promise
       }
     }
   } catch (err: any) {
-    plog.error(" Notification dispatch error:", err.message);
+    plog.error(" Notification dispatch error:", err instanceof Error ? err.message : String(err));
   }
 }

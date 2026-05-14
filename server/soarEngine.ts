@@ -468,7 +468,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       stepName: step.name,
       status: "failed",
       output: null,
-      error: err.message,
+      error: err instanceof Error ? err.message : String(err),
       durationMs: Date.now() - t0,
     };
   }
@@ -550,13 +550,18 @@ export async function executePlaybook(
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const stepPromise = executeStep(step, context);
-      const timeoutPromise = new Promise<StepResult>((_, reject) =>
-        setTimeout(() => reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`)), stepTimeoutMs)
-      );
-      result = await Promise.race([stepPromise, timeoutPromise]).catch((err: any) => ({
-        stepId: step.id, stepName: step.name, status: "failed" as const,
-        output: { error: err?.message || "Step timeout" }, durationMs: stepTimeoutMs,
-      }));
+      let timeoutHandle: NodeJS.Timeout;
+      const timeoutPromise = new Promise<StepResult>((_, reject) => {
+        timeoutHandle = setTimeout(() => reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`)), stepTimeoutMs);
+      });
+      try {
+        result = await Promise.race([stepPromise, timeoutPromise]).catch((err: any) => ({
+          stepId: step.id, stepName: step.name, status: "failed" as const,
+          output: { error: err?.message || "Step timeout" }, durationMs: stepTimeoutMs,
+        }));
+      } finally {
+        clearTimeout(timeoutHandle!);
+      }
       if (result.status === "success") break;
 
       if (attempt < maxRetries) {
@@ -713,10 +718,10 @@ export async function checkPlaybookTriggers(
         entity.id,
         entityType,
         entity,
-      ).catch(err => slog.error(`Playbook ${playbook.name} execution failed:`, err.message));
+      ).catch(err => slog.error(`Playbook ${playbook.name} execution failed:`, err instanceof Error ? err.message : String(err)));
     }
   } catch (err: any) {
-    slog.error(" checkPlaybookTriggers error:", err.message);
+    slog.error(" checkPlaybookTriggers error:", err instanceof Error ? err.message : String(err));
   }
 }
 

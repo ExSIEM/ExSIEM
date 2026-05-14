@@ -168,7 +168,7 @@ export class AILogger {
         model: aiModel,
         endpoint,
         requestTokens,
-        error: (error as Error).message,
+        error: error instanceof Error ? error.message : String(error),
         duration,
         tenantId,
         contextId,

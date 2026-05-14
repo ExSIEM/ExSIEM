@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
+import { requireContentDev, requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
 import { batchLogWriter } from "../batchLogWriter";
 
@@ -1450,7 +1451,7 @@ router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsol
   }
 });
 
-router.post("/correlation-rules", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -1496,7 +1497,7 @@ router.post("/correlation-rules", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
-router.patch("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -1551,7 +1552,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, 
   }
 });
 
-router.delete("/correlation-rules/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -2151,7 +2152,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
     });
     
     // Simulate async report generation
-    setTimeout(async () => {
+    const _reportTimer = setTimeout(async () => {
       try {
         await db.update(complianceReportRuns)
           .set({
@@ -2168,6 +2169,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
         siemLog.error("Error completing report run", { error: (e as any)?.message });
       }
     }, 5000);
+    _reportTimer.unref();
     
     res.status(202).json({ message: "Report generation started", runId: run.id });
   } catch (error: any) {

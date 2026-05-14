@@ -381,14 +381,14 @@ export function initUpdateChecker(): void {
         }
       })
       .catch((err) => log.error("Initial update check failed:", { error: err?.message }));
-  }, 30_000);
+  }, 30_000).unref();
 
   // Then every 6 hours
   setInterval(() => {
     checkForUpdates().catch((err) =>
       log.error("Periodic update check failed:", { error: err?.message })
     );
-  }, SIX_HOURS);
+  }, SIX_HOURS).unref();
 
   log.info("Update checker initialized (first check in 30s, then every 6h)");
 }

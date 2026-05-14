@@ -83,10 +83,10 @@ export default function NetworkHierarchy() {
   // Redirect if not authenticated
   useEffect(() => {
     if (!user) {
-      setTimeout(() => {
+      const t = setTimeout(() => {
         window.location.href = "/api/login";
       }, 500);
-      return;
+      return () => clearTimeout(t);
     }
   }, [user]);
 
@@ -248,7 +248,7 @@ export default function NetworkHierarchy() {
     onError: (error: any) => {
       toast({
         title: "Import Failed",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },

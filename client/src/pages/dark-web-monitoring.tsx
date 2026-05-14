@@ -106,7 +106,7 @@ export default function DarkWebMonitoringPage() {
       setNewDomain("");
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

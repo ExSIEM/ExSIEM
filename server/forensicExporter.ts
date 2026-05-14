@@ -1,0 +1,712 @@
+/**
+ * ExSIEM Forensic Evidence Bundle Exporter
+ *
+ * Produces a tamper-proof, cryptographically signed evidence bundle suitable
+ * for regulatory submissions and legal/IR proceedings.
+ *
+ * No external npm dependencies — Node.js built-ins only (crypto, zlib, fs,
+ * path, os).
+ */
+
+import crypto from "crypto";
+import os from "os";
+import { db } from "./db";
+import { createChildLogger } from "./logger";
+import { eq, and, inArray, or } from "drizzle-orm";
+import {
+  offenses,
+  offenseArtifacts,
+  offenseActivities,
+  offenseNotes,
+  alerts,
+  aiInsights,
+  iocEntries,
+} from "@shared/schema";
+
+const log = createChildLogger("forensicExporter");
+
+// ─── Public interfaces ────────────────────────────────────────────────────────
+
+export interface ForensicBundle {
+  bundleId: string;
+  offenseId: string;
+  tenantId: string;
+  createdAt: string;
+  createdBy: string;
+  evidenceHash: string;     // SHA-256 of the full evidence JSON
+  signatureB64: string;     // HMAC-SHA256 of evidenceHash
+  hashChain: HashChainEntry[];
+  manifest: ManifestEntry[];
+}
+
+export interface HashChainEntry {
+  seq: number;
+  itemType: string;         // offense | artifact | alert | insight | ioc | activity | note
+  itemId: string;
+  dataHash: string;         // SHA-256 of item JSON
+  chainHash: string;        // SHA-256(prevChainHash + dataHash)
+  timestamp: string;
+}
+
+export interface ManifestEntry {
+  filename: string;
+  description: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface ForensicExportOptions {
+  includeAlerts?: boolean;
+  includeAiInsights?: boolean;
+  includeActivities?: boolean;
+  includeIocMatches?: boolean;
+  redactPii?: boolean;
+  exportFormat?: "json" | "html" | "both";
+}
+
+// ─── Internal types ───────────────────────────────────────────────────────────
+
+interface EvidencePayload {
+  offense: Record<string, unknown>;
+  artifacts: Record<string, unknown>[];
+  activities: Record<string, unknown>[];
+  notes: Record<string, unknown>[];
+  alerts: Record<string, unknown>[];
+  aiInsights: Record<string, unknown>[];
+  iocMatches: Record<string, unknown>[];
+}
+
+// ─── Crypto helpers ───────────────────────────────────────────────────────────
+
+const GENESIS = crypto.createHash("sha256").update("EXSIEM-FORENSIC-GENESIS").digest("hex");
+const SIGN_KEY = process.env.SESSION_SECRET ?? "exsiem-forensic-key";
+
+function sha256(data: string): string {
+  return crypto.createHash("sha256").update(data, "utf8").digest("hex");
+}
+
+function hmacSha256B64(data: string): string {
+  return crypto.createHmac("sha256", SIGN_KEY).update(data, "utf8").digest("base64");
+}
+
+// ─── PII redaction ────────────────────────────────────────────────────────────
+
+const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
+// Conservative full-name pattern: two or more capitalised words separated by a space
+const NAME_RE = /\b([A-Z][a-z]{1,30})(?: [A-Z][a-z]{1,30}){1,3}\b/g;
+
+function redactPii(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value
+      .replace(EMAIL_RE, (m) => `[REDACTED:${sha256(m).slice(0, 8)}]`)
+      .replace(NAME_RE, (m) => `[REDACTED:${sha256(m).slice(0, 8)}]`);
+  }
+  if (Array.isArray(value)) {
+    return value.map(redactPii);
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactPii(v)])
+    );
+  }
+  return value;
+}
+
+function maybeRedact(data: unknown, redact: boolean): unknown {
+  return redact ? redactPii(data) : data;
+}
+
+// ─── Hash chain builder ───────────────────────────────────────────────────────
+
+interface ChainState {
+  entries: HashChainEntry[];
+  prev: string;
+  seq: number;
+}
+
+function initChain(): ChainState {
+  return { entries: [], prev: GENESIS, seq: 0 };
+}
+
+function addToChain(
+  chain: ChainState,
+  itemType: string,
+  itemId: string,
+  itemData: unknown
+): void {
+  const dataHash = sha256(JSON.stringify(itemData));
+  const chainHash = sha256(chain.prev + dataHash);
+  chain.entries.push({
+    seq: chain.seq++,
+    itemType,
+    itemId,
+    dataHash,
+    chainHash,
+    timestamp: new Date().toISOString(),
+  });
+  chain.prev = chainHash;
+}
+
+// ─── Data collection ──────────────────────────────────────────────────────────
+
+async function collectEvidence(
+  offenseId: string,
+  tenantId: string,
+  opts: Required<ForensicExportOptions>
+): Promise<EvidencePayload> {
+  // 1. Offense
+  const [offense] = await db
+    .select()
+    .from(offenses)
+    .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId)));
+
+  if (!offense) {
+    throw new Error(`Offense ${offenseId} not found for tenant ${tenantId}`);
+  }
+
+  // 2. Artifacts
+  const artifacts = await db
+    .select()
+    .from(offenseArtifacts)
+    .where(and(eq(offenseArtifacts.offenseId, offenseId), eq(offenseArtifacts.tenantId, tenantId)));
+
+  // 3. Activities
+  const activities = opts.includeActivities
+    ? await db
+        .select()
+        .from(offenseActivities)
+        .where(eq(offenseActivities.offenseId, offenseId))
+    : [];
+
+  // 4. Notes
+  const notes = await db
+    .select()
+    .from(offenseNotes)
+    .where(and(eq(offenseNotes.offenseId, offenseId)));
+
+  // 5. Alerts linked to this offense (or whose IOCs overlap with artifact values)
+  let relatedAlerts: Record<string, unknown>[] = [];
+  if (opts.includeAlerts) {
+    relatedAlerts = await db
+      .select()
+      .from(alerts)
+      .where(
+        and(
+          eq(alerts.tenantId, tenantId),
+          eq(alerts.offenseId, offenseId)
+        )
+      ) as Record<string, unknown>[];
+  }
+
+  // 6. AI insights linked to this tenant (scoped — offense-specific linkage not in schema)
+  let insights: Record<string, unknown>[] = [];
+  if (opts.includeAiInsights) {
+    insights = await db
+      .select()
+      .from(aiInsights)
+      .where(eq(aiInsights.tenantId, tenantId)) as Record<string, unknown>[];
+  }
+
+  // 7. IOC entries whose values match any artifact value collected above
+  let iocMatches: Record<string, unknown>[] = [];
+  if (opts.includeIocMatches && artifacts.length > 0) {
+    const artifactValues: string[] = (artifacts as Array<{ value?: string | null }>)
+      .map((a) => a.value ?? "")
+      .filter((v) => v.length > 0);
+    if (artifactValues.length > 0) {
+      iocMatches = await db
+        .select()
+        .from(iocEntries)
+        .where(
+          and(
+            eq(iocEntries.tenantId, tenantId),
+            inArray(iocEntries.value, artifactValues)
+          )
+        ) as Record<string, unknown>[];
+    }
+  }
+
+  return {
+    offense: offense as unknown as Record<string, unknown>,
+    artifacts: artifacts as unknown as Record<string, unknown>[],
+    activities: activities as unknown as Record<string, unknown>[],
+    notes: notes as unknown as Record<string, unknown>[],
+    alerts: relatedAlerts,
+    aiInsights: insights,
+    iocMatches,
+  };
+}
+
+// ─── HTML report generator ────────────────────────────────────────────────────
+
+function esc(v: unknown): string {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function row(...cells: unknown[]): string {
+  return `<tr>${cells.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`;
+}
+
+function sectionHeader(title: string): string {
+  return `<h2 class="section-title">${esc(title)}</h2>`;
+}
+
+function buildHtmlReport(
+  evidence: EvidencePayload,
+  bundle: ForensicBundle
+): string {
+  const offense = evidence.offense;
+
+  // Build a unified, sorted timeline from activities + notes + alerts
+  interface TimelineEvent {
+    ts: string;
+    type: string;
+    detail: string;
+    actor: string;
+  }
+  const timeline: TimelineEvent[] = [];
+
+  for (const a of evidence.activities) {
+    timeline.push({
+      ts: String(a.createdAt ?? ""),
+      type: String(a.activityType ?? "activity"),
+      detail: String(a.description ?? ""),
+      actor: String(a.userId ?? "system"),
+    });
+  }
+  for (const n of evidence.notes) {
+    timeline.push({
+      ts: String(n.createdAt ?? ""),
+      type: `note:${n.noteType ?? "general"}`,
+      detail: `[${esc(n.title ?? "")}] ${esc(n.content ?? "")}`.slice(0, 200),
+      actor: String(n.authorId ?? "unknown"),
+    });
+  }
+  for (const al of evidence.alerts) {
+    timeline.push({
+      ts: String(al.createdAt ?? ""),
+      type: `alert:${al.severity ?? "?"}`,
+      detail: String(al.title ?? ""),
+      actor: "system",
+    });
+  }
+  timeline.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+
+  const severityColour: Record<string, string> = {
+    critical: "#c0392b",
+    high: "#e67e22",
+    medium: "#f39c12",
+    low: "#27ae60",
+    informational: "#2980b9",
+  };
+  const offSev = String(offense.severity ?? "low");
+  const sevColor = severityColour[offSev] ?? "#555";
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ExSIEM Forensic Bundle — ${esc(bundle.bundleId)}</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; background: #f4f6f9; color: #333; }
+    .page { max-width: 1100px; margin: 0 auto; padding: 24px; }
+    header { background: #0d1b2a; color: #e0e6f0; padding: 24px 32px; border-radius: 6px 6px 0 0; }
+    header .logo { font-size: 22px; font-weight: 700; letter-spacing: 2px; color: #4fc3f7; }
+    header .sub { font-size: 11px; color: #90a4ae; margin-top: 4px; }
+    .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; background: #fff; border: 1px solid #dde2ea; border-top: none; padding: 16px 24px; }
+    .meta-item { display: flex; flex-direction: column; }
+    .meta-label { font-size: 10px; text-transform: uppercase; color: #888; margin-bottom: 2px; }
+    .meta-value { font-size: 13px; font-weight: 600; word-break: break-all; }
+    .severity-badge { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: 11px; font-weight: 700; color: #fff; background: ${sevColor}; }
+    .section-title { font-size: 15px; font-weight: 700; color: #0d1b2a; border-left: 4px solid #4fc3f7; padding-left: 10px; margin: 24px 0 10px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 4px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 4px; }
+    th { background: #e8edf4; text-align: left; padding: 8px 10px; font-size: 11px; text-transform: uppercase; color: #555; }
+    td { padding: 7px 10px; border-top: 1px solid #f0f2f6; font-size: 12px; vertical-align: top; word-break: break-all; }
+    tr:hover td { background: #f7f9fc; }
+    .mono { font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; color: #444; }
+    .hash { font-family: monospace; font-size: 10px; color: #888; }
+    .card { background: #fff; border: 1px solid #dde2ea; border-radius: 6px; padding: 16px 20px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+    .card h3 { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+    .card p { font-size: 12px; color: #555; line-height: 1.6; }
+    .sig-box { background: #1a2535; color: #a8d8ea; font-family: monospace; font-size: 11px; padding: 14px 18px; border-radius: 4px; margin-top: 8px; word-break: break-all; line-height: 1.7; }
+    footer { text-align: center; padding: 20px; font-size: 11px; color: #999; margin-top: 16px; }
+    .tag { display: inline-block; background: #e3f2fd; color: #1565c0; border-radius: 3px; padding: 1px 6px; font-size: 10px; margin-right: 3px; }
+    .ok { color: #27ae60; font-weight: 700; }
+    .warn { color: #e67e22; font-weight: 700; }
+  </style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="logo">&#9632; ExSIEM</div>
+    <div class="sub">Forensic Evidence Bundle &mdash; Chain of Custody Report</div>
+    <div style="margin-top:12px; font-size:14px; font-weight:600;">${esc(offense.title ?? "Untitled Offense")}</div>
+    <div style="margin-top:4px; font-size:11px; color:#90a4ae;">Bundle ID: ${esc(bundle.bundleId)}</div>
+  </header>
+
+  <div class="meta-grid">
+    <div class="meta-item"><span class="meta-label">Bundle ID</span><span class="meta-value mono">${esc(bundle.bundleId)}</span></div>
+    <div class="meta-item"><span class="meta-label">Offense ID</span><span class="meta-value mono">${esc(bundle.offenseId)}</span></div>
+    <div class="meta-item"><span class="meta-label">Tenant</span><span class="meta-value">${esc(bundle.tenantId)}</span></div>
+    <div class="meta-item"><span class="meta-label">Severity</span><span class="meta-value"><span class="severity-badge">${esc(offSev.toUpperCase())}</span></span></div>
+    <div class="meta-item"><span class="meta-label">Status</span><span class="meta-value">${esc(offense.status ?? "")}</span></div>
+    <div class="meta-item"><span class="meta-label">Category</span><span class="meta-value">${esc(offense.category ?? "")}</span></div>
+    <div class="meta-item"><span class="meta-label">Created By</span><span class="meta-value">${esc(bundle.createdBy)}</span></div>
+    <div class="meta-item"><span class="meta-label">Export Timestamp</span><span class="meta-value">${esc(bundle.createdAt)}</span></div>
+  </div>
+
+  ${sectionHeader("Offense Summary")}
+  <div class="card">
+    <h3>${esc(offense.title ?? "")}</h3>
+    <p>${esc(offense.description ?? "")}</p>
+    ${offense.impactAssessment ? `<p style="margin-top:8px;"><strong>Impact assessment:</strong> ${esc(offense.impactAssessment)}</p>` : ""}
+    <p style="margin-top:8px;">
+      Risk score: <strong>${esc(offense.riskScore ?? 0)}</strong>&nbsp;/&nbsp;100&nbsp;&nbsp;
+      First seen: <strong>${esc(offense.firstSeen ?? "")}</strong>&nbsp;&nbsp;
+      Last updated: <strong>${esc(offense.lastUpdated ?? "")}</strong>
+    </p>
+  </div>
+
+  ${sectionHeader(`Timeline of Events (${timeline.length})`)}
+  ${timeline.length > 0 ? `
+  <table>
+    <thead><tr><th>#</th><th>Timestamp</th><th>Type</th><th>Actor</th><th>Detail</th></tr></thead>
+    <tbody>
+      ${timeline.map((e, i) => row(i + 1, e.ts, e.type, e.actor, e.detail)).join("\n      ")}
+    </tbody>
+  </table>` : '<p style="color:#888;padding:8px;">No timeline events collected.</p>'}
+
+  ${sectionHeader(`Artifacts (${evidence.artifacts.length})`)}
+  ${evidence.artifacts.length > 0 ? `
+  <table>
+    <thead><tr><th>Type</th><th>Value</th><th>Confidence</th><th>Malicious</th><th>TI Match</th><th>Source</th><th>First Seen</th></tr></thead>
+    <tbody>
+      ${evidence.artifacts.map((a) => row(
+        a.artifactType,
+        a.value,
+        `${a.confidence ?? 50}%`,
+        a.isMalicious ? "YES" : "no",
+        a.threatIntelMatch ? "YES" : "no",
+        a.source,
+        a.firstSeen
+      )).join("\n      ")}
+    </tbody>
+  </table>` : '<p style="color:#888;padding:8px;">No artifacts collected.</p>'}
+
+  ${evidence.aiInsights.length > 0 ? `
+  ${sectionHeader(`AI Analysis (${evidence.aiInsights.length} insights)`)}
+  <div>
+    ${evidence.aiInsights.map((ins) => `
+    <div class="card">
+      <h3>${esc(ins.title ?? "Insight")} <span class="tag">${esc(ins.severity ?? "")}</span> <span class="tag">${esc(ins.category ?? "")}</span></h3>
+      <p>${esc(ins.description ?? "")}</p>
+      <p style="margin-top:6px; font-size:11px; color:#888;">
+        Model: ${esc(ins.aiModel ?? "")} &nbsp;&nbsp;
+        Confidence: ${esc(ins.confidence ?? "")} &nbsp;&nbsp;
+        Threat score: ${esc(ins.threatScore ?? "N/A")}
+      </p>
+    </div>`).join("")}
+  </div>` : ""}
+
+  ${evidence.iocMatches.length > 0 ? `
+  ${sectionHeader(`IOC Matches (${evidence.iocMatches.length})`)}
+  <table>
+    <thead><tr><th>Type</th><th>Value</th><th>Threat Level</th><th>Confidence</th><th>Source</th><th>TLP</th><th>Active</th></tr></thead>
+    <tbody>
+      ${evidence.iocMatches.map((ioc) => row(
+        ioc.type,
+        ioc.value,
+        ioc.threatLevel,
+        `${ioc.confidence ?? 50}%`,
+        ioc.source,
+        ioc.tlp,
+        ioc.isActive ? "yes" : "no"
+      )).join("\n      ")}
+    </tbody>
+  </table>` : ""}
+
+  ${sectionHeader(`Chain of Custody (${bundle.hashChain.length} items)`)}
+  <table>
+    <thead><tr><th>Seq</th><th>Type</th><th>Item ID</th><th>Data Hash (first 16)</th><th>Chain Hash (first 16)</th><th>Timestamp</th></tr></thead>
+    <tbody>
+      ${bundle.hashChain.map((e) => row(
+        e.seq,
+        e.itemType,
+        e.itemId,
+        e.dataHash.slice(0, 16) + "…",
+        e.chainHash.slice(0, 16) + "…",
+        e.timestamp
+      )).join("\n      ")}
+    </tbody>
+  </table>
+
+  ${sectionHeader("Signature Verification")}
+  <div class="card">
+    <h3>Bundle Integrity &mdash; <span class="ok">HMAC-SHA256 Signed</span></h3>
+    <p>This bundle is cryptographically signed. Any modification to the evidence data will produce a different evidence hash and invalidate the signature.</p>
+    <div class="sig-box">
+Evidence Hash (SHA-256):  ${esc(bundle.evidenceHash)}
+HMAC-SHA256 Signature:    ${esc(bundle.signatureB64)}
+Algorithm:                HMAC-SHA256
+Key Source:               SESSION_SECRET (server install key)
+Genesis:                  SHA-256("EXSIEM-FORENSIC-GENESIS")
+
+To verify (Node.js):
+  const crypto = require('crypto');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET)
+                    .update(evidenceHash, 'utf8')
+                    .digest('base64');
+  console.log(sig === bundleSignatureB64 ? 'VALID' : 'TAMPERED');
+    </div>
+  </div>
+
+  <footer>
+    This document was generated by ExSIEM v0.8.3 and is cryptographically signed.<br>
+    Bundle ID: ${esc(bundle.bundleId)} &mdash; Generated at ${esc(bundle.createdAt)} on ${esc(os.hostname())}
+  </footer>
+</div>
+</body>
+</html>`;
+
+  return html;
+}
+
+// ─── Main export function ─────────────────────────────────────────────────────
+
+export async function exportForensicBundle(
+  offenseId: string,
+  tenantId: string,
+  requestedBy: string,
+  options?: ForensicExportOptions
+): Promise<{
+  bundleJson: string;
+  reportHtml: string;
+  bundle: ForensicBundle;
+}> {
+  const opts: Required<ForensicExportOptions> = {
+    includeAlerts: options?.includeAlerts ?? true,
+    includeAiInsights: options?.includeAiInsights ?? true,
+    includeActivities: options?.includeActivities ?? true,
+    includeIocMatches: options?.includeIocMatches ?? true,
+    redactPii: options?.redactPii ?? false,
+    exportFormat: options?.exportFormat ?? "both",
+  };
+
+  log.info("Starting forensic export", { offenseId, tenantId, requestedBy });
+
+  const evidence = await collectEvidence(offenseId, tenantId, opts);
+
+  // Apply PII redaction to a copy of the evidence before signing
+  const evidenceForExport = opts.redactPii
+    ? (maybeRedact(evidence, true) as EvidencePayload)
+    : evidence;
+
+  // Build hash chain
+  const chain = initChain();
+
+  addToChain(chain, "offense", offenseId, evidenceForExport.offense);
+
+  for (const artifact of evidenceForExport.artifacts) {
+    addToChain(chain, "artifact", String(artifact.id ?? "unknown"), artifact);
+  }
+  for (const activity of evidenceForExport.activities) {
+    addToChain(chain, "activity", String(activity.id ?? "unknown"), activity);
+  }
+  for (const note of evidenceForExport.notes) {
+    addToChain(chain, "note", String(note.id ?? "unknown"), note);
+  }
+  for (const alert of evidenceForExport.alerts) {
+    addToChain(chain, "alert", String(alert.id ?? "unknown"), alert);
+  }
+  for (const insight of evidenceForExport.aiInsights) {
+    addToChain(chain, "insight", String(insight.id ?? "unknown"), insight);
+  }
+  for (const ioc of evidenceForExport.iocMatches) {
+    addToChain(chain, "ioc", String(ioc.id ?? "unknown"), ioc);
+  }
+
+  const evidenceHash = sha256(JSON.stringify(evidenceForExport));
+  const signatureB64 = hmacSha256B64(evidenceHash);
+  const bundleId = `FRN-${Date.now()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+  const createdAt = new Date().toISOString();
+
+  // Manifest
+  const bundleJsonRaw = JSON.stringify(evidenceForExport, null, 2);
+  const manifest: ManifestEntry[] = [
+    {
+      filename: `evidence_${offenseId}.json`,
+      description: "Complete evidence payload (JSON)",
+      sizeBytes: Buffer.byteLength(bundleJsonRaw, "utf8"),
+      sha256: sha256(bundleJsonRaw),
+    },
+  ];
+
+  const bundle: ForensicBundle = {
+    bundleId,
+    offenseId,
+    tenantId,
+    createdAt,
+    createdBy: requestedBy,
+    evidenceHash,
+    signatureB64,
+    hashChain: chain.entries,
+    manifest,
+  };
+
+  // Generate HTML
+  const reportHtml = buildHtmlReport(evidenceForExport, bundle);
+
+  // Add HTML to manifest
+  manifest.push({
+    filename: `report_${offenseId}.html`,
+    description: "Human-readable HTML forensic report",
+    sizeBytes: Buffer.byteLength(reportHtml, "utf8"),
+    sha256: sha256(reportHtml),
+  });
+
+  // Final bundle JSON combines metadata + evidence
+  const fullPackage = {
+    bundle,
+    evidence: evidenceForExport,
+  };
+  const bundleJson = JSON.stringify(fullPackage, null, 2);
+
+  log.info("Forensic export complete", {
+    bundleId,
+    offenseId,
+    itemsInChain: chain.entries.length,
+    evidenceHash: evidenceHash.slice(0, 16),
+  });
+
+  return { bundleJson, reportHtml, bundle };
+}
+
+// ─── Bundle integrity verifier ────────────────────────────────────────────────
+
+export async function verifyBundleIntegrity(bundleJson: string): Promise<{
+  valid: boolean;
+  itemCount: number;
+  issues: string[];
+}> {
+  const issues: string[] = [];
+  let itemCount = 0;
+
+  let parsed: { bundle?: ForensicBundle; evidence?: EvidencePayload };
+  try {
+    parsed = JSON.parse(bundleJson);
+  } catch {
+    return { valid: false, itemCount: 0, issues: ["Bundle JSON is malformed or unparseable."] };
+  }
+
+  const { bundle, evidence } = parsed;
+
+  if (!bundle || !evidence) {
+    issues.push("Bundle is missing required top-level keys: 'bundle' and/or 'evidence'.");
+    return { valid: false, itemCount: 0, issues };
+  }
+
+  // 1. Verify evidence hash
+  const recomputedHash = sha256(JSON.stringify(evidence));
+  if (recomputedHash !== bundle.evidenceHash) {
+    issues.push(
+      `Evidence hash mismatch. Stored: ${bundle.evidenceHash.slice(0, 16)}… Computed: ${recomputedHash.slice(0, 16)}…`
+    );
+  }
+
+  // 2. Verify HMAC signature
+  const expectedSig = hmacSha256B64(bundle.evidenceHash);
+  if (expectedSig !== bundle.signatureB64) {
+    issues.push("HMAC signature is invalid. Bundle may have been tampered with or signed with a different key.");
+  }
+
+  // 3. Replay the hash chain
+  const chain = bundle.hashChain ?? [];
+  itemCount = chain.length;
+  let prev = GENESIS;
+
+  for (const entry of chain) {
+    const expectedChainHash = sha256(prev + entry.dataHash);
+    if (expectedChainHash !== entry.chainHash) {
+      issues.push(
+        `Chain break at seq ${entry.seq} (${entry.itemType} ${entry.itemId}). ` +
+        `Expected chainHash: ${expectedChainHash.slice(0, 16)}… Got: ${entry.chainHash.slice(0, 16)}…`
+      );
+    }
+    prev = entry.chainHash;
+  }
+
+  return { valid: issues.length === 0, itemCount, issues };
+}
+
+// ─── HTTP route helper ────────────────────────────────────────────────────────
+
+export async function handleForensicExportRequest(
+  offenseId: string,
+  tenantId: string,
+  userId: string,
+  format: "json" | "html" | "both",
+  res: any
+): Promise<void> {
+  try {
+    const { bundleJson, reportHtml, bundle } = await exportForensicBundle(
+      offenseId,
+      tenantId,
+      userId,
+      { exportFormat: format }
+    );
+
+    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const baseFilename = `forensic_${offenseId}_${ts}`;
+
+    if (format === "json") {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Content-Disposition", `attachment; filename="${baseFilename}.json"`);
+      res.setHeader("X-Bundle-Id", bundle.bundleId);
+      res.setHeader("X-Evidence-Hash", bundle.evidenceHash);
+      res.status(200).send(bundleJson);
+      return;
+    }
+
+    if (format === "html") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${baseFilename}.html"`);
+      res.setHeader("X-Bundle-Id", bundle.bundleId);
+      res.setHeader("X-Evidence-Hash", bundle.evidenceHash);
+      res.status(200).send(reportHtml);
+      return;
+    }
+
+    // "both" — send a simple multipart-like JSON envelope containing both
+    const bothPayload = JSON.stringify(
+      {
+        bundleId: bundle.bundleId,
+        evidenceHash: bundle.evidenceHash,
+        signatureB64: bundle.signatureB64,
+        jsonPackage: bundleJson,
+        htmlReport: reportHtml,
+      },
+      null,
+      2
+    );
+
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Content-Disposition", `attachment; filename="${baseFilename}_both.json"`);
+    res.setHeader("X-Bundle-Id", bundle.bundleId);
+    res.setHeader("X-Evidence-Hash", bundle.evidenceHash);
+    res.status(200).send(bothPayload);
+  } catch (err: any) {
+    log.error("Forensic export failed", { offenseId, tenantId, userId, error: err?.message });
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: "Forensic export failed",
+        message: err?.message ?? "Unknown error",
+      });
+    }
+  }
+}

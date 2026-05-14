@@ -146,11 +146,11 @@ function compileParser(row: any): CompiledParser | null {
       tenantId: row.tenantId,
     };
   } catch (err: any) {
-    log.error(`Failed to compile parser "${row.name}": ${err.message}`);
+    log.error(`Failed to compile parser "${row.name}": ${err instanceof Error ? err.message : String(err)}`);
     // Update error in DB
     db.update(customParsers).set({
       errorCount: sql`COALESCE(error_count, 0) + 1`,
-      lastError: `Compilation: ${err.message}`,
+      lastError: `Compilation: ${err instanceof Error ? err.message : String(err)}`,
     }).where(eq(customParsers.id, row.id)).catch((e: any) => log.debug("Background task failed", { error: e?.message }));
     return null;
   }
@@ -185,7 +185,7 @@ export async function refreshCustomParsers(): Promise<number> {
 
     return compiled.length;
   } catch (err: any) {
-    log.error(`Custom parser refresh failed: ${err.message}`);
+    log.error(`Custom parser refresh failed: ${err instanceof Error ? err.message : String(err)}`);
     return 0;
   }
 }
@@ -272,7 +272,7 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
     // Record error without crashing
     db.update(customParsers).set({
       errorCount: sql`COALESCE(error_count, 0) + 1`,
-      lastError: `Runtime: ${err.message}`,
+      lastError: `Runtime: ${err instanceof Error ? err.message : String(err)}`,
     }).where(eq(customParsers.id, parser.id)).catch((e: any) => log.debug("Background task failed", { error: e?.message }));
     return null;
   }

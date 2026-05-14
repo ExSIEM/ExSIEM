@@ -83,7 +83,7 @@ async function checkSourceHealth(): Promise<void> {
             severity,
           });
         } catch (err: any) {
-          log.error("Failed to create source health alert", { error: err.message });
+          log.error("Failed to create source health alert", { error: err instanceof Error ? err.message : String(err) });
         }
       }
 
@@ -100,7 +100,7 @@ async function checkSourceHealth(): Promise<void> {
       if (entry.alertedAt < dayAgo) alertedSources.delete(id);
     }
   } catch (err: any) {
-    log.error("Source health check failed", { error: err.message });
+    log.error("Source health check failed", { error: err instanceof Error ? err.message : String(err) });
   }
 }
 
@@ -108,7 +108,7 @@ export function startSourceHealthMonitor(): void {
   if (monitorTimer) return;
   log.info(`Starting source health monitor (interval: ${CHECK_INTERVAL_MS / 60000}m, silent: ${SILENT_THRESHOLD_MS / 60000}m, dead: ${DEAD_THRESHOLD_MS / 60000}m)`);
   // First check after 2 min (let sources warm up)
-  setTimeout(() => checkSourceHealth(), 2 * 60 * 1000);
+  setTimeout(() => checkSourceHealth(), 2 * 60 * 1000).unref();
   monitorTimer = setInterval(() => checkSourceHealth(), CHECK_INTERVAL_MS);
   monitorTimer.unref();
 }

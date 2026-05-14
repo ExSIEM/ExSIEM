@@ -391,6 +391,7 @@ export function registerExecutiveRiskRoutes(app: Express): void {
           headers: {
             cookie: (req as any).headers.cookie ?? "",
           },
+          signal: AbortSignal.timeout(30_000),
         }
       );
 

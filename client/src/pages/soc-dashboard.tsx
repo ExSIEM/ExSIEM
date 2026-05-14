@@ -73,6 +73,11 @@ export default function SocDashboard() {
     refetchInterval: 60000, // Check every minute
   });
 
+  const { data: breachRisk } = useQuery<any>({
+    queryKey: ['/api/breach-likelihood'],
+    refetchInterval: 5 * 60 * 1000,
+  });
+
   const isLoading = sourcesLoading || offensesLoading || assetsLoading;
 
   // Calculate high-risk assets (vulnerability score > 7)
@@ -453,6 +458,35 @@ export default function SocDashboard() {
                     </div>
                   </div>
                 </div>
+
+                {/* Breach Likelihood Widget */}
+                {breachRisk && (
+                  <div className={`mt-4 pt-4 border-t border-gray-700 rounded-lg p-3 ${
+                    breachRisk.riskLevel === 'critical' ? 'bg-red-900/40 border border-red-500/50' :
+                    breachRisk.riskLevel === 'high' ? 'bg-orange-900/40 border border-orange-500/50' :
+                    'bg-gray-800/40 border border-gray-600/30'
+                  }`}>
+                    <div className="flex items-center justify-between mb-2">
+                      <p className="text-xs font-medium text-gray-300">BREACH LIKELIHOOD (24H)</p>
+                      <span className={`text-xs px-2 py-0.5 rounded font-bold ${
+                        breachRisk.riskLevel === 'critical' ? 'bg-red-600 text-white' :
+                        breachRisk.riskLevel === 'high' ? 'bg-orange-600 text-white' :
+                        breachRisk.riskLevel === 'medium' ? 'bg-yellow-600 text-black' :
+                        'bg-green-700 text-white'
+                      }`}>{(breachRisk.riskLevel || 'low').toUpperCase()}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      {[['1H', breachRisk.probability1h], ['4H', breachRisk.probability4h], ['24H', breachRisk.probability24h]].map(([label, prob]) => (
+                        <div key={label as string}>
+                          <div className={`text-lg font-bold ${Number(prob) > 0.7 ? 'text-red-400' : Number(prob) > 0.4 ? 'text-orange-400' : 'text-green-400'}`}>
+                            {Math.round(Number(prob) * 100)}%
+                          </div>
+                          <div className="text-xs text-gray-500">{label as string}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </CardContent>
           </Card>

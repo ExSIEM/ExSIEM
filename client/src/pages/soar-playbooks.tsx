@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
+import { RoleGuard } from "@/components/RoleGuard";
 import { 
   Zap, 
   Plus, 
@@ -158,7 +159,7 @@ export default function SoarPlaybooksPage() {
       setNewPlaybook({ name: "", description: "", category: "incident_response", triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [] });
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -169,7 +170,7 @@ export default function SoarPlaybooksPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/soar/executions"] });
     },
     onError: (error: any) => {
-      toast({ title: "Execution Failed", description: error.message, variant: "destructive" });
+      toast({ title: "Execution Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -204,7 +205,7 @@ export default function SoarPlaybooksPage() {
       setIsEditOpen(false);
     },
     onError: (error: any) => {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -237,6 +238,7 @@ export default function SoarPlaybooksPage() {
     : 0;
 
   return (
+    <RoleGuard minimum="content_developer" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation 
         title="SOAR Playbooks" 
@@ -679,5 +681,6 @@ export default function SoarPlaybooksPage() {
         </Tabs>
       </div>
     </div>
+    </RoleGuard>
   );
 }

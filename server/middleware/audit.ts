@@ -77,7 +77,7 @@ export function auditMiddleware(req: Request, res: Response, next: NextFunction)
         statusCode: res.statusCode,
         duration,
         responseSize,
-        ip: req.ip || req.connection.remoteAddress,
+        ip: req.ip || req.connection.remoteAddress || 'unknown',
         userAgent: req.get('User-Agent'),
         timestamp: new Date().toISOString()
       };

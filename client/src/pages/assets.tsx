@@ -199,7 +199,7 @@ export default function AssetsPage() {
     onError: (error) => {
       toast({
         title: "Error",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -221,7 +221,7 @@ export default function AssetsPage() {
     onError: (error) => {
       toast({
         title: "Error",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -242,7 +242,7 @@ export default function AssetsPage() {
     onError: (error) => {
       toast({
         title: "Error",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -262,7 +262,7 @@ export default function AssetsPage() {
     onError: (error) => {
       toast({
         title: "Error",
-        description: error.message,
+        description: error?.message || 'Operation failed',
         variant: "destructive",
       });
     },
@@ -280,7 +280,7 @@ export default function AssetsPage() {
       toast({ title: "Success", description: "Segment updated successfully" });
     },
     onError: (error) => {
-      toast({ title: "Error", description: (error as any).message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -293,7 +293,7 @@ export default function AssetsPage() {
       toast({ title: "Success", description: "Segment deleted successfully" });
     },
     onError: (error) => {
-      toast({ title: "Error", description: (error as any).message, variant: "destructive" });
+      toast({ title: "Error", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -304,7 +304,7 @@ export default function AssetsPage() {
       setTimeout(() => queryClient.invalidateQueries({ queryKey: ["/api/network-assets"] }), 4000);
     },
     onError: (error) => {
-      toast({ title: "Discovery Failed", description: (error as any).message, variant: "destructive" });
+      toast({ title: "Discovery Failed", description: error?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -403,7 +403,7 @@ export default function AssetsPage() {
       } catch (error: any) {
         toast({
           title: "Import Failed", 
-          description: error.message,
+          description: error?.message || 'Operation failed',
           variant: "destructive",
         });
       }

@@ -162,7 +162,7 @@ function CreateCaseDialog({
       onClose();
     },
     onError: (err: any) => {
-      toast({ title: "Failed to create case", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to create case", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 
@@ -361,7 +361,7 @@ function BulkActionsDialog({
       onDone();
       onClose();
     } catch (err: any) {
-      toast({ title: "Bulk action failed", description: err.message, variant: "destructive" });
+      toast({ title: "Bulk action failed", description: err?.message || 'Operation failed', variant: "destructive" });
     } finally {
       setLoading(false);
     }
@@ -470,7 +470,7 @@ export default function Cases() {
       toast({ title: "Case deleted" });
     },
     onError: (err: any) => {
-      toast({ title: "Delete failed", description: err.message, variant: "destructive" });
+      toast({ title: "Delete failed", description: err?.message || 'Operation failed', variant: "destructive" });
     },
   });
 

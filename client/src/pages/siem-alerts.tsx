@@ -102,7 +102,7 @@ export default function SIEMAlerts() {
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
     },
-    onError: (e: any) => toast({ title: "Bulk acknowledge failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Bulk acknowledge failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const bulkClose = useMutation({
@@ -121,7 +121,7 @@ export default function SIEMAlerts() {
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
     },
-    onError: (e: any) => toast({ title: "Bulk close failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Bulk close failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const bulkEscalate = useMutation({
@@ -140,7 +140,7 @@ export default function SIEMAlerts() {
       setSelectedAlertIds(new Set());
       queryClient.invalidateQueries({ queryKey: ['/api/siem/alerts'] });
     },
-    onError: (e: any) => toast({ title: "Bulk escalate failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Bulk escalate failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const toggleSelect = (id: string) => {

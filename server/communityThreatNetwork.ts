@@ -807,7 +807,7 @@ export function startCommunitySyncCycle(): void {
   }
 
   // Run immediately (after a short delay to let the server finish booting)
-  setTimeout(runCycle, 15_000);
-  syncInterval = setInterval(runCycle, SYNC_INTERVAL_MS);
+  setTimeout(runCycle, 15_000).unref();
+  syncInterval = setInterval(runCycle, SYNC_INTERVAL_MS).unref();
   log.info("Community sync cycle started (30-minute interval)");
 }

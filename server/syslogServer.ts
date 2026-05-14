@@ -198,7 +198,11 @@ function enqueueSyslogEntry(parsed: ParsedSyslog, sourceIp: string): void {
     });
   }
   tenantResolutionPromise.then(tenantId => {
-    if (!tenantId) { syslogDropStats.tenantLookupFailed++; return; }
+    if (!tenantId) {
+      syslogDropStats.tenantLookupFailed++;
+      sysLog.warn(`[Syslog] Dropped message from ${sourceIp}: tenant resolution returned null (check SYSLOG_TENANT_ID env var)`);
+      return;
+    }
     return gateLog(parsed.raw, parsed.hostname, level, category)
       .then(gate => doEnqueue(tenantId, gate));
   }).catch(() => { syslogDropStats.tenantLookupFailed++; });

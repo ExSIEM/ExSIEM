@@ -1225,7 +1225,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           allAnomalies.push(...anomalies);
           detectorsRun++;
         } catch (err: any) {
-          log.error(`Detector ${detector.name} failed`, { error: err.message, tenantId });
+          log.error(`Detector ${detector.name} failed`, { error: err instanceof Error ? err.message : String(err), tenantId });
         }
       }
 
@@ -1321,7 +1321,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
 
           totalAnomalies++;
         } catch (err: any) {
-          log.error("Failed to write anomaly", { error: err.message, detector: anomaly.detectorName });
+          log.error("Failed to write anomaly", { error: err instanceof Error ? err.message : String(err), detector: anomaly.detectorName });
         }
       }
 
@@ -1352,7 +1352,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       }
     }
   } catch (err: any) {
-    log.error("BLADE cycle failed", { error: err.message });
+    log.error("BLADE cycle failed", { error: err instanceof Error ? err.message : String(err) });
   }
 
   return { anomaliesFound: totalAnomalies, detectorsRun };
@@ -1391,7 +1391,7 @@ export function startUebaEngine(): void {
   }
 
   // First run after 30 seconds (let other engines start first)
-  setTimeout(cycle, 30_000);
+  setTimeout(cycle, 30_000).unref();
   cycleTimer = setInterval(cycle, CONFIG.CYCLE_INTERVAL_MS);
   cycleTimer.unref();
 }

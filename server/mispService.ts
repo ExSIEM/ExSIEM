@@ -100,7 +100,8 @@ export class MispService {
           'Authorization': this.config.apiKey,
           'Accept': 'application/json',
           'Content-Type': 'application/json'
-        }
+        },
+        signal: AbortSignal.timeout(15_000),
       });
 
       if (!response.ok) {
@@ -118,8 +119,8 @@ export class MispService {
     } catch (error: any) {
       return {
         success: false,
-        message: `Failed to connect to MISP: ${error.message}`,
-        error: error.message
+        message: `Failed to connect to MISP: ${error instanceof Error ? error.message : String(error)}`,
+        error: error instanceof Error ? error.message : String(error)
       };
     }
   }
@@ -152,7 +153,8 @@ export class MispService {
           published: params.published !== undefined ? params.published : true,
           enforce_warninglist: params.enforce_warninglist !== undefined ? params.enforce_warninglist : true,
           includeEventTags: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -191,7 +193,8 @@ export class MispService {
           threat_level_id: params.threat_level_id,
           published: params.published !== undefined ? params.published : true,
           metadata: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -218,7 +221,8 @@ export class MispService {
           'Authorization': this.config.apiKey,
           'Accept': 'application/json',
           'Content-Type': 'application/json'
-        }
+        },
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -250,7 +254,8 @@ export class MispService {
           returnFormat: 'json',
           eventid: eventId,
           includeEventTags: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -367,7 +372,8 @@ export class MispService {
           includeEventTags: true,
           to_ids: true,
           published: true
-        })
+        }),
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!response.ok) {
@@ -394,7 +400,7 @@ export class MispService {
       };
     } catch (error: any) {
       mispLog.error('Error enriching IOC from MISP:', { error: (error as any)?.message });
-      return { found: false, error: error.message };
+      return { found: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 }

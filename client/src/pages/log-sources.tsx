@@ -958,7 +958,7 @@ function CustomParsersSection() {
       setShowCreate(false);
       resetForm();
     },
-    onError: (e: any) => toast({ title: "Failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const deleteMutation = useMutation({
@@ -972,7 +972,7 @@ function CustomParsersSection() {
   const testMutation = useMutation({
     mutationFn: (data: any) => apiJson("/api/custom-parsers/test", "POST", data),
     onSuccess: (data: any) => setTestResult(data),
-    onError: (e: any) => toast({ title: "Test failed", description: e.message, variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Test failed", description: e?.message || 'Operation failed', variant: "destructive" }),
   });
 
   const resetForm = () => {
