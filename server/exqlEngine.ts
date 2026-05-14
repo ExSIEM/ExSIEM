@@ -291,6 +291,59 @@ function parseExQL(rawQuery: string): ParsedQuery {
   else if (/^cdn\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_cdn",        operator: "=", value: "cdn" }); }
   else if (/^(?:api|api_gateway)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_api",   operator: "=", value: "api" }); }
   else if (/^osquery\b/i.test(baseSegment))         { source = "logs"; filters.push({ field: "_virtual_osquery",    operator: "=", value: "osquery" }); }
+  else if (/^(?:ssh|sftp)\b/i.test(baseSegment))    { source = "logs"; filters.push({ field: "_virtual_ssh",        operator: "=", value: "ssh" }); }
+  else if (/^rdp\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_rdp",        operator: "=", value: "rdp" }); }
+  else if (/^smb\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_smb",        operator: "=", value: "smb" }); }
+  else if (/^ftp\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_ftp",        operator: "=", value: "ftp" }); }
+  else if (/^telnet\b/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_telnet",     operator: "=", value: "telnet" }); }
+  else if (/^(?:ldap|activedirectory|ad_logs?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_ldap", operator: "=", value: "ldap" }); }
+  else if (/^kerberos\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_kerberos",   operator: "=", value: "kerberos" }); }
+  else if (/^(?:saml|sso)\b/i.test(baseSegment))   { source = "logs"; filters.push({ field: "_virtual_saml",       operator: "=", value: "saml" }); }
+  else if (/^(?:oauth|oidc)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_oauth",      operator: "=", value: "oauth" }); }
+  else if (/^(?:aws|cloudtrail)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_aws",    operator: "=", value: "aws" }); }
+  else if (/^(?:azure|azuread|entra)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_azure", operator: "=", value: "azure" }); }
+  else if (/^(?:gcp|googlecloud|bigquery)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_gcp", operator: "=", value: "gcp" }); }
+  else if (/^(?:o365|office365|microsoft365|m365)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_o365", operator: "=", value: "o365" }); }
+  else if (/^(?:gsuite|google_workspace|workspace)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_gsuite", operator: "=", value: "gsuite" }); }
+  else if (/^(?:powershell|ps1)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_powershell", operator: "=", value: "powershell" }); }
+  else if (/^(?:registry|regedit)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_registry", operator: "=", value: "registry" }); }
+  else if (/^wmi\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_wmi",        operator: "=", value: "wmi" }); }
+  else if (/^(?:scheduled_tasks?|cron|scheduler)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_scheduler", operator: "=", value: "scheduler" }); }
+  else if (/^dhcp\b/i.test(baseSegment))            { source = "logs"; filters.push({ field: "_virtual_dhcp",       operator: "=", value: "dhcp" }); }
+  else if (/^ntp\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_ntp",        operator: "=", value: "ntp" }); }
+  else if (/^(?:tor|tor_exit|onion)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_tor", operator: "=", value: "tor" }); }
+  else if (/^(?:honeypot|canary|deception)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_honeypot", operator: "=", value: "honeypot" }); }
+  else if (/^(?:threats?|high_threat)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_threats", operator: "=", value: "threats" }); }
+  else if (/^(?:anomal(?:y|ies)|ueba)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_anomalies", operator: "=", value: "anomalies" }); }
+  else if (/^(?:blocked|denied|denials?|drops?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_blocked", operator: "=", value: "blocked" }); }
+  else if (/^(?:fail(?:ed|ures?)|errors?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_failed", operator: "=", value: "failed" }); }
+  else if (/^(?:privileged|elevated|sudo)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_privileged", operator: "=", value: "privileged" }); }
+  else if (/^(?:admin(?:istrator)?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_admin", operator: "=", value: "admin" }); }
+  else if (/^(?:scanning?|recon(?:naissance)?|nmap)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_scanning", operator: "=", value: "scanning" }); }
+  else if (/^(?:bruteforce|brute_force|spray)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_bruteforce", operator: "=", value: "bruteforce" }); }
+  else if (/^(?:lateral|lateral_movement|pivot(?:ing)?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_lateral", operator: "=", value: "lateral" }); }
+  else if (/^(?:exfil(?:tration)?|data_theft)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_exfil", operator: "=", value: "exfil" }); }
+  else if (/^(?:c2|c2traffic|beacon(?:ing)?|command_control)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_c2", operator: "=", value: "c2" }); }
+  else if (/^ransomware\b/i.test(baseSegment))      { source = "logs"; filters.push({ field: "_virtual_ransomware", operator: "=", value: "ransomware" }); }
+  else if (/^(?:exploit(?:ation)?|shellcode)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_exploit", operator: "=", value: "exploit" }); }
+  else if (/^(?:zeroday|zero_day|0day)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_zeroday", operator: "=", value: "zeroday" }); }
+  else if (/^spam\b/i.test(baseSegment))            { source = "logs"; filters.push({ field: "_virtual_spam",       operator: "=", value: "spam" }); }
+  else if (/^(?:cryptominer|miner|mining)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_miner", operator: "=", value: "miner" }); }
+  else if (/^(?:backdoor|rat|trojan_rat)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_backdoor", operator: "=", value: "backdoor" }); }
+  else if (/^(?:pentest|red_team|offensive)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_pentest", operator: "=", value: "pentest" }); }
+  else if (/^(?:insider|insider_threat)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_insider", operator: "=", value: "insider" }); }
+  else if (/^(?:supply_chain|thirdparty|third_party|vendor)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_supply_chain", operator: "=", value: "supply_chain" }); }
+  else if (/^(?:cloud_storage|s3|blob|gcs|storage)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_storage", operator: "=", value: "storage" }); }
+  else if (/^(?:serverless|lambda|function|faas)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_serverless", operator: "=", value: "serverless" }); }
+  else if (/^(?:secret[s]?|vault|secret_manager|hsm)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_secrets", operator: "=", value: "secrets" }); }
+  else if (/^(?:compliance|pci|hipaa|sox|gdpr|iso27001)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_compliance", operator: "=", value: "compliance" }); }
+  else if (/^(?:mobile|mdm|byod|android|ios_logs?)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_mobile", operator: "=", value: "mobile" }); }
+  else if (/^(?:printer|print_server|cups)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_printer", operator: "=", value: "printer" }); }
+  else if (/^(?:ot|scada|ics|modbus|dnp3|profinet)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_ot", operator: "=", value: "ot" }); }
+  else if (/^(?:helpdesk|ticketing|jira|servicenow)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_helpdesk", operator: "=", value: "helpdesk" }); }
+  else if (/^(?:git|github|gitlab|bitbucket|cicd|jenkins|devops)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_devops", operator: "=", value: "devops" }); }
+  else if (/^(?:chat|slack|teams|discord|collab)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_chat", operator: "=", value: "chat" }); }
+  else if (/^(?:backup|restore|snapshot|dr)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_backup", operator: "=", value: "backup" }); }
 
   // ── Shortcuts ──
 
