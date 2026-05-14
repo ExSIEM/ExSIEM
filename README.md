@@ -4,7 +4,7 @@
 > Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
 > Remove this notice before public release.
 
-**Version 0.8.4** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802 Detection Rules · 400+ SOAR Playbooks**
+**Version 0.9.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802 Detection Rules · 400+ SOAR Playbooks**
 
 ExSIEM is a fully open-source Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
@@ -769,21 +769,157 @@ curl -X POST /api/siem/logs/ingest/batch \
   ]}'
 ```
 
-#### ExQL — ExSIEM Query Language v2.0 (`/api/exql/...`)
+#### ExQL — ExSIEM Query Language v3.3 (`/api/exql/...`)
 
-ExQL is ExSIEM's security-optimized query language — similar to Splunk SPL, IBM QRadar AQL, or Microsoft Sentinel KQL. It compiles to SQL with full tenant isolation and a whitelist-only field policy to prevent injection.
+ExQL is ExSIEM's security query language designed to be **easier than SQL, KQL, SPL, or AQL**. You type what you're looking for in plain English — no schema knowledge, no table names, no `SELECT/FROM/WHERE` boilerplate. Queries are pipe-based and compile to parameterized SQL with full tenant isolation.
+
+**Basic structure:**
+```
+<source> [shortcuts] [time] | pipe1 | pipe2 | ...
+```
+
+**Examples:**
+```
+ssh last 24h | count by user | head 10
+lateral user:admin last 7d | count by sourceIp
+bruteforce crit: | where sourceIp != "10.0.0.1" | timeline
+aws cve:CVE-2021-44228 since:2024-01-01 | count by sourceIp
+```
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/exql/execute` | Execute an ExQL query |
-| `GET`  | `/api/exql/syntax`  | Get ExQL syntax reference, examples, and pipe docs |
+| `GET`  | `/api/exql/syntax`  | Full syntax reference, all examples, pipe docs |
 | `POST` | `/api/logs/exql`    | Run ExQL in log context (alias) |
 
-##### Sources (queryable tables)
+---
 
-| Source keyword | Table | Notes |
+##### Log Virtual Sources
+
+Type any of these as the **first word** to filter logs by category — no table name needed:
+
+**Protocols & Services**
+
+| Keyword | What it matches |
+|---|---|
+| `auth` | Login attempts, MFA, PAM, SSO, LDAP auth |
+| `ssh` | SSH / SFTP connections and tunneling |
+| `rdp` | Remote Desktop Protocol sessions |
+| `smb` | SMB / CIFS file share events |
+| `ftp` | FTP transfer events |
+| `telnet` | Telnet connections (insecure protocol) |
+| `dns` | DNS queries, responses, NXDOMAIN |
+| `dhcp` | DHCP lease grants and requests |
+| `ntp` | NTP synchronization events |
+| `ldap` | LDAP / Active Directory queries |
+| `kerberos` | Kerberos ticket events (golden/silver ticket) |
+| `saml` | SAML / SSO federation events |
+| `oauth` | OAuth / OIDC token events |
+
+**Network & Infrastructure**
+
+| Keyword | What it matches |
+|---|---|
+| `firewall` | Firewall allow/block/drop events |
+| `web` or `proxy` | HTTP proxy, Nginx, Apache, Squid |
+| `waf` | Web Application Firewall events |
+| `vpn` | VPN connection events (OpenVPN, WireGuard, AnyConnect) |
+| `netflow` or `flow` | NetFlow / IPFIX / sFlow network flow data |
+| `cdn` | CDN events (Cloudflare, Akamai, Fastly) |
+| `api` | API gateway events (Kong, Apigee, AWS API GW) |
+| `tor` | Tor exit node / onion routing traffic |
+
+**Endpoint & OS**
+
+| Keyword | What it matches |
+|---|---|
+| `endpoint` or `edr` | EDR events (CrowdStrike, Defender, Carbon Black) |
+| `winlog` or `windows` | Windows Event Log (Security, System, Application) |
+| `sysmon` | Sysmon process/network/file events |
+| `linux` or `syslog` | Linux syslog, auditd, journald, systemd |
+| `powershell` | PowerShell execution and script block logs |
+| `registry` | Windows Registry modification events |
+| `wmi` | WMI execution logs |
+| `scheduled_tasks` or `cron` | Task Scheduler / cron job events |
+| `osquery` | OSQuery endpoint telemetry |
+
+**Cloud Platforms**
+
+| Keyword | What it matches |
+|---|---|
+| `cloud` | Any cloud provider event |
+| `aws` or `cloudtrail` | AWS CloudTrail, S3, EC2, IAM events |
+| `azure` or `azuread` | Azure Activity Log, Entra ID, Defender |
+| `gcp` | Google Cloud Platform audit logs |
+| `o365` or `office365` | Microsoft 365, Exchange, SharePoint, Teams |
+| `gsuite` or `workspace` | Google Workspace, Gmail, Drive |
+| `storage` | Cloud storage — S3, Azure Blob, GCS buckets |
+| `serverless` | Lambda, Cloud Functions, Azure Functions |
+| `secrets` | Secrets managers — Vault, AWS SM, HSM |
+
+**Security Operations**
+
+| Keyword | What it matches |
+|---|---|
+| `malware` | AV/EDR detections, infection events |
+| `intrusion` or `ids` or `ips` | IDS/IPS alerts (Snort, Suricata, Zeek) |
+| `phishing` | Phishing/spear-phishing events |
+| `dlp` | Data Loss Prevention policy events |
+| `vuln` or `vulnerability` | Vulnerability scanner results (Nessus, Qualys, Tenable) |
+| `anomalies` or `ueba` | UEBA behavioral anomaly events |
+| `honeypot` or `canary` | Honeypot / deception system alerts |
+| `pentest` | Penetration testing / red team activity |
+| `insider` | Insider threat behavioral indicators |
+
+**Threat Categories** *(match directly by attack type)*
+
+| Keyword | What it matches |
+|---|---|
+| `threats` | High-severity / high-threat-score events |
+| `blocked` or `denied` | Any blocked/denied/dropped events across all sources |
+| `failed` or `failures` | Failed actions, error-level events |
+| `bruteforce` or `spray` | Brute force and password spray events |
+| `lateral` | Lateral movement — pass-the-hash, pivoting |
+| `exfil` or `exfiltration` | Data exfiltration and egress anomalies |
+| `c2` or `beacon` | Command & control / beaconing traffic |
+| `ransomware` | Ransomware indicators — encryption, ransom notes |
+| `exploit` | Exploitation attempts — overflow, shellcode |
+| `zeroday` or `0day` | Zero-day / unpatched vulnerability exploitation |
+| `scanning` or `recon` | Port scanning and reconnaissance (nmap, masscan) |
+| `spam` | Spam and bulk mail events |
+| `cryptominer` or `miner` | Cryptocurrency miner / cryptojacking |
+| `backdoor` or `rat` | Backdoor, RAT, and remote access trojan events |
+
+**Identity & Access**
+
+| Keyword | What it matches |
+|---|---|
+| `iam` | Identity and access management events |
+| `privileged` or `sudo` | Privileged access — sudo, runas, UAC elevation |
+| `admin` | Administrator and root account activity |
+| `audit` | Audit log events — compliance, change tracking |
+
+**Other Sources**
+
+| Keyword | What it matches |
+|---|---|
+| `database` or `db` | Database events (MySQL, Postgres, Oracle, MSSQL) |
+| `email` | Email server events (SMTP, Exchange, Postfix) |
+| `container` or `k8s` | Container / Kubernetes events |
+| `application` or `app_logs` | Application server events |
+| `compliance` | Compliance events — PCI, HIPAA, GDPR, SOX |
+| `mobile` or `mdm` | MDM / mobile device events |
+| `ot` or `scada` | OT / ICS / SCADA industrial control systems |
+| `devops` | DevOps / CI-CD events (GitHub, Jenkins, GitLab) |
+| `chat` | Collaboration events (Slack, Teams, Discord) |
+| `backup` | Backup and restore events (Veeam, Commvault) |
+| `supply_chain` or `vendor` | Supply chain / third-party vendor events |
+| `helpdesk` | Helpdesk / ticketing (ServiceNow, Jira, Zendesk) |
+
+**Structured Data Sources** *(separate tables)*
+
+| Keyword | Table | Notes |
 |---|---|---|
-| *(default)* | `security_logs` | All ingested log events |
 | `alerts` | `alerts` | SIEM alert records |
 | `offenses` | `offenses` | Offense / case records |
 | `blade:anomalies` | `ueba_anomalies` | UEBA behavioral anomalies |
@@ -795,99 +931,454 @@ ExQL is ExSIEM's security-optimized query language — similar to Splunk SPL, IB
 | `playbooks` | `soar_playbooks` | SOAR automation playbooks |
 | `agents` | `agents` | Log collection agents |
 
+---
+
+##### Field Shortcuts
+
+Add these **anywhere** in your query — no colon-free syntax needed:
+
+**IP & Network**
+```
+ip:1.2.3.4            match sourceIp OR destinationIp (either direction)
+src:1.2.3.4           source IP only
+dst:1.2.3.4           destination IP only
+net:10.0.0.0/24       CIDR range on source or destination
+```
+
+**Identity**
+```
+user:john             filter by user/username (partial match)
+host:server01         filter by hostname or source name
+agent:agent-name      filter by collecting agent
+sensor:sensor-name    filter by sensor or log source
+org:finance           filter by department/org unit
+```
+
+**Content**
+```
+domain:evil.com       domain name in source or message
+email:user@corp.com   email address in user or message
+process:cmd.exe       process name in message
+file:malware.exe      filename in message
+cmd:whoami            command line string in message
+url:/admin            URL or path in message
+hash:abc123...        MD5 / SHA256 file hash in message
+```
+
+**Threat Intel**
+```
+cve:CVE-2021-44228    CVE identifier in message
+ttp:T1059             MITRE ATT&CK technique ID
+technique:T1059       MITRE technique (alias for ttp:)
+tactic:TA0003         MITRE tactic ID
+mitre:T1059           any MITRE ID — tactic or technique
+actor:APT28           threat actor name in message
+sig:sigma-rule-id     Sigma rule ID
+family:mirai          malware family name
+verdict:malicious     verdict/classification field
+```
+
+**Network Details**
+```
+port:443              destination port
+proto:tcp             protocol filter
+asn:AS15169           ASN number in message
+country:CN            country in message
+```
+
+**Severity & Status** *(standalone — no value needed)*
+```
+crit:     severity = critical
+high:     severity = high
+med:      severity = medium
+low:      severity = low
+warn:     level = warning
+error:    level = error
+info:     level = informational
+```
+
+**Action Filters** *(standalone)*
+```
+blocked:   action = block/deny/drop
+allowed:   action = allow/permit
+denied:    action = deny
+failed:    action = fail
+success:   action = success
+```
+
+**HTTP**
+```
+status:404            HTTP response status code
+method:POST           HTTP request method
+```
+
+**Risk & Score**
+```
+score:>80             threatScore filter (supports > < >= <= =)
+os:windows            operating system in message
+app:nginx             application name in source field
+tag:suspicious        category or message tag
+```
+
+**Date Shortcuts**
+```
+since:2024-01-01      events on or after this date
+before:2024-12-31     events before this date
+```
+
+**Time Ranges**
+```
+last 1h / last 24h / last 7d / last 30d
+last week / last month / last quarter / last year
+today / yesterday
+this week / this month / this year
+```
+
+---
+
 ##### Pipes
+
+Pipes transform results after the initial query. Chain as many as you need with `|`.
+
+**Filtering**
 
 | Pipe | Syntax | Description |
 |---|---|---|
-| `where` | `where field op value` | Filter — ops: `=` `!=` `>` `<` `>=` `<=` `contains` `not_contains` `regex` `in` |
-| `top` | `top N field` | Most frequent N values for a field |
-| `rare` | `rare N field` | Least frequent N values (opposite of top) |
-| `count` | `count by field` | Count grouped by field |
-| `stats` | `stats fn(field) by group` | Aggregate: `count` `avg` `sum` `min` `max` `distinct` `dc` |
-| `sort` | `sort field [asc\|desc]` | Order results |
-| `head` / `tail` / `limit` | `head N` | First / last N results |
-| `sample` | `sample N` | Random sample of N rows |
-| `timeline` | `timeline` | Sort chronologically (timestamp desc) |
+| `where` | `where field op value` | Filter rows — ops: `=` `!=` `>` `<` `>=` `<=` `contains` `not_contains` `starts_with` `ends_with` `regex` `not_regex` `in` `between X and Y` `is_null` `is_not_null` |
+| `search` | `search "keyword"` | Full-text search on message field |
+| `dedup` | `dedup field` | Remove duplicate rows by field value |
+
+**Aggregation**
+
+| Pipe | Syntax | Description |
+|---|---|---|
+| `count` | `count by field` | Count rows grouped by field |
+| `top` | `top N field` | Most frequent N values |
+| `rare` | `rare N field` | Rarest N values (opposite of top) |
+| `stats` | `stats fn(field) by group` | Single aggregate per group |
+| `multistats` | `multistats count, avg(score) by source, category` | Multiple aggregates, multiple group keys |
+| `eventstats` | `eventstats avg(field) as name by group` | Compute aggregate and append to every row |
+| `streamstats` | `streamstats count(field) as name by group` | Running statistic appended to each row |
 | `timechart` | `timechart span=1h count [by field]` | Time-bucketed histogram |
-| `dedup` | `dedup field` | Remove duplicate rows by field |
-| `table` | `table f1,f2,f3` | Select only specified fields |
-| `fields` | `fields f1,f2` or `fields - f1 f2` | Include or exclude specific fields |
-| `eval` | `eval newField=expr` | Compute or copy a field value |
-| `rename` | `rename old as new` | Rename output column |
-| `fillnull` | `fillnull value=X` | Replace null/undefined with X |
+
+**Stat functions for `stats` / `multistats`:** `count` `avg` `sum` `min` `max` `distinct` `dc` `stddev` `variance` `range` `median` `p50` `p90` `p95` `p99` `values` `list` `first` `last` `mode` `sumsq`
+
+**Sorting & Limiting**
+
+| Pipe | Syntax | Description |
+|---|---|---|
+| `sort` | `sort field [asc\|desc]` | Sort by one field |
+| `multisort` | `multisort field1 desc, field2 asc` | Sort by multiple fields |
+| `head` / `limit` | `head N` | First N rows |
+| `tail` | `tail N` | Last N rows |
+| `sample` | `sample N` | Random N rows |
+| `timeline` | `timeline` | Sort by timestamp descending |
+
+**Field Operations**
+
+| Pipe | Syntax | Description |
+|---|---|---|
+| `eval` | `eval name=expression` | Compute field — supports `if()` `case()` `cidrmatch()` math, string ops |
+| `rename` | `rename old as new` | Rename a column |
+| `table` | `table f1,f2,f3` | Keep only specified fields |
+| `fields` | `fields f1,f2` or `fields - f1 f2` | Include or exclude fields |
+| `fillnull` | `fillnull value=X` | Replace nulls with X |
+| `replace` | `replace field pattern="re" with="val"` | Regex replacement in a field |
+| `coalesce` | `coalesce f1 f2 f3 as result` | First non-null value across fields |
+| `concatv` | `concatv f1 f2 as result sep=" "` | Concatenate field values |
+| `split` | `split field delim="," as parts` | Split string into array |
+| `len` | `len field as name` | String length of a field |
+| `bin` / `bucket` | `bin field span=10 as range` | Bucket numeric field into equal-width bins |
+
+**Extraction & Transform**
+
+| Pipe | Syntax | Description |
+|---|---|---|
 | `extract` | `extract "regex" from field as name` | Regex capture group → new field |
-| `search` | `search "keyword"` | Global keyword search on message |
+| `rex` | `rex "(?P<name>pattern)" from field` | Named capture groups (Splunk-style) |
+| `urldecode` | `urldecode field as name` | URL-decode a field |
+| `base64decode` | `base64decode field as name` | Base64-decode a field |
+
+**Analytics**
+
+| Pipe | Syntax | Description |
+|---|---|---|
+| `delta` | `delta field as name` | Difference between consecutive rows |
+| `accum` | `accum field as name` | Running total across rows |
+| `addtotals` | `addtotals [col=totalName]` | Append a totals row |
+| `transpose` | `transpose [header_field=field]` | Pivot rows to columns |
+| `mvexpand` | `mvexpand field` | Expand JSON array field to one row per element |
+| `risk` | `risk score=0.7 severity=0.3 as risk_score` | Weighted composite risk score |
+| `transaction` | `transaction by field [maxspan=5m] [maxevents=100]` | Group consecutive events into sessions |
+| `sequence` | `sequence [field=value] [field2=val2]` | Find ordered event patterns |
+| `makeresults` | `makeresults count=N` | Generate N test rows |
+
+**Enrichment**
+
+| Pipe | Syntax | Description |
+|---|---|---|
+| `ioclookup` | `ioclookup field` | Enrich field value against IOC database |
+| `lookup` | `lookup iocs\|assets on field [as prefix]` | Join field against iocs or assets table |
+| `join` | `join on field [keep f1,f2]` | Enrich rows by matching a common key |
 | `enrich` | `enrich` | Enrich IPs/users via BLADE + IOC DB |
+
+**Output**
+
+| Pipe | Syntax | Description |
+|---|---|---|
 | `format` | `format json\|csv\|table` | Output format hint |
+| `timechart` | `timechart span=15m count by source` | Time-bucketed chart data |
 
-##### Shortcuts
+---
 
-```
-ip:X.X.X.X        — match sourceIp OR destinationIp (any direction)
-net:10.0.0.0/24   — CIDR filter on source or destination IP
-user:name         — filter by user/username
-hostname:name     — filter by hostname (partial)
-port:N            — filter by destination port
-proto:tcp         — filter by protocol
-hash:MD5orSHA256  — search file hash in log messages
-cve:CVE-2024-XXX  — search CVE identifier in messages
-severity:critical — filter by severity level
-category:malware  — filter by event category
-action:block      — filter by firewall/policy action
-app:nginx         — filter by application in source field
-mitre:T1059       — filter by MITRE ATT&CK technique
-A OR B            — OR keyword search in messages
-A AND B           — AND keyword search (both required)
-last Nh/Nd/Nw/Nm  — relative time range
-today / yesterday — named day range
-this week / this month — named period range
-after/before YYYY-MM-DD — absolute date boundary
-between DATE and DATE   — absolute date range
-```
+##### Eval Expressions
 
-##### ExQL examples
+The `eval` pipe supports a full expression language — all the power, none of the complexity:
 
 ```bash
-# Threat Hunting
-source=firewall action=block last 1h | count by sourceIp | head 20
-cve:CVE-2024 last 7d | count by sourceIp | head 10
-port:22 last 24h | where level = error | count by sourceIp | head 10
-net:10.0.0.0/8 | where level = critical last 4h | timeline
-hash:e99a18c428cb38d5f260853678922e03 last 30d | timeline
+# If/else
+eval risk = if(threatScore > 80, "critical", if(threatScore > 50, "high", "low"))
 
-# Incident Response
-offenses status=open | sort riskScore desc | head 20
-ip:192.168.1.100 last 4h | sort timestamp desc | table timestamp,source,level,message
-mitre:T1059 last 7d | count by user
+# Case statement
+eval score = case(level = "critical", 100, level = "high", 75, level = "medium", 50, true(), 10)
 
-# User Behavior
-blade:profiles | where riskLevel = critical | sort riskScore desc | head 10
-users | where mfaEnabled = false | table email,role,lastLoginAt
-users | where status = locked | table email,loginAttempts
+# Math
+eval combined = (threatScore * 0.7) + (riskScore * 0.3)
 
-# Network & Assets
-assets | where criticality = high | sort lastSeen desc
-assets | where status = inactive | sort lastSeen asc | head 20
+# String concatenation (dot operator)
+eval label = upper(user) . " [" . source . "]"
 
-# Detection Engineering
-rules | where isEnabled = true | sort triggerCount desc | head 20
-rules | where triggerCount = 0 | table name,ruleType,outputSeverity
-playbooks | where failureCount >= 5 | table name,executionCount,successCount,failureCount
+# IP range check
+eval is_internal = cidrmatch("10.0.0.0/8", sourceIp)
 
-# Advanced pipes
-source=auth last 24h | where level = error | extract "user=(\w+)" from message as username | count by username
-last 7d | timechart span=1h count
-source=firewall last 1h | stats avg(threatScore) by source | sort avg_threatScore desc
-ssh OR rdp last 24h | dedup sourceIp | sample 20 | table sourceIp,user,timestamp
-level=error | where message regex "CVE-\d{4}-\d+" | timeline
+# Time functions
+eval age_mins = age_minutes(timestamp)
+eval event_date = strftime("%Y-%m-%d", timestamp)
 ```
+
+**Available functions:** `if()` `case()` `coalesce()` `isnull()` `isnotnull()` · `upper()` `lower()` `trim()` `len()` `substr()` `replace()` `split()` `concat()` · `tonumber()` `tostring()` `typeof()` · `abs()` `round()` `floor()` `ceil()` `sqrt()` `pow()` `log()` `min()` `max()` `mod()` `clamp()` · `cidrmatch()` `ip_to_int()` `is_private_ip()` · `now()` `age()` `age_minutes()` `age_hours()` `age_days()` `strftime()` `dateadd()` `datediff()` · `match()` `like()` · `mvcount()` `mvindex()` `mvjoin()` `mvappend()` `mvdedup()` `mvsort()` · `md5()` `sha256()` `urldecode()` `base64decode()`
+
+---
+
+##### Operators
+
+| Operator | Description |
+|---|---|
+| `=` `!=` | Exact match / not equal |
+| `>` `<` `>=` `<=` | Numeric or date comparison |
+| `contains` | Case-insensitive substring match |
+| `not_contains` | Does not contain substring |
+| `starts_with` | Starts with prefix |
+| `ends_with` | Ends with suffix |
+| `regex` | Case-insensitive regex match |
+| `not_regex` | Does not match regex |
+| `in` | Match any in comma-separated list |
+| `between X and Y` | Inclusive range |
+| `is_null` | Field is null or missing |
+| `is_not_null` | Field has a non-null value |
+| `OR` / `AND` | Keyword boolean logic (`ssh OR rdp last 24h`) |
+
+---
+
+##### ExQL Quick Reference by Use Case
+
+**Threat Hunting**
+```bash
+# Brute force attempts in last hour
+bruteforce last 1h | count by sourceIp | head 10
+
+# Lateral movement by admin users
+lateral user:admin last 7d | count by sourceIp | sort count desc
+
+# C2 beaconing — high-frequency external connections
+c2 last 24h | transaction by sourceIp maxspan=1h | where _tx_count > 50 | head 10
+
+# Tor exit node traffic
+tor last 24h | timeline
+
+# Ransomware indicators
+ransomware last 7d | count by hostname | sort count desc
+
+# Log4Shell exploitation
+cve:CVE-2021-44228 last 30d | count by sourceIp | head 10
+
+# PowerShell encoded command execution
+powershell last 24h | where message contains "EncodedCommand" | table timestamp,sourceIp,user,message
+
+# Pass-the-hash lateral movement
+lateral last 24h | where message contains "NTLM" | count by user | head 10
+```
+
+**Authentication & Identity**
+```bash
+# Failed logins — brute force candidates
+auth failed: last 1h | count by sourceIp | where count > 10 | head 20
+
+# Successful logins after many failures (brute force success)
+auth last 24h | sequence [action=fail] [action=fail] [action=success]
+
+# Admin account activity outside business hours
+admin last 24h | where message contains "logon" | table timestamp,user,sourceIp,message
+
+# Kerberoasting indicators
+kerberos last 24h | where message contains "TGS" | count by user | head 10
+
+# MFA bypass attempts
+saml last 24h | where message contains "bypass" OR message contains "step-up" | timeline
+
+# Privileged escalation events
+privileged last 24h | count by user | sort count desc | head 20
+
+# Service accounts logging in interactively
+auth user:svc_ last 24h | where action = success | table timestamp,user,sourceIp
+```
+
+**Network & Firewall**
+```bash
+# Top blocked source IPs
+blocked: last 24h | count by sourceIp | head 20
+
+# Port scanning detection
+scanning last 1h | count by sourceIp | sort count desc | head 10
+
+# Suspicious DNS — long subdomain chains (DGA / DNS tunnel)
+dns last 24h | where len(message) > 200 | count by sourceIp | head 10
+
+# Outbound traffic to unusual ports
+firewall last 6h | where action = allow | where port != 80 | where port != 443 | count by port | sort count desc | head 20
+
+# Internal-to-internal SMB — lateral movement path
+smb last 24h | count by sourceIp | head 20
+
+# Large data transfers — exfiltration candidates
+exfil last 24h | sort bytes desc | head 20
+
+# RDP from unexpected source
+rdp last 24h | where sourceIp != "10.0.0.0/8" | count by sourceIp | head 10
+```
+
+**Cloud Security**
+```bash
+# AWS IAM privilege escalation
+aws last 24h | where message contains "iam" | where message contains "Policy" | count by user | head 10
+
+# Azure AD impossible travel
+azure last 24h | where message contains "signin" | count by user | head 20
+
+# S3 bucket public access changes
+storage last 7d | where message contains "public" | timeline
+
+# GCP service account key creation
+gcp last 7d | where message contains "ServiceAccount" | where message contains "create" | table timestamp,user,message
+
+# O365 forwarding rule creation (email exfil setup)
+o365 last 30d | where message contains "ForwardingRule" OR message contains "InboxRule" | table timestamp,user,message
+```
+
+**Windows & Endpoint**
+```bash
+# Suspicious scheduled task creation
+scheduled_tasks last 24h | where message contains "Create" | table timestamp,sourceIp,user,message
+
+# Registry run key persistence
+registry last 24h | where message contains "Run" | where message contains "HKLM" | timeline
+
+# WMI abuse for lateral movement
+wmi last 24h | count by sourceIp | sort count desc | head 10
+
+# Sysmon process injection (common technique)
+sysmon last 24h | where message contains "CreateRemoteThread" | table timestamp,sourceIp,user,message
+
+# Cobalt Strike named pipe indicators
+winlog last 24h | where message contains "postex" OR message contains "metsvc" | timeline
+
+# Living off the land — LOLBins
+endpoint last 24h | where message contains "certutil" OR message contains "bitsadmin" | count by user
+```
+
+**Vulnerability & Compliance**
+```bash
+# Critical CVEs in your environment
+vuln last 30d | where message contains "critical" | count by sourceIp | head 20
+
+# Log4Shell across all sources
+cve:CVE-2021-44228 last 90d | count by sourceIp | sort count desc
+
+# PCI compliance events
+compliance last 7d | where message contains "PCI" | count by source | head 10
+
+# Unpatched critical systems
+assets | where criticality = high | where operatingSystem contains "Windows Server 2008" | table name,ipAddress,lastSeen
+```
+
+**User Behavior Analytics**
+```bash
+# High-risk users
+blade:profiles | where riskLevel = critical | sort riskScore desc | head 10
+
+# Users accessing after-hours
+auth last 24h | eval hour = strftime("%H", timestamp) | where hour < "08" OR hour > "18" | count by user | head 10
+
+# Accounts with no MFA
+users | where mfaEnabled = false | table email,role,lastLoginAt
+
+# Inactive admin accounts (not logged in for 30+ days)
+users | where role = admin | where lastLoginAt < "2024-01-01" | table email,lastLoginAt
+
+# Insider threat — large file access
+dlp last 7d | where bytes:>10000000 | count by user | sort count desc | head 10
+```
+
+**Incident Response**
+```bash
+# All activity from a suspect IP
+ip:192.168.1.100 last 7d | sort timestamp asc | table timestamp,source,level,action,message
+
+# Session reconstruction for a user
+auth user:john.doe last 24h | transaction by user maxspan=1h | sort _tx_count desc
+
+# MITRE ATT&CK coverage — T1059 (command execution)
+ttp:T1059 last 30d | count by user | sort count desc
+
+# Kill chain — recon → exploit → lateral
+last 24h | sequence [category=recon] [category=exploit] [category=lateral]
+
+# Alert enrichment with IOC lookup
+alerts last 24h | ioclookup sourceIp | where ioc_threatLevel = critical | timeline
+
+# Evidence timeline for a specific offense
+offense:1042 last 30d | sort timestamp asc | table timestamp,source,user,sourceIp,message
+```
+
+**Analytics & Reporting**
+```bash
+# Threat score distribution by source
+logs last 24h | bin threatScore span=10 as score_range | count by score_range | sort score_range asc
+
+# Event volume heatmap by hour
+logs last 7d | eval hour = strftime("%H", timestamp) | count by hour | sort hour asc
+
+# Top talkers with IOC enrichment
+firewall last 24h | count by sourceIp | head 50 | ioclookup sourceIp
+
+# Composite risk score
+blade:profiles | risk riskScore=0.6 anomalyCount=0.4 as composite | sort composite desc | head 10
+
+# Multi-dimensional event breakdown
+logs last 24h | multistats count, avg(threatScore), max(threatScore) by source, category | sort count desc | head 20
+
+# Weekly comparison
+logs | where timestamp between "2024-01-01" and "2024-01-07" | count by level
+```
+
+---
 
 **API request:**
 ```bash
 curl -X POST /api/exql/execute \
   -H "X-API-Key: exs_xxx" \
   -H "Content-Type: application/json" \
-  -d '{"query": "source=firewall action=block last 1h | count by sourceIp | head 20"}'
+  -d '{"query": "bruteforce last 1h | count by sourceIp | head 20"}'
 ```
 
 ---
@@ -1751,7 +2242,28 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 
 ## Changelog
 
-### v0.8.4 (2026-05-14)
+### v0.9.0 (2026-05-14)
+
+**ExQL v3.3 — 50 virtual sources, 30+ shortcuts, full English natural language queries**
+- **50 virtual sources**: type the attack type or platform name directly — `ssh`, `rdp`, `smb`, `ldap`, `kerberos`, `aws`, `azure`, `gcp`, `o365`, `powershell`, `registry`, `wmi`, `scheduled_tasks`, `tor`, `honeypot`, `bruteforce`, `lateral`, `exfil`, `c2`, `ransomware`, `exploit`, `scanning`, `blocked`, `failed`, `privileged`, `admin`, `compliance`, `mobile`, `ot`, `devops`, `chat`, `backup`, `supply_chain`, and more
+- **30+ field shortcuts**: `host:` `src:` `dst:` `hash:` `file:` `cmd:` `url:` `status:` `method:` `cve:` `family:` `verdict:` `agent:` `sensor:` `tactic:` `technique:` `mitre:` `alert:` `offense:` `bytes:` `since:` `before:`
+- **Standalone severity/action shortcuts**: `high:` `med:` `low:` `crit:` `warn:` `error:` `blocked:` `failed:` `allowed:` `denied:` `success:` — no value needed
+- **Full expression evaluator**: `eval` pipe now supports `if()`, `case()`, `cidrmatch()`, math, string ops, `age_minutes()`, `strftime()`, multi-value functions and 80+ built-in functions
+- **6 new pipes**: `transaction` (session grouping), `sequence` (ordered event patterns), `makeresults` (test data), `multisort` (multi-field sort), `multistats` (multiple aggregates × multiple group keys), `join`
+- **No schema knowledge needed**: queries read like plain English — `lateral user:admin last 7d | count by sourceIp | head 10`
+
+**ExQL v3.2 — expression evaluator and session analytics**
+- Full recursive-descent expression parser wired into `eval` pipe
+- `transaction by field maxspan=5m` — group events into sessions with duration/count
+- `sequence [field=value] [field2=val2]` — find ordered multi-step attack patterns
+- `multistats count, avg(threatScore) by source, category` — multi-dimensional aggregation
+
+**ExQL v3.1 — 26 virtual sources and 19 new pipes**
+- Virtual sources for WAF, DLP, vuln scanners, containers, Windows/Sysmon, Linux, NetFlow, IAM, audit, CDN, API gateway, OSQuery
+- Pipes: `streamstats`, `eventstats`, `mvexpand`, `rex`, `delta`, `accum`, `addtotals`, `transpose`, `ioclookup`, `bin`, `replace`, `coalesce`, `concatv`, `split`, `urldecode`, `base64decode`, `len`, `risk`, `lookup`
+- 185 example queries across 36 categories
+
+### v0.8.4 (2026-05-10)
 
 **ExQL v2.0 — comprehensive query language expansion**
 - **5 new queryable sources**: `assets`/`network`, `rules`/`correlations`, `users`, `playbooks`, `agents` — all with tenant isolation and field whitelisting
@@ -1762,12 +2274,12 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 
 **ExQL Explorer UI — complete redesign**
 - Dark navy design language matching the rest of the platform
-- Query template library: 44 templates organized by category with icons, click-to-load, copy button
+- Query template library organized by category with icons, click-to-load, copy button
 - Row click → expand full JSON record with copy-to-clipboard
 - CSV and JSON export buttons
 - Aggregation results: color-coded multi-bar charts with percentage labels
 - Query history: 30 entries, re-run or load without running, clear all
-- Improved result table: severity/status cells auto-badged, 14-column cap with overflow count, "showing N of total" footer
+- Improved result table: severity/status cells auto-badged, overflow count, "showing N of total" footer
 
 **Role-Based Access Control (RBAC)**
 - Four-tier role hierarchy: `analyst < content_developer < admin < superadmin`
