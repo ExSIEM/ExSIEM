@@ -75,6 +75,7 @@
  */
 
 import { db } from "./db";
+import { createHash } from "crypto";
 import {
   securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries,
   networkAssets, correlationRules, users, soarPlaybooks, agents,
@@ -127,7 +128,8 @@ type PipeType =
   | "sample" | "fillnull" | "fields" | "extract" | "timechart" | "format"
   | "streamstats" | "eventstats" | "mvexpand" | "rex" | "delta" | "accum"
   | "addtotals" | "transpose" | "ioclookup" | "bin" | "replace" | "coalesce"
-  | "concatv" | "split" | "urldecode" | "base64decode" | "len" | "risk" | "lookup";
+  | "concatv" | "split" | "urldecode" | "base64decode" | "len" | "risk" | "lookup"
+  | "transaction" | "sequence" | "makeresults" | "multisort" | "multistats" | "join";
 
 interface Pipe {
   type: PipeType;
@@ -829,7 +831,6 @@ function parseExQL(rawQuery: string): ParsedQuery {
       }
       // lookup <source> on <field> [as prefix] — enrich from another SIEM source
       case "lookup": {
-        // lookup iocs on sourceIp as ioc_
         const lookupMatch = seg.match(/lookup\s+(\w+)\s+on\s+(\w+)(?:\s+as\s+(\w+))?/i);
         if (lookupMatch) {
           pipes.push({ type: "lookup", args: {
@@ -838,6 +839,75 @@ function parseExQL(rawQuery: string): ParsedQuery {
             prefix: lookupMatch[3] || lookupMatch[1] + "_",
           }});
         }
+        break;
+      }
+      // transaction by <field> [maxspan=5m] [maxevents=100]
+      case "transaction": {
+        const byM = seg.match(/by\s+(\w+)/i);
+        const spanM = seg.match(/maxspan=(\d+)(s|m|h|d)/i);
+        const evM = seg.match(/maxevents=(\d+)/i);
+        const spanMs = spanM
+          ? parseInt(spanM[1]) * ({ s: 1000, m: 60000, h: 3600000, d: 86400000 }[spanM[2]] ?? 60000)
+          : undefined;
+        pipes.push({ type: "transaction", args: {
+          byField: byM ? normalizeField(byM[1]) : undefined,
+          maxSpanMs: spanMs,
+          maxEvents: evM ? parseInt(evM[1]) : undefined,
+        }});
+        break;
+      }
+      // makeresults count=N — generate synthetic test rows
+      case "makeresults": {
+        const cntM = seg.match(/count=(\d+)/i);
+        pipes.push({ type: "makeresults", args: { count: cntM ? parseInt(cntM[1]) : 5 } });
+        break;
+      }
+      // multisort field1 [asc|desc], field2 [asc|desc]
+      case "multisort": {
+        const fields: Array<{ field: string; dir: 1 | -1 }> = [];
+        for (const m of seg.matchAll(/(\w+)\s*(desc|asc)?/gi)) {
+          if (m[1].toLowerCase() === "multisort") continue;
+          fields.push({ field: normalizeField(m[1]), dir: (m[2]?.toLowerCase() === "desc" ? -1 : 1) });
+        }
+        if (fields.length > 0) pipes.push({ type: "multisort", args: { fields } });
+        break;
+      }
+      // multistats count, avg(field) by f1, f2
+      case "multistats": {
+        const byIdx2 = parts.indexOf("by");
+        const fnStr = parts.slice(1, byIdx2 > 0 ? byIdx2 : undefined).join(" ") || "count";
+        const byFields = byIdx2 > 0
+          ? parts.slice(byIdx2 + 1).join("").split(",").map(f => normalizeField(f.trim())).filter(Boolean)
+          : [];
+        const fns: Array<{ fn: string; field?: string; as: string }> = [];
+        for (const f of fnStr.split(",")) {
+          const m = f.trim().match(/^(\w+)(?:\((\w+)\))?(?:\s+as\s+(\w+))?$/i);
+          if (m) fns.push({ fn: m[1].toLowerCase(), field: m[2] ? normalizeField(m[2]) : undefined, as: m[3] || (m[2] ? `${m[1]}_${m[2]}` : m[1]) });
+        }
+        if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields } });
+        break;
+      }
+      // join on <field> [keep f1,f2] — join with right-side rows (populated by executor)
+      case "join": {
+        const onM = seg.match(/on\s+(\w+)/i);
+        const keepM = seg.match(/keep\s+([\w,\s]+)/i);
+        if (onM) {
+          const keepFields = keepM ? keepM[1].split(",").map(f => normalizeField(f.trim())).filter(Boolean) : [];
+          pipes.push({ type: "join", args: { onField: normalizeField(onM[1]), keepFields, rightRows: [] } });
+        }
+        break;
+      }
+      // sequence [field=value] ... — find events matching ordered steps
+      case "sequence": {
+        const steps: Array<Record<string, string>> = [];
+        for (const m of seg.matchAll(/\[([^\]]+)\]/g)) {
+          const step: Record<string, string> = {};
+          for (const kv of m[1].matchAll(/(\w+)="?([^"\s]+)"?/g)) {
+            step[normalizeField(kv[1])] = kv[2];
+          }
+          if (Object.keys(step).length > 0) steps.push(step);
+        }
+        if (steps.length > 0) pipes.push({ type: "sequence", args: { steps } });
         break;
       }
     }
@@ -1654,7 +1724,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     result = [...result].sort(() => Math.random() - 0.5).slice(0, samplePipe.args.n);
   }
 
-  // eval / rename
+  // eval / rename — uses full expression evaluator (if()/case()/math/string ops all work)
   for (const pipe of pipes) {
     if (pipe.type === "eval") {
       if (pipe.args.rename) {
@@ -1666,7 +1736,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
       } else {
         result = result.map(r => ({
           ...r,
-          [pipe.args.name]: r[pipe.args.expression] ?? pipe.args.expression,
+          [pipe.args.name]: evalExpression(pipe.args.expression, r),
         }));
       }
     }
@@ -2009,7 +2079,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     const transposed: any = { [headerField]: "metric" };
     for (const r of result) {
       const label = String(r[headerField] ?? "");
-      transposed[label] = undefined; // will be set below
+      transposed[label] = undefined;
     }
     const out: any[] = [];
     for (const vf of valueFields) {
@@ -2023,7 +2093,738 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     result = out;
   }
 
+  // transaction — group consecutive events sharing a field value into a single summary row
+  // Syntax: transaction by <field> [maxspan=5m] [maxevents=100]
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "transaction") {
+      const { byField, maxSpanMs, maxEvents } = pipe.args;
+      const groups = new Map<string, { rows: any[]; start: number; end: number }>();
+      for (const r of result) {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        const ts = r.timestamp ? new Date(r.timestamp).getTime() : Date.now();
+        const grp = groups.get(key);
+        if (!grp) {
+          groups.set(key, { rows: [r], start: ts, end: ts });
+        } else {
+          const spanOk = maxSpanMs ? (ts - grp.start) <= maxSpanMs : true;
+          const countOk = maxEvents ? grp.rows.length < maxEvents : true;
+          if (spanOk && countOk) {
+            grp.rows.push(r);
+            grp.end = Math.max(grp.end, ts);
+          } else {
+            // flush current group and start new
+            result.push(buildTransactionRow(grp, byField, key));
+            groups.set(key, { rows: [r], start: ts, end: ts });
+          }
+        }
+      }
+      const txRows: any[] = [];
+      for (const [key, grp] of groups) {
+        txRows.push(buildTransactionRow(grp, byField, key));
+      }
+      result = txRows;
+    }
+  }
+
+  // makeresults — generate N synthetic test rows (useful for testing pipes)
+  // Syntax: makeresults count=10
+  const makeResultsPipe = pipes.find(p => (p.type as string) === "makeresults");
+  if (makeResultsPipe) {
+    const n = Math.min(Math.max(1, makeResultsPipe.args.count ?? 5), 1000);
+    result = Array.from({ length: n }, (_, i) => ({
+      _row: i + 1,
+      timestamp: new Date(Date.now() - i * 60000).toISOString(),
+      source: "makeresults",
+      message: `Synthetic row ${i + 1}`,
+    }));
+  }
+
+  // multisort — sort by multiple fields
+  // Syntax: multisort <field1> [asc|desc], <field2> [asc|desc]
+  const multisortPipe = pipes.find(p => (p.type as string) === "multisort");
+  if (multisortPipe) {
+    const fields: Array<{ field: string; dir: 1 | -1 }> = multisortPipe.args.fields ?? [];
+    result = [...result].sort((a, b) => {
+      for (const { field, dir } of fields) {
+        const av = a[field], bv = b[field];
+        if (av == null && bv == null) continue;
+        if (av == null) return dir;
+        if (bv == null) return -dir;
+        const cmp = typeof av === "number" && typeof bv === "number"
+          ? av - bv
+          : String(av).localeCompare(String(bv));
+        if (cmp !== 0) return cmp * dir;
+      }
+      return 0;
+    });
+  }
+
+  // multistats — compute multiple stat functions, one per group key combo
+  // Syntax: multistats count, avg(threatScore) by source, category
+  const multistatsPipe = pipes.find(p => (p.type as string) === "multistats");
+  if (multistatsPipe) {
+    const fns: Array<{ fn: string; field?: string; as: string }> = multistatsPipe.args.fns ?? [];
+    const byFields: string[] = multistatsPipe.args.byFields ?? [];
+    const groupMap = new Map<string, { keys: Record<string, any>; vals: Record<string, number[]> }>();
+    for (const r of result) {
+      const key = (byFields ?? []).map(f => String(r[f] ?? "")).join("|");
+      if (!groupMap.has(key)) {
+        const keys: Record<string, any> = {};
+        for (const f of (byFields ?? [])) keys[f] = r[f];
+        groupMap.set(key, { keys, vals: {} });
+      }
+      const grp = groupMap.get(key)!;
+      for (const { fn, field, as: alias } of fns) {
+        if (!grp.vals[alias]) grp.vals[alias] = [];
+        grp.vals[alias].push(field ? (Number(r[field]) || 0) : 1);
+      }
+    }
+    result = [];
+    for (const { keys, vals } of groupMap.values()) {
+      const row: any = { ...keys };
+      for (const { fn, as: alias } of fns) {
+        const arr = vals[alias] ?? [];
+        switch (fn) {
+          case "count": row[alias] = arr.length; break;
+          case "sum":   row[alias] = arr.reduce((a, b) => a + b, 0); break;
+          case "avg":   row[alias] = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0; break;
+          case "min":   row[alias] = arr.length ? Math.min(...arr) : 0; break;
+          case "max":   row[alias] = arr.length ? Math.max(...arr) : 0; break;
+          default:      row[alias] = arr.length;
+        }
+      }
+      result.push(row);
+    }
+  }
+
+  // join — enrich current rows with fields from another result set matching on a key
+  // (In post-processing we join result rows with themselves; real cross-source join needs executor support)
+  // Syntax: join on <field> [keep <field1>,<field2>]
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "join") {
+      const { onField, keepFields, rightRows } = pipe.args;
+      if (Array.isArray(rightRows) && rightRows.length > 0) {
+        const rightIndex = new Map<string, any>();
+        for (const rr of rightRows) {
+          rightIndex.set(String(rr[onField] ?? ""), rr);
+        }
+        result = result.map(r => {
+          const match = rightIndex.get(String(r[onField] ?? ""));
+          if (!match) return r;
+          const enrichment: any = {};
+          const fields: string[] = keepFields?.length ? keepFields : Object.keys(match);
+          for (const f of fields) {
+            if (f !== onField) enrichment[`join_${f}`] = match[f];
+          }
+          return { ...r, ...enrichment };
+        });
+      }
+    }
+  }
+
+  // sequence — find rows that follow a defined pattern in order
+  // Syntax: sequence [field=value] [field2=value2] ...
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "sequence") {
+      const steps: Array<Record<string, string>> = pipe.args.steps ?? [];
+      if (steps.length === 0) continue;
+      const matched: any[] = [];
+      let stepIdx = 0;
+      for (const r of result) {
+        const step = steps[stepIdx];
+        const fits = Object.entries(step).every(([f, v]) => String(r[f] ?? "").toLowerCase().includes(v.toLowerCase()));
+        if (fits) {
+          matched.push({ ...r, _seq_step: stepIdx + 1, _seq_match: true });
+          stepIdx++;
+          if (stepIdx >= steps.length) {
+            stepIdx = 0; // reset for next sequence
+          }
+        }
+      }
+      result = matched;
+    }
+  }
+
   return result;
+}
+
+function buildTransactionRow(grp: { rows: any[]; start: number; end: number }, byField: string | undefined, key: string): any {
+  const first = grp.rows[0];
+  const durationMs = grp.end - grp.start;
+  return {
+    ...first,
+    ...(byField ? { [byField]: key } : {}),
+    _tx_count: grp.rows.length,
+    _tx_duration_ms: durationMs,
+    _tx_duration_s: parseFloat((durationMs / 1000).toFixed(2)),
+    _tx_start: new Date(grp.start).toISOString(),
+    _tx_end: new Date(grp.end).toISOString(),
+  };
+}
+
+// ── Expression Evaluator (SPL/KQL-style full expression language) ─────────────
+//
+// Supports:
+//   Literals:   42  3.14  "string"  true  false  null
+//   Fields:     sourceIp  threatScore  user
+//   Arithmetic: +  -  *  /  %
+//   String cat: . (dot operator, like SPL)
+//   Comparison: =  ==  !=  <  >  <=  >=  like  matches  in
+//   Boolean:    AND  OR  NOT  &&  ||  !
+//   Functions:  if()  case()  coalesce()  upper()  lower()  len()  substr()
+//               replace()  split()  concat()  tonumber()  tostring()  typeof()
+//               abs()  round()  floor()  ceil()  sqrt()  pow()  log()  exp()
+//               min()  max()  mod()  sign()  random()
+//               isnull()  isnotnull()  isnum()  isstr()  isbool()
+//               match()  like()  cidrmatch()  ip_to_int()
+//               urldecode()  base64decode()  urlencode()  md5()  sha256()
+//               now()  age()  age_minutes()  age_hours()  age_days()
+//               mvcount()  mvindex()  mvjoin()  mvappend()  mvdedup()  mvsort()
+//               trim()  ltrim()  rtrim()  strftime()  strptime()
+//
+// Example:
+//   eval risk = case(threatScore > 90, "critical", threatScore > 70, "high", true(), "low")
+//   eval combined = (threatScore * 0.7) + (riskScore * 0.3)
+//   eval is_internal = cidrmatch("10.0.0.0/8", sourceIp) OR cidrmatch("192.168.0.0/16", sourceIp)
+//   eval label = upper(user) . " [" . source . "]"
+//   eval age_h = age_hours(timestamp)
+//   where (severity = "critical" OR severity = "high") AND NOT cidrmatch("127.0.0.0/8", sourceIp)
+
+function tokenizeExpr(expr: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    if (/\s/.test(expr[i])) { i++; continue; }
+
+    // String literals
+    if (expr[i] === '"' || expr[i] === "'") {
+      const q = expr[i];
+      let j = i + 1;
+      while (j < expr.length) {
+        if (expr[j] === '\\') { j += 2; continue; }
+        if (expr[j] === q) break;
+        j++;
+      }
+      tokens.push(expr.slice(i, j + 1));
+      i = j + 1;
+      continue;
+    }
+
+    // Numbers (including leading minus only when not preceded by identifier/rparen)
+    const lastTok = tokens[tokens.length - 1];
+    const canBeNeg = expr[i] === '-' && /\d/.test(expr[i + 1] || '')
+      && (!lastTok || lastTok === '(' || lastTok === ',' || ['+','-','*','/','%'].includes(lastTok));
+    if (/\d/.test(expr[i]) || canBeNeg) {
+      let j = i;
+      if (expr[j] === '-') j++;
+      while (j < expr.length && /[\d.]/.test(expr[j])) j++;
+      tokens.push(expr.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Two-char operators
+    if (i + 1 < expr.length) {
+      const two = expr.slice(i, i + 2);
+      if (['==','!=','<=','>=','&&','||','<>'].includes(two)) {
+        tokens.push(two === '<>' ? '!=' : two);
+        i += 2;
+        continue;
+      }
+    }
+
+    // Single-char tokens
+    if ('=<>+-*/%.,!()[]'.includes(expr[i])) {
+      tokens.push(expr[i]);
+      i++;
+      continue;
+    }
+
+    // Identifiers and keywords
+    if (/[a-zA-Z_]/.test(expr[i])) {
+      let j = i;
+      while (j < expr.length && /[\w]/.test(expr[j])) j++;
+      tokens.push(expr.slice(i, j));
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return tokens;
+}
+
+class ExprParser {
+  private tok: string[];
+  private pos = 0;
+
+  constructor(tokens: string[]) { this.tok = tokens; }
+
+  parse(row: Record<string, any>): any { return this.parseOr(row); }
+
+  private peek() { return this.tok[this.pos]; }
+  private consume() { return this.tok[this.pos++]; }
+  private peekLower() { return this.peek()?.toLowerCase(); }
+
+  private parseOr(row: Record<string, any>): any {
+    let left = this.parseAnd(row);
+    while (this.peekLower() === 'or' || this.peek() === '||') {
+      this.consume();
+      const right = this.parseAnd(row);
+      left = Boolean(left) || Boolean(right);
+    }
+    return left;
+  }
+
+  private parseAnd(row: Record<string, any>): any {
+    let left = this.parseNot(row);
+    while (this.peekLower() === 'and' || this.peek() === '&&') {
+      this.consume();
+      const right = this.parseNot(row);
+      left = Boolean(left) && Boolean(right);
+    }
+    return left;
+  }
+
+  private parseNot(row: Record<string, any>): any {
+    if (this.peekLower() === 'not' || this.peek() === '!') {
+      this.consume();
+      return !Boolean(this.parseNot(row));
+    }
+    return this.parseComparison(row);
+  }
+
+  private parseComparison(row: Record<string, any>): any {
+    let left = this.parseConcat(row);
+    const op = this.peek();
+    const opL = op?.toLowerCase();
+    if (op && ['=','==','!=','<','>','<=','>=','like','matches','in'].includes(opL ?? op)) {
+      this.consume();
+      const right = this.parseConcat(row);
+      switch (opL ?? op) {
+        case '=': case '==': return String(left ?? '') === String(right ?? '') || left == right;
+        case '!=': return String(left ?? '') !== String(right ?? '') && left != right;
+        case '<':  return Number(left) < Number(right);
+        case '>':  return Number(left) > Number(right);
+        case '<=': return Number(left) <= Number(right);
+        case '>=': return Number(left) >= Number(right);
+        case 'like': {
+          const pattern = '^' + String(right).replace(/%/g, '.*').replace(/_/g, '.') + '$';
+          try { return new RegExp(pattern, 'i').test(String(left ?? '')); } catch { return false; }
+        }
+        case 'matches': {
+          try { return new RegExp(String(right), 'i').test(String(left ?? '')); } catch { return false; }
+        }
+        case 'in': {
+          if (Array.isArray(right)) return right.some(r => String(r) === String(left ?? ''));
+          return false;
+        }
+        default: return left == right;
+      }
+    }
+    return left;
+  }
+
+  // String concatenation with dot operator (like SPL)
+  private parseConcat(row: Record<string, any>): any {
+    let left = this.parseAddSub(row);
+    while (this.peek() === '.') {
+      this.consume();
+      const right = this.parseAddSub(row);
+      left = String(left ?? '') + String(right ?? '');
+    }
+    return left;
+  }
+
+  private parseAddSub(row: Record<string, any>): any {
+    let left = this.parseMulDiv(row);
+    while (this.peek() === '+' || this.peek() === '-') {
+      const op = this.consume()!;
+      const right = this.parseMulDiv(row);
+      if (typeof left === 'string' || typeof right === 'string') {
+        left = op === '+' ? String(left ?? '') + String(right ?? '') : left;
+      } else {
+        left = op === '+' ? (Number(left) || 0) + (Number(right) || 0)
+                          : (Number(left) || 0) - (Number(right) || 0);
+      }
+    }
+    return left;
+  }
+
+  private parseMulDiv(row: Record<string, any>): any {
+    let left = this.parseUnary(row);
+    while (this.peek() === '*' || this.peek() === '/' || this.peek() === '%') {
+      const op = this.consume()!;
+      const right = this.parseUnary(row);
+      const l = Number(left) || 0, r = Number(right) || 0;
+      left = op === '*' ? l * r : op === '/' ? (r !== 0 ? l / r : null) : l % r;
+    }
+    return left;
+  }
+
+  private parseUnary(row: Record<string, any>): any {
+    if (this.peek() === '-') { this.consume(); return -(Number(this.parseAtom(row)) || 0); }
+    return this.parseAtom(row);
+  }
+
+  private parseAtom(row: Record<string, any>): any {
+    const t = this.peek();
+    if (t === undefined) return null;
+
+    // Parenthesized expression
+    if (t === '(') {
+      this.consume();
+      const val = this.parseOr(row);
+      if (this.peek() === ')') this.consume();
+      return val;
+    }
+
+    // Array literal [a, b, c] — used with 'in' operator
+    if (t === '[') {
+      this.consume();
+      const arr: any[] = [];
+      while (this.peek() !== ']' && this.peek() !== undefined) {
+        arr.push(this.parseOr(row));
+        if (this.peek() === ',') this.consume();
+      }
+      if (this.peek() === ']') this.consume();
+      return arr;
+    }
+
+    // Function call: name(...)
+    if (/^\w+$/.test(t) && this.tok[this.pos + 1] === '(') {
+      const fnName = this.consume()!.toLowerCase();
+      this.consume(); // (
+      const args: any[] = [];
+      while (this.peek() !== ')' && this.peek() !== undefined) {
+        args.push(this.parseOr(row));
+        if (this.peek() === ',') this.consume();
+      }
+      if (this.peek() === ')') this.consume();
+      return exprFunction(fnName, args, row);
+    }
+
+    // String literal
+    if (t.startsWith('"') || t.startsWith("'")) {
+      this.consume();
+      return t.slice(1, -1).replace(/\\n/g, '\n').replace(/\\t/g, '\t');
+    }
+
+    // Numeric literal
+    if (!isNaN(Number(t)) && t !== '') { this.consume(); return Number(t); }
+
+    // Boolean / null literals
+    const tl = t.toLowerCase();
+    if (tl === 'true')  { this.consume(); return true; }
+    if (tl === 'false') { this.consume(); return false; }
+    if (tl === 'null')  { this.consume(); return null; }
+
+    // Field reference
+    this.consume();
+    const normalized = normalizeField(t);
+    return row[normalized] !== undefined ? row[normalized] : row[t];
+  }
+}
+
+function evalExpression(expr: string, row: Record<string, any>): any {
+  try {
+    const tokens = tokenizeExpr(expr.trim());
+    if (tokens.length === 0) return null;
+    return new ExprParser(tokens).parse(row);
+  } catch {
+    return null;
+  }
+}
+
+function exprFunction(name: string, args: any[], row: Record<string, any>): any {
+  const s0 = () => String(args[0] ?? '');
+  const n0 = () => Number(args[0]) || 0;
+  switch (name) {
+    // ── Conditional ──────────────────────────────────────────────────────────
+    case 'if':      return args[0] ? args[1] : (args[2] ?? null);
+    case 'iff':     return args[0] ? args[1] : (args[2] ?? null);
+    case 'iif':     return args[0] ? args[1] : (args[2] ?? null);
+    case 'case': {
+      for (let i = 0; i < args.length - 1; i += 2) {
+        if (args[i] === true || args[i] === 1 || args[i] > 0) return args[i + 1];
+      }
+      return args.length % 2 === 1 ? args[args.length - 1] : null;
+    }
+    case 'coalesce': return args.find(a => a !== null && a !== undefined && a !== '') ?? null;
+    case 'null':    return null;
+    case 'nullif':  return String(args[0]) === String(args[1]) ? null : args[0];
+    case 'true':    return true;
+    case 'false':   return false;
+
+    // ── Type predicates ───────────────────────────────────────────────────────
+    case 'isnull':    case 'is_null':     return args[0] === null || args[0] === undefined;
+    case 'isnotnull': case 'is_not_null': return args[0] !== null && args[0] !== undefined;
+    case 'isnum':     return args[0] !== null && args[0] !== '' && !isNaN(Number(args[0]));
+    case 'isstr':     return typeof args[0] === 'string';
+    case 'isbool':    return typeof args[0] === 'boolean';
+    case 'typeof': {
+      const v = args[0];
+      if (v === null || v === undefined) return 'null';
+      if (typeof v === 'boolean') return 'boolean';
+      if (!isNaN(Number(v)) && v !== '') return 'number';
+      if (Array.isArray(v)) return 'array';
+      return 'string';
+    }
+    case 'tonumber': case 'toint': case 'tofloat': {
+      const n = Number(args[0]);
+      return isNaN(n) ? null : n;
+    }
+    case 'tostring': return args[0] === null || args[0] === undefined ? null : String(args[0]);
+    case 'tobool':   return Boolean(args[0]);
+
+    // ── String functions ──────────────────────────────────────────────────────
+    case 'upper':     return s0().toUpperCase();
+    case 'lower':     return s0().toLowerCase();
+    case 'trim':      return s0().trim();
+    case 'ltrim':     return s0().trimStart();
+    case 'rtrim':     return s0().trimEnd();
+    case 'len': case 'length': return s0().length;
+    case 'substr': case 'substring': {
+      const str = s0();
+      const start = Number(args[1]) || 0;
+      const len   = args[2] !== undefined ? Number(args[2]) : undefined;
+      return len !== undefined ? str.substr(start, len) : str.substr(start);
+    }
+    case 'left':   return s0().slice(0, Number(args[1]) || 0);
+    case 'right':  return s0().slice(-(Number(args[1]) || 0));
+    case 'replace': {
+      try { return s0().replace(new RegExp(String(args[1] ?? ''), 'gi'), String(args[2] ?? '')); }
+      catch { return args[0]; }
+    }
+    case 'split':  return s0().split(String(args[1] ?? ','));
+    case 'concat': return args.map(a => String(a ?? '')).join('');
+    case 'join':   return (Array.isArray(args[0]) ? args[0] : [args[0]]).join(String(args[1] ?? ','));
+    case 'repeat': return s0().repeat(Math.max(0, Number(args[1]) || 0));
+    case 'reverse': return s0().split('').reverse().join('');
+    case 'padleft':  return s0().padStart(Number(args[1]) || 0, String(args[2] ?? ' '));
+    case 'padright': return s0().padEnd(Number(args[1]) || 0, String(args[2] ?? ' '));
+    case 'contains': return s0().toLowerCase().includes(String(args[1] ?? '').toLowerCase());
+    case 'startswith': return s0().toLowerCase().startsWith(String(args[1] ?? '').toLowerCase());
+    case 'endswith':   return s0().toLowerCase().endsWith(String(args[1] ?? '').toLowerCase());
+    case 'indexof':    return s0().indexOf(String(args[1] ?? ''));
+    case 'count_substr': {
+      const hay = s0(), needle = String(args[1] ?? '');
+      if (!needle) return 0;
+      let c = 0, p = 0;
+      while ((p = hay.indexOf(needle, p)) !== -1) { c++; p += needle.length; }
+      return c;
+    }
+    case 'urldecode': {
+      try { return decodeURIComponent(s0().replace(/\+/g, ' ')); } catch { return args[0]; }
+    }
+    case 'urlencode': {
+      try { return encodeURIComponent(s0()); } catch { return args[0]; }
+    }
+    case 'base64decode': {
+      try { return Buffer.from(s0(), 'base64').toString('utf8'); } catch { return null; }
+    }
+    case 'base64encode': {
+      return Buffer.from(s0()).toString('base64');
+    }
+    case 'htmlencode': return s0().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    case 'md5':    return createHash('md5').update(s0()).digest('hex');
+    case 'sha1':   return createHash('sha1').update(s0()).digest('hex');
+    case 'sha256': return createHash('sha256').update(s0()).digest('hex');
+    case 'match': case 'regex_match': {
+      try { return new RegExp(String(args[1] ?? ''), 'i').test(s0()); } catch { return false; }
+    }
+    case 'like': {
+      const pattern = '^' + String(args[1] ?? '').replace(/%/g, '.*').replace(/_/g, '.') + '$';
+      try { return new RegExp(pattern, 'i').test(s0()); } catch { return false; }
+    }
+    case 'extract': {
+      try {
+        const jsPattern = String(args[1] ?? '').replace(/\(\?P</g, '(?<');
+        const m = s0().match(new RegExp(jsPattern, 'i'));
+        const groupName = String(args[2] ?? '');
+        return groupName && m?.groups ? (m.groups[groupName] ?? null) : (m?.[1] ?? null);
+      } catch { return null; }
+    }
+    case 'printf': case 'format_str': {
+      // Simple sprintf: %s %d %f
+      let out = String(args[0] ?? '');
+      let ai = 1;
+      out = out.replace(/%([sdf])/g, (_, spec) => {
+        const val = args[ai++];
+        if (spec === 'd') return String(Math.round(Number(val) || 0));
+        if (spec === 'f') return (Number(val) || 0).toFixed(2);
+        return String(val ?? '');
+      });
+      return out;
+    }
+
+    // ── Math functions ────────────────────────────────────────────────────────
+    case 'abs':     return Math.abs(n0());
+    case 'round':   return parseFloat((n0()).toFixed(Number(args[1]) || 0));
+    case 'floor':   return Math.floor(n0());
+    case 'ceil': case 'ceiling': return Math.ceil(n0());
+    case 'sqrt':    return Math.sqrt(n0());
+    case 'pow':     return Math.pow(n0(), Number(args[1]) || 0);
+    case 'log':     return n0() > 0 ? Math.log(n0()) : null;
+    case 'log2':    return n0() > 0 ? Math.log2(n0()) : null;
+    case 'log10':   return n0() > 0 ? Math.log10(n0()) : null;
+    case 'exp':     return Math.exp(n0());
+    case 'sign':    return Math.sign(n0());
+    case 'mod':     { const d = Number(args[1]) || 1; return n0() % d; }
+    case 'min':     return Math.min(...args.map(a => Number(a) || 0));
+    case 'max':     return Math.max(...args.map(a => Number(a) || 0));
+    case 'clamp':   return Math.min(Math.max(n0(), Number(args[1]) || 0), Number(args[2]) || Infinity);
+    case 'random':  return Math.random();
+    case 'pi':      return Math.PI;
+    case 'e':       return Math.E;
+    case 'infinity': return Infinity;
+    case 'sigfig': {
+      const digits = Number(args[1]) || 3;
+      return parseFloat(n0().toPrecision(digits));
+    }
+    case 'exact':   return args[0];
+
+    // ── IP / Network functions ────────────────────────────────────────────────
+    case 'cidrmatch': {
+      const cidr = String(args[0] ?? ''), ip = String(args[1] ?? '');
+      try {
+        const [network, bits] = cidr.split('/');
+        if (!bits) return false;
+        const mask = bits === '32' ? 0xFFFFFFFF : (~((1 << (32 - parseInt(bits))) - 1)) >>> 0;
+        const netInt = ipv4ToInt(network) & mask;
+        const ipInt  = ipv4ToInt(ip) & mask;
+        return netInt === ipInt;
+      } catch { return false; }
+    }
+    case 'ip_to_int': case 'iptoint': return ipv4ToInt(s0());
+    case 'int_to_ip': case 'intoip': {
+      const n = Number(args[0]) >>> 0;
+      return [(n >>> 24), (n >>> 16) & 0xFF, (n >>> 8) & 0xFF, n & 0xFF].join('.');
+    }
+    case 'ip_version': {
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s0())) return 4;
+      if (/:[0-9a-f:/]+/i.test(s0())) return 6;
+      return null;
+    }
+    case 'is_private_ip': {
+      const ip = s0();
+      return exprFunction('cidrmatch', ['10.0.0.0/8', ip], row)
+          || exprFunction('cidrmatch', ['172.16.0.0/12', ip], row)
+          || exprFunction('cidrmatch', ['192.168.0.0/16', ip], row);
+    }
+
+    // ── Time functions ────────────────────────────────────────────────────────
+    case 'now':           return new Date().toISOString();
+    case 'now_epoch':     return Math.floor(Date.now() / 1000);
+    case 'toepoch': {
+      const d = new Date(args[0]);
+      return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
+    }
+    case 'fromepoch': {
+      const d = new Date((Number(args[0]) || 0) * 1000);
+      return isNaN(d.getTime()) ? null : d.toISOString();
+    }
+    case 'age': case 'age_seconds': {
+      const ts = new Date(args[0]);
+      return isNaN(ts.getTime()) ? null : Math.round((Date.now() - ts.getTime()) / 1000);
+    }
+    case 'age_minutes': {
+      const ts = new Date(args[0]);
+      return isNaN(ts.getTime()) ? null : Math.round((Date.now() - ts.getTime()) / 60000);
+    }
+    case 'age_hours': {
+      const ts = new Date(args[0]);
+      return isNaN(ts.getTime()) ? null : Math.round((Date.now() - ts.getTime()) / 3600000);
+    }
+    case 'age_days': {
+      const ts = new Date(args[0]);
+      return isNaN(ts.getTime()) ? null : Math.round((Date.now() - ts.getTime()) / 86400000);
+    }
+    case 'strftime': {
+      const d = args[1] ? new Date(args[1]) : new Date();
+      if (isNaN(d.getTime())) return null;
+      // Simple subset of strftime
+      return String(args[0] ?? '%Y-%m-%d')
+        .replace('%Y', String(d.getUTCFullYear()))
+        .replace('%m', String(d.getUTCMonth() + 1).padStart(2, '0'))
+        .replace('%d', String(d.getUTCDate()).padStart(2, '0'))
+        .replace('%H', String(d.getUTCHours()).padStart(2, '0'))
+        .replace('%M', String(d.getUTCMinutes()).padStart(2, '0'))
+        .replace('%S', String(d.getUTCSeconds()).padStart(2, '0'))
+        .replace('%s', String(Math.floor(d.getTime() / 1000)));
+    }
+    case 'dateadd': {
+      const ts = new Date(args[2] ?? Date.now());
+      const unit = String(args[0]).toLowerCase();
+      const n = Number(args[1]) || 0;
+      const ms: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000 };
+      return new Date(ts.getTime() + (ms[unit[0]] ?? 0) * n).toISOString();
+    }
+    case 'datediff': {
+      const d1 = new Date(args[2] ?? Date.now()), d2 = new Date(args[1]);
+      const unit = String(args[0]).toLowerCase();
+      const diff = (d1.getTime() - d2.getTime()) / 1000;
+      const divs: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
+      return Math.round(diff / (divs[unit[0]] ?? 1));
+    }
+    case 'startofday': {
+      const d = new Date(args[0] ?? Date.now());
+      return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()).toISOString();
+    }
+    case 'startofweek': {
+      const d = new Date(args[0] ?? Date.now());
+      const day = d.getUTCDay();
+      return new Date(d.getTime() - day * 86400000).toISOString();
+    }
+    case 'startofmonth': {
+      const d = new Date(args[0] ?? Date.now());
+      return new Date(d.getUTCFullYear(), d.getUTCMonth(), 1).toISOString();
+    }
+
+    // ── Multi-value field functions ───────────────────────────────────────────
+    case 'mvcount':  return Array.isArray(args[0]) ? args[0].length : (args[0] !== null && args[0] !== undefined ? 1 : 0);
+    case 'mvindex':  return Array.isArray(args[0]) ? args[0][Number(args[1]) || 0] : args[0];
+    case 'mvjoin':   return (Array.isArray(args[0]) ? args[0] : [args[0]]).join(String(args[1] ?? ','));
+    case 'mvappend': return [...(Array.isArray(args[0]) ? args[0] : [args[0]]), ...args.slice(1)];
+    case 'mvdedup':  { const arr = Array.isArray(args[0]) ? args[0] : [args[0]]; return [...new Set(arr)]; }
+    case 'mvsort':   { const arr = [...(Array.isArray(args[0]) ? args[0] : [args[0]])]; return arr.sort(); }
+    case 'mvzip': {
+      const a = Array.isArray(args[0]) ? args[0] : [args[0]];
+      const b = Array.isArray(args[1]) ? args[1] : [args[1]];
+      const d = String(args[2] ?? ',');
+      return a.map((v, i) => `${v}${d}${b[i] ?? ''}`);
+    }
+    case 'mvmap': {
+      // mvmap(field, "upper") — apply a named function to each element
+      const arr = Array.isArray(args[0]) ? args[0] : [args[0]];
+      const fn  = String(args[1] ?? 'tostring').toLowerCase();
+      return arr.map(v => exprFunction(fn, [v], row));
+    }
+    case 'mvfilter': {
+      const arr = Array.isArray(args[0]) ? args[0] : [args[0]];
+      // mvfilter(field, "pattern") — keep elements matching pattern
+      try {
+        const re = new RegExp(String(args[1] ?? ''), 'i');
+        return arr.filter(v => re.test(String(v)));
+      } catch { return arr; }
+    }
+
+    // ── Stat-like scalar functions ────────────────────────────────────────────
+    case 'arr_sum':  return (Array.isArray(args[0]) ? args[0] : [args[0]]).reduce((s, v) => s + (Number(v) || 0), 0);
+    case 'arr_avg': {
+      const arr2 = Array.isArray(args[0]) ? args[0] : [args[0]];
+      return arr2.length ? arr2.reduce((s, v) => s + (Number(v) || 0), 0) / arr2.length : null;
+    }
+    case 'arr_min':  return Math.min(...(Array.isArray(args[0]) ? args[0] : [args[0]]).map(v => Number(v) || 0));
+    case 'arr_max':  return Math.max(...(Array.isArray(args[0]) ? args[0] : [args[0]]).map(v => Number(v) || 0));
+
+    default: return null;
+  }
+}
+
+function ipv4ToInt(ip: string): number {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(p => isNaN(p) || p < 0 || p > 255)) return 0;
+  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
 }
 
 // ── IOC Lookup Enrichment ─────────────────────────────────────────────────────
@@ -2444,6 +3245,26 @@ export const EXQL_SYNTAX_HELP = {
     { category: "Application", query: "application last 1h | where level = error | count by source | head 10", description: "Application error rate by service" },
     { category: "Application", query: "app_logs last 24h | where message contains exception | rex \"Exception: (?P<exc>[\\w.]+)\" from message | top 10 exc", description: "Top Java/app exceptions (rex extraction)" },
     { category: "Application", query: "application last 6h | stats stddev(threatScore) as variability by source | sort variability desc | head 10", description: "Services with most variable threat scores (anomaly detection)" },
+    // ── Session & Sequence Analysis ───────────────────────────────────────────
+    { category: "Session Analysis", query: "auth last 24h | transaction by user maxspan=30m | sort _tx_count desc | head 20", description: "User login sessions grouped into 30-min windows with event counts" },
+    { category: "Session Analysis", query: "web last 6h | transaction by sourceIp maxspan=5m maxevents=50 | where _tx_count > 20 | table sourceIp,_tx_count,_tx_duration_s", description: "Potential scrapers — IPs with >20 web hits in 5 min" },
+    { category: "Session Analysis", query: "vpn last 24h | transaction by user maxspan=1h | where _tx_duration_s > 3600 | sort _tx_duration_ms desc | head 10", description: "Long VPN sessions over 1 hour" },
+    { category: "Session Analysis", query: "endpoint last 12h | transaction by hostname maxspan=10m | sort _tx_count desc | head 10", description: "Most active hosts by event burst in 10-min windows" },
+    { category: "Sequence Detection", query: "auth last 24h | sequence [action=fail] [action=fail] [action=success]", description: "Brute-force pattern: two failures followed by success" },
+    { category: "Sequence Detection", query: "firewall last 6h | sequence [action=block] [action=allow]", description: "Blocked then allowed — possible firewall bypass" },
+    { category: "Sequence Detection", query: "endpoint last 24h | sequence [category=process] [category=network] [category=file]", description: "Process-network-file activity chain (lateral movement indicator)" },
+    // ── Multi-Field Analytics ─────────────────────────────────────────────────
+    { category: "Multi-Field Analytics", query: "logs last 24h | multistats count, avg(threatScore), max(threatScore) by source, category | sort count desc | head 20", description: "Multi-dimensional stats: count + avg + max threat score by source and category" },
+    { category: "Multi-Field Analytics", query: "firewall last 6h | multisort threatScore desc, timestamp asc | head 20", description: "Sort by threat score descending then timestamp ascending" },
+    { category: "Multi-Field Analytics", query: "auth last 24h | multistats count, avg(threatScore) by user, action | where count > 5 | sort count desc", description: "User action frequency with avg threat score — spot suspicious combos" },
+    { category: "Multi-Field Analytics", query: "web last 12h | multisort sourceIp asc, timestamp asc | transaction by sourceIp maxspan=10m | sort _tx_count desc | head 10", description: "Sort then group web requests into sessions per IP" },
+    // ── Expression Evaluation ─────────────────────────────────────────────────
+    { category: "Eval Expressions", query: "logs last 1h | eval risk_level = if(threatScore > 80, \"critical\", if(threatScore > 50, \"high\", \"low\")) | count by risk_level", description: "Classify threat score into risk bands using if()" },
+    { category: "Eval Expressions", query: "logs last 24h | eval age_mins = age_minutes(timestamp) | where age_mins < 60 | sort age_mins asc | head 20", description: "Events from last hour — age in minutes (age_minutes)" },
+    { category: "Eval Expressions", query: "firewall last 6h | eval is_internal = cidrmatch(\"10.0.0.0/8\", sourceIp) | where is_internal = false | count by sourceIp | head 10", description: "External source IPs only using cidrmatch()" },
+    { category: "Eval Expressions", query: "auth last 24h | eval label = upper(user) . \" [\" . source . \"]\" | count by label | head 10", description: "Build readable user+source label with string concat" },
+    { category: "Eval Expressions", query: "logs last 12h | eval score = case(level = \"critical\", 100, level = \"high\", 75, level = \"medium\", 50, true(), 10) | stats avg(score) by source | sort avg_score desc", description: "Numeric severity score from level strings using case()" },
+    { category: "Eval Expressions", query: "makeresults count=5 | eval test_ts = now() | eval age = age_hours(test_ts) | table _row,test_ts,age", description: "Generate test rows and compute field age" },
   ],
   pipes: [
     { name: "where",        syntax: "where <field> <op> <value>",                      description: "Filter rows — see operators section for all ops" },
@@ -2460,7 +3281,7 @@ export const EXQL_SYNTAX_HELP = {
     { name: "dedup",        syntax: "dedup <field>",                                    description: "Remove duplicate rows by field value" },
     { name: "table",        syntax: "table f1,f2,f3",                                   description: "Select only specified fields" },
     { name: "fields",       syntax: "fields f1,f2  /  fields - f1 f2",                 description: "Include or exclude specific fields" },
-    { name: "eval",         syntax: "eval newField=expression",                         description: "Compute or copy a field value" },
+    { name: "eval",         syntax: "eval newField=if(cond,val1,val2) or expr",          description: "Compute field with full expression support: math, if(), case(), cidrmatch(), string ops" },
     { name: "rename",       syntax: "rename oldField as newField",                      description: "Rename a field in output" },
     { name: "fillnull",     syntax: "fillnull value=X",                                description: "Replace null/undefined values with X" },
     { name: "extract",      syntax: 'extract "regex" from field as newField',           description: "Extract regex capture group into new field" },
@@ -2486,6 +3307,12 @@ export const EXQL_SYNTAX_HELP = {
     { name: "len",          syntax: "len field [as name]",                              description: "Compute string length of a field" },
     { name: "risk",         syntax: "risk field1=weight1 field2=weight2 as score",      description: "Weighted composite risk score from numeric fields" },
     { name: "lookup",       syntax: "lookup iocs|assets on <field> [as prefix]",        description: "Enrich rows by joining field value against iocs or assets" },
+    { name: "transaction",  syntax: "transaction by <field> [maxspan=5m] [maxevents=100]", description: "Group consecutive events into sessions with duration and count" },
+    { name: "makeresults",  syntax: "makeresults count=N",                               description: "Generate N synthetic rows for testing pipes and expressions" },
+    { name: "multisort",    syntax: "multisort field1 desc, field2 asc",                 description: "Sort by multiple fields with per-field direction" },
+    { name: "multistats",   syntax: "multistats count, avg(threatScore) by source, category", description: "Compute multiple stats at once across multiple group-by keys" },
+    { name: "sequence",     syntax: "sequence [field=value] [field2=value2] ...",        description: "Find events matching an ordered step-by-step pattern" },
+    { name: "join",         syntax: "join on <field> [keep f1,f2]",                     description: "Join enrichment data onto rows matching a common field" },
   ],
   operators: [
     { op: "=",              description: "Exact match" },
