@@ -12,7 +12,7 @@ import {
   ChevronRight, ChevronDown, Loader2, AlertTriangle, Zap,
   Copy, X, Download, Bookmark, BookOpen, Filter, Database,
   Shield, Users, Server, Network, Layers, FileCode, Bot,
-  ChevronUp,
+  ChevronUp, Lock, Globe, Mail, Cloud, Activity, Cpu, Bug,
 } from "lucide-react";
 
 interface ExQLResult {
@@ -48,6 +48,16 @@ const CATEGORY_META: Record<string, { icon: React.ElementType; color: string }> 
   "IOC / Threat Intel":    { icon: Database,  color: "text-orange-400" },
   "Infrastructure":        { icon: Server,    color: "text-blue-400" },
   "Compliance":            { icon: Layers,    color: "text-slate-400" },
+  "Lateral Movement":      { icon: Activity,  color: "text-pink-400" },
+  "Persistence":           { icon: Lock,      color: "text-yellow-400" },
+  "Exfiltration":          { icon: Globe,     color: "text-rose-400" },
+  "Credential Attacks":    { icon: Lock,      color: "text-purple-400" },
+  "Malware":               { icon: Bug,       color: "text-red-500" },
+  "Phishing":              { icon: Mail,      color: "text-amber-500" },
+  "Cloud Security":        { icon: Cloud,     color: "text-sky-400" },
+  "VPN / Remote":          { icon: Globe,     color: "text-teal-400" },
+  "Database":              { icon: Database,  color: "text-indigo-400" },
+  "Advanced Analytics":    { icon: BarChart3, color: "text-fuchsia-400" },
 };
 
 // ── severity coloring ──────────────────────────────────────────────────────

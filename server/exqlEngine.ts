@@ -1,5 +1,5 @@
 /**
- * ExQL — ExSIEM Query Language v2.0
+ * ExQL — ExSIEM Query Language v3.0
  *
  * Security-optimized query language that compiles to SQL.
  * Every major SIEM has one (Splunk=SPL, QRadar=AQL, Sentinel=KQL,
@@ -10,22 +10,29 @@
  *   auth failures last 24h | where user != "system" | count by sourceIp
  *   mitre:T1059 | where severity >= high | timeline
  *   blade:anomalies entity="admin" | sort severity desc
- *   ip:10.0.0.1 | enrich | timeline
+ *   ip:10.0.0.1 | enrich | ioclookup sourceIp | timeline
  *   cve:CVE-2024-1234 last 7d | count by sourceIp
  *   assets | where criticality = high | sort lastSeen desc
  *   rules | where outputSeverity = critical | sort triggerCount desc
+ *   dns last 1h | where message contains txt | streamstats count by sourceIp
+ *   firewall | where action = block | eventstats avg(port) as avg_port
+ *   endpoint last 7d | rex "(?P<proc>[A-Za-z0-9_]+\.exe)" from message as process_name
  *
  * SOURCES:
  *   logs (default)  alerts  offenses  iocs
  *   blade:anomalies  blade:profiles
  *   assets / network  rules / correlations
  *   users  playbooks  agents
+ *   auth  firewall  web / proxy  dns  endpoint / edr
+ *   cloud  email_logs / email  vpn  database / db
+ *   malware  intrusion / ids  phishing
  *
  * SHORTCUTS:
  *   ip:X.X.X.X       user:name         hostname:name     port:N
  *   hash:MD5/SHA256  mitre:TXXXX       cve:CVE-XXXX-N    proto:tcp
  *   severity:high    category:malware  action:block      net:10.0.0.0/24
- *   app:nginx        A OR B            A AND B
+ *   app:nginx        domain:evil.com   email:user@x.com  process:cmd.exe
+ *   asn:AS15169      tag:critical      rule:rule-name    A OR B  A AND B
  *
  * PIPES:
  *   where <field> <op> <value>    top N <field>         rare N <field>
@@ -34,11 +41,24 @@
  *   table <f1,f2,...>             fields - f1 f2         eval newField=expr
  *   rename old as new             search "keyword"       enrich
  *   sample N                      fillnull value=X       extract "regex" from field as name
- *   timechart span=1h count       format json|csv
+ *   timechart span=1h count       format json|csv        ioclookup <field>
+ *   streamstats <fn>(<field>) as <name> [by <field>]    eventstats <fn>(<field>) as <name> [by <field>]
+ *   rex "(?P<name>pattern)" from field                  mvexpand <field>
+ *   delta <field> [as <name>]     accum <field> [as <name>]
+ *   addtotals [col=name]          transpose [header_field=<f>]
+ *
+ * WHERE OPERATORS:
+ *   =  !=  >  <  >=  <=  contains  not_contains  regex  not_regex
+ *   in  between N and M  is_null  is_not_null  starts_with  ends_with
+ *
+ * STATS FUNCTIONS:
+ *   count  avg  sum  min  max  distinct  dc
+ *   p50/median  p90  p95  p99  stddev  variance  range  values
  *
  * TIME RANGES:
- *   last 1m / 30m / 1h / 24h / 7d / 30d / 90d
- *   today / yesterday / this week / this month
+ *   last 1m / 30m / 1h / 24h / 7d / 30d / 90d / 180d
+ *   today / yesterday / this week / this month / this year
+ *   last week / last month / last quarter / last year
  *   after YYYY-MM-DD / before YYYY-MM-DD
  *   between YYYY-MM-DD and YYYY-MM-DD
  */
@@ -84,14 +104,18 @@ interface ParsedQuery {
 
 interface Filter {
   field: string;
-  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "regex";
+  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "regex"
+          | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with";
   value: string;
+  value2?: string; // used by "between"
 }
 
 type PipeType =
   | "where" | "top" | "rare" | "count" | "sort" | "head" | "tail" | "timeline"
   | "stats" | "enrich" | "dedup" | "table" | "eval" | "search" | "rename"
-  | "sample" | "fillnull" | "fields" | "extract" | "timechart" | "format";
+  | "sample" | "fillnull" | "fields" | "extract" | "timechart" | "format"
+  | "streamstats" | "eventstats" | "mvexpand" | "rex" | "delta" | "accum"
+  | "addtotals" | "transpose" | "ioclookup";
 
 interface Pipe {
   type: PipeType;
@@ -105,11 +129,11 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
   let end: Date | undefined;
   let cleaned = query;
 
-  // Named ranges: today, yesterday, this week, this month
-  const namedMatch = cleaned.match(/\b(today|yesterday|this\s+week|this\s+month)\b/i);
+  // Named ranges: today, yesterday, this week, this month, this year, last week, last month, last quarter, last year
+  const namedMatch = cleaned.match(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/i);
   if (namedMatch) {
     const now = new Date();
-    const name = namedMatch[1].toLowerCase().replace(/\s+/, " ");
+    const name = namedMatch[1].toLowerCase().replace(/\s+/g, " ");
     if (name === "today") {
       start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       end = now;
@@ -118,13 +142,38 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       start = new Date(d.getTime() - 86400000);
       end = d;
     } else if (name === "this week") {
-      const day = now.getDay(); // 0=Sunday
-      const offset = day === 0 ? 6 : day - 1; // Monday start
+      const day = now.getDay();
+      const offset = day === 0 ? 6 : day - 1;
       start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
       end = now;
     } else if (name === "this month") {
       start = new Date(now.getFullYear(), now.getMonth(), 1);
       end = now;
+    } else if (name === "this year") {
+      start = new Date(now.getFullYear(), 0, 1);
+      end = now;
+    } else if (name === "last week") {
+      const day = now.getDay();
+      const offset = day === 0 ? 6 : day - 1;
+      const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+      start = new Date(thisMonday.getTime() - 7 * 86400000);
+      end = thisMonday;
+    } else if (name === "last month") {
+      const d = new Date(now.getFullYear(), now.getMonth(), 1);
+      start = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+      end = d;
+    } else if (name === "last quarter") {
+      const q = Math.floor(now.getMonth() / 3);
+      if (q === 0) {
+        start = new Date(now.getFullYear() - 1, 9, 1);
+        end = new Date(now.getFullYear(), 0, 1);
+      } else {
+        start = new Date(now.getFullYear(), (q - 1) * 3, 1);
+        end = new Date(now.getFullYear(), q * 3, 1);
+      }
+    } else if (name === "last year") {
+      start = new Date(now.getFullYear() - 1, 0, 1);
+      end = new Date(now.getFullYear(), 0, 1);
     }
     cleaned = cleaned.replace(namedMatch[0], "").trim();
   }
@@ -186,6 +235,8 @@ function parseExQL(rawQuery: string): ParsedQuery {
   const baseSegment = cleaned.startsWith("|") ? "" : segments[0];
   const pipeSegments = cleaned.startsWith("|") ? segments : segments.slice(1);
 
+  const filters: Filter[] = [];
+
   // ── Determine source table ──
   let source: ExQLSource = "logs";
 
@@ -199,8 +250,19 @@ function parseExQL(rawQuery: string): ParsedQuery {
   else if (/^users?\b(?!:)/i.test(baseSegment))      { source = "users"; }
   else if (/^playbooks?\b/i.test(baseSegment))       { source = "playbooks"; }
   else if (/^agents?\b/i.test(baseSegment))          { source = "agents"; }
-
-  const filters: Filter[] = [];
+  // Virtual sources — all map to securityLogs with category/source OR conditions
+  else if (/^auth\b/i.test(baseSegment))            { source = "logs"; filters.push({ field: "_virtual_auth",      operator: "=", value: "auth" }); }
+  else if (/^firewall\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_firewall",  operator: "=", value: "firewall" }); }
+  else if (/^(?:web|proxy)\b/i.test(baseSegment))   { source = "logs"; filters.push({ field: "_virtual_web",       operator: "=", value: "web" }); }
+  else if (/^dns\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_dns",       operator: "=", value: "dns" }); }
+  else if (/^(?:endpoint|edr)\b/i.test(baseSegment)){ source = "logs"; filters.push({ field: "_virtual_endpoint",  operator: "=", value: "endpoint" }); }
+  else if (/^cloud\b/i.test(baseSegment))           { source = "logs"; filters.push({ field: "_virtual_cloud",     operator: "=", value: "cloud" }); }
+  else if (/^(?:email_logs?|email)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_email", operator: "=", value: "email" }); }
+  else if (/^vpn\b/i.test(baseSegment))             { source = "logs"; filters.push({ field: "_virtual_vpn",       operator: "=", value: "vpn" }); }
+  else if (/^(?:database|db)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_database",  operator: "=", value: "database" }); }
+  else if (/^malware\b/i.test(baseSegment))         { source = "logs"; filters.push({ field: "_virtual_malware",   operator: "=", value: "malware" }); }
+  else if (/^(?:intrusion|ids|ips)\b/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" }); }
+  else if (/^phishing\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_phishing",  operator: "=", value: "phishing" }); }
 
   // ── Shortcuts ──
 
@@ -283,6 +345,42 @@ function parseExQL(rawQuery: string): ParsedQuery {
     filters.push({ field: "source", operator: "contains", value: appShortcut[1] });
   }
 
+  // domain:evil.com — hostname or message contains domain
+  const domainShortcut = baseSegment.match(/\bdomain:([\w.\-]+)/i);
+  if (domainShortcut) {
+    filters.push({ field: "_domain", operator: "=", value: domainShortcut[1] });
+  }
+
+  // email:user@example.com — message or user contains email
+  const emailShortcut = baseSegment.match(/\bemail:([\w.+@\-]+)/i);
+  if (emailShortcut) {
+    filters.push({ field: "_email", operator: "=", value: emailShortcut[1] });
+  }
+
+  // process:cmd.exe — message contains process name
+  const processShortcut = baseSegment.match(/\bprocess:([\w.\-]+)/i);
+  if (processShortcut) {
+    filters.push({ field: "message", operator: "contains", value: processShortcut[1] });
+  }
+
+  // asn:AS15169 — message contains ASN
+  const asnShortcut = baseSegment.match(/\basn:(AS\d+)/i);
+  if (asnShortcut) {
+    filters.push({ field: "message", operator: "contains", value: asnShortcut[1].toUpperCase() });
+  }
+
+  // tag:value — category or message contains tag
+  const tagShortcut = baseSegment.match(/\btag:(\S+)/i);
+  if (tagShortcut) {
+    filters.push({ field: "category", operator: "contains", value: tagShortcut[1] });
+  }
+
+  // rule:name — message or source contains rule name
+  const ruleShortcut = baseSegment.match(/\brule:(\S+)/i);
+  if (ruleShortcut) {
+    filters.push({ field: "_rule", operator: "=", value: ruleShortcut[1] });
+  }
+
   // ── key=value filters ──
   const kvMatches = baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*"?([^"\s|]+)"?/g);
   for (const m of kvMatches) {
@@ -300,6 +398,7 @@ function parseExQL(rawQuery: string): ParsedQuery {
   // ── Keyword search (OR / AND) ──
   const keywordPart = baseSegment
     .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|mitre:T\d+)\b/gi, "")
+    .replace(/\b(auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing)\b/gi, "")
     .replace(/\w+\s*[=!><]+\s*"?[^"\s|]+"?/g, "")
     .replace(/\bip:\S+/g, "")
     .replace(/\bnet:\S+/g, "")
@@ -313,7 +412,13 @@ function parseExQL(rawQuery: string): ParsedQuery {
     .replace(/\bcat(?:egory)?:\S+/gi, "")
     .replace(/\baction:\S+/gi, "")
     .replace(/\bapp:\S+/gi, "")
-    .replace(/\b(today|yesterday|this week|this month)\b/gi, "")
+    .replace(/\bdomain:\S+/gi, "")
+    .replace(/\bemail:\S+/gi, "")
+    .replace(/\bprocess:\S+/gi, "")
+    .replace(/\basn:AS\d+/gi, "")
+    .replace(/\btag:\S+/gi, "")
+    .replace(/\brule:\S+/gi, "")
+    .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
     .trim();
 
@@ -337,7 +442,20 @@ function parseExQL(rawQuery: string): ParsedQuery {
 
     switch (cmd) {
       case "where": {
-        const whereMatch = seg.match(/where\s+(\w+)\s*(=|!=|>=|<=|>|<|contains|not_contains|regex|in)\s*"?([^"]+)"?/i);
+        // between: where field between X and Y
+        const betweenMatch = seg.match(/where\s+(\w+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        if (betweenMatch) {
+          pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
+          break;
+        }
+        // is_null / is_not_null
+        const nullMatch = seg.match(/where\s+(\w+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+        if (nullMatch) {
+          const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
+          pipes.push({ type: "where", args: { field: normalizeField(nullMatch[1]), operator: op, value: "" } });
+          break;
+        }
+        const whereMatch = seg.match(/where\s+(\w+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*"?([^"]+)"?/i);
         if (whereMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[3].trim() } });
         }
@@ -448,6 +566,91 @@ function parseExQL(rawQuery: string): ParsedQuery {
       case "format": {
         const fmt = (parts[1] || "table").toLowerCase() as "table" | "json" | "csv";
         pipes.push({ type: "format", args: { fmt } });
+        break;
+      }
+      // streamstats count(field) as alias by groupField
+      case "streamstats": {
+        const ssMatch = seg.match(/streamstats\s+(\w+)\((\w+)\)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+        if (ssMatch) {
+          pipes.push({ type: "streamstats", args: {
+            fn: ssMatch[1].toLowerCase(), fnField: normalizeField(ssMatch[2]),
+            as: ssMatch[3], byField: ssMatch[4] ? normalizeField(ssMatch[4]) : undefined,
+          }});
+        } else {
+          // streamstats count as alias by field  (no parens)
+          const ss2 = seg.match(/streamstats\s+(\w+)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+          if (ss2) {
+            pipes.push({ type: "streamstats", args: {
+              fn: ss2[1].toLowerCase(), fnField: undefined,
+              as: ss2[2], byField: ss2[3] ? normalizeField(ss2[3]) : undefined,
+            }});
+          }
+        }
+        break;
+      }
+      // eventstats avg(field) as alias by groupField — like streamstats but appended to ALL rows
+      case "eventstats": {
+        const esMatch = seg.match(/eventstats\s+(\w+)\((\w+)\)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+        if (esMatch) {
+          pipes.push({ type: "eventstats", args: {
+            fn: esMatch[1].toLowerCase(), fnField: normalizeField(esMatch[2]),
+            as: esMatch[3], byField: esMatch[4] ? normalizeField(esMatch[4]) : undefined,
+          }});
+        }
+        break;
+      }
+      // mvexpand field — expand multi-value field (JSON array) into one row each
+      case "mvexpand": {
+        const field = normalizeField(parts[1] || "message");
+        pipes.push({ type: "mvexpand", args: { field } });
+        break;
+      }
+      // rex "(?P<name>pattern)" from field as name
+      // OR: rex field="fieldname" "pattern"
+      case "rex": {
+        const rexMatch = seg.match(/rex\s+"([^"]+)"(?:\s+from\s+(\w+))?/i);
+        if (rexMatch) {
+          pipes.push({ type: "rex", args: { pattern: rexMatch[1], field: rexMatch[2] ? normalizeField(rexMatch[2]) : "message" }});
+        } else {
+          const rex2 = seg.match(/rex\s+field="?(\w+)"?\s+"([^"]+)"/i);
+          if (rex2) {
+            pipes.push({ type: "rex", args: { field: normalizeField(rex2[1]), pattern: rex2[2] }});
+          }
+        }
+        break;
+      }
+      // delta field [as newField] — compute difference between consecutive rows
+      case "delta": {
+        const deltaMatch = seg.match(/delta\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        if (deltaMatch) {
+          pipes.push({ type: "delta", args: { field: normalizeField(deltaMatch[1]), as: deltaMatch[2] || `delta_${deltaMatch[1]}` }});
+        }
+        break;
+      }
+      // accum field [as newField] — running total across rows
+      case "accum": {
+        const accumMatch = seg.match(/accum\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        if (accumMatch) {
+          pipes.push({ type: "accum", args: { field: normalizeField(accumMatch[1]), as: accumMatch[2] || `accum_${accumMatch[1]}` }});
+        }
+        break;
+      }
+      // addtotals [col=totalName] — add a totals row at bottom
+      case "addtotals": {
+        const colMatch = seg.match(/col=(\w+)/i);
+        pipes.push({ type: "addtotals", args: { col: colMatch?.[1] || "_totals" } });
+        break;
+      }
+      // transpose [header_field=field] — pivot rows to columns
+      case "transpose": {
+        const hfMatch = seg.match(/header_field=(\w+)/i);
+        pipes.push({ type: "transpose", args: { headerField: hfMatch?.[1] } });
+        break;
+      }
+      // ioclookup field — enrich a field value against IOC database
+      case "ioclookup": {
+        const lookupField = normalizeField(parts[1] || "sourceIp");
+        pipes.push({ type: "ioclookup", args: { field: lookupField } });
         break;
       }
     }
@@ -597,16 +800,135 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         // ip: shortcut uses OR between sourceIp and destinationIp
         const ipFilters = parsed.filters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
         const cidrFilter = parsed.filters.find(f => f.field === "_cidr");
+        const virtualFilters = parsed.filters.filter(f => f.field.startsWith("_virtual_"));
+        const domainFilters = parsed.filters.filter(f => f.field === "_domain");
+        const emailFilters = parsed.filters.filter(f => f.field === "_email");
+        const ruleFilters = parsed.filters.filter(f => f.field === "_rule");
+        const specialFields = new Set(["_cidr", "_domain", "_email", "_rule", ...virtualFilters.map(f => f.field)]);
+        const regularFilters = parsed.filters.filter(f => !specialFields.has(f.field) && f.field !== "sourceIp" && f.field !== "destinationIp");
+
+        // Virtual source category matching
+        for (const vf of virtualFilters) {
+          switch (vf.field) {
+            case "_virtual_auth":
+              conditions.push(or(
+                ilike(securityLogs.source, "%auth%"), ilike(securityLogs.category, "%auth%"),
+                ilike(securityLogs.source, "%login%"), ilike(securityLogs.source, "%ldap%"),
+                ilike(securityLogs.source, "%sso%"), ilike(securityLogs.source, "%kerberos%"),
+                ilike(securityLogs.category, "%authentication%"), ilike(securityLogs.source, "%pam%"),
+              )); break;
+            case "_virtual_firewall":
+              conditions.push(or(
+                ilike(securityLogs.source, "%firewall%"), ilike(securityLogs.category, "%firewall%"),
+                ilike(securityLogs.source, "%iptables%"), ilike(securityLogs.source, "%pf%"),
+                ilike(securityLogs.source, "%nftables%"), ilike(securityLogs.source, "%fortinet%"),
+                ilike(securityLogs.source, "%palo%"), ilike(securityLogs.source, "%cisco%"),
+              )); break;
+            case "_virtual_web":
+              conditions.push(or(
+                ilike(securityLogs.source, "%proxy%"), ilike(securityLogs.category, "%web%"),
+                ilike(securityLogs.source, "%nginx%"), ilike(securityLogs.source, "%apache%"),
+                ilike(securityLogs.source, "%squid%"), ilike(securityLogs.source, "%bluecoat%"),
+                ilike(securityLogs.protocol, "%http%"), ilike(securityLogs.category, "%proxy%"),
+              )); break;
+            case "_virtual_dns":
+              conditions.push(or(
+                eq(securityLogs.protocol, "dns"), ilike(securityLogs.source, "%dns%"),
+                ilike(securityLogs.category, "%dns%"), ilike(securityLogs.source, "%bind%"),
+                ilike(securityLogs.source, "%named%"), ilike(securityLogs.source, "%dnsmasq%"),
+              )); break;
+            case "_virtual_endpoint":
+              conditions.push(or(
+                ilike(securityLogs.source, "%endpoint%"), ilike(securityLogs.category, "%endpoint%"),
+                ilike(securityLogs.source, "%edr%"), ilike(securityLogs.source, "%crowdstrike%"),
+                ilike(securityLogs.source, "%defender%"), ilike(securityLogs.source, "%carbon%"),
+                ilike(securityLogs.source, "%sysmon%"), ilike(securityLogs.category, "%host%"),
+              )); break;
+            case "_virtual_cloud":
+              conditions.push(or(
+                ilike(securityLogs.source, "%cloud%"), ilike(securityLogs.category, "%cloud%"),
+                ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%azure%"),
+                ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%cloudtrail%"),
+                ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%okta%"),
+              )); break;
+            case "_virtual_email":
+              conditions.push(or(
+                ilike(securityLogs.source, "%mail%"), ilike(securityLogs.category, "%email%"),
+                ilike(securityLogs.source, "%smtp%"), ilike(securityLogs.source, "%exchange%"),
+                ilike(securityLogs.source, "%postfix%"), ilike(securityLogs.source, "%sendmail%"),
+                ilike(securityLogs.category, "%mail%"), ilike(securityLogs.protocol, "smtp"),
+              )); break;
+            case "_virtual_vpn":
+              conditions.push(or(
+                ilike(securityLogs.source, "%vpn%"), ilike(securityLogs.category, "%vpn%"),
+                ilike(securityLogs.source, "%openvpn%"), ilike(securityLogs.source, "%wireguard%"),
+                ilike(securityLogs.source, "%anyconnect%"), ilike(securityLogs.protocol, "ipsec"),
+              )); break;
+            case "_virtual_database":
+              conditions.push(or(
+                ilike(securityLogs.source, "%database%"), ilike(securityLogs.category, "%database%"),
+                ilike(securityLogs.source, "%mysql%"), ilike(securityLogs.source, "%postgres%"),
+                ilike(securityLogs.source, "%oracle%"), ilike(securityLogs.source, "%mssql%"),
+                ilike(securityLogs.source, "%mongodb%"), ilike(securityLogs.category, "%sql%"),
+              )); break;
+            case "_virtual_malware":
+              conditions.push(or(
+                ilike(securityLogs.category, "%malware%"), ilike(securityLogs.category, "%virus%"),
+                ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.category, "%trojan%"),
+                ilike(securityLogs.source, "%antivirus%"), ilike(securityLogs.source, "%av%"),
+                ilike(securityLogs.category, "%threat%"), ilike(securityLogs.category, "%infection%"),
+              )); break;
+            case "_virtual_intrusion":
+              conditions.push(or(
+                ilike(securityLogs.source, "%ids%"), ilike(securityLogs.source, "%ips%"),
+                ilike(securityLogs.category, "%intrusion%"), ilike(securityLogs.source, "%snort%"),
+                ilike(securityLogs.source, "%suricata%"), ilike(securityLogs.source, "%zeek%"),
+                ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.category, "%attack%"),
+              )); break;
+            case "_virtual_phishing":
+              conditions.push(or(
+                ilike(securityLogs.category, "%phishing%"), ilike(securityLogs.category, "%phish%"),
+                ilike(securityLogs.message, "%phishing%"), ilike(securityLogs.source, "%proofpoint%"),
+                ilike(securityLogs.category, "%spear%"), ilike(securityLogs.category, "%social%"),
+              )); break;
+          }
+        }
+
+        // domain: shortcut — source or message
+        for (const df of domainFilters) {
+          conditions.push(or(
+            ilike(securityLogs.source, `%${escapeLike(df.value)}%`),
+            ilike(securityLogs.message, `%${escapeLike(df.value)}%`),
+          ));
+        }
+
+        // email: shortcut — user or message
+        for (const ef of emailFilters) {
+          conditions.push(or(
+            ilike(securityLogs.user, `%${escapeLike(ef.value)}%`),
+            ilike(securityLogs.message, `%${escapeLike(ef.value)}%`),
+          ));
+        }
+
+        // rule: shortcut — source or message contains rule name
+        for (const rf of ruleFilters) {
+          conditions.push(or(
+            ilike(securityLogs.source, `%${escapeLike(rf.value)}%`),
+            ilike(securityLogs.message, `%${escapeLike(rf.value)}%`),
+          ));
+        }
 
         if (ipFilters.length >= 2 && ipFilters[0].value === ipFilters[1].value) {
           conditions.push(or(
             eq(securityLogs.sourceIp, ipFilters[0].value),
             sql`${securityLogs.destinationIp} = ${ipFilters[0].value}`
           ));
-        } else {
-          for (const f of parsed.filters.filter(f => f.field !== "_cidr")) {
-            conditions.push(buildCondition(securityLogs, f));
-          }
+        } else if (ipFilters.length > 0) {
+          for (const f of ipFilters) conditions.push(buildCondition(securityLogs, f));
+        }
+
+        for (const f of regularFilters) {
+          conditions.push(buildCondition(securityLogs, f));
         }
 
         // CIDR filter using PostgreSQL inet operators
@@ -648,6 +970,9 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(limit);
         rows = applyPostProcessing(rows, parsed.pipes);
+        // ioclookup enrichment (async, after main query)
+        const iocPipe = parsed.pipes.find(p => p.type === "ioclookup");
+        if (iocPipe) rows = await applyIOCLookup(rows, iocPipe.args.field, tenantId);
         break;
       }
 
@@ -1128,7 +1453,209 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     });
   }
 
+  // rex — named capture group extraction from a field
+  for (const pipe of pipes) {
+    if (pipe.type === "rex") {
+      try {
+        // Support (?P<name>pattern) named groups → convert to JS (?<name>pattern)
+        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+        const regex = new RegExp(jsPattern);
+        result = result.map(r => {
+          const fieldVal = String(r[pipe.args.field] ?? "");
+          const match = fieldVal.match(regex);
+          if (!match?.groups) return r;
+          return { ...r, ...match.groups };
+        });
+      } catch { /* invalid regex — skip */ }
+    }
+  }
+
+  // streamstats — running statistic per group, added to each row
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "streamstats") {
+      const { fn, fnField, as: asName, byField } = pipe.args;
+      const running = new Map<string, { sum: number; count: number; min: number; max: number }>();
+      result = result.map(r => {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        const val = fnField ? (Number(r[fnField]) || 0) : 1;
+        const prev = running.get(key) ?? { sum: 0, count: 0, min: Infinity, max: -Infinity };
+        const next = {
+          sum: prev.sum + val,
+          count: prev.count + 1,
+          min: Math.min(prev.min, val),
+          max: Math.max(prev.max, val),
+        };
+        running.set(key, next);
+        let stat: number;
+        switch (fn) {
+          case "sum":   stat = next.sum; break;
+          case "avg":   stat = next.sum / next.count; break;
+          case "min":   stat = next.min === Infinity ? 0 : next.min; break;
+          case "max":   stat = next.max === -Infinity ? 0 : next.max; break;
+          default:      stat = next.count; break;
+        }
+        return { ...r, [asName]: parseFloat(stat.toFixed(4)) };
+      });
+    }
+  }
+
+  // eventstats — compute aggregate over entire result set, append to every row
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "eventstats") {
+      const { fn, fnField, as: asName, byField } = pipe.args;
+      // Compute aggregates per group
+      const groups = new Map<string, number[]>();
+      for (const r of result) {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        const val = fnField ? (Number(r[fnField]) || 0) : 1;
+        const arr = groups.get(key) ?? [];
+        arr.push(val);
+        groups.set(key, arr);
+      }
+      const aggByKey = new Map<string, number>();
+      for (const [key, vals] of groups) {
+        let stat: number;
+        switch (fn) {
+          case "sum":   stat = vals.reduce((a, b) => a + b, 0); break;
+          case "avg":   stat = vals.reduce((a, b) => a + b, 0) / vals.length; break;
+          case "min":   stat = Math.min(...vals); break;
+          case "max":   stat = Math.max(...vals); break;
+          default:      stat = vals.length; break;
+        }
+        aggByKey.set(key, parseFloat(stat.toFixed(4)));
+      }
+      result = result.map(r => {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        return { ...r, [asName]: aggByKey.get(key) ?? 0 };
+      });
+    }
+  }
+
+  // delta — difference between consecutive rows for a numeric field
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "delta") {
+      const { field, as: asName } = pipe.args;
+      let prev: number | null = null;
+      result = result.map(r => {
+        const cur = Number(r[field] ?? 0);
+        const delta = prev === null ? 0 : cur - prev;
+        prev = cur;
+        return { ...r, [asName]: parseFloat(delta.toFixed(4)) };
+      });
+    }
+  }
+
+  // accum — running total across rows
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "accum") {
+      const { field, as: asName } = pipe.args;
+      let total = 0;
+      result = result.map(r => {
+        total += Number(r[field] ?? 0);
+        return { ...r, [asName]: parseFloat(total.toFixed(4)) };
+      });
+    }
+  }
+
+  // addtotals — append a totals row summing all numeric columns
+  const addTotalsPipe = pipes.find(p => (p.type as string) === "addtotals");
+  if (addTotalsPipe && result.length > 0) {
+    const totals: any = { [addTotalsPipe.args.col]: "TOTAL" };
+    const keys = Object.keys(result[0]);
+    for (const k of keys) {
+      if (k === addTotalsPipe.args.col) continue;
+      const allNumeric = result.every(r => r[k] === null || r[k] === undefined || !isNaN(Number(r[k])));
+      if (allNumeric) {
+        totals[k] = parseFloat(result.reduce((s, r) => s + (Number(r[k]) || 0), 0).toFixed(4));
+      } else {
+        totals[k] = null;
+      }
+    }
+    result = [...result, totals];
+  }
+
+  // mvexpand — expand a JSON array field into one row per element
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "mvexpand") {
+      const { field } = pipe.args;
+      const expanded: any[] = [];
+      for (const r of result) {
+        const val = r[field];
+        let arr: any[];
+        if (Array.isArray(val)) {
+          arr = val;
+        } else if (typeof val === "string" && val.startsWith("[")) {
+          try { arr = JSON.parse(val); } catch { arr = [val]; }
+        } else {
+          arr = [val];
+        }
+        for (const item of arr) {
+          expanded.push({ ...r, [field]: item });
+        }
+      }
+      result = expanded;
+    }
+  }
+
+  // transpose — pivot first non-key column to headers, rows become columns
+  const transposePipe = pipes.find(p => (p.type as string) === "transpose");
+  if (transposePipe && result.length > 0) {
+    const keys = Object.keys(result[0]);
+    const headerField = transposePipe.args.headerField || keys[0];
+    const valueFields = keys.filter(k => k !== headerField);
+    const transposed: any = { [headerField]: "metric" };
+    for (const r of result) {
+      const label = String(r[headerField] ?? "");
+      transposed[label] = undefined; // will be set below
+    }
+    const out: any[] = [];
+    for (const vf of valueFields) {
+      const row: any = { [headerField]: vf };
+      for (const r of result) {
+        const label = String(r[headerField] ?? "");
+        row[label] = r[vf];
+      }
+      out.push(row);
+    }
+    result = out;
+  }
+
   return result;
+}
+
+// ── IOC Lookup Enrichment ─────────────────────────────────────────────────────
+
+async function applyIOCLookup(rows: any[], field: string, tenantId: string): Promise<any[]> {
+  const values = [...new Set(rows.map(r => r[field]).filter(Boolean).map(String))].slice(0, 500);
+  if (values.length === 0) return rows;
+  try {
+    const matches: Array<{ value: string; threatLevel: string | null; type: string | null; confidence: number | null; source: string | null }> = await db.select({
+      value: iocEntries.value,
+      threatLevel: iocEntries.threatLevel,
+      type: iocEntries.type,
+      confidence: iocEntries.confidence,
+      source: iocEntries.source,
+    }).from(iocEntries).where(and(
+      eq(iocEntries.tenantId, tenantId),
+      eq(iocEntries.isActive, true),
+      inArray(iocEntries.value, values),
+    ));
+    const iocMap = new Map(matches.map(m => [m.value, m]));
+    return rows.map(r => {
+      const val = String(r[field] ?? "");
+      const ioc = iocMap.get(val);
+      return {
+        ...r,
+        ioc_match: !!ioc,
+        ioc_threat_level: ioc?.threatLevel ?? null,
+        ioc_type: ioc?.type ?? null,
+        ioc_confidence: ioc?.confidence ?? null,
+        ioc_source: ioc?.source ?? null,
+      };
+    });
+  } catch {
+    return rows;
+  }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -1145,9 +1672,21 @@ function buildCondition(table: any, filter: Filter): any {
     case "<=":         return sql`${col} <= ${filter.value}`;
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
+    case "starts_with": return ilike(col, `${escapeLike(filter.value)}%`);
+    case "ends_with":   return ilike(col, `%${escapeLike(filter.value)}`);
+    case "is_null":     return sql`${col} IS NULL`;
+    case "is_not_null": return sql`${col} IS NOT NULL`;
+    case "between": {
+      const v2 = filter.value2 ?? filter.value;
+      return sql`${col} BETWEEN ${filter.value} AND ${v2}`;
+    }
     case "regex": {
       try { new RegExp(filter.value); } catch { return sql`1=0`; }
       return sql`${col} ~* ${filter.value}`;
+    }
+    case "not_regex": {
+      try { new RegExp(filter.value); } catch { return sql`1=1`; }
+      return sql`NOT (${col} ~* ${filter.value})`;
     }
     case "in": {
       const sep = filter.value.includes("|") ? "|" : ",";
@@ -1183,13 +1722,22 @@ async function executeAggregation(
   let aggExpr: any;
   let aggLabel: string;
   switch (aggFn) {
-    case "avg":      aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`; aggLabel = `avg_${aggField}`; break;
-    case "sum":      aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}")::bigint`;         aggLabel = `sum_${aggField}`; break;
-    case "min":      aggExpr = sql<number>`min("${sql.raw(aggDbCol)}")`;                 aggLabel = `min_${aggField}`; break;
-    case "max":      aggExpr = sql<number>`max("${sql.raw(aggDbCol)}")`;                 aggLabel = `max_${aggField}`; break;
-    case "distinct": aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`; aggLabel = `distinct_${aggField}`; break;
-    case "dc":       aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`; aggLabel = `dc_${aggField}`; break;
-    default:         aggExpr = sql<number>`count(*)::int`;                               aggLabel = "count"; break;
+    case "avg":      aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
+    case "sum":      aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}")::bigint`;                                    aggLabel = `sum_${aggField}`; break;
+    case "min":      aggExpr = sql<number>`min("${sql.raw(aggDbCol)}")`;                                            aggLabel = `min_${aggField}`; break;
+    case "max":      aggExpr = sql<number>`max("${sql.raw(aggDbCol)}")`;                                            aggLabel = `max_${aggField}`; break;
+    case "distinct": aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`;                            aggLabel = `distinct_${aggField}`; break;
+    case "dc":       aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`;                            aggLabel = `dc_${aggField}`; break;
+    case "p50":
+    case "median":   aggExpr = sql<number>`percentile_cont(0.5) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p50_${aggField}`; break;
+    case "p90":      aggExpr = sql<number>`percentile_cont(0.9) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p90_${aggField}`; break;
+    case "p95":      aggExpr = sql<number>`percentile_cont(0.95) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p95_${aggField}`; break;
+    case "p99":      aggExpr = sql<number>`percentile_cont(0.99) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p99_${aggField}`; break;
+    case "stddev":   aggExpr = sql<number>`stddev_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;             aggLabel = `stddev_${aggField}`; break;
+    case "variance": aggExpr = sql<number>`var_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;                aggLabel = `variance_${aggField}`; break;
+    case "range":    aggExpr = sql<number>`(max("${sql.raw(aggDbCol)}"::numeric) - min("${sql.raw(aggDbCol)}"::numeric))::numeric(10,2)`; aggLabel = `range_${aggField}`; break;
+    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct "${sql.raw(aggDbCol)}"), ',')`;       aggLabel = `values_${aggField}`; break;
+    default:         aggExpr = sql<number>`count(*)::int`;                                                          aggLabel = "count"; break;
   }
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
@@ -1263,20 +1811,56 @@ async function executeTimechart(
 // ── Syntax Help ──────────────────────────────────────────────────────────────
 
 export const EXQL_SYNTAX_HELP = {
-  version: "2.0",
+  version: "3.0",
   examples: [
-    // Threat Hunting
-    { category: "Threat Hunting", query: "source=firewall action=block last 1h | count by sourceIp | head 20", description: "Top 20 IPs blocked by firewall in last hour" },
+    // ── Threat Hunting ──────────────────────────────────────────────────────
+    { category: "Threat Hunting", query: "firewall action=block last 1h | count by sourceIp | head 20", description: "Top 20 IPs blocked by firewall in last hour" },
     { category: "Threat Hunting", query: "cve:CVE-2024 last 7d | count by sourceIp | head 10", description: "IPs attempting known CVE exploits this week" },
     { category: "Threat Hunting", query: "ssh OR sftp last 24h | where level = error | count by sourceIp | head 10", description: "Top SSH/SFTP brute-force sources" },
     { category: "Threat Hunting", query: "port:22 last 24h | where level = error | count by sourceIp | head 10", description: "SSH brute-force by source IP" },
     { category: "Threat Hunting", query: "port:3389 last 12h | dedup sourceIp | table sourceIp,user,timestamp,level", description: "Unique RDP connection sources" },
-    { category: "Threat Hunting", query: "proto:dns | where message contains txt last 24h | count by sourceIp", description: "Potential DNS TXT exfiltration" },
+    { category: "Threat Hunting", query: "dns last 1h | where message contains txt | count by sourceIp", description: "Potential DNS TXT record exfiltration" },
     { category: "Threat Hunting", query: "net:10.0.0.0/8 | where level = critical last 4h | timeline", description: "Critical internal network events (CIDR hunt)" },
     { category: "Threat Hunting", query: "hash:e99a18c428cb38d5f260853678922e03 last 30d | timeline", description: "File hash hunt across all logs" },
     { category: "Threat Hunting", query: "hostname:web-server | where message regex \"CVE-[0-9]+\" | timeline", description: "CVE exploit attempts on web servers" },
-    { category: "Threat Hunting", query: "source=proxy last 24h | where message contains powershell | count by sourceIp", description: "PowerShell download via proxy" },
-    // Incident Response
+    { category: "Threat Hunting", query: "web last 24h | where message contains powershell | count by sourceIp", description: "PowerShell download via web/proxy" },
+    { category: "Threat Hunting", query: "endpoint last 7d | rex \"(?P<proc>[A-Za-z0-9_]+\\.exe)\" from message | top 20 proc", description: "Top executed processes on endpoints (rex extraction)" },
+    { category: "Threat Hunting", query: "auth last 24h | where user starts_with svc_ | count by sourceIp", description: "Service accounts authenticating from unusual IPs" },
+    { category: "Threat Hunting", query: "firewall | where message not_contains ESTABLISHED last 1h | count by destinationIp | head 20", description: "New outbound connections (not established)" },
+    { category: "Threat Hunting", query: "dns | where message ends_with .onion | timeline", description: "DNS queries for Tor .onion domains" },
+    { category: "Threat Hunting", query: "endpoint last 24h | where process:lsass.exe | count by sourceIp", description: "LSASS access events (credential dumping hunt)" },
+    { category: "Threat Hunting", query: "asn:AS209 last 6h | where action = allow | count by destinationIp | head 10", description: "Connections from specific ASN" },
+    { category: "Threat Hunting", query: "firewall | where port between 4444 and 9999 last 1h | count by sourceIp", description: "Connections to high-port range (C2 beacon hunt)" },
+    { category: "Threat Hunting", query: "web | where message regex \"\\.(exe|bat|ps1|vbs|msi)$\" last 6h | count by sourceIp", description: "Executable file downloads via web" },
+    { category: "Threat Hunting", query: "dns last 1h | where message contains dga | streamstats count as total_dga by sourceIp | where total_dga > 50", description: "DGA domain flood detection with streamstats" },
+    { category: "Threat Hunting", query: "auth last 7d | stats p99(loginAttempts) by user | sort p99_loginAttempts desc | head 10", description: "99th percentile login failure rates (outlier users)" },
+    // ── Lateral Movement ────────────────────────────────────────────────────
+    { category: "Lateral Movement", query: "auth last 4h | where user != SYSTEM | stats distinct(sourceIp) by user | where distinct_sourceIp > 5", description: "Users authenticating from many IPs (lateral spread)" },
+    { category: "Lateral Movement", query: "port:445 last 2h | where action = allow | count by sourceIp | where count > 20", description: "SMB fan-out — potential worm or scanner" },
+    { category: "Lateral Movement", query: "auth last 1h | dedup user | stats count by sourceIp | sort count desc | head 10", description: "IPs with most unique user logins (spray/lateral)" },
+    { category: "Lateral Movement", query: "mitre:T1021 last 24h | count by user", description: "Remote service usage by user (T1021)" },
+    { category: "Lateral Movement", query: "firewall last 4h | where protocol = smb | ioclookup sourceIp | where ioc_match = true", description: "SMB traffic from known-bad IPs (IOC-enriched)" },
+    // ── Persistence Detection ────────────────────────────────────────────────
+    { category: "Persistence", query: "mitre:T1053 last 24h | count by user", description: "Scheduled task creation (T1053)" },
+    { category: "Persistence", query: "mitre:T1078 last 7d | where level = warning | timeline", description: "Valid account abuse (T1078)" },
+    { category: "Persistence", query: "endpoint | where message contains startup OR message contains runkey last 24h | count by hostname", description: "Registry run keys or startup folder modifications" },
+    { category: "Persistence", query: "endpoint last 48h | where message regex \"(cron|at |schtasks|Task Scheduler)\" | count by user", description: "Scheduled task or cron persistence events" },
+    // ── Data Exfiltration ────────────────────────────────────────────────────
+    { category: "Exfiltration", query: "firewall last 4h | where action = allow | stats sum(port) as total_bytes by destinationIp | sort total_bytes desc | head 10", description: "High-volume outbound destinations (potential exfil)" },
+    { category: "Exfiltration", query: "dns last 24h | where message regex \".{50,}\\.\" | count by sourceIp | head 10", description: "Long DNS names — DNS tunneling detection" },
+    { category: "Exfiltration", query: "web last 6h | where action = allow | stats p95(port) as p95_port by sourceIp | sort p95_port desc", description: "P95 destination port by source (proxy exfil analysis)" },
+    { category: "Exfiltration", query: "cloud last 1h | where message contains upload OR message contains put | count by user | sort count desc", description: "Cloud storage uploads by user (exfil via cloud)" },
+    // ── Credential Attacks ────────────────────────────────────────────────────
+    { category: "Credential Attacks", query: "auth | where level = error last 15m | stats count by sourceIp | where count > 50 | ioclookup sourceIp", description: "Brute-force IPs with IOC enrichment" },
+    { category: "Credential Attacks", query: "auth last 1h | where message contains kerberos | where level = error | count by user | head 20", description: "Kerberos authentication failures (AS-REP roasting)" },
+    { category: "Credential Attacks", query: "auth last 30m | where message contains password spray | count by sourceIp", description: "Password spray attack pattern" },
+    { category: "Credential Attacks", query: "auth last 24h | where message contains ntlm | stats distinct(user) by sourceIp | where distinct_user > 10", description: "NTLM relay — one IP targeting many users" },
+    // ── Malware & Ransomware ─────────────────────────────────────────────────
+    { category: "Malware", query: "malware last 24h | count by category | sort count desc | head 10", description: "Malware detections by category (24h)" },
+    { category: "Malware", query: "endpoint last 7d | where message regex \"(ransomware|encrypt|vssadmin|shadow)\" | count by hostname", description: "Ransomware precursor activity by host" },
+    { category: "Malware", query: "malware last 1h | ioclookup sourceIp | where ioc_match = true | timeline", description: "Confirmed IOC-matching malware events" },
+    { category: "Malware", query: "endpoint | where message contains mimikatz last 24h | table timestamp,sourceIp,user,hostname,message", description: "Mimikatz execution evidence" },
+    // ── Incident Response ────────────────────────────────────────────────────
     { category: "Incident Response", query: "offenses status=open | sort riskScore desc | head 20", description: "Top priority open offenses" },
     { category: "Incident Response", query: "offenses severity=critical last 24h | timeline", description: "Today's critical offense timeline" },
     { category: "Incident Response", query: "alerts severity=critical last 1h | where status = new | count by category", description: "Unacknowledged critical alerts by category" },
@@ -1285,7 +1869,13 @@ export const EXQL_SYNTAX_HELP = {
     { category: "Incident Response", query: "blade:anomalies severity=high last 24h | count by anomalyType", description: "UEBA anomaly type breakdown" },
     { category: "Incident Response", query: "mitre:T1059 last 7d | count by user", description: "Command execution technique usage by user" },
     { category: "Incident Response", query: "mitre:T1566 OR mitre:T1190 last 48h | timeline", description: "Phishing and exploit attempts timeline" },
-    // User Behavior
+    { category: "Incident Response", query: "ip:10.0.1.55 | ioclookup sourceIp | where ioc_match = true | table timestamp,message,ioc_threat_level,ioc_type", description: "IOC-confirmed events from suspect IP" },
+    // ── Phishing & Email ─────────────────────────────────────────────────────
+    { category: "Phishing", query: "phishing last 24h | count by sourceIp | head 20", description: "Phishing event sources (last 24h)" },
+    { category: "Phishing", query: "email_logs last 24h | where message contains attachment | count by user | head 20", description: "Users receiving attachments by count" },
+    { category: "Phishing", query: "email last 7d | where level = critical | table timestamp,user,sourceIp,message | head 50", description: "Critical email security events" },
+    { category: "Phishing", query: "email last 6h | rex \"From: (?P<sender>[\\w.@+-]+)\" from message | top 20 sender", description: "Top email senders extracted from log messages" },
+    // ── User Behavior ────────────────────────────────────────────────────────
     { category: "User Behavior", query: "blade:profiles | where riskLevel = critical | sort riskScore desc | head 10", description: "Highest-risk users (UEBA)" },
     { category: "User Behavior", query: "blade:profiles | where riskScore >= 80 | table username,riskScore,riskLevel,anomalyCount", description: "Users with risk score ≥ 80" },
     { category: "User Behavior", query: "blade:anomalies | where anomalyType contains login last 7d | count by sourceIp", description: "Unusual login locations this week" },
@@ -1293,96 +1883,167 @@ export const EXQL_SYNTAX_HELP = {
     { category: "User Behavior", query: "users | where status = locked | table email,loginAttempts", description: "Currently locked accounts" },
     { category: "User Behavior", query: "users | where mfaEnabled = false | table email,role,lastLoginAt", description: "Users without MFA enabled" },
     { category: "User Behavior", query: "user:admin | stats distinct(sourceIp) by user", description: "Unique source IPs for admin account" },
-    // Network Analysis
+    { category: "User Behavior", query: "auth last 7d | stats stddev(loginAttempts) as login_stddev by user | sort login_stddev desc | head 10", description: "Users with most variable login failure patterns" },
+    { category: "User Behavior", query: "auth last 24h | eventstats avg(loginAttempts) as avg_attempts | where loginAttempts > avg_attempts | table user,sourceIp,loginAttempts,avg_attempts", description: "Users above average login failures (eventstats)" },
+    // ── Network Analysis ─────────────────────────────────────────────────────
     { category: "Network Analysis", query: "assets | where criticality = high | sort lastSeen desc | table name,ipAddress,hostname,status,lastSeen", description: "High-criticality asset inventory" },
     { category: "Network Analysis", query: "assets | where status = inactive | sort lastSeen asc | head 20", description: "Stale/inactive assets (old lastSeen)" },
     { category: "Network Analysis", query: "assets | where os contains windows | count by criticality", description: "Windows asset count by criticality" },
     { category: "Network Analysis", query: "level=error protocol=tcp last 6h | count by destinationIp | head 10", description: "TCP error destinations (scan/DoS detection)" },
-    { category: "Network Analysis", query: "action:block last 24h | count by source | head 10", description: "Top blocking log sources" },
-    { category: "Network Analysis", query: "source=proxy last 24h | count by category | head 10", description: "Web proxy traffic by category" },
-    // Detection Engineering
+    { category: "Network Analysis", query: "firewall | where action = block last 24h | count by source | head 10", description: "Top blocking log sources" },
+    { category: "Network Analysis", query: "web last 24h | count by category | head 10", description: "Web proxy traffic by category" },
+    { category: "Network Analysis", query: "firewall last 1h | streamstats count as running_count by sourceIp | where running_count > 100 | dedup sourceIp | table sourceIp,running_count", description: "IPs with high connection volume (streamstats scan detection)" },
+    { category: "Network Analysis", query: "firewall last 4h | delta port as port_delta | where port_delta > 100 | table timestamp,sourceIp,port,port_delta", description: "Rapid port change events (delta analysis)" },
+    // ── Cloud Security ────────────────────────────────────────────────────────
+    { category: "Cloud Security", query: "cloud last 24h | where message contains ConsoleLogin | count by user | head 20", description: "AWS/Azure console logins by user" },
+    { category: "Cloud Security", query: "cloud last 1h | where message contains CreateUser OR message contains AttachPolicy | table timestamp,user,message", description: "IAM privilege escalation events" },
+    { category: "Cloud Security", query: "cloud last 24h | where level = critical | count by source | head 10", description: "Critical cloud security events by service" },
+    { category: "Cloud Security", query: "cloud last 7d | where message contains S3 | where message contains public | count by user | head 10", description: "S3 bucket public access changes" },
+    // ── VPN & Remote Access ──────────────────────────────────────────────────
+    { category: "VPN / Remote", query: "vpn last 24h | where level = error | count by sourceIp | head 20", description: "VPN auth failures by source IP" },
+    { category: "VPN / Remote", query: "vpn last 7d | stats distinct(sourceIp) by user | sort distinct_sourceIp desc | head 10", description: "VPN users with many unique source IPs" },
+    { category: "VPN / Remote", query: "vpn last 1h | where message contains split-tunnel | table timestamp,user,sourceIp,message", description: "Split-tunnel VPN activity" },
+    // ── Database Activity ────────────────────────────────────────────────────
+    { category: "Database", query: "database last 24h | where message contains DROP OR message contains DELETE | count by user | head 10", description: "Destructive DB operations by user" },
+    { category: "Database", query: "database last 1h | where message contains UNION OR message contains information_schema | count by sourceIp", description: "SQL injection pattern detection" },
+    { category: "Database", query: "database last 7d | stats distinct(user) by sourceIp | sort distinct_user desc | head 10", description: "IPs connecting as many different DB users" },
+    // ── Detection Engineering ────────────────────────────────────────────────
     { category: "Detection Engineering", query: "rules | where isEnabled = true | sort triggerCount desc | head 20", description: "Most triggered correlation rules" },
     { category: "Detection Engineering", query: "rules | where outputSeverity = critical | table name,ruleType,triggerCount,lastTriggered", description: "Critical-severity rules with trigger history" },
     { category: "Detection Engineering", query: "rules | where triggerCount = 0 | table name,ruleType,outputSeverity", description: "Rules that have never triggered (review)" },
     { category: "Detection Engineering", query: "playbooks | where isEnabled = true | sort priority asc | table name,category,triggerType,priority", description: "Active playbooks by priority" },
     { category: "Detection Engineering", query: "playbooks | where failureCount >= 5 | table name,executionCount,successCount,failureCount", description: "Failing playbooks needing attention" },
-    // IOC / Threat Intel
+    { category: "Detection Engineering", query: "rules | stats values(ruleType) by outputSeverity", description: "All rule types grouped by output severity" },
+    { category: "Detection Engineering", query: "rules | where isEnabled = true | addtotals col=total_triggers | table name,triggerCount,total_triggers", description: "Rule trigger counts with running total (addtotals)" },
+    // ── IOC / Threat Intel ───────────────────────────────────────────────────
     { category: "IOC / Threat Intel", query: "iocs type=ip threatLevel=critical | where isActive = true | head 50", description: "Active critical IP IOCs" },
     { category: "IOC / Threat Intel", query: "iocs | where confidence >= 90 | sort createdAt desc | head 20", description: "High-confidence IOCs added recently" },
     { category: "IOC / Threat Intel", query: "iocs type=hash | where source contains virustotal | table value,threatLevel,confidence", description: "VirusTotal hash hits" },
     { category: "IOC / Threat Intel", query: "iocs | count by type", description: "IOC count breakdown by type" },
-    // Infrastructure
+    { category: "IOC / Threat Intel", query: "iocs | where is_not_null source | stats values(type) by source", description: "IOC types available per feed source" },
+    { category: "IOC / Threat Intel", query: "logs last 1h | ioclookup sourceIp | where ioc_match = true | table timestamp,sourceIp,message,ioc_threat_level,ioc_type", description: "Live IOC matching on source IPs (last 1h)" },
+    // ── Infrastructure ────────────────────────────────────────────────────────
     { category: "Infrastructure", query: "agents | where status = active | table name,type,hostname,lastSeen,agentVersion", description: "Active log agents and versions" },
     { category: "Infrastructure", query: "agents | where status != active | table name,type,hostname,status,lastSeen", description: "Inactive or revoked agents" },
-    // Compliance / Audit
-    { category: "Compliance", query: "source=auth last 24h | where level = error | count by user | head 20", description: "Failed authentication by user (24h)" },
+    { category: "Infrastructure", query: "agents | where lastSeen is_null | table name,hostname,status", description: "Agents that have never reported" },
+    // ── Compliance / Audit ───────────────────────────────────────────────────
+    { category: "Compliance", query: "auth last 24h | where level = error | count by user | head 20", description: "Failed authentication by user (24h)" },
     { category: "Compliance", query: "last 30d | count by level", description: "Log volume by severity level (30 days)" },
     { category: "Compliance", query: "last 7d | stats distinct(sourceIp) by user | sort distinct_sourceIp desc | head 20", description: "Users accessing from many IPs" },
     { category: "Compliance", query: "last 7d | timechart span=1h count", description: "Hourly log volume histogram (last 7 days)" },
+    { category: "Compliance", query: "auth last quarter | where level = error | stats count by user | sort count desc | head 50", description: "Failed logins per user last quarter (audit)" },
+    { category: "Compliance", query: "users | where role = admin | where mfaEnabled = false | table email,lastLoginAt", description: "Admin accounts without MFA (compliance gap)" },
+    { category: "Compliance", query: "last year | timechart span=1d count", description: "Daily log volume for the past year (annual trend)" },
+    { category: "Compliance", query: "auth this year | count by user | sort count desc | head 20", description: "Most active user accounts this year" },
+    // ── Advanced Analytics ────────────────────────────────────────────────────
+    { category: "Advanced Analytics", query: "logs last 24h | timechart span=15m count | delta count as count_delta | where count_delta > 1000", description: "Log volume spike detection (delta between 15m buckets)" },
+    { category: "Advanced Analytics", query: "firewall last 7d | stats avg(threatScore) as avg_score, stddev(threatScore) as std_score by sourceIp | sort avg_score desc | head 10", description: "IP threat score mean and standard deviation" },
+    { category: "Advanced Analytics", query: "auth last 7d | stats p50(loginAttempts) as median, p95(loginAttempts) as p95, p99(loginAttempts) as p99 by user | sort p99 desc | head 10", description: "Login failure percentile breakdown per user" },
+    { category: "Advanced Analytics", query: "firewall last 24h | where level = error | accum threatScore as running_risk | tail 1 | table running_risk", description: "Cumulative risk score across firewall errors today" },
+    { category: "Advanced Analytics", query: "logs last 24h | stats count by source | transpose header_field=source", description: "Pivot log source counts into wide format (transpose)" },
+    { category: "Advanced Analytics", query: "endpoint last 7d | mvexpand message | where message contains .exe | count by hostname", description: "Expand log messages and count exe references per host" },
   ],
   pipes: [
-    { name: "where",      syntax: "where <field> <op> <value>",                     description: "Filter rows — ops: =, !=, >, <, >=, <=, contains, not_contains, regex, in" },
-    { name: "top",        syntax: "top N <field>",                                   description: "Top N most frequent values for a field" },
-    { name: "rare",       syntax: "rare N <field>",                                  description: "Rarest N values for a field (opposite of top)" },
-    { name: "count",      syntax: "count by <field>",                                description: "Count rows grouped by field" },
-    { name: "stats",      syntax: "stats [count|avg|sum|min|max|distinct|dc](<field>) by <groupField>", description: "Aggregate with function per group" },
-    { name: "sort",       syntax: "sort <field> [asc|desc]",                         description: "Order results by field" },
-    { name: "head/tail",  syntax: "head N  /  tail N",                              description: "First or last N results" },
-    { name: "limit",      syntax: "limit N",                                         description: "Alias for head N" },
-    { name: "sample",     syntax: "sample N",                                        description: "Random sample of N rows" },
-    { name: "timeline",   syntax: "timeline",                                        description: "Sort chronologically (timestamp desc)" },
-    { name: "timechart",  syntax: "timechart span=1h count [by field]",              description: "Time-bucketed histogram (add _timeBucket column)" },
-    { name: "dedup",      syntax: "dedup <field>",                                   description: "Remove duplicate rows by field value" },
-    { name: "table",      syntax: "table f1,f2,f3",                                  description: "Select only specified fields" },
-    { name: "fields",     syntax: "fields f1,f2  /  fields - f1 f2",                description: "Include or exclude specific fields" },
-    { name: "eval",       syntax: "eval newField=expression",                        description: "Compute or copy a field value" },
-    { name: "rename",     syntax: "rename oldField as newField",                     description: "Rename a field in output" },
-    { name: "fillnull",   syntax: "fillnull value=X",                               description: "Replace null/undefined values with X" },
-    { name: "extract",    syntax: 'extract "regex" from field as newField',          description: "Extract regex capture group into new field" },
-    { name: "search",     syntax: 'search "keyword"',                               description: "Global keyword search on message field" },
-    { name: "enrich",     syntax: "enrich",                                          description: "Enrich IPs and users via BLADE + IOC DB" },
-    { name: "format",     syntax: "format json|csv|table",                           description: "Hint output format (table is default)" },
+    { name: "where",        syntax: "where <field> <op> <value>",                      description: "Filter rows — see operators section for all ops" },
+    { name: "top",          syntax: "top N <field>",                                    description: "Top N most frequent values for a field" },
+    { name: "rare",         syntax: "rare N <field>",                                   description: "Rarest N values for a field (opposite of top)" },
+    { name: "count",        syntax: "count by <field>",                                 description: "Count rows grouped by field" },
+    { name: "stats",        syntax: "stats [fn](<field>) by <groupField>",              description: "Aggregate with function per group — see stats functions section" },
+    { name: "sort",         syntax: "sort <field> [asc|desc]",                          description: "Order results by field" },
+    { name: "head/tail",    syntax: "head N  /  tail N",                               description: "First or last N results" },
+    { name: "limit",        syntax: "limit N",                                          description: "Alias for head N" },
+    { name: "sample",       syntax: "sample N",                                         description: "Random sample of N rows" },
+    { name: "timeline",     syntax: "timeline",                                         description: "Sort chronologically (timestamp desc)" },
+    { name: "timechart",    syntax: "timechart span=1h count [by field]",               description: "Time-bucketed histogram — adds _timeBucket column" },
+    { name: "dedup",        syntax: "dedup <field>",                                    description: "Remove duplicate rows by field value" },
+    { name: "table",        syntax: "table f1,f2,f3",                                   description: "Select only specified fields" },
+    { name: "fields",       syntax: "fields f1,f2  /  fields - f1 f2",                 description: "Include or exclude specific fields" },
+    { name: "eval",         syntax: "eval newField=expression",                         description: "Compute or copy a field value" },
+    { name: "rename",       syntax: "rename oldField as newField",                      description: "Rename a field in output" },
+    { name: "fillnull",     syntax: "fillnull value=X",                                description: "Replace null/undefined values with X" },
+    { name: "extract",      syntax: 'extract "regex" from field as newField',           description: "Extract regex capture group into new field" },
+    { name: "search",       syntax: 'search "keyword"',                                description: "Global keyword search on message field" },
+    { name: "enrich",       syntax: "enrich",                                           description: "Enrich IPs and users via BLADE + IOC DB" },
+    { name: "format",       syntax: "format json|csv|table",                            description: "Hint output format (table is default)" },
+    { name: "ioclookup",    syntax: "ioclookup <field>",                                description: "Enrich field value against IOC DB — adds ioc_match, ioc_threat_level, ioc_type columns" },
+    { name: "streamstats",  syntax: "streamstats count(<f>) as <name> [by <field>]",   description: "Running statistic per row — sum/avg/min/max/count with optional group-by" },
+    { name: "eventstats",   syntax: "eventstats avg(<f>) as <name> [by <field>]",      description: "Compute aggregate over all rows, append to each row — like a JOIN on window function" },
+    { name: "rex",          syntax: 'rex "(?P<name>pattern)" from field',               description: "Extract named capture groups from field into new columns (supports Python-style (?P<>) groups)" },
+    { name: "delta",        syntax: "delta <field> [as <name>]",                        description: "Compute difference between consecutive row values for a numeric field" },
+    { name: "accum",        syntax: "accum <field> [as <name>]",                        description: "Compute running total across rows for a numeric field" },
+    { name: "addtotals",    syntax: "addtotals [col=name]",                             description: "Append a totals row summing all numeric columns" },
+    { name: "transpose",    syntax: "transpose [header_field=<field>]",                 description: "Pivot rows to columns — first field becomes column headers" },
+    { name: "mvexpand",     syntax: "mvexpand <field>",                                 description: "Expand a JSON array field into one row per element" },
   ],
   operators: [
-    { op: "=",            description: "Exact match" },
-    { op: "!=",           description: "Not equal" },
+    { op: "=",              description: "Exact match" },
+    { op: "!=",             description: "Not equal" },
     { op: "> / < / >= / <=", description: "Numeric or date comparison" },
-    { op: "contains",     description: "Case-insensitive substring match" },
-    { op: "not_contains", description: "Does not contain substring" },
-    { op: "regex",        description: "PostgreSQL case-insensitive regex (~*)" },
-    { op: "in",           description: "Match any value from comma-separated list" },
+    { op: "contains",       description: "Case-insensitive substring match" },
+    { op: "not_contains",   description: "Does not contain substring" },
+    { op: "starts_with",    description: "Value starts with prefix (case-insensitive)" },
+    { op: "ends_with",      description: "Value ends with suffix (case-insensitive)" },
+    { op: "is_null",        description: "Field is null or missing" },
+    { op: "is_not_null",    description: "Field has a non-null value" },
+    { op: "between N and M", description: "Value is between N and M (inclusive)" },
+    { op: "regex",          description: "PostgreSQL case-insensitive regex (~*)" },
+    { op: "not_regex",      description: "Does NOT match regex pattern" },
+    { op: "in",             description: "Match any value from comma-separated list" },
+  ],
+  statsFunctions: [
+    { fn: "count",    description: "Count of rows in group" },
+    { fn: "avg",      description: "Average of numeric field" },
+    { fn: "sum",      description: "Sum of numeric field" },
+    { fn: "min",      description: "Minimum value" },
+    { fn: "max",      description: "Maximum value" },
+    { fn: "distinct / dc", description: "Count of distinct values" },
+    { fn: "p50 / median", description: "50th percentile (median)" },
+    { fn: "p90",      description: "90th percentile" },
+    { fn: "p95",      description: "95th percentile" },
+    { fn: "p99",      description: "99th percentile" },
+    { fn: "stddev",   description: "Population standard deviation" },
+    { fn: "variance", description: "Population variance" },
+    { fn: "range",    description: "Difference between max and min (max-min)" },
+    { fn: "values",   description: "Comma-separated list of distinct values" },
   ],
   shortcuts: [
-    { shortcut: "ip:X.X.X.X",        description: "Filter sourceIp OR destinationIp (any direction)" },
-    { shortcut: "net:10.0.0.0/24",   description: "CIDR filter — source or destination in subnet" },
-    { shortcut: "user:name",          description: "Filter by user/username field" },
-    { shortcut: "hostname:name",      description: "Filter by hostname (partial match)" },
-    { shortcut: "port:N",             description: "Filter by destination port number" },
-    { shortcut: "proto:tcp",          description: "Filter by protocol (tcp/udp/icmp/http/dns/etc)" },
-    { shortcut: "hash:MD5orSHA256",   description: "Search for file hash in log messages" },
-    { shortcut: "cve:CVE-2024-XXXX",  description: "Search for CVE identifier in log messages" },
-    { shortcut: "severity:critical",  description: "Filter by severity level" },
-    { shortcut: "category:malware",   description: "Filter by event category" },
-    { shortcut: "action:block",       description: "Filter by firewall/policy action" },
-    { shortcut: "app:nginx",          description: "Filter by application/service name in source" },
-    { shortcut: "mitre:TXXXX",        description: "Filter by MITRE ATT&CK technique ID" },
-    { shortcut: "blade:anomalies",    description: "Query BLADE UEBA anomaly table" },
-    { shortcut: "blade:profiles",     description: "Query BLADE UEBA user profile table" },
-    { shortcut: "alerts",             description: "Query alerts table" },
-    { shortcut: "offenses",           description: "Query offenses table" },
-    { shortcut: "assets / network",   description: "Query network asset inventory" },
-    { shortcut: "rules / correlations", description: "Query correlation detection rules" },
-    { shortcut: "users",              description: "Query user accounts (sensitive fields hidden)" },
-    { shortcut: "playbooks",          description: "Query SOAR playbook library" },
-    { shortcut: "agents",             description: "Query log collection agents" },
-    { shortcut: "iocs",               description: "Query IOC / threat intelligence entries" },
-    { shortcut: "A OR B",             description: "OR keyword search in log messages" },
-    { shortcut: "A AND B",            description: "AND keyword search (both terms required)" },
-    { shortcut: "last Nh/Nd/Nw/Nm",  description: "Relative time range (hours/days/weeks/minutes)" },
-    { shortcut: "today / yesterday",  description: "Named day time range" },
-    { shortcut: "this week / this month", description: "Named period time range" },
+    { shortcut: "ip:X.X.X.X",            description: "Filter sourceIp OR destinationIp (any direction)" },
+    { shortcut: "net:10.0.0.0/24",       description: "CIDR filter — source or destination in subnet" },
+    { shortcut: "user:name",              description: "Filter by user/username field" },
+    { shortcut: "hostname:name",          description: "Filter by hostname (partial match)" },
+    { shortcut: "port:N",                 description: "Filter by destination port number" },
+    { shortcut: "proto:tcp",             description: "Filter by protocol (tcp/udp/icmp/http/dns/etc)" },
+    { shortcut: "hash:MD5orSHA256",       description: "Search for file hash in log messages" },
+    { shortcut: "cve:CVE-2024-XXXX",      description: "Search for CVE identifier in log messages" },
+    { shortcut: "severity:critical",      description: "Filter by severity level" },
+    { shortcut: "category:malware",       description: "Filter by event category" },
+    { shortcut: "action:block",           description: "Filter by firewall/policy action" },
+    { shortcut: "app:nginx",              description: "Filter by application/service name in source" },
+    { shortcut: "domain:evil.com",        description: "Filter hostname or message containing domain" },
+    { shortcut: "email:user@corp.com",    description: "Filter user or message containing email address" },
+    { shortcut: "process:cmd.exe",        description: "Filter log messages containing process name" },
+    { shortcut: "asn:AS15169",            description: "Filter messages containing ASN identifier" },
+    { shortcut: "tag:value",              description: "Filter by category or tag value" },
+    { shortcut: "rule:rule-name",         description: "Filter messages or source containing rule name" },
+    { shortcut: "mitre:TXXXX",            description: "Filter by MITRE ATT&CK technique ID" },
+    { shortcut: "blade:anomalies",        description: "Query BLADE UEBA anomaly table" },
+    { shortcut: "blade:profiles",         description: "Query BLADE UEBA user profile table" },
+    { shortcut: "alerts",                 description: "Query alerts table" },
+    { shortcut: "offenses",              description: "Query offenses table" },
+    { shortcut: "assets / network",       description: "Query network asset inventory" },
+    { shortcut: "rules / correlations",   description: "Query correlation detection rules" },
+    { shortcut: "users",                  description: "Query user accounts (sensitive fields hidden)" },
+    { shortcut: "playbooks",              description: "Query SOAR playbook library" },
+    { shortcut: "agents",                 description: "Query log collection agents" },
+    { shortcut: "iocs",                   description: "Query IOC / threat intelligence entries" },
+    { shortcut: "A OR B",                 description: "OR keyword search in log messages" },
+    { shortcut: "A AND B",                description: "AND keyword search (both terms required)" },
+    { shortcut: "last Nh/Nd/Nw/Nm",      description: "Relative time range (hours/days/weeks/minutes)" },
+    { shortcut: "today / yesterday",      description: "Named day time range" },
+    { shortcut: "this week / this month / this year", description: "Named period time range" },
+    { shortcut: "last week / last month / last quarter / last year", description: "Prior period time range" },
     { shortcut: "after / before YYYY-MM-DD", description: "Absolute date boundary" },
-    { shortcut: "between DATE and DATE", description: "Absolute date range" },
+    { shortcut: "between DATE and DATE",  description: "Absolute date range" },
   ],
   sources: [
     { source: "logs",            description: "Security log events (default source)" },
@@ -1396,5 +2057,17 @@ export const EXQL_SYNTAX_HELP = {
     { source: "users",           description: "User accounts (safe fields only)" },
     { source: "playbooks",       description: "SOAR automation playbooks" },
     { source: "agents",          description: "Log collection agents" },
+    { source: "auth",            description: "Authentication events (virtual — maps to logs with auth/login filters)" },
+    { source: "firewall",        description: "Firewall events (virtual — maps to logs with firewall category filters)" },
+    { source: "web / proxy",     description: "Web/proxy traffic (virtual — maps to logs with http/proxy filters)" },
+    { source: "dns",             description: "DNS query/response logs (virtual — maps to logs with dns protocol)" },
+    { source: "endpoint / edr",  description: "Endpoint security events (virtual — maps to logs with edr/host filters)" },
+    { source: "cloud",           description: "Cloud platform events (virtual — AWS/Azure/GCP/O365)" },
+    { source: "email_logs / email", description: "Email security events (virtual — smtp/exchange/mail)" },
+    { source: "vpn",             description: "VPN connection events (virtual — openvpn/wireguard/anyconnect)" },
+    { source: "database / db",   description: "Database audit events (virtual — mysql/postgres/oracle)" },
+    { source: "malware",         description: "Malware/AV detection events (virtual — antivirus/threat category)" },
+    { source: "intrusion / ids / ips", description: "IDS/IPS alerts (virtual — snort/suricata/zeek)" },
+    { source: "phishing",        description: "Phishing detection events (virtual — proofpoint/social engineering)" },
   ],
 };
