@@ -237,7 +237,9 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
 // ── Query Parser ─────────────────────────────────────────────────────────────
 
 function parseExQL(rawQuery: string): ParsedQuery {
-  const { start, end, cleaned } = parseTimeRange(rawQuery);
+  const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQuery);
+  let start = parsedStart;
+  let end = parsedEnd;
 
   const normalised = cleaned.startsWith("|") ? cleaned.slice(1).trim() : cleaned;
   const segments = normalised.split("|").map(s => s.trim()).filter(Boolean);
@@ -505,6 +507,114 @@ function parseExQL(rawQuery: string): ParsedQuery {
     filters.push({ field: "threatScore", operator: op || ">=", value: scoreShortcut[2] });
   }
 
+  // host:name — hostname filter
+  const hostShortcut2 = baseSegment.match(/\bhost(?:name)?:([\w.\-]+)/i);
+  if (hostShortcut2) filters.push({ field: "source", operator: "contains", value: hostShortcut2[1] });
+
+  // src:IP — source IP (alias for ip:)
+  const srcShortcut = baseSegment.match(/\bsrc:([\d.\/]+)/);
+  if (srcShortcut) filters.push({ field: "sourceIp", operator: "=", value: srcShortcut[1] });
+
+  // dst:IP / dest:IP — destination IP filter
+  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?):([\d.\/]+)/);
+  if (dstShortcut) filters.push({ field: "destinationIp", operator: "=", value: dstShortcut[1] });
+
+  // file:name.exe — filename in message
+  const fileShortcut = baseSegment.match(/\bfile:([\w.\-\/\\]+)/i);
+  if (fileShortcut) filters.push({ field: "message", operator: "contains", value: fileShortcut[1] });
+
+  // cmd:command — command line in message
+  const cmdShortcut = baseSegment.match(/\bcmd:([\w.\-\/\\]+)/i);
+  if (cmdShortcut) filters.push({ field: "message", operator: "contains", value: cmdShortcut[1] });
+
+  // url:path — URL or path in message
+  const urlShortcut = baseSegment.match(/\burl:(\S+)/i);
+  if (urlShortcut) filters.push({ field: "message", operator: "contains", value: urlShortcut[1] });
+
+  // status:200 / status:4xx — HTTP response status
+  const statusShortcut = baseSegment.match(/\bstatus:(\d+|[1-5]xx)\b/i);
+  if (statusShortcut) filters.push({ field: "status", operator: "contains", value: statusShortcut[1] });
+
+  // method:POST/GET/PUT — HTTP method
+  const methodShortcut = baseSegment.match(/\bmethod:(GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD)\b/i);
+  if (methodShortcut) filters.push({ field: "message", operator: "contains", value: methodShortcut[1].toUpperCase() });
+
+  // family:mirai — malware family in message
+  const familyShortcut = baseSegment.match(/\bfamily:(\S+)/i);
+  if (familyShortcut) filters.push({ field: "message", operator: "contains", value: familyShortcut[1] });
+
+  // verdict:malicious/benign/suspicious — classification verdict in message
+  const verdictShortcut = baseSegment.match(/\bverdict:(malicious|benign|suspicious|clean|unknown)\b/i);
+  if (verdictShortcut) filters.push({ field: "message", operator: "contains", value: verdictShortcut[1].toLowerCase() });
+
+  // agent:name — agent/collector name in source
+  const agentShortcut = baseSegment.match(/\bagent:(\S+)/i);
+  if (agentShortcut) filters.push({ field: "source", operator: "contains", value: agentShortcut[1] });
+
+  // sensor:name — sensor/log source name
+  const sensorShortcut = baseSegment.match(/\bsensor:(\S+)/i);
+  if (sensorShortcut) filters.push({ field: "source", operator: "contains", value: sensorShortcut[1] });
+
+  // high: / med: / medium: / low: / warn: / info: / error: — severity/level quick filters
+  if (/\bhigh:\b/i.test(baseSegment))   filters.push({ field: "level", operator: "=", value: "high" });
+  if (/\bmed(?:ium)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "medium" });
+  if (/\blow:\b/i.test(baseSegment))    filters.push({ field: "level", operator: "=", value: "low" });
+  if (/\bcrit(?:ical)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "critical" });
+  if (/\bwarn(?:ing)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "warning" });
+  if (/\binfo(?:rmational)?:\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "informational" });
+  if (/\b(?:err(?:or)?|errors?):\b/i.test(baseSegment)) filters.push({ field: "level", operator: "=", value: "error" });
+
+  // allowed: — action allow/permit/pass
+  if (/\ballowed?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "allow" });
+
+  // blocked: — action block/deny/drop
+  if (/\bblocked?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "block" });
+
+  // denied: — action deny
+  if (/\bdenied?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "deny" });
+
+  // failed: — action fail or level error
+  if (/\bfailed?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "fail" });
+
+  // success: — action success/accept
+  if (/\bsuccess(?:ful)?:\b/i.test(baseSegment)) filters.push({ field: "action", operator: "=", value: "success" });
+
+  // tactic:TA0001 — MITRE tactic ID in message
+  const tacticShortcut = baseSegment.match(/\btactic:(TA\d{4})\b/i);
+  if (tacticShortcut) filters.push({ field: "message", operator: "contains", value: tacticShortcut[1].toUpperCase() });
+
+  // technique:T1059 — MITRE technique alias for ttp:
+  const techniqueShortcut = baseSegment.match(/\btechnique:(T\d{4}(?:\.\d{3})?)\b/i);
+  if (techniqueShortcut) filters.push({ field: "message", operator: "contains", value: techniqueShortcut[1].toUpperCase() });
+
+  // mitre:TA0001 or mitre:T1059 — general MITRE ID (tactic or technique)
+  const mitreShortcut = baseSegment.match(/\bmitre:((T|TA)\d{4}(?:\.\d{3})?)\b/i);
+  if (mitreShortcut) filters.push({ field: "message", operator: "contains", value: mitreShortcut[1].toUpperCase() });
+
+  // bytes:>N — bytes transferred filter (message contains or threshold)
+  const bytesShortcut = baseSegment.match(/\bbytes:([><=!]{0,2})(\d+)/i);
+  if (bytesShortcut) filters.push({ field: "message", operator: "contains", value: bytesShortcut[2] });
+
+  // since:YYYY-MM-DD — override time range start
+  const sinceShortcut = baseSegment.match(/\bsince:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  if (sinceShortcut && !start) { const sd = new Date(sinceShortcut[1]); if (!isNaN(sd.getTime())) start = sd; }
+
+  // before:YYYY-MM-DD — override time range end
+  const beforeShortcut = baseSegment.match(/\bbefore:(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?)/i);
+  if (beforeShortcut && !end) { const ed = new Date(beforeShortcut[1]); if (!isNaN(ed.getTime())) end = ed; }
+
+  // alert:name — alert name in message
+  const alertShortcut = baseSegment.match(/\balert:(\S+)/i);
+  if (alertShortcut) filters.push({ field: "message", operator: "contains", value: alertShortcut[1] });
+
+  // offense:ID — offense ID reference
+  const offenseShortcut = baseSegment.match(/\boffense:(\d+)/i);
+  if (offenseShortcut) filters.push({ field: "message", operator: "contains", value: offenseShortcut[1] });
+
+  // id:value — specific log/event ID
+  const idShortcut = baseSegment.match(/\bid:(\S+)/i);
+  if (idShortcut) filters.push({ field: "message", operator: "contains", value: idShortcut[1] });
+
   // ── key=value filters ──
   const kvMatches = baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*"?([^"\s|]+)"?/g);
   for (const m of kvMatches) {
@@ -521,16 +631,40 @@ function parseExQL(rawQuery: string): ParsedQuery {
 
   // ── Keyword search (OR / AND) ──
   const keywordPart = baseSegment
-    .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|mitre:T\d+)\b/gi, "")
+    // strip virtual source keywords
+    .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|mitre:[A-Z0-9.]+)\b/gi, "")
     .replace(/\b(auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing)\b/gi, "")
+    .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
+    .replace(/\b(ssh|sftp|rdp|smb|ftp|telnet|ldap|activedirectory|ad_logs?|kerberos|saml|sso|oauth|oidc|aws|cloudtrail|azure|azuread|entra|gcp|googlecloud|bigquery)\b/gi, "")
+    .replace(/\b(o365|office365|microsoft365|m365|gsuite|google_workspace|workspace|powershell|ps1|registry|regedit|wmi|scheduled_tasks?|cron|scheduler|dhcp|ntp)\b/gi, "")
+    .replace(/\b(tor|tor_exit|onion|honeypot|canary|deception|threats?|high_threat|anomal(?:y|ies)|ueba|blocked|denied|denials?|drops?|fail(?:ed|ures?)|errors?)\b/gi, "")
+    .replace(/\b(privileged|elevated|sudo|admin(?:istrator)?|scanning?|recon(?:naissance)?|nmap|bruteforce|brute_force|spray|lateral|lateral_movement|pivot(?:ing)?)\b/gi, "")
+    .replace(/\b(exfil(?:tration)?|data_theft|c2|c2traffic|beacon(?:ing)?|command_control|ransomware|exploit(?:ation)?|shellcode|zeroday|zero_day|0day|spam)\b/gi, "")
+    .replace(/\b(cryptominer|miner|mining|backdoor|rat|trojan_rat|pentest|red_team|offensive|insider(?:_threat)?|supply_chain|thirdparty|third_party|vendor)\b/gi, "")
+    .replace(/\b(cloud_storage|s3|blob|gcs|storage|serverless|lambda|function|faas|secrets?|vault|secret_manager|hsm|compliance|pci|hipaa|sox|gdpr|iso27001)\b/gi, "")
+    .replace(/\b(mobile|mdm|byod|printer|print_server|cups|ot|scada|ics|modbus|dnp3|profinet|helpdesk|ticketing|jira|servicenow)\b/gi, "")
+    .replace(/\b(git|github|gitlab|bitbucket|cicd|jenkins|devops|chat|slack|teams|discord|collab|backup|restore|snapshot|dr)\b/gi, "")
+    // strip shortcuts with colons
     .replace(/\w+\s*[=!><]+\s*"?[^"\s|]+"?/g, "")
     .replace(/\bip:\S+/g, "")
     .replace(/\bnet:\S+/g, "")
     .replace(/\buser:\S+/g, "")
-    .replace(/\bhostname?:\S+/ig, "")
+    .replace(/\bhostname?:\S+/gi, "")
+    .replace(/\bhost:\S+/gi, "")
+    .replace(/\bsrc:\S+/gi, "")
+    .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
     .replace(/\bport:\d+/g, "")
-    .replace(/\bhash:[a-fA-F0-9]+/g, "")
+    .replace(/\bhash:[a-fA-F0-9]+/gi, "")
+    .replace(/\bfile:\S+/gi, "")
+    .replace(/\bcmd:\S+/gi, "")
+    .replace(/\burl:\S+/gi, "")
+    .replace(/\bstatus:\S+/gi, "")
+    .replace(/\bmethod:\S+/gi, "")
     .replace(/\bcve:CVE-[\d-]+/gi, "")
+    .replace(/\bfamily:\S+/gi, "")
+    .replace(/\bverdict:\S+/gi, "")
+    .replace(/\bagent:\S+/gi, "")
+    .replace(/\bsensor:\S+/gi, "")
     .replace(/\bproto(?:col)?:\S+/gi, "")
     .replace(/\bsev(?:erity)?:\S+/gi, "")
     .replace(/\bcat(?:egory)?:\S+/gi, "")
@@ -549,7 +683,18 @@ function parseExQL(rawQuery: string): ParsedQuery {
     .replace(/\bttp:T\d+/gi, "")
     .replace(/\bsig:\S+/gi, "")
     .replace(/\bscore:[><=!]*\d+/gi, "")
-    .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
+    .replace(/\btactic:TA\d+/gi, "")
+    .replace(/\btechnique:T\d+/gi, "")
+    .replace(/\bmitre:\S+/gi, "")
+    .replace(/\bbytes:[><=!]*\d+/gi, "")
+    .replace(/\bsince:\S+/gi, "")
+    .replace(/\bbefore:\S+/gi, "")
+    .replace(/\balert:\S+/gi, "")
+    .replace(/\boffense:\d+/gi, "")
+    .replace(/\bid:\S+/gi, "")
+    // strip standalone colon-suffixed severity/action keywords
+    .replace(/\b(?:high|med(?:ium)?|low|crit(?:ical)?|warn(?:ing)?|info(?:rmational)?|err(?:or)?|errors?|allowed?|blocked?|denied?|failed?|success(?:ful)?):/gi, "")
+    // strip time expressions
     .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
     .trim();
@@ -1290,6 +1435,330 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
               conditions.push(or(
                 ilike(securityLogs.source, "%osquery%"), ilike(securityLogs.category, "%osquery%"),
                 ilike(securityLogs.source, "%kolide%"), ilike(securityLogs.source, "%fleet%"),
+              )); break;
+            case "_virtual_ssh":
+              conditions.push(or(
+                eq(securityLogs.protocol, "ssh"), ilike(securityLogs.source, "%ssh%"),
+                ilike(securityLogs.source, "%sftp%"), ilike(securityLogs.source, "%openssh%"),
+                ilike(securityLogs.category, "%ssh%"), ilike(securityLogs.message, "%ssh%"),
+              )); break;
+            case "_virtual_rdp":
+              conditions.push(or(
+                eq(securityLogs.protocol, "rdp"), ilike(securityLogs.source, "%rdp%"),
+                ilike(securityLogs.source, "%remote%desktop%"), ilike(securityLogs.category, "%rdp%"),
+                ilike(securityLogs.message, "%rdp%"), ilike(securityLogs.source, "%termserv%"),
+              )); break;
+            case "_virtual_smb":
+              conditions.push(or(
+                eq(securityLogs.protocol, "smb"), ilike(securityLogs.source, "%smb%"),
+                ilike(securityLogs.source, "%cifs%"), ilike(securityLogs.category, "%smb%"),
+                ilike(securityLogs.message, "%smb%"), ilike(securityLogs.source, "%samba%"),
+              )); break;
+            case "_virtual_ftp":
+              conditions.push(or(
+                eq(securityLogs.protocol, "ftp"), ilike(securityLogs.source, "%ftp%"),
+                ilike(securityLogs.source, "%vsftpd%"), ilike(securityLogs.category, "%ftp%"),
+                ilike(securityLogs.message, "%ftp%"), ilike(securityLogs.source, "%proftpd%"),
+              )); break;
+            case "_virtual_telnet":
+              conditions.push(or(
+                eq(securityLogs.protocol, "telnet"), ilike(securityLogs.source, "%telnet%"),
+                ilike(securityLogs.category, "%telnet%"), ilike(securityLogs.message, "%telnet%"),
+              )); break;
+            case "_virtual_ldap":
+              conditions.push(or(
+                eq(securityLogs.protocol, "ldap"), ilike(securityLogs.source, "%ldap%"),
+                ilike(securityLogs.source, "%activedirectory%"), ilike(securityLogs.source, "%ad.%"),
+                ilike(securityLogs.category, "%ldap%"), ilike(securityLogs.category, "%directory%"),
+                ilike(securityLogs.source, "%dc.%"), ilike(securityLogs.message, "%ldap%"),
+              )); break;
+            case "_virtual_kerberos":
+              conditions.push(or(
+                eq(securityLogs.protocol, "kerberos"), ilike(securityLogs.source, "%kerberos%"),
+                ilike(securityLogs.category, "%kerberos%"), ilike(securityLogs.message, "%kerberos%"),
+                ilike(securityLogs.message, "%ticket%"), ilike(securityLogs.message, "%krb5%"),
+              )); break;
+            case "_virtual_saml":
+              conditions.push(or(
+                ilike(securityLogs.source, "%saml%"), ilike(securityLogs.category, "%saml%"),
+                ilike(securityLogs.source, "%sso%"), ilike(securityLogs.category, "%sso%"),
+                ilike(securityLogs.source, "%adfs%"), ilike(securityLogs.message, "%saml%"),
+                ilike(securityLogs.source, "%shibboleth%"), ilike(securityLogs.source, "%onelogin%"),
+              )); break;
+            case "_virtual_oauth":
+              conditions.push(or(
+                ilike(securityLogs.source, "%oauth%"), ilike(securityLogs.category, "%oauth%"),
+                ilike(securityLogs.source, "%oidc%"), ilike(securityLogs.message, "%oauth%"),
+                ilike(securityLogs.message, "%access_token%"), ilike(securityLogs.message, "%refresh_token%"),
+              )); break;
+            case "_virtual_aws":
+              conditions.push(or(
+                ilike(securityLogs.source, "%aws%"), ilike(securityLogs.source, "%cloudtrail%"),
+                ilike(securityLogs.category, "%aws%"), ilike(securityLogs.source, "%amazon%"),
+                ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%ec2%"),
+                ilike(securityLogs.source, "%iam%aws%"), ilike(securityLogs.message, "%amazonaws%"),
+              )); break;
+            case "_virtual_azure":
+              conditions.push(or(
+                ilike(securityLogs.source, "%azure%"), ilike(securityLogs.source, "%azuread%"),
+                ilike(securityLogs.category, "%azure%"), ilike(securityLogs.source, "%microsoft%"),
+                ilike(securityLogs.source, "%entra%"), ilike(securityLogs.source, "%defender%"),
+                ilike(securityLogs.message, "%azure%"), ilike(securityLogs.source, "%sentinel%"),
+              )); break;
+            case "_virtual_gcp":
+              conditions.push(or(
+                ilike(securityLogs.source, "%gcp%"), ilike(securityLogs.source, "%googlecloud%"),
+                ilike(securityLogs.category, "%gcp%"), ilike(securityLogs.source, "%bigquery%"),
+                ilike(securityLogs.message, "%googleapis%"), ilike(securityLogs.source, "%gke%"),
+              )); break;
+            case "_virtual_o365":
+              conditions.push(or(
+                ilike(securityLogs.source, "%o365%"), ilike(securityLogs.source, "%office365%"),
+                ilike(securityLogs.source, "%microsoft365%"), ilike(securityLogs.category, "%o365%"),
+                ilike(securityLogs.source, "%exchange%"), ilike(securityLogs.source, "%sharepoint%"),
+                ilike(securityLogs.source, "%teams%"), ilike(securityLogs.message, "%office365%"),
+              )); break;
+            case "_virtual_gsuite":
+              conditions.push(or(
+                ilike(securityLogs.source, "%gsuite%"), ilike(securityLogs.source, "%google_workspace%"),
+                ilike(securityLogs.source, "%workspace%"), ilike(securityLogs.category, "%gsuite%"),
+                ilike(securityLogs.message, "%google.com%"), ilike(securityLogs.source, "%gmail%"),
+              )); break;
+            case "_virtual_powershell":
+              conditions.push(or(
+                ilike(securityLogs.source, "%powershell%"), ilike(securityLogs.category, "%powershell%"),
+                ilike(securityLogs.source, "%pwsh%"), ilike(securityLogs.message, "%powershell%"),
+                ilike(securityLogs.message, "%ps1%"), ilike(securityLogs.message, "%ScriptBlock%"),
+              )); break;
+            case "_virtual_registry":
+              conditions.push(or(
+                ilike(securityLogs.source, "%registry%"), ilike(securityLogs.category, "%registry%"),
+                ilike(securityLogs.message, "%registry%"), ilike(securityLogs.message, "%HKEY%"),
+                ilike(securityLogs.message, "%HKLM%"), ilike(securityLogs.message, "%HKCU%"),
+                ilike(securityLogs.source, "%regedit%"),
+              )); break;
+            case "_virtual_wmi":
+              conditions.push(or(
+                ilike(securityLogs.source, "%wmi%"), ilike(securityLogs.category, "%wmi%"),
+                ilike(securityLogs.message, "%wmi%"), ilike(securityLogs.message, "%WMI%"),
+                ilike(securityLogs.message, "%CIMSession%"), ilike(securityLogs.source, "%winmgmt%"),
+              )); break;
+            case "_virtual_scheduler":
+              conditions.push(or(
+                ilike(securityLogs.source, "%scheduler%"), ilike(securityLogs.category, "%scheduled%"),
+                ilike(securityLogs.source, "%task%"), ilike(securityLogs.message, "%schtasks%"),
+                ilike(securityLogs.source, "%cron%"), ilike(securityLogs.message, "%crontab%"),
+                ilike(securityLogs.message, "%Task Scheduler%"),
+              )); break;
+            case "_virtual_dhcp":
+              conditions.push(or(
+                eq(securityLogs.protocol, "dhcp"), ilike(securityLogs.source, "%dhcp%"),
+                ilike(securityLogs.category, "%dhcp%"), ilike(securityLogs.message, "%dhcp%"),
+                ilike(securityLogs.message, "%DHCPACK%"), ilike(securityLogs.message, "%DHCPREQUEST%"),
+              )); break;
+            case "_virtual_ntp":
+              conditions.push(or(
+                eq(securityLogs.protocol, "ntp"), ilike(securityLogs.source, "%ntp%"),
+                ilike(securityLogs.category, "%ntp%"), ilike(securityLogs.message, "%ntp%"),
+              )); break;
+            case "_virtual_tor":
+              conditions.push(or(
+                ilike(securityLogs.source, "%tor%"), ilike(securityLogs.category, "%tor%"),
+                ilike(securityLogs.message, "%tor%"), ilike(securityLogs.message, "%onion%"),
+                ilike(securityLogs.message, "%exit.node%"), ilike(securityLogs.category, "%anonymous%"),
+              )); break;
+            case "_virtual_honeypot":
+              conditions.push(or(
+                ilike(securityLogs.source, "%honeypot%"), ilike(securityLogs.category, "%honeypot%"),
+                ilike(securityLogs.source, "%canary%"), ilike(securityLogs.source, "%deception%"),
+                ilike(securityLogs.source, "%canarytokens%"), ilike(securityLogs.source, "%thinkst%"),
+                ilike(securityLogs.message, "%honeypot%"),
+              )); break;
+            case "_virtual_threats":
+              conditions.push(or(
+                ilike(securityLogs.category, "%threat%"), ilike(securityLogs.level, "critical"),
+                ilike(securityLogs.level, "high"),
+              )); break;
+            case "_virtual_anomalies":
+              conditions.push(or(
+                ilike(securityLogs.source, "%ueba%"), ilike(securityLogs.category, "%anomal%"),
+                ilike(securityLogs.source, "%anomal%"), ilike(securityLogs.category, "%behavioral%"),
+                ilike(securityLogs.source, "%behavioral%"), ilike(securityLogs.category, "%ueba%"),
+              )); break;
+            case "_virtual_blocked":
+              conditions.push(or(
+                eq(securityLogs.action, "block"), eq(securityLogs.action, "deny"),
+                eq(securityLogs.action, "drop"), eq(securityLogs.action, "reject"),
+                ilike(securityLogs.message, "%blocked%"), ilike(securityLogs.message, "%denied%"),
+              )); break;
+            case "_virtual_failed":
+              conditions.push(or(
+                eq(securityLogs.action, "fail"), eq(securityLogs.level, "error"),
+                ilike(securityLogs.message, "%failed%"), ilike(securityLogs.message, "%failure%"),
+                ilike(securityLogs.message, "%error%"), eq(securityLogs.action, "reject"),
+              )); break;
+            case "_virtual_privileged":
+              conditions.push(or(
+                ilike(securityLogs.message, "%sudo%"), ilike(securityLogs.message, "%privilege%"),
+                ilike(securityLogs.message, "%elevated%"), ilike(securityLogs.message, "%runas%"),
+                ilike(securityLogs.category, "%privilege%"), ilike(securityLogs.message, "%UAC%"),
+              )); break;
+            case "_virtual_admin":
+              conditions.push(or(
+                ilike(securityLogs.user, "%admin%"), ilike(securityLogs.user, "%administrator%"),
+                ilike(securityLogs.message, "%admin%"), ilike(securityLogs.category, "%admin%"),
+                ilike(securityLogs.user, "%root%"), ilike(securityLogs.user, "%superuser%"),
+              )); break;
+            case "_virtual_scanning":
+              conditions.push(or(
+                ilike(securityLogs.category, "%scan%"), ilike(securityLogs.category, "%recon%"),
+                ilike(securityLogs.message, "%nmap%"), ilike(securityLogs.message, "%scan%"),
+                ilike(securityLogs.source, "%nmap%"), ilike(securityLogs.category, "%discovery%"),
+                ilike(securityLogs.message, "%masscan%"), ilike(securityLogs.message, "%zmap%"),
+              )); break;
+            case "_virtual_bruteforce":
+              conditions.push(or(
+                ilike(securityLogs.category, "%brute%"), ilike(securityLogs.message, "%brute%"),
+                ilike(securityLogs.message, "%spray%"), ilike(securityLogs.category, "%spray%"),
+                ilike(securityLogs.message, "%multiple.*fail%"), ilike(securityLogs.category, "%bruteforce%"),
+              )); break;
+            case "_virtual_lateral":
+              conditions.push(or(
+                ilike(securityLogs.category, "%lateral%"), ilike(securityLogs.message, "%lateral%"),
+                ilike(securityLogs.category, "%pivot%"), ilike(securityLogs.message, "%pass.the%"),
+                ilike(securityLogs.message, "%pth%"), ilike(securityLogs.category, "%movement%"),
+              )); break;
+            case "_virtual_exfil":
+              conditions.push(or(
+                ilike(securityLogs.category, "%exfil%"), ilike(securityLogs.message, "%exfil%"),
+                ilike(securityLogs.category, "%data.loss%"), ilike(securityLogs.category, "%egress%"),
+                ilike(securityLogs.message, "%exfiltrat%"), ilike(securityLogs.category, "%theft%"),
+              )); break;
+            case "_virtual_c2":
+              conditions.push(or(
+                ilike(securityLogs.category, "%c2%"), ilike(securityLogs.category, "%beacon%"),
+                ilike(securityLogs.message, "%beacon%"), ilike(securityLogs.category, "%command.control%"),
+                ilike(securityLogs.message, "%c2%"), ilike(securityLogs.category, "%cobalt%"),
+              )); break;
+            case "_virtual_ransomware":
+              conditions.push(or(
+                ilike(securityLogs.category, "%ransomware%"), ilike(securityLogs.message, "%ransomware%"),
+                ilike(securityLogs.message, "%encrypt%"), ilike(securityLogs.category, "%ransom%"),
+                ilike(securityLogs.message, "%bitcoin%"), ilike(securityLogs.message, "%decrypt%"),
+              )); break;
+            case "_virtual_exploit":
+              conditions.push(or(
+                ilike(securityLogs.category, "%exploit%"), ilike(securityLogs.message, "%exploit%"),
+                ilike(securityLogs.category, "%shellcode%"), ilike(securityLogs.message, "%shellcode%"),
+                ilike(securityLogs.category, "%overflow%"), ilike(securityLogs.message, "%overflow%"),
+              )); break;
+            case "_virtual_zeroday":
+              conditions.push(or(
+                ilike(securityLogs.category, "%zeroday%"), ilike(securityLogs.message, "%zero.day%"),
+                ilike(securityLogs.category, "%0day%"), ilike(securityLogs.message, "%unknown.vuln%"),
+                ilike(securityLogs.category, "%unpatched%"),
+              )); break;
+            case "_virtual_spam":
+              conditions.push(or(
+                ilike(securityLogs.category, "%spam%"), ilike(securityLogs.message, "%spam%"),
+                ilike(securityLogs.source, "%spam%"), ilike(securityLogs.category, "%bulk%"),
+              )); break;
+            case "_virtual_miner":
+              conditions.push(or(
+                ilike(securityLogs.category, "%miner%"), ilike(securityLogs.message, "%miner%"),
+                ilike(securityLogs.message, "%cryptominer%"), ilike(securityLogs.message, "%monero%"),
+                ilike(securityLogs.message, "%stratum%"), ilike(securityLogs.category, "%cryptojack%"),
+              )); break;
+            case "_virtual_backdoor":
+              conditions.push(or(
+                ilike(securityLogs.category, "%backdoor%"), ilike(securityLogs.message, "%backdoor%"),
+                ilike(securityLogs.category, "%rat%"), ilike(securityLogs.message, "%remote.access%"),
+                ilike(securityLogs.category, "%trojan%"), ilike(securityLogs.message, "%implant%"),
+              )); break;
+            case "_virtual_pentest":
+              conditions.push(or(
+                ilike(securityLogs.source, "%pentest%"), ilike(securityLogs.category, "%pentest%"),
+                ilike(securityLogs.message, "%red.team%"), ilike(securityLogs.source, "%metasploit%"),
+                ilike(securityLogs.message, "%cobalt.strike%"),
+              )); break;
+            case "_virtual_insider":
+              conditions.push(or(
+                ilike(securityLogs.category, "%insider%"), ilike(securityLogs.message, "%insider%"),
+                ilike(securityLogs.category, "%insider.threat%"), ilike(securityLogs.category, "%disgruntled%"),
+              )); break;
+            case "_virtual_supply_chain":
+              conditions.push(or(
+                ilike(securityLogs.category, "%supply.chain%"), ilike(securityLogs.message, "%supply.chain%"),
+                ilike(securityLogs.category, "%third.party%"), ilike(securityLogs.category, "%vendor%"),
+                ilike(securityLogs.message, "%vendor%"),
+              )); break;
+            case "_virtual_storage":
+              conditions.push(or(
+                ilike(securityLogs.source, "%s3%"), ilike(securityLogs.source, "%blob%"),
+                ilike(securityLogs.source, "%gcs%"), ilike(securityLogs.category, "%storage%"),
+                ilike(securityLogs.source, "%storage%"), ilike(securityLogs.message, "%bucket%"),
+              )); break;
+            case "_virtual_serverless":
+              conditions.push(or(
+                ilike(securityLogs.source, "%lambda%"), ilike(securityLogs.source, "%function%"),
+                ilike(securityLogs.category, "%serverless%"), ilike(securityLogs.source, "%faas%"),
+                ilike(securityLogs.message, "%lambda%"), ilike(securityLogs.source, "%cloud.function%"),
+              )); break;
+            case "_virtual_secrets":
+              conditions.push(or(
+                ilike(securityLogs.source, "%vault%"), ilike(securityLogs.category, "%secret%"),
+                ilike(securityLogs.source, "%secret%"), ilike(securityLogs.message, "%secrets%"),
+                ilike(securityLogs.source, "%hsm%"), ilike(securityLogs.category, "%key.management%"),
+              )); break;
+            case "_virtual_compliance":
+              conditions.push(or(
+                ilike(securityLogs.category, "%compliance%"), ilike(securityLogs.source, "%compliance%"),
+                ilike(securityLogs.category, "%pci%"), ilike(securityLogs.category, "%hipaa%"),
+                ilike(securityLogs.category, "%gdpr%"), ilike(securityLogs.category, "%sox%"),
+              )); break;
+            case "_virtual_mobile":
+              conditions.push(or(
+                ilike(securityLogs.source, "%mdm%"), ilike(securityLogs.category, "%mobile%"),
+                ilike(securityLogs.source, "%mobile%"), ilike(securityLogs.category, "%byod%"),
+                ilike(securityLogs.source, "%jamf%"), ilike(securityLogs.source, "%intune%"),
+              )); break;
+            case "_virtual_printer":
+              conditions.push(or(
+                ilike(securityLogs.source, "%print%"), ilike(securityLogs.category, "%print%"),
+                ilike(securityLogs.source, "%cups%"), ilike(securityLogs.message, "%printer%"),
+                ilike(securityLogs.source, "%spoolsv%"),
+              )); break;
+            case "_virtual_ot":
+              conditions.push(or(
+                ilike(securityLogs.source, "%scada%"), ilike(securityLogs.category, "%ot%"),
+                ilike(securityLogs.source, "%ics%"), ilike(securityLogs.category, "%scada%"),
+                ilike(securityLogs.source, "%modbus%"), ilike(securityLogs.source, "%profinet%"),
+                ilike(securityLogs.category, "%industrial%"),
+              )); break;
+            case "_virtual_helpdesk":
+              conditions.push(or(
+                ilike(securityLogs.source, "%helpdesk%"), ilike(securityLogs.source, "%servicenow%"),
+                ilike(securityLogs.source, "%jira%"), ilike(securityLogs.category, "%ticket%"),
+                ilike(securityLogs.source, "%zendesk%"), ilike(securityLogs.source, "%freshservice%"),
+              )); break;
+            case "_virtual_devops":
+              conditions.push(or(
+                ilike(securityLogs.source, "%github%"), ilike(securityLogs.source, "%gitlab%"),
+                ilike(securityLogs.source, "%jenkins%"), ilike(securityLogs.source, "%cicd%"),
+                ilike(securityLogs.category, "%devops%"), ilike(securityLogs.source, "%bitbucket%"),
+                ilike(securityLogs.source, "%pipeline%"),
+              )); break;
+            case "_virtual_chat":
+              conditions.push(or(
+                ilike(securityLogs.source, "%slack%"), ilike(securityLogs.source, "%teams%"),
+                ilike(securityLogs.source, "%discord%"), ilike(securityLogs.category, "%chat%"),
+                ilike(securityLogs.source, "%mattermost%"), ilike(securityLogs.source, "%webex%"),
+              )); break;
+            case "_virtual_backup":
+              conditions.push(or(
+                ilike(securityLogs.source, "%backup%"), ilike(securityLogs.category, "%backup%"),
+                ilike(securityLogs.source, "%veeam%"), ilike(securityLogs.source, "%commvault%"),
+                ilike(securityLogs.message, "%snapshot%"), ilike(securityLogs.source, "%restore%"),
               )); break;
           }
         }
@@ -3449,6 +3918,39 @@ export const EXQL_SYNTAX_HELP = {
     { shortcut: "last week / last month / last quarter / last year", description: "Prior period time range" },
     { shortcut: "after / before YYYY-MM-DD", description: "Absolute date boundary" },
     { shortcut: "between DATE and DATE",  description: "Absolute date range" },
+    { shortcut: "host:server01",       description: "Filter by hostname or source name" },
+    { shortcut: "src:1.2.3.4",         description: "Source IP shortcut (alias for ip:)" },
+    { shortcut: "dst:1.2.3.4",         description: "Destination IP filter" },
+    { shortcut: "hash:md5/sha256",     description: "File or process hash in message" },
+    { shortcut: "file:cmd.exe",        description: "Filename mentioned in event" },
+    { shortcut: "cmd:powershell",      description: "Command line string in event" },
+    { shortcut: "url:/admin",          description: "URL or path mentioned in event" },
+    { shortcut: "status:404",          description: "HTTP response status code" },
+    { shortcut: "method:POST",         description: "HTTP request method filter" },
+    { shortcut: "cve:CVE-2021-44228", description: "CVE identifier in event message" },
+    { shortcut: "family:mirai",        description: "Malware family name in event" },
+    { shortcut: "verdict:malicious",   description: "Verdict/classification in event" },
+    { shortcut: "agent:agent-name",    description: "Filter by agent or collector name" },
+    { shortcut: "sensor:sensor-name",  description: "Filter by sensor or log source" },
+    { shortcut: "high:",               description: "Severity = high (standalone filter)" },
+    { shortcut: "med:",                description: "Severity = medium" },
+    { shortcut: "low:",                description: "Severity = low" },
+    { shortcut: "warn:",               description: "Level = warning" },
+    { shortcut: "error:",              description: "Level = error" },
+    { shortcut: "info:",               description: "Level = informational" },
+    { shortcut: "allowed:",            description: "Action = allow/permit" },
+    { shortcut: "blocked:",            description: "Action = block/deny" },
+    { shortcut: "denied:",             description: "Action = deny" },
+    { shortcut: "failed:",             description: "Action = fail" },
+    { shortcut: "success:",            description: "Action = success" },
+    { shortcut: "tactic:TA0001",       description: "MITRE tactic ID in event" },
+    { shortcut: "technique:T1059",     description: "MITRE technique ID (alias for ttp:)" },
+    { shortcut: "mitre:T1059",         description: "Any MITRE ID — tactic or technique" },
+    { shortcut: "alert:alert-name",    description: "Alert name in event message" },
+    { shortcut: "offense:123",         description: "Offense ID reference in event" },
+    { shortcut: "bytes:>1000000",      description: "Bytes transferred threshold" },
+    { shortcut: "since:2024-01-01",    description: "Events since a specific date" },
+    { shortcut: "before:2024-12-31",   description: "Events before a specific date" },
   ],
   sources: [
     { source: "logs",            description: "Security log events (default source)" },
@@ -3488,5 +3990,57 @@ export const EXQL_SYNTAX_HELP = {
     { source: "cdn",             description: "CDN access logs (virtual — cloudfront/fastly/akamai/cloudflare)" },
     { source: "api / api_gateway", description: "API gateway logs (virtual — kong/apigee/aws api gateway)" },
     { source: "osquery",         description: "OSQuery endpoint telemetry (virtual — kolide/fleet/osquery)" },
+    { name: "ssh",         description: "SSH/SFTP connection logs — remote access and tunneling" },
+    { name: "rdp",         description: "Remote Desktop Protocol sessions — lateral movement indicator" },
+    { name: "smb",         description: "SMB/CIFS file share events — common lateral movement path" },
+    { name: "ftp",         description: "FTP transfer events — potential exfiltration channel" },
+    { name: "telnet",      description: "Telnet connections — insecure protocol usage" },
+    { name: "ldap",        description: "LDAP/Active Directory queries and authentication" },
+    { name: "kerberos",    description: "Kerberos ticket events — pass-the-ticket, golden ticket" },
+    { name: "saml",        description: "SAML/SSO authentication events — identity federation" },
+    { name: "oauth",       description: "OAuth/OIDC token events — API authorization flows" },
+    { name: "aws",         description: "AWS CloudTrail and service events" },
+    { name: "azure",       description: "Azure / Azure AD / Entra ID activity logs" },
+    { name: "gcp",         description: "Google Cloud Platform audit logs" },
+    { name: "o365",        description: "Microsoft 365 / Office 365 / Exchange / Teams events" },
+    { name: "gsuite",      description: "Google Workspace / Gmail / Drive events" },
+    { name: "powershell",  description: "PowerShell execution and script block logs" },
+    { name: "registry",    description: "Windows Registry modification events — persistence" },
+    { name: "wmi",         description: "WMI execution logs — living-off-the-land technique" },
+    { name: "scheduled_tasks", description: "Task Scheduler / cron job events — persistence" },
+    { name: "dhcp",        description: "DHCP lease events — asset tracking, rogue devices" },
+    { name: "ntp",         description: "NTP synchronization events — time manipulation" },
+    { name: "tor",         description: "Tor exit node traffic — anonymous connection indicators" },
+    { name: "honeypot",    description: "Honeypot / canary / deception system alerts" },
+    { name: "threats",     description: "High-threat-score events (critical and high severity)" },
+    { name: "anomalies",   description: "UEBA behavioral anomaly events" },
+    { name: "blocked",     description: "All blocked/denied/dropped events across all sources" },
+    { name: "failed",      description: "All failed actions and error-level events" },
+    { name: "privileged",  description: "Privileged access events — sudo, runas, UAC" },
+    { name: "admin",       description: "Administrator and root account activity" },
+    { name: "scanning",    description: "Port scanning and reconnaissance events — nmap, masscan" },
+    { name: "bruteforce",  description: "Brute force and password spray events" },
+    { name: "lateral",     description: "Lateral movement — pass-the-hash, pivoting events" },
+    { name: "exfil",       description: "Data exfiltration events — large transfers, egress anomalies" },
+    { name: "c2",          description: "Command & control / beaconing traffic" },
+    { name: "ransomware",  description: "Ransomware indicators — encryption, ransom note events" },
+    { name: "exploit",     description: "Exploitation attempts — overflow, shellcode events" },
+    { name: "zeroday",     description: "Zero-day / unpatched vulnerability exploitation events" },
+    { name: "spam",        description: "Spam and bulk email events" },
+    { name: "cryptominer", description: "Cryptocurrency miner / cryptojacking events" },
+    { name: "backdoor",    description: "Backdoor, RAT, and remote access trojan events" },
+    { name: "pentest",     description: "Penetration testing / red team activity events" },
+    { name: "insider",     description: "Insider threat behavioral indicators" },
+    { name: "supply_chain",description: "Supply chain / third-party vendor security events" },
+    { name: "storage",     description: "Cloud storage events — S3, Blob, GCS bucket access" },
+    { name: "serverless",  description: "Serverless / Lambda / Cloud Function execution logs" },
+    { name: "secrets",     description: "Secrets manager / Vault / HSM access events" },
+    { name: "compliance",  description: "Compliance events — PCI, HIPAA, GDPR, SOX controls" },
+    { name: "mobile",      description: "MDM / mobile device management events" },
+    { name: "ot",          description: "OT / ICS / SCADA industrial control system events" },
+    { name: "helpdesk",    description: "Helpdesk / ticketing system events — ServiceNow, Jira" },
+    { name: "devops",      description: "DevOps / CI-CD pipeline events — GitHub, Jenkins, GitLab" },
+    { name: "chat",        description: "Collaboration chat events — Slack, Teams, Discord" },
+    { name: "backup",      description: "Backup and restore events — Veeam, Commvault, snapshots" },
   ],
 };
