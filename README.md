@@ -4,7 +4,7 @@
 > Enter this key on the `/license` page after install, or set `EXSIEM_LICENSE_KEY=EXSIEM-SUPPORT-ARKUS626` in `.env`.
 > Remove this notice before public release.
 
-**Version 0.8.3** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802 Detection Rules · 400+ SOAR Playbooks**
+**Version 0.8.4** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802 Detection Rules · 400+ SOAR Playbooks**
 
 ExSIEM is a fully open-source Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM. It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
@@ -671,12 +671,36 @@ curl -X POST /api/auth/login \
 # Returns: {"user":{...},"message":"Login successful"}
 ```
 
+#### Role-Based Access Control (RBAC)
+
+ExSIEM enforces a four-tier role hierarchy on both the backend (Express middleware) and frontend (React `RoleGuard` component):
+
+| Role | Access level |
+|---|---|
+| `analyst` | Read, investigate, triage. Can upload evidence/screenshots to cases. |
+| `content_developer` | Analyst + create/edit detection rules, playbooks, IOCs, reports. |
+| `admin` | Content developer + system config, users, billing, storage, audit logs. |
+| `superadmin` | Admin + cross-tenant operations and platform management. |
+
+**Backend enforcement** — `server/rbac.ts`:
+- `requireAdmin` — admin and superadmin only
+- `requireContentDev` — content_developer, admin, superadmin
+
+**Frontend enforcement** — `RoleGuard` component:
+```tsx
+<RoleGuard minimum="admin">           {/* full-page access denied for non-admins */}
+<AdminOnly>                           {/* renders null when access denied */}
+<ContentDevOnly>                      {/* hides UI elements below content_developer */}
+```
+
+**Sidebar navigation** is automatically filtered by role — analysts see only operational pages; the `PLATFORM` section (users, tenants, billing, audit) is hidden from analysts and content developers.
+
 #### Users (`/api/users/...`)
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/users` | List all users in tenant |
-| `POST` | `/api/users` | Create user `{"email","firstName","lastName","role":"analyst\|admin\|readonly"}` |
+| `POST` | `/api/users` | Create user `{"email","firstName","lastName","role":"analyst\|content_developer\|admin\|superadmin"}` |
 | `PATCH` | `/api/users/:id` | Update user profile or role |
 | `POST` | `/api/users/:id/reset-password` | Admin reset of user password `{"newPassword"}` |
 | `DELETE` | `/api/users/:id` | Delete user |
@@ -745,24 +769,125 @@ curl -X POST /api/siem/logs/ingest/batch \
   ]}'
 ```
 
-#### ExQL — ExSIEM Query Language (`/api/exql/...`)
+#### ExQL — ExSIEM Query Language v2.0 (`/api/exql/...`)
 
-ExQL is ExSIEM's SQL-like query language for log analysis — similar to Splunk SPL or IBM QRadar AQL.
+ExQL is ExSIEM's security-optimized query language — similar to Splunk SPL, IBM QRadar AQL, or Microsoft Sentinel KQL. It compiles to SQL with full tenant isolation and a whitelist-only field policy to prevent injection.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/exql/execute` | Execute an ExQL query |
-| `GET` | `/api/exql/syntax` | Get ExQL syntax reference and examples |
-| `POST` | `/api/logs/exql` | Run ExQL in log context |
+| `GET`  | `/api/exql/syntax`  | Get ExQL syntax reference, examples, and pipe docs |
+| `POST` | `/api/logs/exql`    | Run ExQL in log context (alias) |
 
-**ExQL example:**
+##### Sources (queryable tables)
+
+| Source keyword | Table | Notes |
+|---|---|---|
+| *(default)* | `security_logs` | All ingested log events |
+| `alerts` | `alerts` | SIEM alert records |
+| `offenses` | `offenses` | Offense / case records |
+| `blade:anomalies` | `ueba_anomalies` | UEBA behavioral anomalies |
+| `blade:profiles` | `ueba_user_profiles` | UEBA user risk profiles |
+| `iocs` | `ioc_entries` | IOC / threat intelligence |
+| `assets` / `network` | `network_assets` | Asset inventory |
+| `rules` / `correlations` | `correlation_rules` | Detection rules |
+| `users` | `users` | User accounts (credentials never returned) |
+| `playbooks` | `soar_playbooks` | SOAR automation playbooks |
+| `agents` | `agents` | Log collection agents |
+
+##### Pipes
+
+| Pipe | Syntax | Description |
+|---|---|---|
+| `where` | `where field op value` | Filter — ops: `=` `!=` `>` `<` `>=` `<=` `contains` `not_contains` `regex` `in` |
+| `top` | `top N field` | Most frequent N values for a field |
+| `rare` | `rare N field` | Least frequent N values (opposite of top) |
+| `count` | `count by field` | Count grouped by field |
+| `stats` | `stats fn(field) by group` | Aggregate: `count` `avg` `sum` `min` `max` `distinct` `dc` |
+| `sort` | `sort field [asc\|desc]` | Order results |
+| `head` / `tail` / `limit` | `head N` | First / last N results |
+| `sample` | `sample N` | Random sample of N rows |
+| `timeline` | `timeline` | Sort chronologically (timestamp desc) |
+| `timechart` | `timechart span=1h count [by field]` | Time-bucketed histogram |
+| `dedup` | `dedup field` | Remove duplicate rows by field |
+| `table` | `table f1,f2,f3` | Select only specified fields |
+| `fields` | `fields f1,f2` or `fields - f1 f2` | Include or exclude specific fields |
+| `eval` | `eval newField=expr` | Compute or copy a field value |
+| `rename` | `rename old as new` | Rename output column |
+| `fillnull` | `fillnull value=X` | Replace null/undefined with X |
+| `extract` | `extract "regex" from field as name` | Regex capture group → new field |
+| `search` | `search "keyword"` | Global keyword search on message |
+| `enrich` | `enrich` | Enrich IPs/users via BLADE + IOC DB |
+| `format` | `format json\|csv\|table` | Output format hint |
+
+##### Shortcuts
+
+```
+ip:X.X.X.X        — match sourceIp OR destinationIp (any direction)
+net:10.0.0.0/24   — CIDR filter on source or destination IP
+user:name         — filter by user/username
+hostname:name     — filter by hostname (partial)
+port:N            — filter by destination port
+proto:tcp         — filter by protocol
+hash:MD5orSHA256  — search file hash in log messages
+cve:CVE-2024-XXX  — search CVE identifier in messages
+severity:critical — filter by severity level
+category:malware  — filter by event category
+action:block      — filter by firewall/policy action
+app:nginx         — filter by application in source field
+mitre:T1059       — filter by MITRE ATT&CK technique
+A OR B            — OR keyword search in messages
+A AND B           — AND keyword search (both required)
+last Nh/Nd/Nw/Nm  — relative time range
+today / yesterday — named day range
+this week / this month — named period range
+after/before YYYY-MM-DD — absolute date boundary
+between DATE and DATE   — absolute date range
+```
+
+##### ExQL examples
+
+```bash
+# Threat Hunting
+source=firewall action=block last 1h | count by sourceIp | head 20
+cve:CVE-2024 last 7d | count by sourceIp | head 10
+port:22 last 24h | where level = error | count by sourceIp | head 10
+net:10.0.0.0/8 | where level = critical last 4h | timeline
+hash:e99a18c428cb38d5f260853678922e03 last 30d | timeline
+
+# Incident Response
+offenses status=open | sort riskScore desc | head 20
+ip:192.168.1.100 last 4h | sort timestamp desc | table timestamp,source,level,message
+mitre:T1059 last 7d | count by user
+
+# User Behavior
+blade:profiles | where riskLevel = critical | sort riskScore desc | head 10
+users | where mfaEnabled = false | table email,role,lastLoginAt
+users | where status = locked | table email,loginAttempts
+
+# Network & Assets
+assets | where criticality = high | sort lastSeen desc
+assets | where status = inactive | sort lastSeen asc | head 20
+
+# Detection Engineering
+rules | where isEnabled = true | sort triggerCount desc | head 20
+rules | where triggerCount = 0 | table name,ruleType,outputSeverity
+playbooks | where failureCount >= 5 | table name,executionCount,successCount,failureCount
+
+# Advanced pipes
+source=auth last 24h | where level = error | extract "user=(\w+)" from message as username | count by username
+last 7d | timechart span=1h count
+source=firewall last 1h | stats avg(threatScore) by source | sort avg_threatScore desc
+ssh OR rdp last 24h | dedup sourceIp | sample 20 | table sourceIp,user,timestamp
+level=error | where message regex "CVE-\d{4}-\d+" | timeline
+```
+
+**API request:**
 ```bash
 curl -X POST /api/exql/execute \
   -H "X-API-Key: exs_xxx" \
   -H "Content-Type: application/json" \
-  -d '{
-    "query": "SELECT sourceIp, COUNT(*) as attempts FROM logs WHERE level='\''error'\'' AND message LIKE '\''%login%'\'' AND timestamp > NOW() - INTERVAL '\''1 hour'\'' GROUP BY sourceIp HAVING attempts > 10 ORDER BY attempts DESC"
-  }'
+  -d '{"query": "source=firewall action=block last 1h | count by sourceIp | head 20"}'
 ```
 
 ---
@@ -1625,6 +1750,34 @@ When an admin registers their account, ExSIEM optionally sends a single JSON pay
 ---
 
 ## Changelog
+
+### v0.8.4 (2026-05-14)
+
+**ExQL v2.0 — comprehensive query language expansion**
+- **5 new queryable sources**: `assets`/`network`, `rules`/`correlations`, `users`, `playbooks`, `agents` — all with tenant isolation and field whitelisting
+- **9 new shortcuts**: `cve:CVE-2024-XXX`, `proto:tcp`, `severity:critical`, `category:malware`, `action:block`, `app:nginx`, `net:10.0.0.0/24` (CIDR), `today`, `yesterday`, `this week`, `this month`
+- **10 new pipe commands**: `rare N field` (least-frequent), `sample N` (random), `timechart span=1h count`, `fillnull value=X`, `fields - f1 f2` (exclude), `limit N` (alias for head), `extract "regex" from field as name`, `format json|csv`, `rare` aggregation in all sources
+- **44 example queries** organized into 8 categories (Threat Hunting, Incident Response, User Behavior, Network Analysis, Detection Engineering, IOC/Threat Intel, Infrastructure, Compliance)
+- **Security hardening**: users source never returns `passwordHash`, `mfaSecret`, `backupCodes`; agents source never returns `apiKey` or `apiKeyHash`
+
+**ExQL Explorer UI — complete redesign**
+- Dark navy design language matching the rest of the platform
+- Query template library: 44 templates organized by category with icons, click-to-load, copy button
+- Row click → expand full JSON record with copy-to-clipboard
+- CSV and JSON export buttons
+- Aggregation results: color-coded multi-bar charts with percentage labels
+- Query history: 30 entries, re-run or load without running, clear all
+- Improved result table: severity/status cells auto-badged, 14-column cap with overflow count, "showing N of total" footer
+
+**Role-Based Access Control (RBAC)**
+- Four-tier role hierarchy: `analyst < content_developer < admin < superadmin`
+- Backend: `requireAdmin` and `requireContentDev` middleware in `server/rbac.ts` — 15+ endpoints guarded
+- Frontend: `RoleGuard` component, `AdminOnly`/`ContentDevOnly` convenience wrappers, `useRole` hook
+- Role-filtered sidebar: `PLATFORM` section hidden from analysts and content developers
+- Role chip in sidebar: color-coded badge (Analyst=blue, Content Dev=violet, Admin=amber, Super Admin=red)
+- 9 admin-only pages with full-page "Access Restricted" UI: integrations, storage, backup, billing, audit logs, tenants, roles, users
+- 3 content-dev pages guarded: correlation rules, SOAR playbooks, AI harness
+- Analysts can upload evidence/screenshots to offense notes and cases (file upload correctly open to all authenticated users)
 
 ### v0.8.3 (2026-05-11)
 
