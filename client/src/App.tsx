@@ -1,87 +1,99 @@
 import { Switch, Route, useLocation } from "wouter";
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/useAuth";
 import { WebSocketProvider } from "@/hooks/use-websocket";
+
+// Critical-path pages — kept static (needed before auth resolves)
 import NotFound from "@/pages/not-found";
 import LoginPage from "@/pages/login";
 import Home from "@/pages/home";
-import UnifiedDashboard from "@/pages/unified-dashboard";
-import Tenants from "@/pages/tenants";
-import AiModels from "@/pages/ai-models";
-import AiTaskAssignments from "@/pages/ai-task-assignments";
-import LogSearch from "@/pages/log-search";
-import ExQLExplorer from "@/pages/exql-explorer";
-import ThreatIntelHub from "@/pages/threat-intel";
-import SavedSearchesPage from "@/pages/saved-searches";
-import LogManagement from "@/pages/log-management";
-import Users from "@/pages/users";
-import Assets from "@/pages/assets";
-import Agents from "@/pages/agents";
-import Roles from "@/pages/roles";
-import Notifications from "@/pages/notifications";
-import NetworkHierarchy from "@/pages/network-hierarchy";
-import MFASetup from "@/pages/mfa-setup";
-import Offenses from "@/pages/offenses";
-import OffenseDetail from "@/pages/offense-detail";
-import Artifacts from "@/pages/artifacts";
-import IOCManagement from "@/pages/ioc-management";
-import OnboardingWizard from "@/pages/onboarding";
-import AIAnalyst from "@/pages/ai-analyst";
-import AiHarness from "@/pages/ai-harness";
-import APIDocumentation from "@/pages/api-documentation";
-import StorageSettings from "@/pages/storage-settings";
-import RetentionSettings from "@/pages/retention-settings";
-import SIEMAlerts from "@/pages/siem-alerts";
-import CorrelationRules from "@/pages/correlation-rules";
-import DataFields from "@/pages/data-fields";
-import LogSources from "@/pages/log-sources";
-import Integrations from "@/pages/integrations";
-import Compliance from "@/pages/compliance";
-import SLAConfig from "@/pages/sla-config";
-import SoarPlaybooks from "@/pages/soar-playbooks";
-import AttackPath from "@/pages/attack-path";
-import DarkWebMonitoring from "@/pages/dark-web-monitoring";
-import Ueba from "@/pages/ueba";
-import BillingDashboard from "@/pages/billing-dashboard";
-import Observability from "@/pages/observability";
-import SecurityAuditLogs from "@/pages/security-audit-logs";
-import SecurityDashboard from "@/pages/security-dashboard";
-import ApiKeys from "./pages/api-keys";
-import IpAccessRules from "./pages/ip-access-rules";
-import BackupDashboard from "./pages/backup-dashboard";
-import EntityProfiling from "./pages/entity-profiling";
-import Cases from "@/pages/cases";
-import CaseDetail from "@/pages/case-detail";
-import NetworkFlow from "@/pages/network-flow";
-import Deception from "@/pages/deception";
-import FederatedSearch from "@/pages/federated-search";
-import MobileDashboard from "@/pages/mobile-dashboard";
-import MobileInstall from "@/pages/mobile-install";
-import AttackChains from "@/pages/attack-chains";
-import ThreatHunting from "@/pages/threat-hunting";
-import BreachCalculator from "@/pages/breach-calculator";
-import SOCMetrics from "@/pages/soc-metrics";
-import CommunityIntel from "@/pages/community-intel";
-import MitreCoverage from "@/pages/mitre-coverage";
-import ExecutiveDashboard from "@/pages/executive-dashboard";
-import SupplyChain from "@/pages/supply-chain";
-import ZeroTrust from "@/pages/zero-trust";
-import ClusterManagement from "@/pages/cluster-management";
-import FleetDashboard from "@/pages/fleet-dashboard";
-import UpdateCenter from "@/pages/update-center";
-import SupportPage from "@/pages/support";
-import LicensePage from "@/pages/license";
-import PurpleTeam from "@/pages/purple-team";
-import SocCommandCenter from "@/pages/soc-command-center";
 import AppShell from "@/components/AppShell";
-import Dashboard from "@/pages/dashboard";
-import OperationsDashboard from "@/pages/operations-dashboard";
-import RoiDashboard from "@/pages/roi-dashboard";
-import SocDashboard from "@/pages/soc-dashboard";
+import LicensePage from "@/pages/license";
+
+// All other pages are lazy-loaded — downloaded only when navigated to
+const UnifiedDashboard    = lazy(() => import("@/pages/unified-dashboard"));
+const Tenants             = lazy(() => import("@/pages/tenants"));
+const AiModels            = lazy(() => import("@/pages/ai-models"));
+const AiTaskAssignments   = lazy(() => import("@/pages/ai-task-assignments"));
+const LogSearch           = lazy(() => import("@/pages/log-search"));
+const ExQLExplorer        = lazy(() => import("@/pages/exql-explorer"));
+const ThreatIntelHub      = lazy(() => import("@/pages/threat-intel"));
+const SavedSearchesPage   = lazy(() => import("@/pages/saved-searches"));
+const LogManagement       = lazy(() => import("@/pages/log-management"));
+const Users               = lazy(() => import("@/pages/users"));
+const Assets              = lazy(() => import("@/pages/assets"));
+const Agents              = lazy(() => import("@/pages/agents"));
+const Roles               = lazy(() => import("@/pages/roles"));
+const Notifications       = lazy(() => import("@/pages/notifications"));
+const NetworkHierarchy    = lazy(() => import("@/pages/network-hierarchy"));
+const MFASetup            = lazy(() => import("@/pages/mfa-setup"));
+const Offenses            = lazy(() => import("@/pages/offenses"));
+const OffenseDetail       = lazy(() => import("@/pages/offense-detail"));
+const Artifacts           = lazy(() => import("@/pages/artifacts"));
+const IOCManagement       = lazy(() => import("@/pages/ioc-management"));
+const OnboardingWizard    = lazy(() => import("@/pages/onboarding"));
+const AIAnalyst           = lazy(() => import("@/pages/ai-analyst"));
+const AiHarness           = lazy(() => import("@/pages/ai-harness"));
+const APIDocumentation    = lazy(() => import("@/pages/api-documentation"));
+const StorageSettings     = lazy(() => import("@/pages/storage-settings"));
+const RetentionSettings   = lazy(() => import("@/pages/retention-settings"));
+const SIEMAlerts          = lazy(() => import("@/pages/siem-alerts"));
+const CorrelationRules    = lazy(() => import("@/pages/correlation-rules"));
+const DataFields          = lazy(() => import("@/pages/data-fields"));
+const LogSources          = lazy(() => import("@/pages/log-sources"));
+const Integrations        = lazy(() => import("@/pages/integrations"));
+const Compliance          = lazy(() => import("@/pages/compliance"));
+const SLAConfig           = lazy(() => import("@/pages/sla-config"));
+const SoarPlaybooks       = lazy(() => import("@/pages/soar-playbooks"));
+const AttackPath          = lazy(() => import("@/pages/attack-path"));
+const DarkWebMonitoring   = lazy(() => import("@/pages/dark-web-monitoring"));
+const Ueba                = lazy(() => import("@/pages/ueba"));
+const BillingDashboard    = lazy(() => import("@/pages/billing-dashboard"));
+const Observability       = lazy(() => import("@/pages/observability"));
+const SecurityAuditLogs   = lazy(() => import("@/pages/security-audit-logs"));
+const SecurityDashboard   = lazy(() => import("@/pages/security-dashboard"));
+const ApiKeys             = lazy(() => import("./pages/api-keys"));
+const IpAccessRules       = lazy(() => import("./pages/ip-access-rules"));
+const BackupDashboard     = lazy(() => import("./pages/backup-dashboard"));
+const EntityProfiling     = lazy(() => import("./pages/entity-profiling"));
+const Cases               = lazy(() => import("@/pages/cases"));
+const CaseDetail          = lazy(() => import("@/pages/case-detail"));
+const NetworkFlow         = lazy(() => import("@/pages/network-flow"));
+const Deception           = lazy(() => import("@/pages/deception"));
+const FederatedSearch     = lazy(() => import("@/pages/federated-search"));
+const MobileDashboard     = lazy(() => import("@/pages/mobile-dashboard"));
+const MobileInstall       = lazy(() => import("@/pages/mobile-install"));
+const AttackChains        = lazy(() => import("@/pages/attack-chains"));
+const ThreatHunting       = lazy(() => import("@/pages/threat-hunting"));
+const BreachCalculator    = lazy(() => import("@/pages/breach-calculator"));
+const SOCMetrics          = lazy(() => import("@/pages/soc-metrics"));
+const CommunityIntel      = lazy(() => import("@/pages/community-intel"));
+const MitreCoverage       = lazy(() => import("@/pages/mitre-coverage"));
+const ExecutiveDashboard  = lazy(() => import("@/pages/executive-dashboard"));
+const SupplyChain         = lazy(() => import("@/pages/supply-chain"));
+const ZeroTrust           = lazy(() => import("@/pages/zero-trust"));
+const ClusterManagement   = lazy(() => import("@/pages/cluster-management"));
+const FleetDashboard      = lazy(() => import("@/pages/fleet-dashboard"));
+const UpdateCenter        = lazy(() => import("@/pages/update-center"));
+const SupportPage         = lazy(() => import("@/pages/support"));
+const PurpleTeam          = lazy(() => import("@/pages/purple-team"));
+const SocCommandCenter    = lazy(() => import("@/pages/soc-command-center"));
+const Dashboard           = lazy(() => import("@/pages/dashboard"));
+const OperationsDashboard = lazy(() => import("@/pages/operations-dashboard"));
+const RoiDashboard        = lazy(() => import("@/pages/roi-dashboard"));
+const SocDashboard        = lazy(() => import("@/pages/soc-dashboard"));
+
+function PageLoader() {
+  return (
+    <div className="flex items-center justify-center min-h-screen bg-[#060e1a]">
+      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-400" />
+    </div>
+  );
+}
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -91,7 +103,6 @@ function SocRedirect() {
     setLocation('/soc-view');
   }, [setLocation]);
 
-  // Show brief loading message while redirecting
   return (
     <div className="flex items-center justify-center min-h-screen bg-black text-white" data-testid="soc-redirect-loading">
       <div className="text-center">
@@ -149,6 +160,7 @@ function Router() {
   return (
     <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
     <AppShell>
+    <Suspense fallback={<PageLoader />}>
     <Switch>
       <Route path="/" component={Home} />
       <Route path="/dashboard" component={Dashboard} />
@@ -227,6 +239,7 @@ function Router() {
       <Route path="/license" component={LicensePage} />
       <Route component={NotFound} />
     </Switch>
+    </Suspense>
     </AppShell>
     </WebSocketProvider>
   );

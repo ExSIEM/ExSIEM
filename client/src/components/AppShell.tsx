@@ -228,8 +228,8 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
 
   const { data: systemStatus } = useQuery<SystemStatus>({
     queryKey: ["/api/system-status"],
-    refetchInterval: 30_000,
-    staleTime: 30_000,
+    refetchInterval: 300_000,
+    staleTime: 300_000,
     retry: false,
   });
 

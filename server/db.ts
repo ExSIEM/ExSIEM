@@ -32,7 +32,7 @@ const isNeon = process.env.DATABASE_URL.includes("neon.tech") ||
  *   Single server, 8 workers:          DB_POOL_MAX=80  (10 per worker)
  *   Multi-server, 8 nodes × 8 workers: DB_POOL_MAX=800 (10 per worker, set on PostgreSQL: max_connections=1000)
  */
-const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "50",    10);
+const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "100",   10);
 const POOL_MIN        = parseInt(process.env.DB_POOL_MIN     ?? "2",     10);
 const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 
@@ -50,7 +50,9 @@ if (isNeon) {
   pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     max: POOL_PER_WORKER,
+    min: POOL_MIN,
     idleTimeoutMillis: IDLE_TIMEOUT,
+    connectionTimeoutMillis: 5_000,
   });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Neon driver (pool ${POOL_PER_WORKER}/worker, ${RESOLVED_WORKER_COUNT} workers)`);

@@ -245,7 +245,21 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
 
 // ── Query Parser ─────────────────────────────────────────────────────────────
 
+const _PARSE_CACHE_MAX = 256;
+const _parseCache = new Map<string, ParsedQuery>();
+
 function parseExQL(rawQuery: string): ParsedQuery {
+  const cached = _parseCache.get(rawQuery);
+  if (cached) return cached;
+  const result = _parseExQLRaw(rawQuery);
+  if (_parseCache.size >= _PARSE_CACHE_MAX) {
+    _parseCache.delete(_parseCache.keys().next().value!);
+  }
+  _parseCache.set(rawQuery, result);
+  return result;
+}
+
+function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQuery);
   let start = parsedStart;
   let end = parsedEnd;

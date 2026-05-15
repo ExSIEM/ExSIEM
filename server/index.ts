@@ -1,4 +1,5 @@
 import express, { type Request, Response, NextFunction } from "express";
+import compression from "compression";
 import { createChildLogger } from "./logger";
 const startLog = createChildLogger("start");
 import { startCluster, workerId, reportWorkerStats } from "./cluster";
@@ -100,6 +101,14 @@ async function startServer(): Promise<void> {
   clickhouse.initSchema().catch((err: any) => startLog.warn("[ClickHouse] Schema init skipped", { error: err?.message }));
 
   const app = express();
+  app.use(compression({
+    threshold: 1024,
+    level: 6,
+    filter: (req, res) => {
+      if (req.headers['accept'] === 'text/event-stream') return false;
+      return compression.filter(req, res);
+    },
+  }));
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ extended: false, limit: "10mb" }));
   // Accept plain text, syslog, and NDJSON as raw text so the ingest endpoint

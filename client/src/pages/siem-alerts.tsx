@@ -165,12 +165,12 @@ export default function SIEMAlerts() {
 
   const { data: alerts = [], isLoading } = useQuery<Alert[]>({
     queryKey: ['/api/siem/alerts'],
-    refetchInterval: 15000,  // Auto-refresh every 15s for SOC analysts
+    refetchInterval: 30_000,
   });
 
   const { data: metrics } = useQuery<any>({
     queryKey: ['/api/siem/metrics/realtime'],
-    refetchInterval: 15000,
+    refetchInterval: 30_000,
   });
 
   const acknowledgeMutation = useMutation({

@@ -138,15 +138,15 @@ export default function Home() {
 
   const { data: systemStatus } = useQuery<SystemStatus>({
     queryKey: ["/api/system-status"],
-    refetchInterval: 30_000,
-    staleTime: 30_000,
+    refetchInterval: 120_000,
+    staleTime: 120_000,
     retry: false,
   });
 
   const { data: offenses = [] } = useQuery<Offense[]>({
     queryKey: ["/api/offenses"],
-    refetchInterval: 30_000,
-    staleTime: 30_000,
+    refetchInterval: 120_000,
+    staleTime: 120_000,
     retry: false,
   });
 

@@ -22,6 +22,10 @@ import { createChildLogger } from "./logger";
 const writerLog = createChildLogger("batch-writer");
 import { storage } from "./storage";
 import type { InsertSecurityLog } from "@shared/schema";
+import { clickhouse } from "./clickhouseClient";
+import { db } from "./db";
+import { logIngestionSources } from "@shared/schema";
+import { eq, and, sql, inArray } from "drizzle-orm";
 
 export type LogPriority = "critical" | "high" | "medium" | "low";
 
@@ -166,7 +170,6 @@ class BatchLogWriter {
     const t0 = Date.now();
     try {
       // Dual-write: ClickHouse for raw log storage (when enabled), PostgreSQL for metadata
-      const { clickhouse } = await import("./clickhouseClient");
 
       if (clickhouse.isEnabled) {
         // Primary path: ClickHouse for raw logs (columnar, 500k+ EPS)
@@ -218,10 +221,6 @@ class BatchLogWriter {
       // hostname (e.g. "web-server-01"), not the configured source name. We then map
       // sourceAgentType → the matching sourceType enum values on log_ingestion_sources.
       try {
-        const { db } = await import("./db");
-        const { logIngestionSources } = await import("@shared/schema");
-        const { eq, and, sql, inArray } = await import("drizzle-orm");
-
         // Map sourceAgentType values to log_ingestion_sources.source_type enum values.
         // Keys cover both the "logical" agent type names set by syslogServer/routes
         // and the source_type values themselves (set by the API ingest endpoint).

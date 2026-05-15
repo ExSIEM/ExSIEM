@@ -390,7 +390,7 @@ export default function ExecutiveDashboard() {
     refetch,
   } = useQuery<RiskSummary>({
     queryKey: ["/api/executive/risk-summary"],
-    staleTime: 2 * 60 * 1000,
+    staleTime: 10 * 60 * 1000,
   });
 
   if (isLoading) {

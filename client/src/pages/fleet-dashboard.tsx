@@ -680,19 +680,19 @@ export default function FleetDashboard() {
   const { data: overview, isLoading: overviewLoading } = useQuery<FleetOverview>({
     queryKey: ["/api/fleet/overview"],
     queryFn: () => apiJson<FleetOverview>("/api/fleet/overview"),
-    refetchInterval: 10000,
+    refetchInterval: 60_000,
   });
 
   const { data: epsTrend } = useQuery<EpsTrend>({
     queryKey: ["/api/fleet/eps-trend"],
     queryFn: () => apiJson<EpsTrend>("/api/fleet/eps-trend"),
-    refetchInterval: 30000,
+    refetchInterval: 60_000,
   });
 
   const { data: alerts } = useQuery<FleetAlert[]>({
     queryKey: ["/api/fleet/alerts"],
     queryFn: () => apiJson<FleetAlert[]>("/api/fleet/alerts"),
-    refetchInterval: 15000,
+    refetchInterval: 60_000,
   });
 
   const { data: storage } = useQuery<StorageNode[]>({
