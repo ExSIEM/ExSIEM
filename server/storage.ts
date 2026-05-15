@@ -3300,6 +3300,64 @@ export class DatabaseStorage implements IStorage {
     await db.delete(reportTemplates).where(eq(reportTemplates.id, id));
   }
 
+  // Automation Playbook operations
+  async createAutomationPlaybook(playbook: InsertAutomationPlaybook): Promise<AutomationPlaybook> {
+    const [result] = await db.insert(automationPlaybooks).values(playbook).returning();
+    return result;
+  }
+
+  async getAutomationPlaybooks(tenantId?: string): Promise<AutomationPlaybook[]> {
+    if (tenantId) {
+      return await db
+        .select()
+        .from(automationPlaybooks)
+        .where(eq(automationPlaybooks.tenantId, tenantId))
+        .orderBy(desc(automationPlaybooks.createdAt));
+    }
+    return await db.select().from(automationPlaybooks).orderBy(desc(automationPlaybooks.createdAt));
+  }
+
+  async getAutomationPlaybook(id: string): Promise<AutomationPlaybook | undefined> {
+    const [result] = await db.select().from(automationPlaybooks).where(eq(automationPlaybooks.id, id));
+    return result;
+  }
+
+  async updateAutomationPlaybook(id: string, playbook: Partial<AutomationPlaybook>): Promise<AutomationPlaybook> {
+    const [result] = await db
+      .update(automationPlaybooks)
+      .set({ ...playbook, updatedAt: new Date() })
+      .where(eq(automationPlaybooks.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteAutomationPlaybook(id: string): Promise<void> {
+    await db.delete(automationPlaybooks).where(eq(automationPlaybooks.id, id));
+  }
+
+  async executePlaybook(playbookId: string, triggeredBy?: string, triggerEvent?: any): Promise<PlaybookExecution> {
+    const [result] = await db
+      .insert(playbookExecutions)
+      .values({
+        playbookId,
+        tenantId: (await this.getAutomationPlaybook(playbookId))?.tenantId || '',
+        triggeredBy: triggeredBy || null,
+        triggerEvent: triggerEvent || null,
+        status: 'running',
+        startTime: new Date(),
+      })
+      .returning();
+    return result;
+  }
+
+  async getPlaybookExecutions(playbookId: string): Promise<PlaybookExecution[]> {
+    return await db
+      .select()
+      .from(playbookExecutions)
+      .where(eq(playbookExecutions.playbookId, playbookId))
+      .orderBy(desc(playbookExecutions.createdAt));
+  }
+
 }
 
 export class MemStorage implements IStorage {

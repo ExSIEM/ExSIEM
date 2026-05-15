@@ -7,37 +7,40 @@ const log = createChildLogger("fleet-monitor");
 // ── Table creation ─────────────────────────────────────────────────────────────
 
 async function ensureNodeMetricsTable(): Promise<void> {
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS node_metrics (
-      id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-      node_id TEXT NOT NULL,
-      node_name TEXT NOT NULL,
-      node_type TEXT NOT NULL,
-      ip_address TEXT NOT NULL,
-      port INTEGER NOT NULL,
-      sampled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      eps_current INTEGER NOT NULL DEFAULT 0,
-      eps_1m_avg INTEGER NOT NULL DEFAULT 0,
-      logs_total BIGINT NOT NULL DEFAULT 0,
-      logs_last_hour INTEGER NOT NULL DEFAULT 0,
-      alerts_critical INTEGER NOT NULL DEFAULT 0,
-      alerts_high INTEGER NOT NULL DEFAULT 0,
-      alerts_total_24h INTEGER NOT NULL DEFAULT 0,
-      cpu_percent REAL DEFAULT NULL,
-      ram_used_mb INTEGER DEFAULT NULL,
-      ram_total_mb INTEGER DEFAULT NULL,
-      disk_used_gb REAL DEFAULT NULL,
-      disk_total_gb REAL DEFAULT NULL,
-      is_online BOOLEAN NOT NULL DEFAULT true,
-      response_ms INTEGER DEFAULT NULL,
-      node_version TEXT DEFAULT NULL,
-      error_message TEXT DEFAULT NULL
-    )
-  `);
-
-  await db.execute(sql`
-    CREATE INDEX IF NOT EXISTS node_metrics_node_sampled ON node_metrics(node_id, sampled_at DESC)
-  `);
+  try {
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS node_metrics (
+        id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+        node_id TEXT NOT NULL,
+        node_name TEXT NOT NULL,
+        node_type TEXT NOT NULL,
+        ip_address TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        sampled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        eps_current INTEGER NOT NULL DEFAULT 0,
+        eps_1m_avg INTEGER NOT NULL DEFAULT 0,
+        logs_total BIGINT NOT NULL DEFAULT 0,
+        logs_last_hour INTEGER NOT NULL DEFAULT 0,
+        alerts_critical INTEGER NOT NULL DEFAULT 0,
+        alerts_high INTEGER NOT NULL DEFAULT 0,
+        alerts_total_24h INTEGER NOT NULL DEFAULT 0,
+        cpu_percent REAL DEFAULT NULL,
+        ram_used_mb INTEGER DEFAULT NULL,
+        ram_total_mb INTEGER DEFAULT NULL,
+        disk_used_gb REAL DEFAULT NULL,
+        disk_total_gb REAL DEFAULT NULL,
+        is_online BOOLEAN NOT NULL DEFAULT true,
+        response_ms INTEGER DEFAULT NULL,
+        node_version TEXT DEFAULT NULL,
+        error_message TEXT DEFAULT NULL
+      )
+    `));
+    await db.execute(sql.raw(`
+      CREATE INDEX IF NOT EXISTS node_metrics_node_sampled ON node_metrics(node_id, sampled_at DESC)
+    `));
+  } catch {
+    // Tables already exist (created by drizzle-kit push) — no action needed
+  }
 }
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -100,17 +103,24 @@ interface NodeDescriptor {
 export async function pollNode(node: NodeDescriptor): Promise<void> {
   const base = `http://${node.ip}:${node.port}`;
   const clusterKey = process.env.CLUSTER_KEY ?? "";
-  const authHeaders = { "x-cluster-key": clusterKey };
+  // In standalone mode (no CLUSTER_KEY), only poll /api/health — the protected
+  // endpoints require cluster auth which isn't available without a key.
+  const hasClusterKey = clusterKey.length > 0;
+  const authHeaders = hasClusterKey ? { "x-cluster-key": clusterKey } : {};
 
   const startMs = Date.now();
+
+  const protectedFetch = (url: string) =>
+    hasClusterKey
+      ? fetchWithTimeout(url, { headers: authHeaders }, 8_000)
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      : Promise.reject(new Error("standalone mode — cluster key not set"));
 
   const [healthResult, gateResult, statsResult] = await Promise.allSettled([
     fetchWithTimeout(`${base}/api/health`, {}, 8_000)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
-    fetchWithTimeout(`${base}/api/system/gate-stats`, { headers: authHeaders }, 8_000)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
-    fetchWithTimeout(`${base}/api/stats/summary`, { headers: authHeaders }, 8_000)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+    protectedFetch(`${base}/api/system/gate-stats`),
+    protectedFetch(`${base}/api/stats/summary`),
   ]);
 
   const responseMs = Date.now() - startMs;

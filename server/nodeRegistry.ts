@@ -11,23 +11,27 @@ const log = createChildLogger("node-registry");
 // ── Table creation ────────────────────────────────────────────────────────────
 
 async function ensureClusterNodesTable(): Promise<void> {
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS cluster_nodes (
-      id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-      node_name TEXT NOT NULL,
-      node_type TEXT NOT NULL,
-      ip_address TEXT NOT NULL,
-      port INTEGER NOT NULL DEFAULT 5000,
-      status TEXT NOT NULL DEFAULT 'online',
-      eps_current INTEGER NOT NULL DEFAULT 0,
-      eps_peak INTEGER NOT NULL DEFAULT 0,
-      logs_forwarded_total BIGINT NOT NULL DEFAULT 0,
-      version TEXT,
-      last_heartbeat TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      metadata JSONB DEFAULT '{}'::jsonb
-    )
-  `);
+  try {
+    await db.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS cluster_nodes (
+        id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+        node_name TEXT NOT NULL,
+        node_type TEXT NOT NULL,
+        ip_address TEXT NOT NULL,
+        port INTEGER NOT NULL DEFAULT 5000,
+        status TEXT NOT NULL DEFAULT 'online',
+        eps_current INTEGER NOT NULL DEFAULT 0,
+        eps_peak INTEGER NOT NULL DEFAULT 0,
+        logs_forwarded_total BIGINT NOT NULL DEFAULT 0,
+        version TEXT,
+        last_heartbeat TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        metadata JSONB DEFAULT '{}'::jsonb
+      )
+    `));
+  } catch {
+    // Table already exists (created by drizzle-kit push) — no action needed
+  }
 }
 
 // ── Auth helper ───────────────────────────────────────────────────────────────
