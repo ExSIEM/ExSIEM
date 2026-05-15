@@ -260,7 +260,12 @@ function parseExQL(rawQuery: string): ParsedQuery {
 }
 
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
-  const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQuery);
+  // If query starts with a bare aggregation/pipe command (no base query), prepend implicit base
+  let rawQueryFixed = rawQuery.trim();
+  if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+)/i.test(rawQueryFixed)) {
+    rawQueryFixed = "last 24h | " + rawQueryFixed;
+  }
+  const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQueryFixed);
   let start = parsedStart;
   let end = parsedEnd;
 
@@ -535,9 +540,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const hostShortcut2 = baseSegment.match(/\bhost(?:name)?:([\w.\-]+)/i);
   if (hostShortcut2) filters.push({ field: "source", operator: "contains", value: hostShortcut2[1] });
 
-  // source:name — direct match on the source/log-source name field
-  const sourceFieldShortcut = baseSegment.match(/\bsource:([\w.\-]+)/i);
-  if (sourceFieldShortcut) filters.push({ field: "source", operator: "=", value: sourceFieldShortcut[1] });
+  // source:name or source:"Windows Security" — match on the source/log-source name field
+  const sourceFieldShortcut = baseSegment.match(/\bsource:(?:"([^"]+)"|([\w.\-]+))/i);
+  if (sourceFieldShortcut) {
+    const val = sourceFieldShortcut[1] || sourceFieldShortcut[2];
+    filters.push({ field: "source", operator: "contains", value: val });
+  }
 
   // level:error/warn/info/debug/critical — direct match on the level field
   const levelShortcut = baseSegment.match(/\blevel:(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)\b/i);
@@ -692,7 +700,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
     .replace(/\bsrc:\S+/gi, "")
-    .replace(/\bsource:\S+/gi, "")
+    .replace(/\bsource:(?:"[^"]*"|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
     .replace(/\bport:\d+/g, "")

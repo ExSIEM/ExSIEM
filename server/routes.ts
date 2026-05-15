@@ -2020,13 +2020,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         low: offenses.filter((o: any) => o.severity === 'low').length
       };
       
-      // Count distinct log sources from actual security_logs table
+      // Count configured log ingestion sources
       let logSources: any[] = [];
       try {
         const lsResult = await db.execute(sql`
-          SELECT source, COUNT(*)::int AS cnt
-          FROM security_logs WHERE tenant_id = ${tenantId}
-          GROUP BY source ORDER BY cnt DESC
+          SELECT id FROM log_ingestion_sources WHERE tenant_id = ${tenantId}
         `);
         logSources = lsResult.rows;
       } catch { /* ignore */ }

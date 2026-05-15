@@ -196,8 +196,19 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    const sources = await db.select().from(logIngestionSources).where(eq(logIngestionSources.tenantId, tenantId));
-    // Map DB column names to what the frontend expects
+    const search = (req.query.search as string || "").trim();
+    const sourceType = req.query.sourceType as string | undefined;
+    const status = req.query.status as string | undefined;
+
+    const conditions: any[] = [eq(logIngestionSources.tenantId, tenantId)];
+    if (search) conditions.push(ilike(logIngestionSources.name, `%${search}%`));
+    if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
+    if (status) conditions.push(eq(logIngestionSources.status as any, status));
+
+    const sources = await db.select().from(logIngestionSources)
+      .where(and(...conditions))
+      .orderBy(desc(logIngestionSources.createdAt));
+
     res.json(sources.map((s: any) => ({
       ...s,
       errorCount: s.eventsDropped ?? 0,
