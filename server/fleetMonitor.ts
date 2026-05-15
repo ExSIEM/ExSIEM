@@ -106,7 +106,7 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
   // In standalone mode (no CLUSTER_KEY), only poll /api/health — the protected
   // endpoints require cluster auth which isn't available without a key.
   const hasClusterKey = clusterKey.length > 0;
-  const authHeaders = hasClusterKey ? { "x-cluster-key": clusterKey } : {};
+  const authHeaders: Record<string, string> = hasClusterKey ? { "x-cluster-key": clusterKey } : {};
 
   const startMs = Date.now();
 
@@ -125,7 +125,7 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
 
   const responseMs = Date.now() - startMs;
 
-  const isOnline =
+  let isOnline =
     healthResult.status === "fulfilled" ||
     gateResult.status === "fulfilled" ||
     statsResult.status === "fulfilled";
@@ -142,6 +142,27 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
   const health = healthResult.status === "fulfilled" ? (healthResult.value as any) : null;
   const gate = gateResult.status === "fulfilled" ? (gateResult.value as any) : null;
   const stats = statsResult.status === "fulfilled" ? (statsResult.value as any) : null;
+
+  // If HTTP poll failed, fall back to cluster_nodes heartbeat data.
+  // A node that recently sent a heartbeat (within 90s) is still "online"
+  // even if direct HTTP isn't reachable (e.g. different network segment).
+  let heartbeatEps = 0;
+  if (!isOnline && node.id !== "manager") {
+    const hbResult = await db.execute(sql`
+      SELECT status, eps_current, last_heartbeat
+      FROM cluster_nodes
+      WHERE id = ${node.id}
+        AND status = 'online'
+        AND last_heartbeat > NOW() - INTERVAL '90 seconds'
+      LIMIT 1
+    `);
+    if (hbResult.rows.length > 0) {
+      const hb = hbResult.rows[0] as { status: string; eps_current: number; last_heartbeat: string };
+      isOnline = true;
+      heartbeatEps = hb.eps_current;
+      errorMessage = null;
+    }
+  }
 
   await db.execute(sql`
     INSERT INTO node_metrics (
@@ -176,8 +197,8 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
       ${node.ip},
       ${node.port},
       NOW(),
-      ${gate?.epsCurrentWindow ?? 0},
-      ${gate?.epsCurrentWindow ?? 0},
+      ${gate?.epsCurrentWindow ?? heartbeatEps},
+      ${gate?.epsCurrentWindow ?? heartbeatEps},
       ${gate?.accepted ?? 0},
       ${0},
       ${stats?.alertsCritical ?? 0},
