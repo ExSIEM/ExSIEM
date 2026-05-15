@@ -78,6 +78,10 @@ import LicensePage from "@/pages/license";
 import PurpleTeam from "@/pages/purple-team";
 import SocCommandCenter from "@/pages/soc-command-center";
 import AppShell from "@/components/AppShell";
+import Dashboard from "@/pages/dashboard";
+import OperationsDashboard from "@/pages/operations-dashboard";
+import RoiDashboard from "@/pages/roi-dashboard";
+import SocDashboard from "@/pages/soc-dashboard";
 
 // Redirect component for /soc route to maintain backward compatibility
 function SocRedirect() {
@@ -147,7 +151,7 @@ function Router() {
     <AppShell>
     <Switch>
       <Route path="/" component={Home} />
-      <Route path="/dashboard" component={UnifiedDashboard} />
+      <Route path="/dashboard" component={Dashboard} />
       <Route path="/security" component={UnifiedDashboard} />
       <Route path="/tenants" component={Tenants} />
       <Route path="/ai-models" component={AiModels} />
@@ -183,10 +187,10 @@ function Router() {
       <Route path="/integrations" component={Integrations} />
       <Route path="/compliance" component={Compliance} />
       <Route path="/sla-config" component={SLAConfig} />
-      <Route path="/operations" component={UnifiedDashboard} />
+      <Route path="/operations" component={OperationsDashboard} />
       <Route path="/soar-playbooks" component={SoarPlaybooks} />
       <Route path="/attack-path" component={AttackPath} />
-      <Route path="/roi-dashboard" component={UnifiedDashboard} />
+      <Route path="/roi-dashboard" component={RoiDashboard} />
       <Route path="/dark-web-monitoring" component={DarkWebMonitoring} />
       <Route path="/ueba" component={Ueba} />
       <Route path="/billing" component={BillingDashboard} />
@@ -195,7 +199,7 @@ function Router() {
       <Route path="/ip-access-rules" component={IpAccessRules} />
       <Route path="/backup-dashboard" component={BackupDashboard} />
       <Route path="/entity-profiling" component={EntityProfiling} />
-      <Route path="/soc-view" component={UnifiedDashboard} />
+      <Route path="/soc-view" component={SocDashboard} />
       <Route path="/soc" component={SocRedirect} />
       <Route path="/cases" component={Cases} />
       <Route path="/cases/:id" component={CaseDetail} />

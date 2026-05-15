@@ -149,7 +149,7 @@ async function testLogParsers() {
   // 10. Cisco IOS/ASA
   const cisco = parseLogLine('%ASA-4-106023: Deny tcp src outside:10.0.0.1/1234 dst inside:192.168.1.1/80 by access-group "deny_all"');
   assertEq(cisco.parserUsed, "cisco", "Cisco parser used");
-  assertEq(cisco.action, "blocked", "Cisco deny = blocked");
+  assertEq(cisco.action, "block", "Cisco deny = block");
 
   // 11. Fortinet (all products)
   const forti = parseLogLine('date=2026-03-20 time=08:15:22 devname="FGT60E" devid="FG100E123" logid="0000000013" type="traffic" subtype="forward" level="notice" srcip=10.0.0.1 dstip=192.168.1.1 dstport=443 action="accept"');
@@ -166,7 +166,7 @@ async function testLogParsers() {
   // 12. iptables/UFW
   const ufw = parseLogLine("Mar 20 08:00:00 fw kernel: [UFW BLOCK] IN=eth0 SRC=198.51.100.99 DST=10.0.2.10 PROTO=TCP DPT=3306");
   assertEq(ufw.parserUsed, "iptables", "iptables parser used");
-  assertEq(ufw.action, "blocked", "UFW BLOCK = blocked");
+  assertEq(ufw.action, "block", "UFW BLOCK = block");
 
   // 13. Suricata EVE JSON
   const suricata = parseLogLine('{"timestamp":"2026-03-20T08:00:00Z","event_type":"alert","src_ip":"10.0.0.1","dest_ip":"192.168.1.1","alert":{"signature":"ET MALWARE Trojan","severity":1,"action":"allowed"}}');
@@ -183,7 +183,7 @@ async function testLogParsers() {
   // 16. AWS VPC Flow Logs
   const vpcflow = parseLogLine("2 123456789012 eni-abc12345 10.0.0.1 192.168.1.1 12345 80 6 10 5000 1679900000 1679900060 REJECT OK");
   assertEq(vpcflow.parserUsed, "vpcflow", "VPC Flow parser used");
-  assertEq(vpcflow.action, "blocked", "VPC REJECT = blocked");
+  assertEq(vpcflow.action, "block", "VPC REJECT = block");
 
   // 17. Azure Activity Log
   const azure = parseLogLine('{"time":"2026-03-20T08:00:00Z","operationName":"Microsoft.Authorization/roleAssignments/write","category":"Administrative","resultType":"Success","callerIpAddress":"10.0.0.1"}');
