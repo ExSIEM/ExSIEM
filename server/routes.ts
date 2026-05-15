@@ -58,6 +58,7 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities } 
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
 import { seedDemoData } from './demoSeeder';
+import { runFullIntegrationSeed } from './fullIntegrationSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
 import { kafka } from './kafkaClient';
@@ -9781,6 +9782,21 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     } catch (error: any) {
       routeLog.error("Demo seed failed", { error: error?.message });
       res.status(500).json({ error: "Seed failed" });
+    }
+  });
+
+  // ─── Full Integration Seeder ──────────────────────────────────────────────
+  app.post("/api/integration/full-seed", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+      const userId = (req as any).user?.id || (req as any).userId;
+      routeLog.info("Full integration seed requested", { tenantId, userId });
+      const result = await runFullIntegrationSeed(tenantId, userId);
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      routeLog.error("Full integration seed failed", { error: error?.message, stack: error?.stack });
+      res.status(500).json({ error: "Integration seed failed", detail: error?.message });
     }
   });
 
