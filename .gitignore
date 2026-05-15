@@ -7,6 +7,9 @@ vite.config.ts.*
 
 # Environment — contains secrets, never commit
 .env
+.env.*
+!.env.example
+deploy/.env.production
 
 # Claude Code internal directory
 .claude/

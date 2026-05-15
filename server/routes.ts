@@ -1290,7 +1290,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       return res.status(400).json({ error: "Provide 'line' (string) or 'lines' (string[])" });
     } catch (err: any) {
-      res.status(500).json({ error: "Normalization failed", detail: err.message });
+      res.status(500).json({ error: "Normalization failed" });
     }
   });
   app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
@@ -4396,7 +4396,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       startAssetDiscovery(24 * 60 * 60 * 1000);
       res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
     } catch (error: any) {
-      res.status(500).json({ error: "Failed to trigger asset discovery", details: error?.message });
+      res.status(500).json({ error: "Failed to trigger asset discovery" });
     }
   });
 
@@ -8115,6 +8115,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   app.get("/api/retention-policies/default", apiLimiter, isAuthenticated, async (req: any, res) => {
+    const callerRole = (req as any).user?.claims?.role ?? (req as any).user?.role;
+    if (!["admin", "superadmin"].includes(callerRole)) {
+      return res.status(403).json({ message: "Admin access required" });
+    }
     try {
       const policy = await storage.getDefaultRetentionPolicy();
       if (!policy) {
@@ -8710,7 +8714,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.get("/api/threat-value-estimates", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.get("/api/threat-value-estimates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const estimates = await storage.getThreatValueEstimates();
       res.json(estimates);
@@ -8720,7 +8724,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     }
   });
 
-  app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const estimate = await storage.upsertThreatValueEstimate(req.body);
       res.status(201).json(estimate);
@@ -9380,7 +9384,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // ── Hardware Info ──────────────────────────────────────────────────────────
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
   // Result is cached after first call (hardware doesn't change at runtime).
-  app.get("/api/system/hardware", isAuthenticated, async (_req, res) => {
+  app.get("/api/system/hardware", isAuthenticated, async (req: any, res) => {
+    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    if (!["admin", "superadmin"].includes(callerRole)) {
+      return res.status(403).json({ error: "Admin access required" });
+    }
     try {
       const { detectHardware } = await import('./hardwareDetector');
       res.json(detectHardware());
@@ -9394,7 +9402,11 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   // Returns ingest gate counters: how many logs were stored vs. dropped,
   // by reason (noise pattern / low security score / duplicate / AI verdict).
   // In cluster mode also returns aggregated stats across all workers.
-  app.get("/api/system/gate-stats", isAuthenticated, (_req, res) => {
+  app.get("/api/system/gate-stats", isAuthenticated, (req: any, res) => {
+    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    if (!["admin", "superadmin"].includes(callerRole)) {
+      return res.status(403).json({ error: "Admin access required" });
+    }
     const local = getGateStats();
     try {
       const cluster = getClusterStats();

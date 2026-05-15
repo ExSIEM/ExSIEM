@@ -86,6 +86,15 @@ import { escapeLike } from "./storage";
 
 const log = createChildLogger("exql");
 
+// ReDoS protection: reject patterns that are too long or look catastrophic
+const MAX_REGEX_LEN = 500;
+function safeRegex(pattern: string, flags = ""): RegExp | null {
+  if (!pattern || pattern.length > MAX_REGEX_LEN) return null;
+  // Reject patterns with nested quantifiers (primary ReDoS vector)
+  if (/(\+|\*|\{[^}]+\})\s*(\+|\*|\?)/.test(pattern)) return null;
+  try { return new RegExp(pattern, flags); } catch { return null; }
+}
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 export interface ExQLResult {
@@ -2319,14 +2328,14 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   // extract — regex capture group → new field
   for (const pipe of pipes) {
     if (pipe.type === "extract") {
-      try {
-        const regex = new RegExp(pipe.args.pattern);
+      const regex = safeRegex(pipe.args.pattern);
+      if (regex) {
         result = result.map(r => {
           const fieldVal = String(r[pipe.args.field] ?? "");
           const match = fieldVal.match(regex);
           return { ...r, [pipe.args.as]: match?.[1] ?? null };
         });
-      } catch { /* invalid regex — skip */ }
+      }
     }
   }
 
@@ -2373,17 +2382,17 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   // rex — named capture group extraction from a field
   for (const pipe of pipes) {
     if (pipe.type === "rex") {
-      try {
-        // Support (?P<name>pattern) named groups → convert to JS (?<name>pattern)
-        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
-        const regex = new RegExp(jsPattern);
+      // Support (?P<name>pattern) named groups → convert to JS (?<name>pattern)
+      const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+      const regex = safeRegex(jsPattern);
+      if (regex) {
         result = result.map(r => {
           const fieldVal = String(r[pipe.args.field] ?? "");
           const match = fieldVal.match(regex);
           if (!match?.groups) return r;
           return { ...r, ...match.groups };
         });
-      } catch { /* invalid regex — skip */ }
+      }
     }
   }
 
@@ -2507,14 +2516,14 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   for (const pipe of pipes) {
     if ((pipe.type as string) === "replace") {
       const { field, pattern, replacement, as: asName } = pipe.args;
-      try {
-        const re = new RegExp(pattern, "gi");
+      const re = safeRegex(pattern, "gi");
+      if (re) {
         const targetField = asName || field;
         result = result.map(r => {
           const val = String(r[field] ?? "");
           return { ...r, [targetField]: val.replace(re, replacement ?? "") };
         });
-      } catch { /* invalid regex */ }
+      }
     }
   }
 
@@ -2971,10 +2980,10 @@ class ExprParser {
         case '>=': return Number(left) >= Number(right);
         case 'like': {
           const pattern = '^' + String(right).replace(/%/g, '.*').replace(/_/g, '.') + '$';
-          try { return new RegExp(pattern, 'i').test(String(left ?? '')); } catch { return false; }
+          return safeRegex(pattern, 'i')?.test(String(left ?? '')) ?? false;
         }
         case 'matches': {
-          try { return new RegExp(String(right), 'i').test(String(left ?? '')); } catch { return false; }
+          return safeRegex(String(right), 'i')?.test(String(left ?? '')) ?? false;
         }
         case 'in': {
           if (Array.isArray(right)) return right.some(r => String(r) === String(left ?? ''));
@@ -3154,8 +3163,8 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
     case 'left':   return s0().slice(0, Number(args[1]) || 0);
     case 'right':  return s0().slice(-(Number(args[1]) || 0));
     case 'replace': {
-      try { return s0().replace(new RegExp(String(args[1] ?? ''), 'gi'), String(args[2] ?? '')); }
-      catch { return args[0]; }
+      const re = safeRegex(String(args[1] ?? ''), 'gi');
+      return re ? s0().replace(re, String(args[2] ?? '')) : s0();
     }
     case 'split':  return s0().split(String(args[1] ?? ','));
     case 'concat': return args.map(a => String(a ?? '')).join('');
@@ -3192,16 +3201,16 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
     case 'sha1':   return createHash('sha1').update(s0()).digest('hex');
     case 'sha256': return createHash('sha256').update(s0()).digest('hex');
     case 'match': case 'regex_match': {
-      try { return new RegExp(String(args[1] ?? ''), 'i').test(s0()); } catch { return false; }
+      return safeRegex(String(args[1] ?? ''), 'i')?.test(s0()) ?? false;
     }
     case 'like': {
       const pattern = '^' + String(args[1] ?? '').replace(/%/g, '.*').replace(/_/g, '.') + '$';
-      try { return new RegExp(pattern, 'i').test(s0()); } catch { return false; }
+      return safeRegex(pattern, 'i')?.test(s0()) ?? false;
     }
     case 'extract': {
       try {
         const jsPattern = String(args[1] ?? '').replace(/\(\?P</g, '(?<');
-        const m = s0().match(new RegExp(jsPattern, 'i'));
+        const m = s0().match(safeRegex(jsPattern, 'i') ?? /(?:)/);
         const groupName = String(args[2] ?? '');
         return groupName && m?.groups ? (m.groups[groupName] ?? null) : (m?.[1] ?? null);
       } catch { return null; }
@@ -3363,11 +3372,8 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
     }
     case 'mvfilter': {
       const arr = Array.isArray(args[0]) ? args[0] : [args[0]];
-      // mvfilter(field, "pattern") — keep elements matching pattern
-      try {
-        const re = new RegExp(String(args[1] ?? ''), 'i');
-        return arr.filter(v => re.test(String(v)));
-      } catch { return arr; }
+      const re = safeRegex(String(args[1] ?? ''), 'i');
+      return re ? arr.filter(v => re.test(String(v))) : arr;
     }
 
     // ── Stat-like scalar functions ────────────────────────────────────────────

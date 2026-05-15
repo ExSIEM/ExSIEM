@@ -88,7 +88,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
       const id = rows[0]?.id;
 
       log.info(`Node registered: ${nodeName} (${nodeType}) @ ${ipAddress}`);
-      return res.json({ id, nodeKey: process.env.CLUSTER_KEY });
+      return res.json({ id });
     } catch (error: any) {
       log.error("Error registering node:", { error: error?.message });
       return res.status(500).json({ error: "Internal server error" });

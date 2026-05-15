@@ -155,14 +155,18 @@ export async function ensureDailyPartitions(daysAhead = 7): Promise<void> {
     `)) as any;
     if (!isPartitioned) return; // not partitioned — nothing to do
 
+    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
     for (let i = 0; i <= daysAhead; i++) {
       const d = new Date();
       d.setDate(d.getDate() + i);
-      const name  = `security_logs_${d.toISOString().slice(0, 10).replace(/-/g, '_')}`;
       const start = d.toISOString().slice(0, 10);
       const end   = new Date(d.getTime() + 86_400_000).toISOString().slice(0, 10);
+      // Validate date format before embedding in DDL — partition bounds cannot be parameterized
+      if (!DATE_RE.test(start) || !DATE_RE.test(end)) continue;
+      const safeName = `security_logs_${start.replace(/-/g, '_')}`;
+      if (!/^security_logs_\d{4}_\d{2}_\d{2}$/.test(safeName)) continue;
       await db.execute(sql.raw(
-        `CREATE TABLE IF NOT EXISTS ${name} PARTITION OF security_logs FOR VALUES FROM ('${start}') TO ('${end}')`
+        `CREATE TABLE IF NOT EXISTS ${safeName} PARTITION OF security_logs FOR VALUES FROM ('${start}') TO ('${end}')`
       )).catch(() => {}); // already exists = fine
     }
   } catch { /* non-partitioned or pg error — silently skip */ }

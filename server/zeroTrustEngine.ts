@@ -30,6 +30,7 @@ import { sql, eq, and, desc, gte, count } from "drizzle-orm";
 import { db } from "./db";
 import { tenants, securityLogs, alerts } from "@shared/schema";
 import { createChildLogger } from "./logger";
+import { escapeLike } from "./storage";
 
 const log = createChildLogger("zero-trust");
 
@@ -137,7 +138,7 @@ async function countMatchingLogs(
 
   // Build OR conditions for each pattern (case-insensitive search in message)
   const conditions = patterns.map(
-    p => sql`(LOWER(message) LIKE ${`%${p.toLowerCase()}%`} OR LOWER(source) LIKE ${`%${p.toLowerCase()}%`})`
+    p => sql`(LOWER(message) LIKE ${`%${escapeLike(p.toLowerCase())}%`} OR LOWER(source) LIKE ${`%${escapeLike(p.toLowerCase())}%`})`
   );
 
   const result = await db.execute(sql`

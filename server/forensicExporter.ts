@@ -79,7 +79,9 @@ interface EvidencePayload {
 // ─── Crypto helpers ───────────────────────────────────────────────────────────
 
 const GENESIS = crypto.createHash("sha256").update("EXSIEM-FORENSIC-GENESIS").digest("hex");
-const SIGN_KEY = process.env.SESSION_SECRET ?? "exsiem-forensic-key";
+const _rawSignKey = process.env.FIELD_ENCRYPTION_KEY ?? process.env.SESSION_SECRET;
+if (!_rawSignKey) throw new Error("FIELD_ENCRYPTION_KEY or SESSION_SECRET must be configured for forensic HMAC signing");
+const SIGN_KEY: string = _rawSignKey;
 
 function sha256(data: string): string {
   return crypto.createHash("sha256").update(data, "utf8").digest("hex");
