@@ -148,6 +148,11 @@ async function startServer(): Promise<void> {
   // Register deception traps before main routes so honeypot paths fire first
   initDeceptionEngine(app);
 
+  // Cluster node registry routes must be registered BEFORE registerRoutes so the
+  // unauthenticated heartbeat/register/forward endpoints are not shadowed by the
+  // app.use('/api', isAuthenticated, ...) middleware registered inside registerRoutes.
+  registerNodeRegistryRoutes(app);
+
   const server = await registerRoutes(app);
 
   // Register new feature route modules
@@ -163,7 +168,6 @@ async function startServer(): Promise<void> {
   registerExecutiveRiskRoutes(app);
   registerSupplyChainRoutes(app);
   registerZeroTrustRoutes(app);
-  registerNodeRegistryRoutes(app);
   registerAIPoolRoutes(app);
   registerFleetRoutes(app);
 
