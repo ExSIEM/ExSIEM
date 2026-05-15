@@ -376,6 +376,8 @@ export const SecurityEvents = {
 // ==========================================
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
+import { createChildLogger as _secLog } from './logger';
+const _fieldLog = _secLog('field-encryption');
 
 const _rawEncKey = process.env.FIELD_ENCRYPTION_KEY || process.env.SESSION_SECRET;
 if (!_rawEncKey) {
@@ -409,8 +411,9 @@ export function decryptField(encryptedStr: string): string {
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-  } catch {
-    return encryptedStr;
+  } catch (err: any) {
+    _fieldLog.error("decryptField failed — possible key rotation mismatch or corrupt ciphertext", { err: err?.message });
+    throw new Error("Field decryption failed");
   }
 }
 

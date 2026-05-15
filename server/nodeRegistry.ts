@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import { securityLogs } from "@shared/schema";
 import { isAuthenticated } from "./auth";
 import { createChildLogger } from "./logger";
-import { randomUUID } from "crypto";
+import { randomUUID, timingSafeEqual } from "crypto";
 
 const log = createChildLogger("node-registry");
 
@@ -35,7 +35,14 @@ async function ensureClusterNodesTable(): Promise<void> {
 function checkClusterKey(req: any, res: any): boolean {
   const provided = req.headers["x-cluster-key"] as string | undefined;
   const expected = process.env.CLUSTER_KEY;
-  if (!expected || provided !== expected) {
+  if (!expected || !provided) {
+    res.status(401).json({ error: "Invalid cluster key" });
+    return false;
+  }
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  const valid = a.length === b.length && timingSafeEqual(a, b);
+  if (!valid) {
     res.status(401).json({ error: "Invalid cluster key" });
     return false;
   }

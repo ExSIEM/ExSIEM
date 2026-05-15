@@ -11,7 +11,7 @@ import { createChildLogger } from "./logger";
 import { createRateLimiter } from "./security";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
-import { randomUUID } from "crypto";
+import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash } from "crypto";
 
 const fedLog = createChildLogger("federated");
 
@@ -70,25 +70,46 @@ export interface FederatedResult {
   error?: string;
 }
 
-// ── Encryption helpers (XOR with env SECRET) ─────────────────────────────────
+// ── Encryption helpers (AES-256-GCM) ─────────────────────────────────────────
+// Format: base64( 12-byte IV || 16-byte auth tag || ciphertext )
+// Falls back to XOR-decryption for legacy data during migration.
 
-function getSecret(): Buffer {
-  const raw = process.env.SECRET || process.env.SESSION_SECRET || "exsiem-default-secret-32chars!!";
-  return Buffer.from(raw.padEnd(32).slice(0, 32), "utf8");
+const AES_ALG = "aes-256-gcm";
+const IV_LEN = 12;
+const TAG_LEN = 16;
+
+function getEncryptionKey(): Buffer {
+  const raw = process.env.FIELD_ENCRYPTION_KEY ?? process.env.SESSION_SECRET;
+  if (!raw) throw new Error("FIELD_ENCRYPTION_KEY or SESSION_SECRET required for federated API key encryption");
+  return createHash("sha256").update(raw).digest();
 }
 
 export function encryptApiKey(plain: string): string {
-  const key = getSecret();
-  const buf = Buffer.from(plain, "utf8");
-  const out = Buffer.alloc(buf.length);
-  for (let i = 0; i < buf.length; i++) {
-    out[i] = buf[i] ^ key[i % key.length];
-  }
-  return out.toString("base64");
+  const key = getEncryptionKey();
+  const iv = randomBytes(IV_LEN);
+  const cipher = createCipheriv(AES_ALG, key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, ciphertext]).toString("base64");
 }
 
 export function decryptApiKey(enc: string): string {
-  return encryptApiKey(Buffer.from(enc, "base64").toString("utf8"));
+  const key = getEncryptionKey();
+  const buf = Buffer.from(enc, "base64");
+  if (buf.length >= IV_LEN + TAG_LEN + 1) {
+    try {
+      const iv = buf.subarray(0, IV_LEN);
+      const tag = buf.subarray(IV_LEN, IV_LEN + TAG_LEN);
+      const ciphertext = buf.subarray(IV_LEN + TAG_LEN);
+      const decipher = createDecipheriv(AES_ALG, key, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    } catch { /* legacy XOR fallback below */ }
+  }
+  // Legacy XOR path — only reached for data encrypted before this fix
+  const out = Buffer.alloc(buf.length);
+  for (let i = 0; i < buf.length; i++) out[i] = buf[i] ^ key[i % key.length];
+  return out.toString("utf8");
 }
 
 // ── Relevance scoring ─────────────────────────────────────────────────────────
@@ -102,7 +123,7 @@ function scoreResult(item: Record<string, unknown>, query: string): number {
   // Boost for exact field matches
   const words = q.split(/\s+/).filter(Boolean);
   for (const word of words) {
-    const occurrences = (text.match(new RegExp(word, "g")) || []).length;
+    const occurrences = text.split(word).length - 1;
     score += Math.min(occurrences * 0.1, 0.3);
   }
   // Boost for higher severity/critical

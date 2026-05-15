@@ -183,13 +183,15 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
   if (rule.groupByField) {
     const groupVal = String((log as any)[rule.groupByField] ?? "");
     if (groupVal) {
-      // Map camelCase field names to DB column names
+      // Map camelCase field names to DB column names — only whitelisted fields allowed
       const colMap: Record<string, string> = {
         source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
         user: "user_field", category: "category", level: "level",
       };
-      const col = colMap[rule.groupByField] || rule.groupByField;
-      groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
+      const col = colMap[rule.groupByField];
+      if (col) {
+        groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
+      }
     }
   }
 

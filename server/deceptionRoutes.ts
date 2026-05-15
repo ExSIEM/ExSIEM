@@ -68,9 +68,8 @@ function generateGithubToken(): string {
 
 function generateAwsKey(): string {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  const suffix = Array.from({ length: 16 }, () =>
-    chars[Math.floor(Math.random() * chars.length)],
-  ).join("");
+  const buf = randomBytes(16);
+  const suffix = Array.from(buf, b => chars[b % chars.length]).join("");
   return `AKIAEXSIEM${suffix}`;
 }
 

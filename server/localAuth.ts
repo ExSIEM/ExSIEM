@@ -3,7 +3,7 @@ import { createChildLogger } from "./logger";
 const authLog = createChildLogger("local-auth");
 import bcrypt from 'bcrypt';
 import * as OTPAuth from 'otpauth';
-import { createHash } from 'crypto';
+import { createHash, timingSafeEqual } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
 import { users } from '../shared/schema';
@@ -208,10 +208,18 @@ export function setupLocalAuth(app: Express) {
         const backupCodes: string[] = (user.backupCodes as string[]) || [];
         const trimmed = code.trim();
         const hashed = createHash('sha256').update(trimmed).digest('hex');
-        // Support both hashed codes (new) and plaintext (legacy users who haven't regenerated)
-        const idx = backupCodes.findIndex(stored =>
-          stored === hashed || (stored.length !== 64 && stored === trimmed)
-        );
+        // Timing-safe comparison for both hashed (new) and plaintext legacy codes
+        const idx = backupCodes.findIndex(stored => {
+          try {
+            if (stored.length === 64) {
+              const a = Buffer.from(stored), b = Buffer.from(hashed);
+              return a.length === b.length && timingSafeEqual(a, b);
+            }
+            // Legacy plaintext — pad to same length for timing-safe compare
+            const a = Buffer.from(stored), t = Buffer.from(trimmed.padEnd(stored.length).slice(0, stored.length));
+            return stored.length === trimmed.length && timingSafeEqual(a, t);
+          } catch { return false; }
+        });
         if (idx !== -1) {
           backupCodeUsed = true;
           const newCodes = [...backupCodes];

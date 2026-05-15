@@ -36,9 +36,13 @@ class WebSocketManager {
   private heartbeatInterval: NodeJS.Timeout | null = null;
   private sessionStore: SessionStore | null = null;
   private sessionSecret: string = "";
+  private clientSubCount = new WeakMap<WebSocketClient, number>();
+  private clientMsgTimestamps = new WeakMap<WebSocketClient, number[]>();
+  private static readonly MAX_SUBS_PER_CLIENT = 50;
+  private static readonly MAX_MSG_PER_10S = 100;
 
   initialize(server: Server, sessionStore?: SessionStore, sessionSecret?: string) {
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 }); // 64 KB max
     this.sessionStore = sessionStore || null;
     this.sessionSecret = sessionSecret || "";
     
@@ -87,6 +91,15 @@ class WebSocketManager {
       });
 
       ws.on("message", (data) => {
+        // Per-client rate limit: max 100 messages per 10 seconds
+        const now = Date.now();
+        const timestamps = (this.clientMsgTimestamps.get(ws) ?? []).filter(t => now - t < 10_000);
+        if (timestamps.length >= WebSocketManager.MAX_MSG_PER_10S) {
+          ws.send(JSON.stringify({ type: "error", payload: { message: "Rate limit exceeded" } }));
+          return;
+        }
+        timestamps.push(now);
+        this.clientMsgTimestamps.set(ws, timestamps);
         try {
           const message = JSON.parse(data.toString());
           this.handleMessage(ws, message);
@@ -258,12 +271,18 @@ class WebSocketManager {
   }
 
   private subscribeToChannel(ws: WebSocketClient, tenantScopedChannel: string) {
+    const subs = this.clientSubCount.get(ws) ?? 0;
+    if (subs >= WebSocketManager.MAX_SUBS_PER_CLIENT) {
+      ws.send(JSON.stringify({ type: "error", payload: { message: "Subscription limit exceeded" } }));
+      return;
+    }
     const key = `channel:${tenantScopedChannel}`;
     if (!this.clients.has(key)) {
       this.clients.set(key, new Set());
     }
     this.clients.get(key)!.add(ws);
-    
+    this.clientSubCount.set(ws, subs + 1);
+
     ws.send(JSON.stringify({
       type: "subscribed",
       payload: { channel: tenantScopedChannel },

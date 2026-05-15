@@ -1303,7 +1303,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const limit = Math.min(parseInt(req.query.limit as string) || 500, 2000);
+      const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 500, 2000));
       const logs = await storage.getSecurityLogs(tenantId, limit);
       res.json(logs);
     } catch (error: any) {
@@ -2104,7 +2104,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get system metrics with detailed performance information
-  app.get("/api/performance/system", isAuthenticated, async (req, res) => {
+  app.get("/api/performance/system", isAuthenticated, async (req: any, res) => {
+    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    if (!["admin", "superadmin"].includes(callerRole)) {
+      return res.status(403).json({ message: "Admin access required" });
+    }
     try {
       const systemMetrics = PerformanceMonitor.collectSystemMetrics();
       res.json(systemMetrics);
@@ -2330,7 +2334,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const result = await storage.getSecurityLogsPaginated({
         tenantId,
         page: 1,
-        limit: Math.min(parseInt(limit as string) || 1000, 10000),
+        limit: Math.max(1, Math.min(parseInt(limit as string) || 1000, 10000)),
         level: level as string,
         search: search as string,
         startDate: queryStartDate,
@@ -3670,7 +3674,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get AI insights with tenant isolation
   app.get("/api/insights", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
+      const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 500));
       const insights = await storage.getRecentInsights(limit);
       res.json(insights);
     } catch (error: any) {
@@ -3711,7 +3715,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get reports with tenant isolation
   app.get("/api/reports", isAuthenticated, enforceTenantIsolation, async (req, res) => {
     try {
-      const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
+      const limit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 50, 500));
       const reports = await storage.getRecentReports(limit);
       res.json(reports);
     } catch (error: any) {
@@ -5369,7 +5373,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/ai/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
-      const days = Math.min(parseInt(req.query.days as string) || 30, 90);
+      const days = Math.max(1, Math.min(parseInt(req.query.days as string) || 30, 90));
 
       // ── 1. Live load-balancer stats (in-memory, resets on restart) ────────
       const lbStats = aiLoadBalancer.getStats();
@@ -7379,7 +7383,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       const tenantId = req.tenantId;
       const { limit = 50, severity, category } = req.query;
       
-      let insights = await storage.getRecentInsights(Math.min(parseInt(limit as string) || 50, 500), tenantId);
+      let insights = await storage.getRecentInsights(Math.max(1, Math.min(parseInt(limit as string) || 50, 500)), tenantId);
       
       // Filter by severity if specified
       if (severity) {
@@ -7401,7 +7405,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   app.get("/api/dashboard-data/security-logs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
-      const parsedLimit = Math.min(parseInt(req.query.limit as string) || 100, 1000);
+      const parsedLimit = Math.max(1, Math.min(parseInt(req.query.limit as string) || 100, 1000));
       const recentLogs = await storage.getSecurityLogs(tenantId, parsedLimit);
       res.json(recentLogs);
     } catch (error: any) {
