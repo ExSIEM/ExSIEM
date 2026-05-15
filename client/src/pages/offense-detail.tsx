@@ -977,7 +977,7 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
 
   const addNote = useMutation({
     mutationFn: () =>
-      apiJson(`/api/offenses/${offenseId}/notes`, "POST", { content: noteText, noteType: "note" }),
+      apiJson(`/api/offenses/${offenseId}/notes`, "POST", { content: noteText, noteType: "general" }),
     onSuccess: () => {
       setNoteText("");
       setShowInput(false);

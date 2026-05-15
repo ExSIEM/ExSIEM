@@ -1392,10 +1392,19 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
+    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 500);
+    const offset = Math.max(parseInt(req.query.offset as string) || 0, 0);
+
+    const [{ total }] = await db.select({ total: sql<number>`count(*)::int` })
+      .from(correlationRules)
+      .where(eq(correlationRules.tenantId, tenantId));
+
     const rules = await db.select().from(correlationRules)
       .where(eq(correlationRules.tenantId, tenantId))
-      .orderBy(desc(correlationRules.createdAt));
-    
+      .orderBy(desc(correlationRules.createdAt))
+      .limit(limit)
+      .offset(offset);
+
     // Map DB column names to what the frontend expects
     const enriched = rules.map((rule: any) => ({
       ...rule,
@@ -1404,8 +1413,8 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
       matchCount: rule.triggerCount || 0,
       mitreAttackIds: rule.mitreTechniqueIds || [],
     }));
-    
-    res.json(enriched);
+
+    res.json({ rules: enriched, total, limit, offset });
   } catch (error: any) {
     siemLog.error("Error fetching correlation rules:", { error: error?.message });
     res.status(500).json({ error: "Failed to fetch rules" });

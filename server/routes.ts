@@ -1351,7 +1351,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       const tenantId = (req as any).tenantId;
       const users = await storage.getAllUsers(tenantId);
-      res.json(users);
+      // Strip sensitive fields before returning user list
+      const safeUsers = users.map(({ passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...u }: any) => u);
+      res.json(safeUsers);
     } catch (error: any) {
       routeLog.error("Error fetching users:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch users" });
@@ -1382,7 +1384,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const user = await storage.createUser(userData);
       auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
-      res.status(201).json(user);
+      // Strip sensitive fields from created user response
+      const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
+      res.status(201).json(safeUser);
     } catch (error: any) {
       routeLog.error("Error creating user:", { error: error?.message });
       // Return 409 for duplicate email constraint violations
@@ -1423,7 +1427,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const user = await storage.updateUser(id, updateData);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
-      res.json(user);
+      // Strip sensitive fields from updated user response
+      const { passwordHash: _ph2, mfaSecret: _ms2, backupCodes: _bc2, ...safeUpdatedUser } = user as any;
+      res.json(safeUpdatedUser);
     } catch (error: any) {
       routeLog.error("Error updating user:", { error: error?.message });
       res.status(400).json({ message: "Failed to update user" });
@@ -4240,6 +4246,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(asset);
     } catch (error: any) {
       routeLog.error("Error creating network asset:", { error: error?.message });
+      if (error?.name === "ZodError" && error?.errors) {
+        const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
+        return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
+      }
       res.status(400).json({ message: "Failed to create network asset" });
     }
   });
@@ -4768,8 +4778,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Verify tenant match
       if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
       
+      // Derive title from content if not provided; normalise "note" → "general"
+      const bodyNoteType = req.body.noteType === "note" ? "general" : req.body.noteType;
+      const derivedTitle = req.body.title || (req.body.content ? String(req.body.content).slice(0, 80) : "Note");
       const noteData = insertOffenseNoteSchema.parse({
         ...req.body,
+        noteType: bodyNoteType,
+        title: derivedTitle,
         offenseId,
         authorId: userId,
         tenantId: tenantId || offense.tenantId,
@@ -4779,6 +4794,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(note);
     } catch (error: any) {
       routeLog.error("[Notes API] Error creating offense note:", { error: error?.message });
+      // Return validation errors with descriptive messages
+      if (error?.name === "ZodError" && error?.errors) {
+        const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
+        return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
+      }
       res.status(400).json({ message: "Failed to create note" });
     }
   });
@@ -6487,14 +6507,21 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         return res.status(401).json({ message: "User not authenticated" });
       }
 
+      // Support both "layout" (legacy) and "layoutConfig" (canonical) field names
+      const body = { ...req.body };
+      if (body.layout !== undefined && body.layoutConfig === undefined) {
+        body.layoutConfig = body.layout;
+        delete body.layout;
+      }
+
       const dashboardData = insertCustomDashboardSchema.parse({
-        ...req.body,
+        ...body,
         tenantId,
         createdBy: userId
       });
 
       const dashboard = await storage.createCustomDashboard(dashboardData);
-      
+
       await auditLog({
         event: SecurityEvents.DASHBOARD_CREATED,
         success: true,
@@ -6506,6 +6533,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(dashboard);
     } catch (error: any) {
       routeLog.error("Error creating custom dashboard:", { error: error?.message });
+      if (error?.name === "ZodError" && error?.errors) {
+        const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
+        return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
+      }
       res.status(500).json({ message: "Failed to create custom dashboard" });
     }
   });
@@ -7870,6 +7901,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.status(201).json(rule);
     } catch (error: any) {
       routeLog.error("Error creating detection rule:", { error: error?.message });
+      if (error?.name === "ZodError" && error?.errors) {
+        const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
+        return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
+      }
       res.status(400).json({ message: "Failed to create detection rule" });
     }
   });
@@ -7986,6 +8021,10 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
       res.json(playbook);
     } catch (error: any) {
       routeLog.error("Error creating playbook:", { error: error?.message });
+      if (error?.name === "ZodError" && error?.errors) {
+        const fieldErrors = error.errors.map((e: any) => `${e.path.join(".")}: ${e.message}`).join("; ");
+        return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
+      }
       res.status(400).json({ message: "Failed to create playbook" });
     }
   });
@@ -8431,6 +8470,21 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     } catch (error: any) {
       routeLog.error("Error fetching executions:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch executions" });
+    }
+  });
+
+  app.get("/api/soar/executions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const executions = await storage.getSoarPlaybookExecutions(undefined, tenantId);
+      const execution = executions.find((e: any) => e.id === req.params.id);
+      if (!execution) {
+        return res.status(404).json({ message: "Execution not found" });
+      }
+      res.json(execution);
+    } catch (error: any) {
+      routeLog.error("Error fetching execution:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch execution" });
     }
   });
 

@@ -15,7 +15,7 @@
  */
 
 import { db } from "./db";
-import { securityLogs, alerts, offenses, uebaAnomalies, iocEntries } from "@shared/schema";
+import { securityLogs, alerts, offenses, uebaAnomalies, iocEntries, logOffenseMapping } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
@@ -102,7 +102,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
     });
   }
 
-  await db.insert(securityLogs).values(logs);
+  const insertedLogs = await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id });
 
   // Create the alert that correlation engine would have created
   const [alert] = await db.insert(alerts).values({
@@ -136,6 +136,12 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
   // Link alert to offense (both may be undefined if DB had conflicts)
   if (alert && offense) {
     await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+    // Link logs to offense so the offense detail "Logs" tab shows actual events
+    if (insertedLogs.length > 0) {
+      await db.insert(logOffenseMapping).values(
+        insertedLogs.map((row: { id: string }) => ({ logId: row.id, offenseId: offense.id, relevance: "primary" as const, confidence: 90 }))
+      ).onConflictDoNothing();
+    }
   }
 
   // Add IOC for the attacker IP
@@ -212,7 +218,7 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
     });
   }
 
-  await db.insert(securityLogs).values(logs);
+  const insertedLogs2 = await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id });
 
   const [alert] = await db.insert(alerts).values({
     tenantId,
@@ -243,6 +249,11 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
 
   if (alert && offense) {
     await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+    if (insertedLogs2.length > 0) {
+      await db.insert(logOffenseMapping).values(
+        insertedLogs2.map((row: { id: string }) => ({ logId: row.id, offenseId: offense.id, relevance: "primary" as const, confidence: 90 }))
+      ).onConflictDoNothing();
+    }
   }
 
   await db.insert(iocEntries).values([
@@ -309,7 +320,7 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
     eventType: "removable_media",
   });
 
-  await db.insert(securityLogs).values(logs);
+  const insertedLogs3 = await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id });
 
   const [alert] = await db.insert(alerts).values({
     tenantId,
@@ -339,6 +350,11 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
 
   if (alert && offense) {
     await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
+    if (insertedLogs3.length > 0) {
+      await db.insert(logOffenseMapping).values(
+        insertedLogs3.map((row: { id: string }) => ({ logId: row.id, offenseId: offense.id, relevance: "primary" as const, confidence: 85 }))
+      ).onConflictDoNothing();
+    }
   }
 
   return { logs: logs.length, alerts: 1, offenses: 1 };

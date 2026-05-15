@@ -19,7 +19,7 @@
 import { db } from "./db";
 import {
   alerts, offenses, offenseArtifacts, offenseActivities,
-  correlationRules, securityLogs,
+  correlationRules, securityLogs, logOffenseMapping,
 } from "@shared/schema";
 import { eq, and, desc, sql, gte, inArray } from "drizzle-orm";
 import { extractIOCs } from "./mitreAttackLibrary";
@@ -282,6 +282,14 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         await db.update(alerts).set({
           offenseId: offense.id,
         }).where(eq(alerts.id, alert.id));
+
+        // Link source logs to offense so the offense detail "Logs" tab is populated
+        const sourceLogIds = (alert as any).sourceLogIds as string[] | null;
+        if (Array.isArray(sourceLogIds) && sourceLogIds.length > 0) {
+          await db.insert(logOffenseMapping).values(
+            sourceLogIds.map(logId => ({ logId, offenseId: offense.id, relevance: "primary" as const, confidence: 80 }))
+          ).onConflictDoNothing();
+        }
 
         // Add to stitch index
         for (const key of keys) {

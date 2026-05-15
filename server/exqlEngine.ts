@@ -539,6 +539,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const sourceFieldShortcut = baseSegment.match(/\bsource:([\w.\-]+)/i);
   if (sourceFieldShortcut) filters.push({ field: "source", operator: "=", value: sourceFieldShortcut[1] });
 
+  // level:error/warn/info/debug/critical — direct match on the level field
+  const levelShortcut = baseSegment.match(/\blevel:(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)\b/i);
+  if (levelShortcut) filters.push({ field: "level", operator: "=", value: levelShortcut[1].toLowerCase().replace("warning", "warn").replace("informational", "info") });
+
   // src:IP — source IP (alias for ip:)
   const srcShortcut = baseSegment.match(/\bsrc:([\d.\/]+)/);
   if (srcShortcut) filters.push({ field: "sourceIp", operator: "=", value: srcShortcut[1] });
@@ -689,6 +693,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bhost:\S+/gi, "")
     .replace(/\bsrc:\S+/gi, "")
     .replace(/\bsource:\S+/gi, "")
+    .replace(/\blevel:\S*/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
     .replace(/\bport:\d+/g, "")
     .replace(/\bhash:[a-fA-F0-9]+/gi, "")

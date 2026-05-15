@@ -29,7 +29,7 @@ import { createHash } from "crypto";
 import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
-import { correlationRules, alerts, offenses, iocEntries } from "@shared/schema";
+import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 
@@ -636,9 +636,19 @@ async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLo
 
     if (!offense) return;
 
-    // Link this alert to the new offense atomically
+    // Link this alert to the new offense atomically, and link source logs if available
     await db.transaction(async (tx: typeof db) => {
       await tx.execute(sql`UPDATE alerts SET offense_id = ${offense.id} WHERE id = ${alert.id}`);
+      const sourceLogIds = (alert as any).sourceLogIds as string[] | null;
+      if (Array.isArray(sourceLogIds) && sourceLogIds.length > 0) {
+        await tx.insert(logOffenseMapping).values(
+          sourceLogIds.map((logId: string) => ({ logId, offenseId: offense.id, relevance: "primary" as const, confidence: 80 }))
+        ).onConflictDoNothing();
+      } else if (log.id) {
+        await tx.insert(logOffenseMapping).values(
+          [{ logId: log.id, offenseId: offense.id, relevance: "primary" as const, confidence: 75 }]
+        ).onConflictDoNothing();
+      }
     });
 
     pipelineStats.offensesCreated++;
