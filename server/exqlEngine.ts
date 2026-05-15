@@ -535,6 +535,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const hostShortcut2 = baseSegment.match(/\bhost(?:name)?:([\w.\-]+)/i);
   if (hostShortcut2) filters.push({ field: "source", operator: "contains", value: hostShortcut2[1] });
 
+  // source:name — direct match on the source/log-source name field
+  const sourceFieldShortcut = baseSegment.match(/\bsource:([\w.\-]+)/i);
+  if (sourceFieldShortcut) filters.push({ field: "source", operator: "=", value: sourceFieldShortcut[1] });
+
   // src:IP — source IP (alias for ip:)
   const srcShortcut = baseSegment.match(/\bsrc:([\d.\/]+)/);
   if (srcShortcut) filters.push({ field: "sourceIp", operator: "=", value: srcShortcut[1] });
@@ -684,6 +688,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
     .replace(/\bsrc:\S+/gi, "")
+    .replace(/\bsource:\S+/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
     .replace(/\bport:\d+/g, "")
     .replace(/\bhash:[a-fA-F0-9]+/gi, "")
@@ -1856,7 +1861,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         // Aggregation pipes
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, securityLogs, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, securityLogs, where, aggPipe, t0, parsed.pipes);
 
         // Timechart pipe
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
@@ -1894,7 +1899,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         for (const p of parsed.pipes) { if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter)); }
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, alerts, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, alerts, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(where);
         totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
@@ -1940,7 +1945,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, offenses, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, offenses, where, aggPipe, t0, parsed.pipes);
 
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(offenses).where(where);
         totalCount = cnt?.count || 0;
@@ -1977,7 +1982,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         }
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(uebaAnomalies).where(where);
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2037,7 +2042,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         }
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare");
-        if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(iocEntries).where(where);
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2064,7 +2069,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         }
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(networkAssets).where(where);
         totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
@@ -2109,7 +2114,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         }
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, correlationRules, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, correlationRules, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(where);
         totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
@@ -3496,6 +3501,7 @@ function buildAlertCondition(filter: Filter): any {
 
 async function executeAggregation(
   query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number,
+  allPipes?: Pipe[],
 ): Promise<ExQLResult> {
   const groupField = safeField(pipe.args.field || "source", "source");
   const groupDbCol = dbColName(groupField);
@@ -3545,10 +3551,20 @@ async function executeAggregation(
     values[String((r as any).key ?? "null")] = Number((r as any).value);
   }
 
+  let rows = results.map((r: any) => ({ [groupField]: r.key, [aggLabel]: r.value }));
+
+  // Apply head/tail slicing from downstream pipe (e.g. | count by source | head 3)
+  if (allPipes) {
+    const headPipe = allPipes.find(p => p.type === "head");
+    const tailPipe = allPipes.find(p => p.type === "tail");
+    if (headPipe) rows = rows.slice(0, headPipe.args.n);
+    else if (tailPipe) rows = rows.slice(-tailPipe.args.n);
+  }
+
   return {
     success: true, query,
-    rows: results.map((r: any) => ({ [groupField]: r.key, [aggLabel]: r.value })),
-    totalCount: results.length,
+    rows,
+    totalCount: rows.length,
     executionMs: Date.now() - t0,
     columns: [groupField, aggLabel],
     aggregation: { groupBy: groupField, values },

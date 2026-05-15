@@ -141,7 +141,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
   // Add IOC for the attacker IP
   await db.insert(iocEntries).values({
     tenantId,
-    type: "ip",
+    type: "IP",
     value: attackerIp,
     source: "demo-seed",
     threatLevel: "critical",

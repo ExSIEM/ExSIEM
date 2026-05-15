@@ -1779,7 +1779,7 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
       overall: {
         totalTechniques: techniques.length,
         coveredTechniques: coveredTechniques.size,
-        coveragePercentage: Math.round((coveredTechniques.size / techniques.length) * 100),
+        coveragePercentage: techniques.length > 0 ? Math.round((coveredTechniques.size / techniques.length) * 100) : 0,
         enabledRules: rules.length
       },
       byTactic: tacticCoverage,

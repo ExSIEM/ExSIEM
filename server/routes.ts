@@ -510,17 +510,26 @@ function translateNaturalLanguageToExQL(query: string, filters: any): string {
     [/\bfailed\s*(log[io]n|password|auth)/i, "category=authentication"],
     [/\bbrute\s*force/i, "category=authentication"],
     [/\bfirewall|blocked|denied/i, "category=firewall"],
-    [/\bmalware|virus|trojan|ransomware/i, "category=malware"],
-    [/\bphishing|spam|email/i, "category=phishing"],
-    [/\bssh|rdp|remote\s*access/i, "category=remote_access"],
-    [/\bsql\s*inject|xss|web\s*attack/i, "category=web_attack"],
-    [/\blateral\s*move/i, "category=lateral_movement"],
-    [/\bexfiltrat|data\s*leak/i, "category=exfiltration"],
-    [/\bprivilege\s*escal/i, "category=privilege_escalation"],
-    [/\bdns|domain|resolve/i, "category=dns"],
-    [/\bvpn|tunnel/i, "category=vpn"],
-    [/\bcloud|aws|azure|gcp/i, "category=cloud"],
-    [/\bwindows|event\s*log|4625|4624|4720/i, "source=windows"],
+    [/\bmalware|virus|trojan/i, "category=endpoint"],
+    [/\bransomware|encrypt.*file|file.*encrypt/i, "category=file_system"],
+    [/\bphishing|spam\b/i, "category=authentication"],
+    [/\bemail\b/i, "category=raw"],
+    [/\bssh\b/i, "category=authentication"],
+    [/\brdp|remote\s*access/i, "category=authentication"],
+    [/\bsql\s*inject|xss|web\s*attack/i, "category=raw"],
+    [/\blateral\s*move/i, "category=authentication"],
+    [/\bexfiltrat|data\s*leak/i, "category=file_access"],
+    [/\bprivilege\s*escal/i, "category=privilege"],
+    [/\bcredential|password\s*dump|lsass/i, "category=credential_access"],
+    [/\bdns|domain|resolve/i, "category=network"],
+    [/\bvpn|tunnel/i, "category=network"],
+    [/\bcloud|aws|azure|gcp/i, "category=raw"],
+    [/\bwindows|event\s*log|4625|4624|4720/i, "category=windows"],
+    [/\bcommand|powershell|cmd\.exe|bash/i, "category=command_execution"],
+    [/\bpersist|scheduled\s*task|registry/i, "category=persistence"],
+    [/\bprocess\b/i, "category=process_execution"],
+    [/\bdefense\s*evas|log.*clear|wevtutil/i, "category=defense_evasion"],
+    [/\bsyslog\b/i, "category=syslog"],
   ];
 
   for (const [re, filter] of categoryMap) {
@@ -2004,8 +2013,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         low: offenses.filter((o: any) => o.severity === 'low').length
       };
       
-      // Get data sources/log sources
-      const logSources = await (storage as any).getLogIngestionSources?.(tenantId) || [];
+      // Count distinct log sources from actual security_logs table
+      let logSources: any[] = [];
+      try {
+        const lsResult = await db.execute(sql`
+          SELECT source, COUNT(*)::int AS cnt
+          FROM security_logs WHERE tenant_id = ${tenantId}
+          GROUP BY source ORDER BY cnt DESC
+        `);
+        logSources = lsResult.rows;
+      } catch { /* ignore */ }
       
       // Get IOCs count
       const iocs = await storage.getIocEntries?.(tenantId) || [];
