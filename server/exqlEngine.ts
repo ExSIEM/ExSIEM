@@ -3966,9 +3966,12 @@ async function executeAggregation(
   // stats/count without by field → single-row aggregate across all matched rows
   if (pipe.args.totalOnly) {
     const fn2: string = (pipe.args.fn || "count").toLowerCase();
-    const fld = pipe.args.fnField ? safeField(pipe.args.fnField, "source") : null;
+    // Only use fnField if it's a real DB field — eval-computed fields (e.g. "risk") are not DB columns
+    const rawFnField = pipe.args.fnField;
+    const isDbField = rawFnField && ALLOWED_EXQL_FIELDS.has(rawFnField) && SECURITY_LOG_DB_FIELDS.has(rawFnField);
+    const fld = isDbField ? safeField(rawFnField, "source") : null;
     const fldSql = fld ? fieldSqlExpr(fld) : null;
-    const alias = pipe.args.fnAlias || (fld ? `${fn2}_${fld}` : "count");
+    const alias = pipe.args.fnAlias || (rawFnField ? `${fn2}_${rawFnField}` : "count");
     let aggExpr2: any;
     switch (fn2) {
       case "avg":      aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
@@ -3992,7 +3995,10 @@ async function executeAggregation(
   const groupField = safeField(pipe.args.field || "source", "source");
   const groupSql = fieldSqlExpr(groupField);
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
-  const aggField = pipe.args.fnField ? safeField(pipe.args.fnField, groupField) : groupField;
+  // Only use fnField if it's a real DB column; eval-computed fields are post-SQL and can't be aggregated in SQL
+  const rawAggFnField = pipe.args.fnField;
+  const isAggFieldDb = rawAggFnField && ALLOWED_EXQL_FIELDS.has(rawAggFnField) && SECURITY_LOG_DB_FIELDS.has(rawAggFnField);
+  const aggField = isAggFieldDb ? safeField(rawAggFnField, groupField) : groupField;
   const aggSql = fieldSqlExpr(aggField);
   const limit = Math.min(Math.max(1, pipe.args.n || 50), 1000);
   const isRare = pipe.type === "rare";
