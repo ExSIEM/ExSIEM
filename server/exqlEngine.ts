@@ -3645,50 +3645,63 @@ function buildAlertCondition(filter: Filter): any {
   return sql`1=1`;
 }
 
+// Build a raw SQL fragment for a field that may be a JSONB path (np.* / rp.*)
+function fieldSqlExpr(field: string): string {
+  if (field.startsWith("np.")) {
+    const jsonPath = `{${field.slice(3).replace(/\./g, ",")}}`;
+    return `normalized_payload #>> '${jsonPath}'`;
+  }
+  if (field.startsWith("rp.")) {
+    const jsonPath = `{${field.slice(3).replace(/\./g, ",")}}`;
+    return `raw_payload #>> '${jsonPath}'`;
+  }
+  return `"${dbColName(field)}"`;
+}
+
 async function executeAggregation(
   query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number,
   allPipes?: Pipe[],
 ): Promise<ExQLResult> {
   const groupField = safeField(pipe.args.field || "source", "source");
-  const groupDbCol = dbColName(groupField);
+  const groupSql = fieldSqlExpr(groupField);
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
   const aggField = pipe.args.fnField ? safeField(pipe.args.fnField, groupField) : groupField;
-  const aggDbCol = dbColName(aggField);
+  const aggSql = fieldSqlExpr(aggField);
   const limit = Math.min(Math.max(1, pipe.args.n || 50), 1000);
   const isRare = pipe.type === "rare";
 
   let aggExpr: any;
   let aggLabel: string;
   switch (aggFn) {
-    case "avg":      aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
-    case "sum":      aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}")::bigint`;                                    aggLabel = `sum_${aggField}`; break;
-    case "min":      aggExpr = sql<number>`min("${sql.raw(aggDbCol)}")`;                                            aggLabel = `min_${aggField}`; break;
-    case "max":      aggExpr = sql<number>`max("${sql.raw(aggDbCol)}")`;                                            aggLabel = `max_${aggField}`; break;
-    case "distinct": aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`;                            aggLabel = `distinct_${aggField}`; break;
-    case "dc":       aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`;                            aggLabel = `dc_${aggField}`; break;
+    case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
+    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::bigint`;                                    aggLabel = `sum_${aggField}`; break;
+    case "min":      aggExpr = sql<number>`min(${sql.raw(aggSql)})`;                                            aggLabel = `min_${aggField}`; break;
+    case "max":      aggExpr = sql<number>`max(${sql.raw(aggSql)})`;                                            aggLabel = `max_${aggField}`; break;
+    case "distinct": aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `distinct_${aggField}`; break;
+    case "dc":       aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `dc_${aggField}`; break;
     case "p50":
-    case "median":   aggExpr = sql<number>`percentile_cont(0.5) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p50_${aggField}`; break;
-    case "p90":      aggExpr = sql<number>`percentile_cont(0.9) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p90_${aggField}`; break;
-    case "p95":      aggExpr = sql<number>`percentile_cont(0.95) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p95_${aggField}`; break;
-    case "p99":      aggExpr = sql<number>`percentile_cont(0.99) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p99_${aggField}`; break;
-    case "stddev":   aggExpr = sql<number>`stddev_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;             aggLabel = `stddev_${aggField}`; break;
-    case "variance": aggExpr = sql<number>`var_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;                aggLabel = `variance_${aggField}`; break;
-    case "range":    aggExpr = sql<number>`(max("${sql.raw(aggDbCol)}"::numeric) - min("${sql.raw(aggDbCol)}"::numeric))::numeric(10,2)`; aggLabel = `range_${aggField}`; break;
-    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct "${sql.raw(aggDbCol)}"), ',')`;              aggLabel = `values_${aggField}`; break;
-    case "list":     aggExpr = sql<string>`array_to_string(array_agg("${sql.raw(aggDbCol)}"), ',')`;                      aggLabel = `list_${aggField}`; break;
-    case "first":    aggExpr = sql<string>`(array_agg("${sql.raw(aggDbCol)}" ORDER BY ctid ASC))[1]`;                     aggLabel = `first_${aggField}`; break;
-    case "last":     aggExpr = sql<string>`(array_agg("${sql.raw(aggDbCol)}" ORDER BY ctid DESC))[1]`;                    aggLabel = `last_${aggField}`; break;
-    case "mean":     aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`;                                   aggLabel = `mean_${aggField}`; break;
-    case "mode":     aggExpr = sql<string>`mode() within group (order by "${sql.raw(aggDbCol)}")`;                         aggLabel = `mode_${aggField}`; break;
-    case "sumsq":    aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}"::numeric * "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `sumsq_${aggField}`; break;
+    case "median":   aggExpr = sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p50_${aggField}`; break;
+    case "p90":      aggExpr = sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p90_${aggField}`; break;
+    case "p95":      aggExpr = sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p95_${aggField}`; break;
+    case "p99":      aggExpr = sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p99_${aggField}`; break;
+    case "stddev":   aggExpr = sql<number>`stddev_pop(${sql.raw(aggSql)}::numeric)::numeric(10,2)`;             aggLabel = `stddev_${aggField}`; break;
+    case "variance": aggExpr = sql<number>`var_pop(${sql.raw(aggSql)}::numeric)::numeric(10,2)`;                aggLabel = `variance_${aggField}`; break;
+    case "range":    aggExpr = sql<number>`(max(${sql.raw(aggSql)}::numeric) - min(${sql.raw(aggSql)}::numeric))::numeric(10,2)`; aggLabel = `range_${aggField}`; break;
+    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct ${sql.raw(aggSql)}), ',')`;              aggLabel = `values_${aggField}`; break;
+    case "list":     aggExpr = sql<string>`array_to_string(array_agg(${sql.raw(aggSql)}), ',')`;                      aggLabel = `list_${aggField}`; break;
+    case "first":    aggExpr = sql<string>`(array_agg(${sql.raw(aggSql)} ORDER BY ctid ASC))[1]`;                     aggLabel = `first_${aggField}`; break;
+    case "last":     aggExpr = sql<string>`(array_agg(${sql.raw(aggSql)} ORDER BY ctid DESC))[1]`;                    aggLabel = `last_${aggField}`; break;
+    case "mean":     aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                                   aggLabel = `mean_${aggField}`; break;
+    case "mode":     aggExpr = sql<string>`mode() within group (order by ${sql.raw(aggSql)})`;                         aggLabel = `mode_${aggField}`; break;
+    case "sumsq":    aggExpr = sql<number>`sum(${sql.raw(aggSql)}::numeric * ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `sumsq_${aggField}`; break;
     default:         aggExpr = sql<number>`count(*)::int`;                                                                aggLabel = "count"; break;
   }
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
   const results = await db
-    .select({ key: sql.raw(`"${groupDbCol}"`), value: aggExpr })
+    .select({ key: sql.raw(groupSql), value: aggExpr })
     .from(table).where(where)
-    .groupBy(sql.raw(`"${groupDbCol}"`))
+    .groupBy(sql.raw(groupSql))
     .orderBy(orderExpr)
     .limit(limit);
 
@@ -3723,18 +3736,18 @@ async function executeTimechart(
   const spanMinutes = Math.max(1, pipe.args.spanMinutes || 60);
   const spanSeconds = spanMinutes * 60;
   const byField = pipe.args.byField ? safeField(pipe.args.byField) : undefined;
-  const byDbCol = byField ? dbColName(byField) : undefined;
+  const byFieldSql = byField ? fieldSqlExpr(byField) : undefined;
 
   let results: any[];
-  if (byField && byDbCol) {
+  if (byField && byFieldSql) {
     results = await db
       .select({
         bucket: sql<string>`to_timestamp(floor(extract(epoch from timestamp) / ${spanSeconds}) * ${spanSeconds})`,
-        groupValue: sql.raw(`"${byDbCol}"`),
+        groupValue: sql.raw(byFieldSql),
         count: sql<number>`count(*)::int`,
       })
       .from(table).where(where)
-      .groupBy(sql`1`, sql.raw(`"${byDbCol}"`))
+      .groupBy(sql`1`, sql.raw(byFieldSql))
       .orderBy(sql`1`).limit(500);
   } else {
     results = await db
