@@ -132,7 +132,7 @@ interface Filter {
 }
 
 type PipeType =
-  | "where" | "top" | "rare" | "count" | "sort" | "head" | "tail" | "timeline"
+  | "where" | "where_or" | "top" | "rare" | "count" | "sort" | "head" | "tail" | "timeline"
   | "stats" | "enrich" | "dedup" | "table" | "eval" | "search" | "rename"
   | "sample" | "fillnull" | "fields" | "extract" | "timechart" | "format"
   | "streamstats" | "eventstats" | "mvexpand" | "rex" | "delta" | "accum"
@@ -846,13 +846,42 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
     switch (cmd) {
       case "where": {
-        // between: where field between X and Y
+        // Parse a single where sub-clause → Filter | null
+        const parseWhereClause = (clause: string): Filter | null => {
+          const bMatch = clause.match(/^([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+          if (bMatch) return { field: normalizeField(bMatch[1]), operator: "between", value: bMatch[2].trim(), value2: bMatch[3].trim() };
+          const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+          if (nMatch) return { field: normalizeField(nMatch[1]), operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" };
+          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*"?([^"]+?)"?\s*$/i);
+          if (wMatch) return { field: normalizeField(wMatch[1]), operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[3].trim() };
+          return null;
+        };
+
+        const body = seg.replace(/^where\s+/i, "");
+
+        // Compound OR: where A OR B
+        if (/\bOR\b/i.test(body)) {
+          const parts2 = body.split(/\bOR\b/i);
+          const orFilters = parts2.map(p => parseWhereClause(p.trim())).filter(Boolean) as Filter[];
+          if (orFilters.length > 0) { pipes.push({ type: "where_or", args: { filters: orFilters } }); break; }
+        }
+
+        // Compound AND: where A AND B — push as separate where pipes (they are ANDed)
+        if (/\bAND\b/i.test(body)) {
+          const parts2 = body.split(/\bAND\b/i);
+          for (const part of parts2) {
+            const f = parseWhereClause(part.trim());
+            if (f) pipes.push({ type: "where", args: f });
+          }
+          break;
+        }
+
+        // Single clause
         const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
         if (betweenMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
           break;
         }
-        // is_null / is_not_null
         const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
         if (nullMatch) {
           const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
@@ -2007,8 +2036,17 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           for (const f of ipFilters) conditions.push(buildCondition(securityLogs, f));
         }
 
+        // Severity→level mapping for security_logs (no 'severity' column, uses 'level')
+        const SEV_TO_LEVEL: Record<string, string> = {
+          critical: "critical", high: "error", medium: "warn", low: "info",
+          informational: "info", info: "info", debug: "debug",
+          error: "error", warn: "warn", warning: "warn",
+        };
+        const normalizeSecLogFilter = (f: Filter): Filter =>
+          f.field === "severity" ? { ...f, field: "level", value: SEV_TO_LEVEL[f.value.toLowerCase()] ?? f.value } : f;
+
         for (const f of regularFilters) {
-          conditions.push(buildCondition(securityLogs, f));
+          conditions.push(buildCondition(securityLogs, normalizeSecLogFilter(f)));
         }
 
         // CIDR filter using PostgreSQL inet operators — guard against non-IP strings in source_ip/destination_ip
@@ -2029,17 +2067,23 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         // - everything else → SQL WHERE
         const iocVirtualWheres: Filter[] = [];
         const computedWheres: Filter[] = [];
+
         for (const pipe of parsed.pipes) {
           if (pipe.type === "where") {
-            const f = pipe.args as Filter;
+            const f = normalizeSecLogFilter(pipe.args as Filter);
             if (IOC_VIRTUAL_FIELDS.has(f.field)) {
               iocVirtualWheres.push(f);
             } else if (!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) {
-              // Field is not a security_logs DB column → must be a computed/post-processing field
               computedWheres.push(f);
             } else {
               conditions.push(buildCondition(securityLogs, f));
             }
+          } else if (pipe.type === "where_or") {
+            const orFilters = (pipe.args.filters as Filter[]).map(normalizeSecLogFilter);
+            const orConditions = orFilters
+              .filter(f => !IOC_VIRTUAL_FIELDS.has(f.field) && (SECURITY_LOG_DB_FIELDS.has(f.field) || f.field.startsWith("np.") || f.field.startsWith("rp.")))
+              .map(f => buildCondition(securityLogs, f));
+            if (orConditions.length > 0) conditions.push(orConditions.length === 1 ? orConditions[0] : or(...orConditions));
           }
         }
 
@@ -2131,7 +2175,13 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         if (parsed.timeRange?.start) conditions.push(gte(alerts.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(alerts.createdAt, parsed.timeRange.end));
         for (const f of parsed.filters) conditions.push(buildAlertCondition(f));
-        for (const p of parsed.pipes) { if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter)); }
+        for (const p of parsed.pipes) {
+          if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter));
+          else if (p.type === "where_or") {
+            const ors = (p.args.filters as Filter[]).map(f => buildAlertCondition(f));
+            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+          }
+        }
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, alerts, where, aggPipe, t0, parsed.pipes);
@@ -2150,6 +2200,13 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         const conditions: any[] = [eq(offenses.tenantId, tenantId)];
         if (parsed.timeRange?.start) conditions.push(gte(offenses.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(offenses.createdAt, parsed.timeRange.end));
+
+        for (const p of parsed.pipes) {
+          if (p.type === "where_or") {
+            const ors = (p.args.filters as Filter[]).map(f => buildCondition(offenses, f));
+            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+          }
+        }
 
         const allFilters = [
           ...parsed.filters,
@@ -2215,6 +2272,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           else if (f.field === "message") conditions.push(ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`));
           else if (f.field === "type")    conditions.push(ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`));
         }
+        applyWhereOr(parsed.pipes, uebaAnomalies, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0, parsed.pipes);
@@ -2246,6 +2304,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, uebaUserProfiles, conditions);
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(uebaUserProfiles.riskScore) : desc(uebaUserProfiles.riskScore);
@@ -2275,6 +2334,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, iocEntries, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare");
         if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0, parsed.pipes);
@@ -2302,6 +2362,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           else if (f.field === "owner")       conditions.push(ilike(networkAssets.owner, `%${escapeLike(f.value)}%`));
           else if (f.field === "operatingSystem" || f.field === "os") conditions.push(ilike(networkAssets.operatingSystem, `%${escapeLike(f.value)}%`));
         }
+        applyWhereOr(parsed.pipes, networkAssets, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0, parsed.pipes);
@@ -2347,6 +2408,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, correlationRules, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, correlationRules, where, aggPipe, t0, parsed.pipes);
@@ -2389,6 +2451,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           }
           else if (f.field === "mfaEnabled") conditions.push(eq(users.mfaEnabled, f.value === "true" || f.value === "1"));
         }
+        applyWhereOr(parsed.pipes, users, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(users).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2423,6 +2486,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, soarPlaybooks, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(soarPlaybooks).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2454,6 +2518,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           else if (f.field === "status")     conditions.push(eq(agents.status, f.value));
           else if (f.field === "type")       conditions.push(eq(agents.type, f.value));
         }
+        applyWhereOr(parsed.pipes, agents, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(agents).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -3730,6 +3795,16 @@ async function applyIOCLookup(rows: any[], field: string, tenantId: string): Pro
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
+
+// Apply where_or pipes to conditions using generic buildCondition
+function applyWhereOr(pipes: Pipe[], table: any, conditions: any[]): void {
+  for (const p of pipes) {
+    if (p.type === "where_or") {
+      const ors = (p.args.filters as Filter[]).map(f => buildCondition(table, f));
+      if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+    }
+  }
+}
 
 function buildCondition(table: any, filter: Filter): any {
   // mitreTechnique is not a DB column — search in message field
