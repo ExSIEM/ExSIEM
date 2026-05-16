@@ -393,20 +393,22 @@ async function runChaosTest() {
 
   // ── PHASE 2: Results for good batch ─────────────────────────────────────
   console.log("━━━ GOOD BATCH (100 clean logs) ━━━");
-  console.log(`  HTTP ${goodResult.status}  →  processed=${goodResult.json.processed ?? "?"} dropped=${goodResult.json.dropped ?? "?"} total=${goodResult.json.total ?? "?"}`);
+  console.log(`  HTTP ${goodResult.status}  →  sent=100  accepted=${goodResult.json.processed ?? "?"}  filtered=${goodResult.json.filtered ?? 0}  dropped=${goodResult.json.dropped ?? "?"}  total=${goodResult.json.total ?? "?"}`);
   console.log();
 
   // ── PHASE 3: Results for horrible batches ───────────────────────────────
   console.log("━━━ HORRIBLE LOG RESULTS ━━━");
-  console.log(`${"Label".padEnd(50)} ${"HTTP".padStart(4)}  ${"Accept".padStart(6)}  ${"Drop".padStart(4)}  ${"Behaviour"}`);
-  console.log("─".repeat(100));
+  console.log(`${"Label".padEnd(50)} ${"HTTP".padStart(4)}  ${"Sent".padStart(5)}  ${"Accpt".padStart(5)}  ${"Filt".padStart(4)}  ${"Drop".padStart(4)}  ${"Behaviour"}`);
+  console.log("─".repeat(110));
 
-  const summary = { accepted: 0, dropped: 0, normalized: 0, serverError: 0, rejected400: 0 };
+  const summary = { accepted: 0, filtered: 0, dropped: 0, normalized: 0, serverError: 0, rejected400: 0 };
 
   for (const r of horResults) {
     const http = r.status;
-    const proc = r.json.processed ?? r.json.accepted ?? (http < 400 ? "?" : "—");
-    const drop = r.json.dropped ?? "—";
+    const total = r.json.total ?? "?";
+    const proc  = r.json.processed ?? r.json.accepted ?? (http < 400 ? "?" : "—");
+    const filt  = r.json.filtered ?? "—";
+    const drop  = r.json.dropped ?? "—";
 
     let behaviour: string;
     if (http === 0) { behaviour = `⏱ TIMEOUT — ${r.json.raw ?? "no response"}`; summary.serverError++; }
@@ -415,8 +417,11 @@ async function runChaosTest() {
     else if (http === 500) { behaviour = "✗ 500 server error"; summary.serverError++; }
     else if (http === 200) {
       const p = Number(r.json.processed ?? 0);
+      const f = Number(r.json.filtered ?? 0);
       const d = Number(r.json.dropped ?? 0);
-      if (p === 0 && d > 0) { behaviour = "○ all dropped by queue"; summary.dropped += d; }
+      if (f > 0) summary.filtered += f;
+      if (p === 0 && f > 0 && d === 0) { behaviour = `○ all ${f} filtered (null/invalid items)`; }
+      else if (p === 0 && d > 0) { behaviour = "○ all dropped by queue"; summary.dropped += d; }
       else if (p > 0 && d > 0) { behaviour = `◑ ${p} accepted, ${d} dropped`; summary.accepted += p; summary.normalized++; summary.dropped += d; }
       else if (p > 0) { behaviour = `✓ ${p} accepted (normalized)`; summary.accepted += p; summary.normalized++; }
       else { behaviour = "○ 0 accepted (empty/filtered)"; }
@@ -425,7 +430,7 @@ async function runChaosTest() {
     }
 
     const label = r.label.slice(0, 49).padEnd(49);
-    console.log(`  ${label} ${String(http).padStart(4)}  ${String(proc).padStart(6)}  ${String(drop).padStart(4)}  ${behaviour}`);
+    console.log(`  ${label} ${String(http).padStart(4)}  ${String(total).padStart(5)}  ${String(proc).padStart(5)}  ${String(filt).padStart(4)}  ${String(drop).padStart(4)}  ${behaviour}`);
   }
 
   console.log();
@@ -487,13 +492,14 @@ async function runChaosTest() {
 
   console.log();
   console.log("━━━ SUMMARY ━━━");
-  console.log(`  Good batch:     100 sent  →  ${goodResult.json.processed ?? "?"} accepted`);
-  console.log(`  Horrible tests: ${HORRIBLE.length} payloads sent`);
-  console.log(`  HTTP 400/reject: ${summary.rejected400}`);
-  console.log(`  HTTP 500/crash:  ${summary.serverError}  ← should be 0`);
-  console.log(`  Queue-dropped:   ${summary.dropped}`);
-  console.log(`  Accepted/norm'd: ${summary.normalized} horrible batches had at least 1 row accepted`);
-  console.log(`  Net DB rows:     ${dbInserted.toLocaleString()} (good + whatever horrible leaked through)`);
+  console.log(`  Good batch:       100 sent  →  ${goodResult.json.processed ?? "?"} accepted`);
+  console.log(`  Horrible tests:   ${HORRIBLE.length} payloads sent`);
+  console.log(`  HTTP 400/reject:  ${summary.rejected400}  (structurally invalid — blank body, bad content-type)`);
+  console.log(`  HTTP 500/crash:   ${summary.serverError}  ← should be 0`);
+  console.log(`  Items filtered:   ${summary.filtered}  (null/undefined entries silently removed before queue)`);
+  console.log(`  Queue-dropped:    ${summary.dropped}  (accepted by handler but dropped by batchLogWriter)`);
+  console.log(`  Accepted/norm'd:  ${summary.normalized} horrible batches had ≥1 row stored in DB`);
+  console.log(`  Net DB rows:      ${dbInserted.toLocaleString()} (good + horrible survivors)`);
   console.log();
 
   if (summary.serverError === 0) {

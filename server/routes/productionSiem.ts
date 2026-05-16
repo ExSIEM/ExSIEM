@@ -561,7 +561,13 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
         .catch((err: any) => siemLog.warn("Source stat update failed:", { error: err?.message }));
     }
 
-    res.json({ processed: accepted, dropped, total: rawItems.length, batchId });
+    res.json({
+      processed: accepted,
+      dropped,
+      filtered: rawItems.length - validItems.length,
+      total: rawItems.length,
+      batchId,
+    });
   } catch (error: any) {
     siemLog.error("API ingest error:", { error: error?.message });
     res.status(500).json({ error: "Ingestion failed" });
