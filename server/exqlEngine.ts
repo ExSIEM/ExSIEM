@@ -423,10 +423,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "user", operator: "=", value: userShortcut[1] });
   }
 
-  // hostname:name
+  // hostname:name / host:name — search source OR message (security_logs has no hostname column)
   const hostShortcut = baseSegment.match(/\bhostname?:(\S+)/i);
   if (hostShortcut) {
-    filters.push({ field: "hostname", operator: "contains", value: hostShortcut[1] });
+    filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
   }
 
   // port:N
@@ -600,9 +600,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "threatScore", operator: op || ">=", value: scoreShortcut[2] });
   }
 
-  // host:name — hostname filter
-  const hostShortcut2 = baseSegment.match(/\bhost(?:name)?:([\w.\-]+)/i);
-  if (hostShortcut2) filters.push({ field: "source", operator: "contains", value: hostShortcut2[1] });
+  // host: is handled by the hostname?:/host: regex above; no duplicate needed
 
   // source:name or source:"Windows Security" — match on the source/log-source name field
   const sourceFieldShortcut = baseSegment.match(/\bsource:(?:"([^"]+)"|([\w.\-]+))/i);
@@ -1453,10 +1451,11 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         const cidrFilter = parsed.filters.find(f => f.field === "_cidr");
         const virtualFilters = parsed.filters.filter(f => f.field.startsWith("_virtual_"));
         const domainFilters = parsed.filters.filter(f => f.field === "_domain");
+        const hostnameFilters = parsed.filters.filter(f => f.field === "_hostname");
         const emailFilters = parsed.filters.filter(f => f.field === "_email");
         const ruleFilters = parsed.filters.filter(f => f.field === "_rule");
         const orgFilters = parsed.filters.filter(f => f.field === "_org");
-        const specialFields = new Set(["_cidr", "_domain", "_email", "_rule", "_org", ...virtualFilters.map(f => f.field)]);
+        const specialFields = new Set(["_cidr", "_domain", "_hostname", "_email", "_rule", "_org", ...virtualFilters.map(f => f.field)]);
         const regularFilters = parsed.filters.filter(f => !specialFields.has(f.field) && f.field !== "sourceIp" && f.field !== "destinationIp");
 
         // Virtual source category matching
@@ -1964,6 +1963,14 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           conditions.push(or(
             ilike(securityLogs.source, `%${escapeLike(df.value)}%`),
             ilike(securityLogs.message, `%${escapeLike(df.value)}%`),
+          ));
+        }
+
+        // hostname:/host: shortcut — source or message (security_logs has no hostname column)
+        for (const hf of hostnameFilters) {
+          conditions.push(or(
+            ilike(securityLogs.source, `%${escapeLike(hf.value)}%`),
+            ilike(securityLogs.message, `%${escapeLike(hf.value)}%`),
           ));
         }
 
@@ -3898,14 +3905,19 @@ async function executeAggregation(
     // Field doesn't exist or type cast fails — fall back to count-only with a warning
     const msg = String(aggErr?.message || aggErr);
     if (msg.includes("does not exist") || msg.includes("Failed query")) {
-      const countResults = await db
-        .select({ key: sql.raw(groupSql), value: sql<number>`count(*)::int` })
-        .from(table).where(where)
-        .groupBy(sql.raw(groupSql))
-        .orderBy(isRare ? asc(sql<number>`count(*)::int`) : desc(sql<number>`count(*)::int`))
-        .limit(limit);
-      aggLabel = "count";
-      results = countResults;
+      try {
+        const countResults = await db
+          .select({ key: sql.raw(groupSql), value: sql<number>`count(*)::int` })
+          .from(table).where(where)
+          .groupBy(sql.raw(groupSql))
+          .orderBy(isRare ? asc(sql<number>`count(*)::int`) : desc(sql<number>`count(*)::int`))
+          .limit(limit);
+        aggLabel = "count";
+        results = countResults;
+      } catch {
+        // Group field also doesn't exist in this table — return empty result
+        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [groupField, "count"] };
+      }
     } else {
       throw aggErr;
     }
