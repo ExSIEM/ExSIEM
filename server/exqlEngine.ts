@@ -265,12 +265,26 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+)/i.test(rawQueryFixed)) {
     rawQueryFixed = "last 24h | " + rawQueryFixed;
   }
+  // makeresults as standalone query — treat it as a pipe after a dummy base
+  if (/^makeresults\b/i.test(rawQueryFixed)) {
+    rawQueryFixed = "last 1h | " + rawQueryFixed;
+  }
   const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQueryFixed);
   let start = parsedStart;
   let end = parsedEnd;
 
   const normalised = cleaned.startsWith("|") ? cleaned.slice(1).trim() : cleaned;
-  const segments = normalised.split("|").map(s => s.trim()).filter(Boolean);
+  // Split on | but not inside quoted strings ("..." or '...')
+  const segments: string[] = [];
+  let seg = "", inQ: string | null = null;
+  for (let i = 0; i < normalised.length; i++) {
+    const c = normalised[i];
+    if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
+    else if (inQ && c === inQ && normalised[i - 1] !== "\\") { inQ = null; seg += c; }
+    else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
+    else { seg += c; }
+  }
+  const tail = seg.trim(); if (tail) segments.push(tail);
 
   if (segments.length === 0) {
     return { source: "logs", filters: [], pipes: [], timeRange: (start || end) ? { start, end } : undefined, limit: 1000 };
@@ -1133,7 +1147,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // risk field=weight [field2=weight2] as score — compute weighted risk score
       case "risk": {
         const asM3 = seg.match(/\bas\s+(\w+)/i);
-        const riskAs = asM3?.[1] || "risk_score";
+        const riskAs = asM3?.[1] || "riskScore";
         const weights: Record<string, number> = {};
         for (const m of seg.matchAll(/(\w+)=([\d.]+)/g)) {
           if (m[1].toLowerCase() !== "as") weights[normalizeField(m[1])] = parseFloat(m[2]);
@@ -1340,6 +1354,17 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "category", "triggerType", "priority", "executionCount", "successCount", "failureCount",
   // agent fields
   "agentVersion",
+]);
+
+// Actual columns that exist on the security_logs table — used to distinguish computed pipe
+// outputs (riskScore from risk pipe, running_count from streamstats, etc.) from real DB columns.
+const SECURITY_LOG_DB_FIELDS = new Set([
+  "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
+  "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
+  "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
+  "iocs", "objectKey", "encryptionKeyId", "compressionFormat",
+  "aiTriageModel", "aiTriagedAt", "sourceAgentType", "sourceAgentId",
+  "ingestBatchId", "rawPayload", "normalizedPayload",
 ]);
 
 const FIELD_TO_DB_COL: Record<string, string> = {
@@ -1976,13 +2001,20 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           } catch { /* invalid CIDR — skip */ }
         }
 
-        // Pipe where conditions — skip virtual IOC fields (applied post-enrichment)
+        // Pipe where conditions:
+        // - IOC virtual fields (ioc_match, ioc_threat_level, etc.) → applied after ioclookup enrichment
+        // - computed fields (streamstats/eval/delta/accum output, not native DB columns) → applied in-memory
+        // - everything else → SQL WHERE
         const iocVirtualWheres: Filter[] = [];
+        const computedWheres: Filter[] = [];
         for (const pipe of parsed.pipes) {
           if (pipe.type === "where") {
             const f = pipe.args as Filter;
             if (IOC_VIRTUAL_FIELDS.has(f.field)) {
               iocVirtualWheres.push(f);
+            } else if (!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) {
+              // Field is not a security_logs DB column → must be a computed/post-processing field
+              computedWheres.push(f);
             } else {
               conditions.push(buildCondition(securityLogs, f));
             }
@@ -2010,20 +2042,33 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           sortPipe ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${sortField}"`)) : desc(sql.raw(`"${sortField}"`))) :
           desc(securityLogs.timestamp);
 
-        // Limit — expand fetch pool when post-query filtering (dedup, ioclookup) is active
+        // Limit — expand fetch pool when post-query filtering (dedup, ioclookup, computed where) is active
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const requestedLimit = headPipe?.args.n || parsed.limit;
         const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
         const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
-        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead;
-        const fetchLimit = needsPool
-          ? Math.min(2000, Math.max(requestedLimit * 20, 500))
-          : Math.min(requestedLimit, 500);
+        const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
+        const multistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
+        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead;
+        // multistats needs a much larger pool to get representative counts across the dataset
+        const fetchLimit = multistatsPipeAhead
+          ? Math.min(50000, Math.max(requestedLimit * 100, 5000))
+          : needsPool
+            ? Math.min(2000, Math.max(requestedLimit * 20, 500))
+            : Math.min(requestedLimit, 500);
 
         rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit);
         rows = applyPostProcessing(rows, parsed.pipes);
-        // After post-processing (dedup, etc.), trim to requested head/tail limit
-        if (dedupPipeAhead && rows.length > requestedLimit) {
+        // If makeresults replaced the rows, update totalCount to reflect synthetic row count
+        const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
+        if (makeResultsPipeAhead) totalCount = rows.length;
+        // Apply computed-field where filters (from streamstats/eval/delta outputs) in-memory
+        if (computedWheres.length > 0) {
+          rows = rows.filter(r => computedWheres.every(f => applyInMemoryFilter(r, f)));
+          if (computedWheres.length > 0 && totalCount === rows.length) totalCount = rows.length;
+        }
+        // After post-processing (dedup/transaction/computed-where), trim to requested head/tail limit
+        if ((dedupPipeAhead || txPipeAhead || computedWheres.length > 0) && rows.length > requestedLimit) {
           const tailPipeDedup = parsed.pipes.find(p => p.type === "tail");
           if (tailPipeDedup) {
             rows = rows.slice(Math.max(0, rows.length - requestedLimit));
@@ -2776,14 +2821,18 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   // risk — compute weighted risk score from multiple numeric fields
   for (const pipe of pipes) {
     if ((pipe.type as string) === "risk") {
-      const { weights, as: asName } = pipe.args;
+      const { weights: rawWeights, as: asName } = pipe.args;
+      let weights = rawWeights as Record<string, number>;
+      // Default weights when none specified: use available numeric security fields
+      if (Object.keys(weights).length === 0) {
+        weights = { threatScore: 0.7, aiPriorityScore: 0.3 };
+      }
       result = result.map(r => {
         let score = 0;
         let totalWeight = 0;
-        for (const [f, w] of Object.entries(weights as Record<string, number>)) {
+        for (const [f, w] of Object.entries(weights)) {
           const val = Number(r[f] ?? 0);
-          score += val * w;
-          totalWeight += w;
+          if (!isNaN(val)) { score += val * w; totalWeight += w; }
         }
         const normalized = totalWeight > 0 ? Math.min(100, Math.round(score / totalWeight)) : 0;
         return { ...r, [asName]: normalized };
@@ -3715,7 +3764,10 @@ function buildCondition(table: any, filter: Filter): any {
     case "is_not_null": return sql`${col} IS NOT NULL`;
     case "between": {
       const v2 = filter.value2 ?? filter.value;
-      return sql`${col} BETWEEN ${filter.value} AND ${v2}`;
+      const n1 = Number(filter.value), n2 = Number(v2);
+      // Cast to numeric to handle float comparisons against integer columns
+      if (!isNaN(n1) && !isNaN(n2)) return sql`${col}::numeric >= ${n1} AND ${col}::numeric <= ${n2}`;
+      return sql`${col}::numeric >= ${filter.value} AND ${col}::numeric <= ${v2}`;
     }
     case "regex": {
       try { new RegExp(filter.value); } catch { return sql`1=0`; }
@@ -3726,8 +3778,10 @@ function buildCondition(table: any, filter: Filter): any {
       return sql`NOT (${col} ~* ${filter.value})`;
     }
     case "in": {
-      const sep = filter.value.includes("|") ? "|" : ",";
-      const terms = filter.value.split(sep).map(t => t.trim()).filter(Boolean);
+      // Strip surrounding brackets from [a,b,c] or (a,b,c) syntax
+      const raw = filter.value.replace(/^[\[(]|[\])]$/g, "").trim();
+      const sep = raw.includes("|") ? "|" : ",";
+      const terms = raw.split(sep).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       if (terms.length === 0) return sql`1=1`;
       return or(...terms.map(term => ilike(col, `%${escapeLike(term)}%`)));
     }
@@ -3828,7 +3882,36 @@ async function executeAggregation(
     values[String((r as any).key ?? "null")] = Number((r as any).value);
   }
 
-  let rows = results.map((r: any) => ({ [groupField]: r.key, [aggLabel]: r.value }));
+  // Convert values to numbers (PostgreSQL bigint/numeric come back as strings in JS)
+  let rows = results.map((r: any) => ({
+    [groupField]: r.key,
+    [aggLabel]: r.value !== null && r.value !== undefined ? Number(r.value) : null,
+  }));
+
+  // Sort NULLS LAST (PostgreSQL DESC puts NULLs first by default)
+  rows.sort((a, b) => {
+    const av = a[aggLabel], bv = b[aggLabel];
+    if (av === null && bv === null) return 0;
+    if (av === null) return 1;   // nulls last
+    if (bv === null) return -1;  // nulls last
+    return isRare ? av - bv : bv - av;
+  });
+
+  // Apply downstream sort pipe if present (e.g. | stats count by X | sort count desc)
+  if (allPipes) {
+    const sortPipeDown = allPipes.find(p => p.type === "sort");
+    if (sortPipeDown) {
+      const sf = sortPipeDown.args.field, sd = sortPipeDown.args.direction;
+      rows.sort((a, b) => {
+        const av = a[sf], bv = b[sf];
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+        return sd === "asc" ? diff : -diff;
+      });
+    }
+  }
 
   // Apply head/tail slicing from downstream pipe (e.g. | count by source | head 3)
   if (allPipes) {
