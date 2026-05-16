@@ -918,8 +918,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "count": {
-        const byField = parts[1] === "by" ? normalizeField(parts[2] || "source") : normalizeField(parts[1] || "source");
-        pipes.push({ type: "count", args: { field: byField } });
+        const rawCountField = parts[1] === "by" ? parts[2] : parts[1];
+        if (!rawCountField) {
+          // | count with no field → total count (no grouping)
+          pipes.push({ type: "count", args: { field: null, totalOnly: true } });
+        } else {
+          pipes.push({ type: "count", args: { field: normalizeField(rawCountField) } });
+        }
         break;
       }
       case "sort": {
@@ -3943,6 +3948,12 @@ async function executeAggregation(
   query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number,
   allPipes?: Pipe[],
 ): Promise<ExQLResult> {
+  // | count (no field) → single total count row
+  if (pipe.args.totalOnly) {
+    const [result] = await db.select({ count: sql<number>`count(*)::int` }).from(table).where(where);
+    const n = result?.count ?? 0;
+    return { success: true, query, rows: [{ count: n }], totalCount: n, executionMs: Date.now() - t0, columns: ["count"] };
+  }
   const groupField = safeField(pipe.args.field || "source", "source");
   const groupSql = fieldSqlExpr(groupField);
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
