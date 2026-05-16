@@ -262,7 +262,7 @@ function parseExQL(rawQuery: string): ParsedQuery {
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // If query starts with a bare aggregation/pipe command (no base query), prepend implicit base
   let rawQueryFixed = rawQuery.trim();
-  if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+)/i.test(rawQueryFixed)) {
+  if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+)/i.test(rawQueryFixed)) {
     rawQueryFixed = "last 24h | " + rawQueryFixed;
   }
   // makeresults as standalone query — treat it as a pipe after a dummy base
