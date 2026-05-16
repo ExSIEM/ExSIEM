@@ -1397,6 +1397,9 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
   "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
   "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
+  "iocs", "objectKey", "encryptionKeyId", "compressionFormat",
+  "aiTriageModel", "aiTriagedAt", "sourceAgentType", "sourceAgentId",
+  "ingestBatchId", "rawPayload", "normalizedPayload",
   "username", "severity", "hostname", "status",
   // offense / alert fields
   "title", "riskScore", "assignedTo", "description",
