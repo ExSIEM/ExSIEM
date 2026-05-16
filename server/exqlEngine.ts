@@ -613,10 +613,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // host: is handled by the hostname?:/host: regex above; no duplicate needed
 
-  // source:name or source:"Windows Security" — match on the source/log-source name field
-  const sourceFieldShortcut = baseSegment.match(/\bsource:(?:"([^"]+)"|([\w.\-]+))/i);
+  // source:name or source:"Windows Security" or source:'Palo Alto FW' — match on the source/log-source name field
+  const sourceFieldShortcut = baseSegment.match(/\bsource:(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/i);
   if (sourceFieldShortcut) {
-    const val = sourceFieldShortcut[1] || sourceFieldShortcut[2];
+    const val = sourceFieldShortcut[1] || sourceFieldShortcut[2] || sourceFieldShortcut[3];
     filters.push({ field: "source", operator: "contains", value: val });
   }
 
@@ -752,10 +752,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // ── Keyword search (OR / AND) ──
   const keywordPart = baseSegment
     // strip field=value / field op value patterns first — before word-level strips eat the value token
-    .replace(/\w+\s*[=!><]+\s*"?[^"\s|]+"?/g, "")
-    .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+"?[^"\s|]+"?/gi, "")
+    .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
+    .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
     // strip colon-shortcut patterns (before word-level strips remove their suffix words)
-    .replace(/\bsource:(?:"[^"]*"|\S+)/gi, "")
+    .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\bcat(?:egory)?:\S+/gi, "")
     // strip virtual source keywords
@@ -779,7 +779,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
     .replace(/\bsrc:\S+/gi, "")
-    .replace(/\bsource:(?:"[^"]*"|\S+)/gi, "")
+    .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
     .replace(/\bport:\d+-\d+/g, "").replace(/\bport:\d+/g, "")
@@ -858,13 +858,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     switch (cmd) {
       case "where": {
         // Parse a single where sub-clause → Filter | null
+        const unquote = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
         const parseWhereClause = (clause: string): Filter | null => {
-          const bMatch = clause.match(/^([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
-          if (bMatch) return { field: normalizeField(bMatch[1]), operator: "between", value: bMatch[2].trim(), value2: bMatch[3].trim() };
+          const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
+          if (bMatch) return { field: normalizeField(bMatch[1]), operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() };
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) return { field: normalizeField(nMatch[1]), operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" };
-          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*"?([^"]+?)"?\s*$/i);
-          if (wMatch) return { field: normalizeField(wMatch[1]), operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[3].trim() };
+          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*(['"]?)(.+?)\3\s*$/i);
+          if (wMatch) return { field: normalizeField(wMatch[1]), operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[4].trim() };
           return null;
         };
 
@@ -899,9 +900,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           pipes.push({ type: "where", args: { field: normalizeField(nullMatch[1]), operator: op, value: "" } });
           break;
         }
-        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*"?([^"]+)"?/i);
+        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*(['"]?)(.+?)\3\s*$/i);
         if (whereMatch) {
-          pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[3].trim() } });
+          pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[4].trim() } });
         }
         break;
       }
