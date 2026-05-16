@@ -1,11 +1,12 @@
 import { Switch, Route, useLocation } from "wouter";
-import { Suspense, lazy, useEffect } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/useAuth";
 import { WebSocketProvider } from "@/hooks/use-websocket";
+import { EulaModal } from "@/components/EulaModal";
 
 // Critical-path pages — kept static (needed before auth resolves)
 import NotFound from "@/pages/not-found";
@@ -115,7 +116,8 @@ function SocRedirect() {
 
 function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
-  const userData = user as { id?: string; tenantId?: string } | undefined;
+  const userData = user as { id?: string; tenantId?: string; eulaAcceptedAt?: string | null } | undefined;
+  const [eulaAccepted, setEulaAccepted] = useState<boolean | null>(null);
 
   const { data: licenseStatus, isLoading: licenseLoading } = useQuery<{
     valid: boolean;
@@ -126,6 +128,13 @@ function Router() {
     staleTime: 5 * 60 * 1000,
     retry: false,
   });
+
+  // Determine EULA state once user data resolves
+  useEffect(() => {
+    if (userData !== undefined) {
+      setEulaAccepted(!!userData?.eulaAcceptedAt);
+    }
+  }, [userData]);
 
   if (isLoading || (isAuthenticated && licenseLoading)) {
     return (
@@ -157,7 +166,17 @@ function Router() {
     );
   }
 
+  // Show EULA modal if authenticated, licensed, but EULA not accepted yet
+  const showEula = isAuthenticated && eulaAccepted === false && licenseStatus?.valid !== false;
+
   return (
+    <>
+    {showEula && (
+      <EulaModal
+        open={showEula}
+        onAccepted={() => setEulaAccepted(true)}
+      />
+    )}
     <WebSocketProvider userId={userData?.id} tenantId={userData?.tenantId || userData?.id}>
     <AppShell>
     <Suspense fallback={<PageLoader />}>
@@ -242,6 +261,7 @@ function Router() {
     </Suspense>
     </AppShell>
     </WebSocketProvider>
+    </>
   );
 }
 

@@ -435,10 +435,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
   }
 
-  // port:N
-  const portShortcut = baseSegment.match(/\bport:(\d+)/i);
-  if (portShortcut) {
-    filters.push({ field: "port", operator: "=", value: portShortcut[1] });
+  // port:N or port:N-M (range)
+  const portRangeShortcut = baseSegment.match(/\bport:(\d+)-(\d+)/i);
+  if (portRangeShortcut) {
+    filters.push({ field: "port", operator: "between", value: portRangeShortcut[1], value2: portRangeShortcut[2] });
+  } else {
+    const portShortcut = baseSegment.match(/\bport:(\d+)/i);
+    if (portShortcut) {
+      filters.push({ field: "port", operator: "=", value: portShortcut[1] });
+    }
   }
 
   // hash:MD5orSHA256
@@ -777,7 +782,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bsource:(?:"[^"]*"|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
-    .replace(/\bport:\d+/g, "")
+    .replace(/\bport:\d+-\d+/g, "").replace(/\bport:\d+/g, "")
     .replace(/\bhash:[a-fA-F0-9]+/gi, "")
     .replace(/\bfile:\S+/gi, "")
     .replace(/\bcmd:\S+/gi, "")

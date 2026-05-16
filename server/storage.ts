@@ -702,6 +702,8 @@ export class DatabaseStorage implements IStorage {
         lastLoginAt: users.lastLoginAt,
         loginAttempts: users.loginAttempts,
         lockedUntil: users.lockedUntil,
+        eulaAcceptedAt: users.eulaAcceptedAt,
+        eulaVersion: users.eulaVersion,
         tenantId: users.tenantId,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,

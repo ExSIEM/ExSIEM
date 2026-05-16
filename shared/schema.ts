@@ -189,6 +189,8 @@ export const users = pgTable("users", {
   lastLoginAt: timestamp("last_login_at"),
   loginAttempts: integer("login_attempts").default(0),
   lockedUntil: timestamp("locked_until"),
+  eulaAcceptedAt: timestamp("eula_accepted_at"),
+  eulaVersion: varchar("eula_version", { length: 20 }),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [

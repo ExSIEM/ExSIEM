@@ -1350,6 +1350,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/auth/user', authLimiter, isAuthenticated, authUserHandler);
   app.get('/api/auth/me', authLimiter, isAuthenticated, authUserHandler);
 
+  // EULA acceptance endpoint
+  app.post('/api/auth/accept-eula', authLimiter, isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub || req.user?.id;
+      const { version = '1.0' } = req.body;
+      await db.update(usersTable).set({
+        eulaAcceptedAt: new Date(),
+        eulaVersion: version,
+        updatedAt: new Date(),
+      }).where(eq(usersTable.id, userId));
+      res.json({ success: true, acceptedAt: new Date().toISOString(), version });
+    } catch (error: any) {
+      routeLog.error("Error recording EULA acceptance:", { error: error?.message });
+      res.status(500).json({ message: "Failed to record EULA acceptance" });
+    }
+  });
+
   // User management routes (admin only)
   app.get("/api/users", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
