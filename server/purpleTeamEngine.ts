@@ -51,6 +51,7 @@ export interface SimulationRun {
   results: ScenarioResult[];
   overallCoverageScore: number; // 0-100
   totalScenariosRun: number;
+  logsInjected: number;
   detectedCount: number;
   missedCount: number;
   partialCount: number;
@@ -63,6 +64,7 @@ export interface ScenarioResult {
   detected: boolean;
   partial: boolean;
   alertsFired: number;
+  logsInjected: number;
   matchedRuleIds: string[];
   missedPatterns: string[];
   coverageScore: number; // 0-100 for this scenario
@@ -798,6 +800,7 @@ export async function runSimulation(
     results: [],
     overallCoverageScore: 0,
     totalScenariosRun: resolvedScenarios.length,
+    logsInjected: 0,
     detectedCount: 0,
     missedCount: 0,
     partialCount: 0,
@@ -815,6 +818,7 @@ export async function runSimulation(
     for (const scenario of resolvedScenarios) {
       const result = await runSingleScenario(tenantId, scenario, runId, dryRun, delayMs);
       run.results.push(result);
+      run.logsInjected += result.logsInjected;
 
       if (result.detected) run.detectedCount++;
       else if (result.partial) run.partialCount++;
@@ -833,6 +837,7 @@ export async function runSimulation(
       runId,
       tenantId,
       coverage: run.overallCoverageScore,
+      logsInjected: run.logsInjected,
       detected: run.detectedCount,
       partial: run.partialCount,
       missed: run.missedCount,
@@ -855,6 +860,7 @@ async function runSingleScenario(
   delayMs: number
 ): Promise<ScenarioResult> {
   const injectedAt = new Date();
+  let logsInjected = 0;
 
   if (!dryRun) {
     // Inject each log template as a real log entry into the pipeline
@@ -877,6 +883,7 @@ async function runSingleScenario(
     }));
 
     const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
+    logsInjected = accepted;
     if (dropped > 0) {
       log.warn("Purple team log injection partially dropped", {
         runId,
@@ -961,6 +968,7 @@ async function runSingleScenario(
     detected,
     partial,
     alertsFired: firedAlerts.length,
+    logsInjected,
     matchedRuleIds,
     missedPatterns,
     coverageScore,

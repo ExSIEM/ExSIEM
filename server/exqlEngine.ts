@@ -284,7 +284,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // ── Determine source table ──
   let source: ExQLSource = "logs";
 
-  if (/^alerts?\b/i.test(baseSegment))              { source = "alerts"; }
+  if (/^logs?\b/i.test(baseSegment))                { source = "logs"; /* explicit "logs" keyword — already default */ }
+  else if (/^alerts?\b/i.test(baseSegment))         { source = "alerts"; }
   else if (/^offenses?\b/i.test(baseSegment))        { source = "offenses"; }
   else if (/^blade:anomal/i.test(baseSegment))       { source = "anomalies"; }
   else if (/^blade:profile/i.test(baseSegment))      { source = "profiles"; }
@@ -723,7 +724,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // ── Keyword search (OR / AND) ──
   const keywordPart = baseSegment
     // strip virtual source keywords
-    .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?|mitre:[A-Z0-9.]+)\b/gi, "")
+    .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?|mitre:[A-Z0-9.]+)\b/gi, "")
     .replace(/\btenant:[\w.\- ]+/gi, "")
     .replace(/\b(auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing)\b/gi, "")
     .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
@@ -1947,9 +1948,17 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           } catch { /* invalid CIDR — skip */ }
         }
 
-        // Pipe where conditions
+        // Pipe where conditions — skip virtual IOC fields (applied post-enrichment)
+        const iocVirtualWheres: Filter[] = [];
         for (const pipe of parsed.pipes) {
-          if (pipe.type === "where") conditions.push(buildCondition(securityLogs, pipe.args as Filter));
+          if (pipe.type === "where") {
+            const f = pipe.args as Filter;
+            if (IOC_VIRTUAL_FIELDS.has(f.field)) {
+              iocVirtualWheres.push(f);
+            } else {
+              conditions.push(buildCondition(securityLogs, f));
+            }
+          }
         }
 
         const where = conditions.length > 1 ? and(...conditions) : conditions[0];
@@ -1973,15 +1982,26 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           sortPipe ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${sortField}"`)) : desc(sql.raw(`"${sortField}"`))) :
           desc(securityLogs.timestamp);
 
-        // Limit
+        // Limit — if ioclookup + post-filter is active, fetch a larger pool to filter from
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
-        const limit = Math.min(headPipe?.args.n || parsed.limit, 500);
+        const requestedLimit = headPipe?.args.n || parsed.limit;
+        const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
+        const fetchLimit = (iocPipeAhead && iocVirtualWheres.length > 0)
+          ? Math.min(2000, Math.max(requestedLimit * 20, 500))
+          : Math.min(requestedLimit, 500);
 
-        rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(limit);
+        rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit);
         rows = applyPostProcessing(rows, parsed.pipes);
         // ioclookup enrichment (async, after main query)
-        const iocPipe = parsed.pipes.find(p => p.type === "ioclookup");
-        if (iocPipe) rows = await applyIOCLookup(rows, iocPipe.args.field, tenantId);
+        if (iocPipeAhead) {
+          rows = await applyIOCLookup(rows, iocPipeAhead.args.field, tenantId);
+          // Apply post-enrichment where filters on virtual IOC fields, then trim to requested limit
+          if (iocVirtualWheres.length > 0) {
+            rows = rows.filter(r => iocVirtualWheres.every(f => applyInMemoryFilter(r, f)));
+            totalCount = rows.length;
+            rows = rows.slice(0, Math.min(requestedLimit, 500));
+          }
+        }
         break;
       }
 
@@ -3510,6 +3530,47 @@ function ipv4ToInt(ip: string): number {
 }
 
 // ── IOC Lookup Enrichment ─────────────────────────────────────────────────────
+
+// Fields synthesized by ioclookup enrichment — never exist as DB columns
+const IOC_VIRTUAL_FIELDS = new Set(["ioc_match", "ioc_threat_level", "ioc_type", "ioc_confidence", "ioc_source"]);
+
+// Apply a single Filter condition against an in-memory row (post-enrichment filtering)
+function applyInMemoryFilter(row: any, f: Filter): boolean {
+  const rawVal = row[f.field];
+  const rowStr = rawVal === null || rawVal === undefined ? "" : String(rawVal);
+  const cmpStr = String(f.value ?? "");
+  switch (f.operator) {
+    case "=": {
+      // Handle boolean comparison: ioc_match = true/false
+      if (cmpStr.toLowerCase() === "true")  return rawVal === true || rawVal === "true" || rawVal === 1;
+      if (cmpStr.toLowerCase() === "false") return rawVal === false || rawVal === "false" || rawVal === 0 || rawVal === null || rawVal === undefined;
+      return rowStr.toLowerCase() === cmpStr.toLowerCase();
+    }
+    case "!=": {
+      if (cmpStr.toLowerCase() === "true")  return rawVal !== true && rawVal !== "true" && rawVal !== 1;
+      if (cmpStr.toLowerCase() === "false") return rawVal === true || rawVal === "true" || rawVal === 1;
+      return rowStr.toLowerCase() !== cmpStr.toLowerCase();
+    }
+    case ">":            return Number(rawVal) > Number(f.value);
+    case "<":            return Number(rawVal) < Number(f.value);
+    case ">=":           return Number(rawVal) >= Number(f.value);
+    case "<=":           return Number(rawVal) <= Number(f.value);
+    case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
+    case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
+    case "starts_with":  return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
+    case "ends_with":    return rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
+    case "is_null":      return rawVal === null || rawVal === undefined;
+    case "is_not_null":  return rawVal !== null && rawVal !== undefined;
+    case "in": {
+      const inVals = cmpStr.split(",").map(s => s.trim().toLowerCase());
+      return inVals.includes(rowStr.toLowerCase());
+    }
+    case "regex": {
+      try { return new RegExp(f.value, "i").test(rowStr); } catch { return false; }
+    }
+    default:             return true; // unknown operator — pass through
+  }
+}
 
 async function applyIOCLookup(rows: any[], field: string, tenantId: string): Promise<any[]> {
   const values = [...new Set(rows.map(r => r[field]).filter(Boolean).map(String))].slice(0, 500);
