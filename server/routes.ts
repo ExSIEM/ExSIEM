@@ -5186,11 +5186,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Whitelist updatable fields — prevents tenantId/id injection via req.body
       const { title, description, severity, status, category, source, assignedTo,
-              resolvedAt, firstSeen, lastUpdated, offenseData } = req.body;
+              resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags } = req.body;
       const updateData: Record<string, any> = {};
       if (title       !== undefined) updateData.title       = title;
       if (description !== undefined) updateData.description = description;
       if (severity    !== undefined) updateData.severity    = severity;
+      // Tags / MISP classification labels
+      if (tags        !== undefined) updateData.mispTags    = Array.isArray(tags) ? tags : [tags];
+      if (mispTags    !== undefined) updateData.mispTags    = Array.isArray(mispTags) ? mispTags : [mispTags];
       if (status !== undefined) {
         const validStatuses = ["open", "investigating", "resolved", "closed", "false_positive"];
         if (!validStatuses.includes(status)) {
@@ -5222,10 +5225,62 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // POST /api/offenses/:id/tags  — add one or more tags to an offense
+  // DELETE /api/offenses/:id/tags — remove a tag from an offense
+  app.post("/api/offenses/:id/tags", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { tag, tags: tagList } = req.body;
+      const toAdd: string[] = Array.isArray(tagList) ? tagList : (tag ? [tag] : []);
+      if (!toAdd.length) return res.status(400).json({ message: "Provide tag or tags[]" });
+      const existing = await storage.getOffense(id);
+      if (!existing) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Offense")) return;
+      const current: string[] = (existing as any).mispTags ?? [];
+      const merged = Array.from(new Set([...current, ...toAdd]));
+      const updated = await storage.updateOffense(id, { mispTags: merged });
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, action: "tags_added", tags: toAdd }, req);
+      res.json({ id, tags: merged, offense: updated });
+    } catch (e: any) {
+      res.status(500).json({ message: "Failed to add tags" });
+    }
+  });
+
+  app.delete("/api/offenses/:id/tags", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { tag } = req.body;
+      if (!tag) return res.status(400).json({ message: "Provide tag to remove" });
+      const existing = await storage.getOffense(id);
+      if (!existing) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Offense")) return;
+      const current: string[] = (existing as any).mispTags ?? [];
+      const filtered = current.filter((t: string) => t !== tag);
+      const updated = await storage.updateOffense(id, { mispTags: filtered });
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, action: "tag_removed", tag }, req);
+      res.json({ id, tags: filtered, offense: updated });
+    } catch (e: any) {
+      res.status(500).json({ message: "Failed to remove tag" });
+    }
+  });
+
+  // GET /api/offenses/:id/tags
+  app.get("/api/offenses/:id/tags", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const existing = await storage.getOffense(id);
+      if (!existing) return res.status(404).json({ message: "Offense not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "Offense")) return;
+      res.json({ id, tags: (existing as any).mispTags ?? [] });
+    } catch (e: any) {
+      res.status(500).json({ message: "Failed to get tags" });
+    }
+  });
+
   app.delete("/api/offenses/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
-      
+
       // Check if offense exists and belongs to tenant
       const existingOffense = await storage.getOffense(id);
       if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
