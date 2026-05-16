@@ -1,0 +1,803 @@
+export interface NormalizedPayload {
+  event?: {
+    id?: string;
+    code?: string;
+    action?: string;
+    outcome?: string;
+    category?: string[];
+    type?: string[];
+    severity?: number;
+    dataset?: string;
+    module?: string;
+    provider?: string;
+    created?: string;
+    duration?: number;
+    risk_score?: number;
+  };
+  user?: {
+    name?: string;
+    domain?: string;
+    id?: string;
+    email?: string;
+    full_name?: string;
+    effective?: { name?: string; domain?: string; id?: string };
+    target?: { name?: string; domain?: string; id?: string };
+  };
+  source?: {
+    ip?: string;
+    port?: number;
+    mac?: string;
+    hostname?: string;
+    domain?: string;
+    geo?: { country_iso_code?: string; city_name?: string };
+    bytes?: number;
+    packets?: number;
+  };
+  destination?: {
+    ip?: string;
+    port?: number;
+    mac?: string;
+    hostname?: string;
+    domain?: string;
+    bytes?: number;
+    packets?: number;
+    geo?: { country_iso_code?: string };
+  };
+  network?: {
+    protocol?: string;
+    transport?: string;
+    direction?: string;
+    bytes?: number;
+    packets?: number;
+    community_id?: string;
+    type?: string;
+    vlan?: { id?: string };
+    interface?: { name?: string };
+  };
+  process?: {
+    name?: string;
+    pid?: number;
+    ppid?: number;
+    executable?: string;
+    command_line?: string;
+    args?: string[];
+    args_count?: number;
+    working_directory?: string;
+    hash?: { sha256?: string; md5?: string; sha1?: string };
+    parent?: { name?: string; pid?: number; executable?: string; command_line?: string };
+    entity_id?: string;
+    start?: string;
+  };
+  file?: {
+    path?: string;
+    name?: string;
+    directory?: string;
+    extension?: string;
+    size?: number;
+    hash?: { sha256?: string; md5?: string; sha1?: string; imphash?: string };
+    pe?: { imphash?: string; original_file_name?: string; company?: string };
+    created?: string;
+    mtime?: string;
+    owner?: string;
+    attributes?: string[];
+  };
+  registry?: {
+    key?: string;
+    path?: string;
+    hive?: string;
+    value?: string;
+    data?: { type?: string; strings?: string[] };
+  };
+  dns?: {
+    question?: { name?: string; type?: string; class?: string };
+    answers?: Array<{ name?: string; type?: string; data?: string; ttl?: number }>;
+    response_code?: string;
+    id?: number;
+    type?: string;
+  };
+  http?: {
+    request?: {
+      method?: string;
+      body?: { bytes?: number };
+      bytes?: number;
+      headers?: Record<string, string>;
+      referrer?: string;
+    };
+    response?: { status_code?: number; body?: { bytes?: number }; bytes?: number };
+    version?: string;
+  };
+  url?: {
+    original?: string;
+    full?: string;
+    domain?: string;
+    path?: string;
+    query?: string;
+    scheme?: string;
+    port?: number;
+  };
+  user_agent?: { original?: string; name?: string; os?: { name?: string } };
+  threat?: {
+    indicator?: {
+      type?: string;
+      ip?: string;
+      domain?: string;
+      url?: { original?: string };
+      file?: { hash?: { sha256?: string; md5?: string } };
+      name?: string;
+      confidence?: string;
+      description?: string;
+      scanner_stats?: number;
+      reference?: string;
+    };
+    framework?: string;
+    tactic?: { name?: string; id?: string; reference?: string };
+    technique?: { name?: string; id?: string; reference?: string; subtechnique?: { name?: string; id?: string } };
+  };
+  winlog?: {
+    event_id?: number;
+    channel?: string;
+    computer_name?: string;
+    record_id?: number;
+    logon_type?: number;
+    logon_type_name?: string;
+    keywords?: string[];
+    task?: string;
+    opcode?: string;
+    provider_name?: string;
+    provider_guid?: string;
+    activity_id?: string;
+    process?: { pid?: number; thread?: { id?: number } };
+    event_data?: Record<string, string>;
+  };
+  cloud?: {
+    provider?: string;
+    region?: string;
+    account?: { id?: string; name?: string };
+    instance?: { id?: string; name?: string };
+    service?: { name?: string };
+    resource?: { id?: string; type?: string; name?: string };
+    project?: { id?: string };
+  };
+  container?: {
+    id?: string;
+    name?: string;
+    image?: { name?: string; tag?: string[] };
+    runtime?: string;
+  };
+  vulnerability?: {
+    id?: string;
+    severity?: string;
+    score?: { base?: number; temporal?: number };
+    description?: string;
+    reference?: string[];
+    category?: string;
+  };
+  rule?: {
+    id?: string;
+    name?: string;
+    category?: string;
+    description?: string;
+    version?: string;
+    author?: string[];
+    reference?: string[];
+  };
+  host?: {
+    name?: string;
+    hostname?: string;
+    ip?: string[];
+    mac?: string[];
+    os?: { name?: string; version?: string; family?: string; type?: string };
+    type?: string;
+    uptime?: number;
+    id?: string;
+    architecture?: string;
+  };
+  log?: {
+    level?: string;
+    logger?: string;
+    origin?: { file?: { name?: string; line?: number }; function?: string };
+    syslog?: {
+      facility?: { name?: string; code?: number };
+      severity?: { name?: string; code?: number };
+      priority?: number;
+      hostname?: string;
+    };
+  };
+  email?: {
+    from?: { address?: string[] };
+    to?: { address?: string[] };
+    subject?: string;
+    message_id?: string;
+    sender?: { address?: string };
+    attachments?: Array<{ file?: { name?: string; hash?: { sha256?: string } } }>;
+    direction?: string;
+  };
+  database?: {
+    name?: string;
+    statement?: string;
+    user?: { name?: string };
+    instance?: string;
+    type?: string;
+    rows_affected?: number;
+  };
+}
+
+export interface NormalizedLogResult {
+  sourceIp?: string;
+  destinationIp?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  user?: string;
+  threatScore?: number;
+  iocs?: string[];
+  rawPayload: Record<string, unknown>;
+  normalizedPayload: NormalizedPayload;
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function pick(obj: Record<string, unknown>, keys: string[]): unknown {
+  for (const k of keys) {
+    const val = getNestedValue(obj, k);
+    if (val !== undefined && val !== null && val !== "") return val;
+  }
+  return undefined;
+}
+
+function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
+  const parts = path.split(".");
+  let cur: unknown = obj;
+  for (const p of parts) {
+    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[p];
+  }
+  return cur;
+}
+
+function str(v: unknown): string | undefined {
+  if (v === null || v === undefined) return undefined;
+  const s = String(v).trim();
+  return s === "" ? undefined : s;
+}
+
+function num(v: unknown): number | undefined {
+  if (v === null || v === undefined) return undefined;
+  const n = Number(v);
+  return isNaN(n) ? undefined : n;
+}
+
+function toInt(v: unknown): number | undefined {
+  const n = num(v);
+  return n !== undefined ? Math.trunc(n) : undefined;
+}
+
+const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g;
+const MD5_RE = /\b[0-9a-fA-F]{32}\b/g;
+const SHA1_RE = /\b[0-9a-fA-F]{40}\b/g;
+const SHA256_RE = /\b[0-9a-fA-F]{64}\b/g;
+const DOMAIN_RE = /\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b/g;
+const URL_RE = /https?:\/\/[^\s"'<>]+/g;
+
+function extractHashFromHashes(raw: unknown): { sha256?: string; md5?: string; sha1?: string } {
+  const s = str(raw);
+  if (!s) return {};
+  const result: { sha256?: string; md5?: string; sha1?: string } = {};
+  const sha256m = s.match(/SHA256=([0-9a-fA-F]{64})/i);
+  if (sha256m) result.sha256 = sha256m[1].toLowerCase();
+  const md5m = s.match(/MD5=([0-9a-fA-F]{32})/i);
+  if (md5m) result.md5 = md5m[1].toLowerCase();
+  const sha1m = s.match(/SHA1=([0-9a-fA-F]{40})/i);
+  if (sha1m) result.sha1 = sha1m[1].toLowerCase();
+  return result;
+}
+
+function resolveHash(raw: Record<string, unknown>): { sha256?: string; md5?: string; sha1?: string } {
+  const fromHashes = extractHashFromHashes(pick(raw, ["Hashes"]));
+  const sha256 = str(pick(raw, ["sha256", "sha256_hash", "hash_sha256", "process.hash.sha256", "file.hash.sha256"])) ?? fromHashes.sha256;
+  const md5 = str(pick(raw, ["md5", "md5_hash"])) ?? fromHashes.md5;
+  const sha1 = str(pick(raw, ["sha1"])) ?? fromHashes.sha1;
+  const result: { sha256?: string; md5?: string; sha1?: string } = {};
+  if (sha256) result.sha256 = sha256.toLowerCase();
+  if (md5) result.md5 = md5.toLowerCase();
+  if (sha1) result.sha1 = sha1.toLowerCase();
+  return result;
+}
+
+const LOGON_TYPE_NAMES: Record<number, string> = {
+  1: "Interactive",
+  2: "Interactive",
+  3: "Network",
+  4: "Batch",
+  5: "Service",
+  7: "Unlock",
+  8: "NetworkCleartext",
+  9: "NewCredentials",
+  10: "RemoteInteractive",
+  11: "CachedInteractive",
+};
+
+function scanIocs(raw: Record<string, unknown>): string[] {
+  const collected = new Set<string>();
+  const text = JSON.stringify(raw);
+
+  for (const m of text.matchAll(IPV4_RE)) collected.add(m[0]);
+  for (const m of text.matchAll(SHA256_RE)) collected.add(m[0].toLowerCase());
+  for (const m of text.matchAll(SHA1_RE)) {
+    const candidate = m[0].toLowerCase();
+    let alreadyCovered = false;
+    for (const existing of collected) {
+      if (existing.length === 64 && existing.includes(candidate)) { alreadyCovered = true; break; }
+    }
+    if (!alreadyCovered) collected.add(candidate);
+  }
+  for (const m of text.matchAll(MD5_RE)) {
+    const candidate = m[0].toLowerCase();
+    let skip = false;
+    for (const existing of collected) {
+      if (existing.length >= 40) { skip = true; break; }
+    }
+    if (!skip) collected.add(candidate);
+  }
+  for (const m of text.matchAll(URL_RE)) collected.add(m[0]);
+  for (const m of text.matchAll(DOMAIN_RE)) {
+    const d = m[0].toLowerCase();
+    let dominated = false;
+    for (const existing of collected) {
+      if (existing.includes(d)) { dominated = true; break; }
+    }
+    if (!dominated) collected.add(d);
+  }
+
+  return [...collected];
+}
+
+function clampThreatScore(v: unknown): number | undefined {
+  const n = num(v);
+  if (n === undefined) return undefined;
+  return Math.min(100, Math.max(0, Math.round(n)));
+}
+
+function resolveFilePath(raw: Record<string, unknown>): { path?: string; name?: string; directory?: string; extension?: string } {
+  const fp = str(pick(raw, ["file", "filename", "TargetFilename", "file_path", "ObjectName", "file.path"]));
+  if (!fp) return {};
+  const lastSlash = Math.max(fp.lastIndexOf("/"), fp.lastIndexOf("\\"));
+  const name = lastSlash >= 0 ? fp.slice(lastSlash + 1) : fp;
+  const directory = lastSlash >= 0 ? fp.slice(0, lastSlash) : undefined;
+  const dotIdx = name.lastIndexOf(".");
+  const extension = dotIdx > 0 ? name.slice(dotIdx + 1) : undefined;
+  return { path: fp, name, directory, extension };
+}
+
+function resolveUrl(raw: Record<string, unknown>): NormalizedPayload["url"] {
+  const original = str(pick(raw, ["url", "cs-uri-stem", "request_uri", "uri", "path", "http.request.referrer"]));
+  if (!original) return undefined;
+  try {
+    const base = original.startsWith("http") ? original : `http://placeholder${original}`;
+    const parsed = new URL(base);
+    return {
+      original,
+      full: original.startsWith("http") ? original : undefined,
+      domain: parsed.hostname !== "placeholder" ? parsed.hostname : undefined,
+      path: parsed.pathname !== "/" ? parsed.pathname : undefined,
+      query: parsed.search ? parsed.search.slice(1) : undefined,
+      scheme: original.startsWith("http") ? parsed.protocol.replace(":", "") : undefined,
+      port: parsed.port ? parseInt(parsed.port, 10) : undefined,
+    };
+  } catch {
+    return { original };
+  }
+}
+
+// ── Windows EventID inference ─────────────────────────────────────────────────
+
+interface EventInference {
+  category: string[];
+  type: string[];
+  outcome?: string;
+  action?: string;
+  dataset?: string;
+  module?: string;
+}
+
+function inferFromEventId(eventId: number, channel?: string): EventInference {
+  const isSysmon = channel?.toLowerCase().includes("sysmon");
+
+  if (isSysmon) {
+    switch (eventId) {
+      case 1:  return { category: ["process"], type: ["start"], action: "process-created", dataset: "sysmon.process", module: "sysmon" };
+      case 3:  return { category: ["network"], type: ["connection"], action: "network-connection", dataset: "sysmon.network", module: "sysmon" };
+      case 11: return { category: ["file"], type: ["creation"], action: "file-created", dataset: "sysmon.file", module: "sysmon" };
+      case 12: return { category: ["registry"], type: ["creation", "deletion"], action: "registry-object-created-deleted", dataset: "sysmon.registry", module: "sysmon" };
+      case 13: return { category: ["registry"], type: ["change"], action: "registry-value-set", dataset: "sysmon.registry", module: "sysmon" };
+      case 22: return { category: ["network", "dns"], type: ["info"], action: "dns-query", dataset: "sysmon.dns", module: "sysmon" };
+    }
+  }
+
+  switch (eventId) {
+    case 4624: return { category: ["authentication"], type: ["start", "info"], outcome: "success", action: "logged-in", dataset: "windows.security", module: "windows" };
+    case 4625: return { category: ["authentication"], type: ["info"], outcome: "failure", action: "logon-failed", dataset: "windows.security", module: "windows" };
+    case 4648: return { category: ["authentication"], type: ["info"], outcome: "unknown", action: "explicit-credentials-logon", dataset: "windows.security", module: "windows" };
+    case 4656:
+    case 4663: return { category: ["file"], type: ["access"], action: "object-access", dataset: "windows.security", module: "windows" };
+    case 4688: return { category: ["process"], type: ["start"], action: "process-created", dataset: "windows.security", module: "windows" };
+    case 4720: return { category: ["iam"], type: ["creation"], action: "user-account-created", dataset: "windows.security", module: "windows" };
+    case 4726: return { category: ["iam"], type: ["deletion"], action: "user-account-deleted", dataset: "windows.security", module: "windows" };
+    case 4732: return { category: ["iam"], type: ["change"], action: "group-member-added", dataset: "windows.security", module: "windows" };
+    case 4733: return { category: ["iam"], type: ["change"], action: "group-member-removed", dataset: "windows.security", module: "windows" };
+    case 4768: return { category: ["authentication"], type: ["start"], action: "kerberos-tgt-request", dataset: "windows.security", module: "windows" };
+    case 4769: return { category: ["authentication"], type: ["start"], action: "kerberos-service-ticket-request", dataset: "windows.security", module: "windows" };
+    case 4776: return { category: ["authentication"], type: ["info"], action: "ntlm-authentication", dataset: "windows.security", module: "windows" };
+    case 7045: return { category: ["process"], type: ["change"], action: "service-installed", dataset: "windows.system", module: "windows" };
+    default:  return { category: ["host"], type: ["info"], dataset: "windows.security", module: "windows" };
+  }
+}
+
+// ── Main normalizer ───────────────────────────────────────────────────────────
+
+export function normalizeLog(raw: Record<string, unknown>): NormalizedLogResult {
+  try {
+    return doNormalize(raw);
+  } catch {
+    return {
+      rawPayload: raw,
+      normalizedPayload: {},
+    };
+  }
+}
+
+function doNormalize(raw: Record<string, unknown>): NormalizedLogResult {
+  const sourceIp = str(pick(raw, ["src", "src_ip", "srcip", "source_ip", "host.ip", "sourceIp", "c-ip", "remote_addr"]));
+  const destinationIp = str(pick(raw, ["dst", "dst_ip", "dstip", "destination_ip", "dest_ip"]));
+  const srcPort = toInt(pick(raw, ["spt", "src_port", "source_port", "c-port"]));
+  const dstPort = toInt(pick(raw, ["dpt", "dst_port", "destination_port", "s-port"]));
+  const port = dstPort ?? srcPort;
+  const protocol = str(pick(raw, ["proto", "protocol", "transport"]));
+
+  const actionRaw = str(pick(raw, ["action", "act", "fw-action", "event_action", "event.action", "outcome", "status", "result", "disposition"]));
+  const userRaw = str(pick(raw, ["user", "username", "userName", "user_name", "SubjectUserName", "TargetUserName", "account", "auth_user", "cs-username", "uid"]));
+
+  const threatScoreRaw = pick(raw, ["threat_score", "risk_score", "severity_score", "priority"]);
+  const threatScore = clampThreatScore(threatScoreRaw);
+
+  const iocs = scanIocs(raw);
+
+  const eventIdRaw = toInt(pick(raw, ["EventID", "event_id", "EventCode", "event_code", "event.code", "winlog.event_id"]));
+  const channel = str(pick(raw, ["Channel", "channel", "winlog.channel"]));
+  const logonTypeRaw = toInt(pick(raw, ["LogonType", "logon_type"]));
+  const logonTypeName = logonTypeRaw !== undefined ? LOGON_TYPE_NAMES[logonTypeRaw] : undefined;
+
+  const inference = eventIdRaw !== undefined ? inferFromEventId(eventIdRaw, channel) : undefined;
+
+  const processName = str(pick(raw, ["process", "proc", "proc_name", "process_name", "ProcessName", "NewProcessName", "Image", "image"]));
+  const processPid = toInt(pick(raw, ["pid", "ProcessId", "process_id"]));
+  const processParentPid = toInt(pick(raw, ["ppid"]));
+  const processCommandLineRaw = pick(raw, ["CommandLine", "ProcessCommandLine", "cmdline", "command_line", "args"]);
+  const processCommandLine = str(processCommandLineRaw);
+  const processArgs = Array.isArray(processCommandLineRaw)
+    ? (processCommandLineRaw as unknown[]).map((a) => String(a))
+    : processCommandLine ? [processCommandLine] : undefined;
+  const processParentName = str(pick(raw, ["ParentProcessName", "ParentImage", "parent_process"]));
+  const processParentExe = str(pick(raw, ["ParentImage", "parent_process"]));
+  const hashes = resolveHash(raw);
+
+  const fileParts = resolveFilePath(raw);
+  const fileHash = Object.keys(hashes).length > 0 ? hashes : undefined;
+
+  const regKey = str(pick(raw, ["TargetObject", "registry.key", "reg_key"]));
+  const regValue = str(pick(raw, ["Details", "registry.data", "reg_value"]));
+  const regValueName = str(pick(raw, ["EventType", "registry.value"]));
+
+  const dnsQueryName = str(pick(raw, ["dns.question.name", "query", "qname", "dns_query"]));
+  const dnsAnswersRaw = pick(raw, ["dns.answers", "answer", "rdata"]);
+  const dnsAnswers = Array.isArray(dnsAnswersRaw)
+    ? (dnsAnswersRaw as unknown[]).map((a) => {
+        if (typeof a === "object" && a !== null) return a as { name?: string; type?: string; data?: string; ttl?: number };
+        return { data: String(a) };
+      })
+    : dnsAnswersRaw ? [{ data: str(dnsAnswersRaw) }] : undefined;
+
+  const httpMethod = str(pick(raw, ["cs-method", "request_method", "http.request.method", "method"]));
+  const httpStatusCode = toInt(pick(raw, ["sc-status", "status_code", "response_code", "http.response.status_code"]));
+  const httpUserAgent = str(pick(raw, ["cs(User-Agent)", "user_agent", "http_user_agent", "useragent"]));
+  const urlParsed = resolveUrl(raw);
+
+  const cloudProvider = str(pick(raw, ["cloud.provider", "cloud_provider", "awsRegion"]));
+  const cloudRegion = str(pick(raw, ["awsRegion", "cloud.region", "region"]));
+  const cloudAccountId = str(pick(raw, ["userIdentity.accountId", "cloud.account.id", "account_id"]));
+  const cloudResourceId = str(pick(raw, ["resource_id", "cloud.resource.id"]));
+  const cloudResourceType = str(pick(raw, ["resourceType", "cloud.resource.type"]));
+
+  const ruleId = str(pick(raw, ["rule_id", "rule.id", "sig_id", "gid", "alert.signature_id"]));
+  const ruleName = str(pick(raw, ["rule_name", "rule.name", "alert.signature", "sig_msg"]));
+  const ruleCategory = str(pick(raw, ["category", "rule_category", "alert.category"]));
+
+  const providerName = str(pick(raw, ["ProviderName", "provider_name", "winlog.provider_name"]));
+  const computerName = str(pick(raw, ["ComputerName", "computer_name", "winlog.computer_name", "hostname", "host"]));
+  const recordId = toInt(pick(raw, ["RecordId", "record_id", "winlog.record_id"]));
+  const activityId = str(pick(raw, ["ActivityId", "activity_id"]));
+
+  const targetUserName = str(pick(raw, ["TargetUserName"]));
+  const targetUserDomain = str(pick(raw, ["TargetDomainName"]));
+  const subjectUserName = str(pick(raw, ["SubjectUserName"]));
+  const subjectUserDomain = str(pick(raw, ["SubjectDomainName"]));
+  const subjectUserSid = str(pick(raw, ["SubjectUserSid"]));
+  const targetUserSid = str(pick(raw, ["TargetUserSid"]));
+  const userDomain = str(pick(raw, ["domain", "UserDomain", "user_domain"]));
+
+  const srcMac = str(pick(raw, ["src_mac", "source_mac", "mac"]));
+  const dstMac = str(pick(raw, ["dst_mac", "destination_mac"]));
+  const srcHostname = str(pick(raw, ["src_hostname", "source_hostname"]));
+  const dstHostname = str(pick(raw, ["dst_hostname", "destination_hostname"]));
+  const srcBytes = num(pick(raw, ["sent_bytes", "src_bytes", "bytes_out", "out-bytes"]));
+  const dstBytes = num(pick(raw, ["rcvd_bytes", "dst_bytes", "bytes_in", "in-bytes"]));
+  const networkBytes = num(pick(raw, ["bytes", "network.bytes"]));
+  const networkPackets = num(pick(raw, ["packets", "network.packets"]));
+  const networkDirection = str(pick(raw, ["direction", "network.direction"]));
+  const communityId = str(pick(raw, ["community_id", "network.community_id"]));
+  const vlanId = str(pick(raw, ["vlan_id", "vlan.id"]));
+  const networkInterface = str(pick(raw, ["interface", "iface", "network.interface.name"]));
+
+  const containerId = str(pick(raw, ["container_id", "container.id"]));
+  const containerName = str(pick(raw, ["container_name", "container.name"]));
+  const containerImage = str(pick(raw, ["image_name", "container.image.name"]));
+  const containerRuntime = str(pick(raw, ["container_runtime", "container.runtime"]));
+
+  const hostName = str(pick(raw, ["host.name", "hostname", "host", "ComputerName"]));
+  const hostOs = str(pick(raw, ["host.os.name", "os_name"]));
+
+  const vulnId = str(pick(raw, ["cve", "vulnerability_id", "vuln_id"]));
+  const vulnSeverity = str(pick(raw, ["vulnerability.severity", "vuln_severity"]));
+  const vulnScore = num(pick(raw, ["vulnerability.score.base", "cvss_score"]));
+
+  const eventSeverity = num(pick(raw, ["severity", "event.severity"]));
+  const eventCreated = str(pick(raw, ["timestamp", "event.created", "@timestamp", "time", "EventTime"]));
+  const eventRiskScore = num(pick(raw, ["risk_score", "event.risk_score"]));
+  const eventDuration = num(pick(raw, ["duration", "event.duration"]));
+  const eventId = str(eventIdRaw);
+  const eventCode = str(pick(raw, ["EventCode", "event_code", "event.code"]));
+
+  const emailFrom = str(pick(raw, ["email.from", "from", "sender"]));
+  const emailTo = str(pick(raw, ["email.to", "to", "recipient"]));
+  const emailSubject = str(pick(raw, ["email.subject", "subject"]));
+  const emailMsgId = str(pick(raw, ["email.message_id", "message_id"]));
+
+  const dbName = str(pick(raw, ["database", "db_name", "database.name"]));
+  const dbStatement = str(pick(raw, ["query", "sql", "statement", "database.statement"]));
+  const dbType = str(pick(raw, ["db_type", "database.type"]));
+
+  const syslogFacility = str(pick(raw, ["syslog.facility.name", "facility"]));
+  const syslogSeverity = str(pick(raw, ["syslog.severity.name", "syslog_severity"]));
+  const syslogPriority = toInt(pick(raw, ["syslog.priority", "priority"]));
+
+  const eventData: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v !== null && v !== undefined && typeof v !== "object") {
+      eventData[k] = String(v);
+    }
+  }
+
+  const np: NormalizedPayload = {};
+
+  const eventSection: NormalizedPayload["event"] = {};
+  if (eventId) eventSection.id = eventId;
+  if (eventCode) eventSection.code = eventCode;
+  if (inference?.action ?? actionRaw) eventSection.action = inference?.action ?? actionRaw;
+  if (inference?.outcome) eventSection.outcome = inference.outcome;
+  if (inference?.category) eventSection.category = inference.category;
+  if (inference?.type) eventSection.type = inference.type;
+  if (eventSeverity !== undefined) eventSection.severity = eventSeverity;
+  if (inference?.dataset) eventSection.dataset = inference.dataset;
+  if (inference?.module) eventSection.module = inference.module;
+  if (providerName) eventSection.provider = providerName;
+  if (eventCreated) eventSection.created = eventCreated;
+  if (eventDuration !== undefined) eventSection.duration = eventDuration;
+  if (eventRiskScore !== undefined) eventSection.risk_score = eventRiskScore;
+  if (Object.keys(eventSection).length > 0) np.event = eventSection;
+
+  const userSection: NormalizedPayload["user"] = {};
+  const effectiveName = subjectUserName ?? userRaw;
+  if (effectiveName) userSection.name = effectiveName;
+  if (userDomain) userSection.domain = userDomain;
+  if (subjectUserSid) userSection.id = subjectUserSid;
+  if (targetUserName || targetUserDomain || targetUserSid) {
+    userSection.target = {
+      name: targetUserName,
+      domain: targetUserDomain,
+      id: targetUserSid,
+    };
+  }
+  if (subjectUserName && (targetUserName || userRaw)) {
+    userSection.effective = {
+      name: subjectUserName,
+      domain: subjectUserDomain,
+    };
+  }
+  if (Object.keys(userSection).length > 0) np.user = userSection;
+
+  if (sourceIp || srcPort || srcMac || srcHostname || srcBytes) {
+    np.source = {
+      ip: sourceIp,
+      port: srcPort,
+      mac: srcMac,
+      hostname: srcHostname,
+      bytes: srcBytes,
+    };
+  }
+
+  if (destinationIp || dstPort || dstMac || dstHostname || dstBytes) {
+    np.destination = {
+      ip: destinationIp,
+      port: dstPort,
+      mac: dstMac,
+      hostname: dstHostname,
+      bytes: dstBytes,
+    };
+  }
+
+  if (protocol || networkDirection || networkBytes || networkPackets || communityId || vlanId || networkInterface) {
+    np.network = {
+      protocol,
+      transport: protocol,
+      direction: networkDirection,
+      bytes: networkBytes,
+      packets: networkPackets,
+      community_id: communityId,
+      vlan: vlanId ? { id: vlanId } : undefined,
+      interface: networkInterface ? { name: networkInterface } : undefined,
+    };
+  }
+
+  if (processName || processPid || processCommandLine || hashes.sha256) {
+    np.process = {
+      name: processName,
+      pid: processPid,
+      ppid: processParentPid,
+      executable: processName,
+      command_line: processCommandLine,
+      args: processArgs,
+      args_count: processArgs?.length,
+      hash: fileHash,
+      parent: (processParentName || processParentExe || processParentPid)
+        ? { name: processParentName, executable: processParentExe, pid: processParentPid }
+        : undefined,
+    };
+  }
+
+  if (fileParts.path || fileHash) {
+    np.file = {
+      ...fileParts,
+      hash: fileHash,
+    };
+  }
+
+  if (regKey || regValue || regValueName) {
+    const hive = regKey ? regKey.split("\\")[0] : undefined;
+    np.registry = {
+      key: regKey,
+      path: regKey,
+      hive,
+      value: regValueName,
+      data: regValue ? { strings: [regValue] } : undefined,
+    };
+  }
+
+  if (dnsQueryName || dnsAnswers) {
+    np.dns = {
+      question: dnsQueryName ? { name: dnsQueryName } : undefined,
+      answers: dnsAnswers as NonNullable<NormalizedPayload["dns"]>["answers"],
+    };
+  }
+
+  if (httpMethod || httpStatusCode || httpUserAgent) {
+    np.http = {
+      request: httpMethod ? { method: httpMethod } : undefined,
+      response: httpStatusCode ? { status_code: httpStatusCode } : undefined,
+    };
+  }
+
+  if (urlParsed && Object.keys(urlParsed).length > 0) {
+    np.url = urlParsed;
+  }
+
+  if (httpUserAgent) {
+    np.user_agent = { original: httpUserAgent };
+  }
+
+  if (ruleId || ruleName || ruleCategory) {
+    np.rule = { id: ruleId, name: ruleName, category: ruleCategory };
+  }
+
+  if (eventIdRaw !== undefined || channel || computerName || logonTypeRaw !== undefined) {
+    np.winlog = {
+      event_id: eventIdRaw,
+      channel,
+      computer_name: computerName,
+      record_id: recordId,
+      logon_type: logonTypeRaw,
+      logon_type_name: logonTypeName,
+      provider_name: providerName,
+      activity_id: activityId,
+      event_data: Object.keys(eventData).length > 0 ? eventData : undefined,
+    };
+  }
+
+  if (cloudProvider || cloudRegion || cloudAccountId || cloudResourceId) {
+    np.cloud = {
+      provider: cloudProvider,
+      region: cloudRegion,
+      account: cloudAccountId ? { id: cloudAccountId } : undefined,
+      resource: (cloudResourceId || cloudResourceType)
+        ? { id: cloudResourceId, type: cloudResourceType }
+        : undefined,
+    };
+  }
+
+  if (containerId || containerName || containerImage) {
+    np.container = {
+      id: containerId,
+      name: containerName,
+      image: containerImage ? { name: containerImage } : undefined,
+      runtime: containerRuntime,
+    };
+  }
+
+  if (hostName || hostOs) {
+    np.host = {
+      name: hostName,
+      hostname: hostName,
+      os: hostOs ? { name: hostOs } : undefined,
+    };
+  }
+
+  if (vulnId || vulnSeverity || vulnScore !== undefined) {
+    np.vulnerability = {
+      id: vulnId,
+      severity: vulnSeverity,
+      score: vulnScore !== undefined ? { base: vulnScore } : undefined,
+    };
+  }
+
+  if (emailFrom || emailTo || emailSubject || emailMsgId) {
+    np.email = {
+      from: emailFrom ? { address: [emailFrom] } : undefined,
+      to: emailTo ? { address: [emailTo] } : undefined,
+      subject: emailSubject,
+      message_id: emailMsgId,
+    };
+  }
+
+  if (dbName || dbStatement || dbType) {
+    np.database = {
+      name: dbName,
+      statement: dbStatement,
+      type: dbType,
+    };
+  }
+
+  if (syslogFacility || syslogSeverity || syslogPriority !== undefined) {
+    np.log = {
+      syslog: {
+        facility: syslogFacility ? { name: syslogFacility } : undefined,
+        severity: syslogSeverity ? { name: syslogSeverity } : undefined,
+        priority: syslogPriority,
+      },
+    };
+  }
+
+  const resolvedAction = inference?.action ?? actionRaw;
+  const resolvedUser = targetUserName ?? userRaw;
+
+  return {
+    sourceIp,
+    destinationIp,
+    port,
+    protocol,
+    action: resolvedAction,
+    user: resolvedUser,
+    threatScore,
+    iocs: iocs.length > 0 ? iocs : undefined,
+    rawPayload: raw,
+    normalizedPayload: np,
+  };
+}

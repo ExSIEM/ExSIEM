@@ -4,6 +4,7 @@ import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin } from "../rbac";
 import { createChildLogger } from "../logger";
 import { batchLogWriter } from "../batchLogWriter";
+import { normalizeLog } from "../logNormalizer";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, auditLog, SecurityEvents, apiLimiter } from "../security";
@@ -374,19 +375,33 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
     const now = new Date();
 
     // Enqueue all logs into the batch writer (non-blocking, high-throughput)
-    const entries = validatedLogs.map((log: any) => ({
-      tenantId: source.tenantId,
-      message:       log.message ?? JSON.stringify(log),
-      level:         (log.level ?? 'info') as any,
-      source:        log.source ?? source.name,
-      category:      log.category ?? 'ingested',
-      timestamp:     log.timestamp ? new Date(log.timestamp) : now,
-      sourceIp:      log.sourceIp ?? log.source_ip ?? undefined,
-      metadata:      log.metadata,
-      sourceAgentType: source.sourceType,  // e.g. "webhook", "cloud_api", "agent"
-      sourceAgentId: sourceId,
-      ingestBatchId: batchId,
-    }));
+    const entries = validatedLogs.map((log: any) => {
+      const norm = normalizeLog(typeof log === 'object' && log !== null ? log : { message: String(log) });
+      const rawTs = log.timestamp ?? log['@timestamp'];
+      const parsedTs = rawTs ? new Date(rawTs) : null;
+      const safeTs = parsedTs && !isNaN(parsedTs.getTime()) ? parsedTs : now;
+      return {
+        tenantId:          source.tenantId,
+        message:           log.message ?? log.msg ?? JSON.stringify(log),
+        level:             (log.level ?? 'info') as any,
+        source:            log.source ?? source.name,
+        category:          log.category ?? 'ingested',
+        timestamp:         safeTs,
+        sourceIp:          norm.sourceIp ?? log.sourceIp ?? log.source_ip ?? undefined,
+        destinationIp:     norm.destinationIp,
+        port:              norm.port,
+        protocol:          norm.protocol,
+        action:            norm.action,
+        user:              norm.user,
+        threatScore:       norm.threatScore,
+        iocs:              norm.iocs && norm.iocs.length > 0 ? norm.iocs : undefined,
+        rawPayload:        norm.rawPayload,
+        normalizedPayload: norm.normalizedPayload as any,
+        sourceAgentType:   source.sourceType as any,
+        sourceAgentId:     sourceId,
+        ingestBatchId:     batchId,
+      };
+    });
 
     const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
 
@@ -521,10 +536,10 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
 
     const MAX_MSG_LEN = 65536; // 64 KB per message
     const entries = validItems.map((item: any) => {
-      // Coerce item to object if it's a primitive or array
       const obj: Record<string, any> = (item !== null && typeof item === 'object' && !Array.isArray(item))
         ? item
         : { message: JSON.stringify(item) };
+      const norm = normalizeLog(obj);
       let msg: string = obj.message ?? obj.msg ?? obj.log?.message ?? JSON.stringify(obj);
       if (typeof msg !== 'string') msg = String(msg);
       if (msg.length > MAX_MSG_LEN) msg = msg.slice(0, MAX_MSG_LEN) + ` …[truncated ${msg.length - MAX_MSG_LEN} chars]`;
@@ -532,16 +547,25 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       const parsedTs = rawTs ? new Date(rawTs) : null;
       const safeTs = (parsedTs && !isNaN(parsedTs.getTime())) ? parsedTs : now;
       return {
-        tenantId:      source.tenantId,
-        message:       msg,
-        level:         normalizeLevel(obj.level ?? obj.severity ?? obj.log?.level ?? 'info') as any,
-        source:        (typeof obj.source === 'string' ? obj.source : null) ?? obj.host?.name ?? obj.hostname ?? source.name,
-        category:      (typeof obj.category === 'string' ? obj.category : null) ?? obj.type ?? obj.log?.logger ?? 'ingested',
-        timestamp:     safeTs,
-        sourceIp:      (typeof obj.sourceIp === 'string' ? obj.sourceIp : null) ?? obj.source_ip ?? obj.host?.ip ?? undefined,
-        sourceAgentType: source.sourceType,
-        sourceAgentId: sourceId,
-        ingestBatchId: batchId,
+        tenantId:          source.tenantId,
+        message:           msg,
+        level:             normalizeLevel(obj.level ?? obj.severity ?? obj.log?.level ?? 'info') as any,
+        source:            (typeof obj.source === 'string' ? obj.source : null) ?? obj.host?.name ?? obj.hostname ?? source.name,
+        category:          (typeof obj.category === 'string' ? obj.category : null) ?? obj.type ?? obj.log?.logger ?? 'ingested',
+        timestamp:         safeTs,
+        sourceIp:          norm.sourceIp ?? (typeof obj.sourceIp === 'string' ? obj.sourceIp : undefined) ?? obj.source_ip ?? obj.host?.ip,
+        destinationIp:     norm.destinationIp,
+        port:              norm.port,
+        protocol:          norm.protocol,
+        action:            norm.action,
+        user:              norm.user,
+        threatScore:       norm.threatScore,
+        iocs:              norm.iocs && norm.iocs.length > 0 ? norm.iocs : undefined,
+        rawPayload:        norm.rawPayload,
+        normalizedPayload: norm.normalizedPayload as any,
+        sourceAgentType:   source.sourceType as any,
+        sourceAgentId:     sourceId,
+        ingestBatchId:     batchId,
       };
     });
 
