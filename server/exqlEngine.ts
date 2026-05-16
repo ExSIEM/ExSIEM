@@ -944,11 +944,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "stats": {
         const byIdx = parts.indexOf("by");
         const fnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
-        const field = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : "source";
         const fnMatch = fnPart.match(/^(\w+)(?:\((\w+)\))?$/);
         const fn = fnMatch?.[1] || "count";
         const fnField = fnMatch?.[2] ? normalizeField(fnMatch[2]) : undefined;
-        pipes.push({ type: "stats", args: { fn, field, fnField } });
+        if (byIdx < 0) {
+          // stats count (no by field) → total-only aggregation
+          const field = fnField || "source";
+          pipes.push({ type: "stats", args: { fn, field, fnField, totalOnly: fn === "count" } });
+        } else {
+          const field = normalizeField(parts[byIdx + 1]);
+          pipes.push({ type: "stats", args: { fn, field, fnField } });
+        }
         break;
       }
       case "eval": {
@@ -3884,10 +3890,12 @@ function buildCondition(table: any, filter: Filter): any {
   switch (filter.operator) {
     case "=":          return eq(col, filter.value);
     case "!=":         return ne(col, filter.value);
-    case ">":          return sql`${col} > ${filter.value}`;
-    case "<":          return sql`${col} < ${filter.value}`;
-    case ">=":         return sql`${col} >= ${filter.value}`;
-    case "<=":         return sql`${col} <= ${filter.value}`;
+    // Use ::numeric cast on both sides so integer/real/float columns all work
+    // with decimal literals (pg sends JS numbers as text; integer > '0.5' fails)
+    case ">":          return sql`${col}::numeric > ${filter.value}::numeric`;
+    case "<":          return sql`${col}::numeric < ${filter.value}::numeric`;
+    case ">=":         return sql`${col}::numeric >= ${filter.value}::numeric`;
+    case "<=":         return sql`${col}::numeric <= ${filter.value}::numeric`;
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
     case "starts_with": return ilike(col, `${escapeLike(filter.value)}%`);
