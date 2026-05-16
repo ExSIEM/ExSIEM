@@ -303,6 +303,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   else if (/^offenses?\b/i.test(baseSegment))        { source = "offenses"; }
   else if (/^blade:anomal/i.test(baseSegment))       { source = "anomalies"; }
   else if (/^blade:profile/i.test(baseSegment))      { source = "profiles"; }
+  else if (/^blade:ioc/i.test(baseSegment))          { source = "iocs"; }
+  else if (/^blade:asset/i.test(baseSegment))        { source = "assets"; }
+  else if (/^blade:rule/i.test(baseSegment))         { source = "rules"; }
+  else if (/^blade:user/i.test(baseSegment))         { source = "users"; }
+  else if (/^blade:playbook/i.test(baseSegment))     { source = "playbooks"; }
+  else if (/^blade:agent/i.test(baseSegment))        { source = "agents"; }
   else if (/^iocs?\b/i.test(baseSegment))            { source = "iocs"; }
   else if (/^assets?\b|^network\b/i.test(baseSegment)) { source = "assets"; }
   else if (/^rules?\b|^correlations?\b/i.test(baseSegment)) { source = "rules"; }
