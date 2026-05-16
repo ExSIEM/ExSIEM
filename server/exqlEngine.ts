@@ -943,17 +943,20 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "table":    pipes.push({ type: "table",    args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim()).filter(Boolean) } }); break;
       case "stats": {
         const byIdx = parts.indexOf("by");
-        const fnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
+        const rawFnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
+        // Strip trailing " as alias" so "avg(score) as a" parses as fn=avg fnField=score
+        const fnPart = rawFnPart.replace(/\s+as\s+\w+$/i, "").trim();
+        const fnAlias = rawFnPart.match(/\bas\s+(\w+)$/i)?.[1];
         const fnMatch = fnPart.match(/^(\w+)(?:\((\w+)\))?$/);
         const fn = fnMatch?.[1] || "count";
         const fnField = fnMatch?.[2] ? normalizeField(fnMatch[2]) : undefined;
         if (byIdx < 0) {
-          // stats count (no by field) → total-only aggregation
+          // stats without by → single-row aggregate across all matched rows
           const field = fnField || "source";
-          pipes.push({ type: "stats", args: { fn, field, fnField, totalOnly: fn === "count" } });
+          pipes.push({ type: "stats", args: { fn, field, fnField, fnAlias, totalOnly: true } });
         } else {
           const field = normalizeField(parts[byIdx + 1]);
-          pipes.push({ type: "stats", args: { fn, field, fnField } });
+          pipes.push({ type: "stats", args: { fn, field, fnField, fnAlias } });
         }
         break;
       }
@@ -3959,11 +3962,31 @@ async function executeAggregation(
   query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number,
   allPipes?: Pipe[],
 ): Promise<ExQLResult> {
-  // | count (no field) → single total count row
+  // stats/count without by field → single-row aggregate across all matched rows
   if (pipe.args.totalOnly) {
-    const [result] = await db.select({ count: sql<number>`count(*)::int` }).from(table).where(where);
-    const n = result?.count ?? 0;
-    return { success: true, query, rows: [{ count: n }], totalCount: n, executionMs: Date.now() - t0, columns: ["count"] };
+    const fn2: string = (pipe.args.fn || "count").toLowerCase();
+    const fld = pipe.args.fnField ? safeField(pipe.args.fnField, "source") : null;
+    const fldSql = fld ? fieldSqlExpr(fld) : null;
+    const alias = pipe.args.fnAlias || (fld ? `${fn2}_${fld}` : "count");
+    let aggExpr2: any;
+    switch (fn2) {
+      case "avg":      aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
+      case "sum":      aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)})::bigint` : sql<number>`0`; break;
+      case "min":      aggExpr2 = fldSql ? sql`min(${sql.raw(fldSql)})` : sql`null`; break;
+      case "max":      aggExpr2 = fldSql ? sql`max(${sql.raw(fldSql)})` : sql`null`; break;
+      case "dc":
+      case "distinct_count":
+      case "distinct": aggExpr2 = fldSql ? sql<number>`count(distinct ${sql.raw(fldSql)})::int` : sql<number>`count(*)::int`; break;
+      case "p50":
+      case "median":   aggExpr2 = fldSql ? sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "p90":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "p95":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "p99":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      default:         aggExpr2 = sql<number>`count(*)::int`; break;
+    }
+    const [result] = await db.select({ value: aggExpr2 }).from(table).where(where);
+    const val = result?.value ?? 0;
+    return { success: true, query, rows: [{ [alias]: val }], totalCount: 1, executionMs: Date.now() - t0, columns: [alias] };
   }
   const groupField = safeField(pipe.args.field || "source", "source");
   const groupSql = fieldSqlExpr(groupField);
