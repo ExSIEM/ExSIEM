@@ -3713,6 +3713,11 @@ async function applyIOCLookup(rows: any[], field: string, tenantId: string): Pro
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function buildCondition(table: any, filter: Filter): any {
+  // mitreTechnique is not a DB column — search in message field
+  if (filter.field === "mitreTechnique") {
+    return ilike(table.message, `%${escapeLike(filter.value)}%`);
+  }
+
   const validField = safeField(filter.field);
 
   // JSONB normalized_payload path: np.process.name → normalized_payload #>> '{process,name}'
