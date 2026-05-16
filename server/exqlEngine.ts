@@ -971,11 +971,21 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // eventstats avg(field) as alias by groupField — like streamstats but appended to ALL rows
       case "eventstats": {
+        // eventstats fn(field) as name [by field]
         const esMatch = seg.match(/eventstats\s+(\w+)\((\w+)\)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
         if (esMatch) {
           pipes.push({ type: "eventstats", args: {
             fn: esMatch[1].toLowerCase(), fnField: normalizeField(esMatch[2]),
             as: esMatch[3], byField: esMatch[4] ? normalizeField(esMatch[4]) : undefined,
+          }});
+          break;
+        }
+        // eventstats count as name [by field] — count without field argument
+        const esCountMatch = seg.match(/eventstats\s+count\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+        if (esCountMatch) {
+          pipes.push({ type: "eventstats", args: {
+            fn: "count", fnField: undefined,
+            as: esCountMatch[1], byField: esCountMatch[2] ? normalizeField(esCountMatch[2]) : undefined,
           }});
         }
         break;
@@ -1196,6 +1206,24 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         if (onM) {
           const keepFields = keepM ? keepM[1].split(",").map(f => normalizeField(f.trim())).filter(Boolean) : [];
           pipes.push({ type: "join", args: { onField: normalizeField(onM[1]), keepFields, rightRows: [] } });
+        }
+        break;
+      }
+      // level:X / severity:X shorthand as a pipe (e.g. | level:error | or | severity:high |)
+      default: {
+        const levelPipeM = cmd.match(/^(?:level|severity|lvl|sev):(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)$/i);
+        if (levelPipeM) {
+          // Map severity shorthand values to level values (security_logs uses 'level' not 'severity')
+          const rawVal = levelPipeM[1].toLowerCase().replace("warning", "warn").replace("informational", "info");
+          const val = rawVal === "high" ? "error" : rawVal === "medium" ? "warn" : rawVal === "low" ? "info" : rawVal;
+          pipes.push({ type: "where", args: { field: "level", operator: "=", value: val } });
+          break;
+        }
+        // category:X shorthand as a pipe
+        const catPipeM = cmd.match(/^category:(\S+)$/i);
+        if (catPipeM) {
+          pipes.push({ type: "where", args: { field: "category", operator: "=", value: catPipeM[1] } });
+          break;
         }
         break;
       }
@@ -1982,16 +2010,27 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           sortPipe ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${sortField}"`)) : desc(sql.raw(`"${sortField}"`))) :
           desc(securityLogs.timestamp);
 
-        // Limit — if ioclookup + post-filter is active, fetch a larger pool to filter from
+        // Limit — expand fetch pool when post-query filtering (dedup, ioclookup) is active
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const requestedLimit = headPipe?.args.n || parsed.limit;
         const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
-        const fetchLimit = (iocPipeAhead && iocVirtualWheres.length > 0)
+        const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
+        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead;
+        const fetchLimit = needsPool
           ? Math.min(2000, Math.max(requestedLimit * 20, 500))
           : Math.min(requestedLimit, 500);
 
         rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit);
         rows = applyPostProcessing(rows, parsed.pipes);
+        // After post-processing (dedup, etc.), trim to requested head/tail limit
+        if (dedupPipeAhead && rows.length > requestedLimit) {
+          const tailPipeDedup = parsed.pipes.find(p => p.type === "tail");
+          if (tailPipeDedup) {
+            rows = rows.slice(Math.max(0, rows.length - requestedLimit));
+          } else {
+            rows = rows.slice(0, requestedLimit);
+          }
+        }
         // ioclookup enrichment (async, after main query)
         if (iocPipeAhead) {
           rows = await applyIOCLookup(rows, iocPipeAhead.args.field, tenantId);
@@ -3759,12 +3798,30 @@ async function executeAggregation(
   }
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
-  const results = await db
-    .select({ key: sql.raw(groupSql), value: aggExpr })
-    .from(table).where(where)
-    .groupBy(sql.raw(groupSql))
-    .orderBy(orderExpr)
-    .limit(limit);
+  let results: any[];
+  try {
+    results = await db
+      .select({ key: sql.raw(groupSql), value: aggExpr })
+      .from(table).where(where)
+      .groupBy(sql.raw(groupSql))
+      .orderBy(orderExpr)
+      .limit(limit);
+  } catch (aggErr: any) {
+    // Field doesn't exist or type cast fails — fall back to count-only with a warning
+    const msg = String(aggErr?.message || aggErr);
+    if (msg.includes("does not exist") || msg.includes("Failed query")) {
+      const countResults = await db
+        .select({ key: sql.raw(groupSql), value: sql<number>`count(*)::int` })
+        .from(table).where(where)
+        .groupBy(sql.raw(groupSql))
+        .orderBy(isRare ? asc(sql<number>`count(*)::int`) : desc(sql<number>`count(*)::int`))
+        .limit(limit);
+      aggLabel = "count";
+      results = countResults;
+    } else {
+      throw aggErr;
+    }
+  }
 
   const values: Record<string, number> = {};
   for (const r of results) {
