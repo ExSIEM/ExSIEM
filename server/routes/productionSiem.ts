@@ -441,7 +441,13 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       return res.status(401).json({ error: "Authentication required: provide x-api-key or Authorization: Bearer <token>" });
     }
 
-    const [source] = await db.select().from(logIngestionSources)
+    const [source] = await db.select({
+      tenantId: logIngestionSources.tenantId,
+      id: logIngestionSources.id,
+      name: logIngestionSources.name,
+      sourceType: logIngestionSources.sourceType,
+      isEnabled: logIngestionSources.isEnabled,
+    }).from(logIngestionSources)
       .where(and(
         eq(logIngestionSources.id, sourceId),
         eq(logIngestionSources.webhookToken, token as string),
@@ -492,39 +498,67 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       return res.status(400).json({ error: "No log entries found in payload" });
     }
 
-    const normalizeLevel = (v: string): "error" | "warn" | "info" | "debug" => {
-      const s = (v ?? '').toLowerCase();
+    // Hard cap: reject oversized batches to protect the event loop
+    const MAX_BATCH = 5000;
+    if (rawItems.length > MAX_BATCH) {
+      return res.status(400).json({
+        error: `Batch too large: ${rawItems.length} items exceeds max ${MAX_BATCH}. Split into smaller batches.`,
+        received: rawItems.length,
+        maxAllowed: MAX_BATCH,
+      });
+    }
+
+    const normalizeLevel = (v: unknown): "error" | "warn" | "info" | "debug" => {
+      const s = (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '').toLowerCase();
       if (['emergency','alert','critical','error','fatal','severe'].includes(s)) return 'error';
       if (['warn','warning','notice'].includes(s)) return 'warn';
       if (['debug','trace','verbose'].includes(s)) return 'debug';
       return 'info';
     };
 
-    const entries = rawItems.map((item: any) => ({
-      tenantId:      source.tenantId,
-      message:       item.message ?? item.msg ?? item.log?.message ?? JSON.stringify(item),
-      level:         normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? 'info') as any,
-      source:        item.source ?? item.host?.name ?? item.hostname ?? source.name,
-      category:      item.category ?? item.type ?? item.log?.logger ?? 'ingested',
-      timestamp:     item.timestamp ? new Date(item.timestamp) : (item['@timestamp'] ? new Date(item['@timestamp']) : now),
-      sourceIp:      item.sourceIp ?? item.source_ip ?? item.host?.ip ?? undefined,
-      metadata:      typeof item === 'object' ? item : undefined,
-      sourceAgentType: source.sourceType,
-      sourceAgentId: sourceId,
-      ingestBatchId: batchId,
-    }));
+    // Filter out non-object items (null, numbers, booleans) gracefully
+    const validItems = rawItems.filter((item: any) => item !== null && item !== undefined);
+
+    const MAX_MSG_LEN = 65536; // 64 KB per message
+    const entries = validItems.map((item: any) => {
+      // Coerce item to object if it's a primitive or array
+      const obj: Record<string, any> = (item !== null && typeof item === 'object' && !Array.isArray(item))
+        ? item
+        : { message: JSON.stringify(item) };
+      let msg: string = obj.message ?? obj.msg ?? obj.log?.message ?? JSON.stringify(obj);
+      if (typeof msg !== 'string') msg = String(msg);
+      if (msg.length > MAX_MSG_LEN) msg = msg.slice(0, MAX_MSG_LEN) + ` …[truncated ${msg.length - MAX_MSG_LEN} chars]`;
+      const rawTs = obj.timestamp ?? obj['@timestamp'];
+      const parsedTs = rawTs ? new Date(rawTs) : null;
+      const safeTs = (parsedTs && !isNaN(parsedTs.getTime())) ? parsedTs : now;
+      return {
+        tenantId:      source.tenantId,
+        message:       msg,
+        level:         normalizeLevel(obj.level ?? obj.severity ?? obj.log?.level ?? 'info') as any,
+        source:        (typeof obj.source === 'string' ? obj.source : null) ?? obj.host?.name ?? obj.hostname ?? source.name,
+        category:      (typeof obj.category === 'string' ? obj.category : null) ?? obj.type ?? obj.log?.logger ?? 'ingested',
+        timestamp:     safeTs,
+        sourceIp:      (typeof obj.sourceIp === 'string' ? obj.sourceIp : null) ?? obj.source_ip ?? obj.host?.ip ?? undefined,
+        sourceAgentType: source.sourceType,
+        sourceAgentId: sourceId,
+        ingestBatchId: batchId,
+      };
+    });
 
     const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
 
+    // Fire-and-forget: don't block the ingest response on a stats counter UPDATE.
+    // Concurrent requests updating the same source row can cause lock contention.
     if (accepted > 0) {
-      await db.update(logIngestionSources)
+      db.update(logIngestionSources)
         .set({
           lastEventAt: now,
           eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
           status: 'active',
           updatedAt: now,
         })
-        .where(eq(logIngestionSources.id, sourceId));
+        .where(eq(logIngestionSources.id, sourceId))
+        .catch((err: any) => siemLog.warn("Source stat update failed:", { error: err?.message }));
     }
 
     res.json({ processed: accepted, dropped, total: rawItems.length, batchId });
