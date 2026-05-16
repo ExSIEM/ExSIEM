@@ -399,11 +399,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "mitreTechnique", operator: "contains", value: m[1] });
   }
 
-  // ip:X.X.X.X (source or destination OR)
-  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d+)?)/);
+  // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
+  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?)/);
   if (ipShortcut) {
-    filters.push({ field: "sourceIp", operator: "=", value: ipShortcut[1] });
-    filters.push({ field: "destinationIp", operator: "=", value: ipShortcut[1] });
+    if (ipShortcut[1].includes("/")) {
+      // CIDR notation — route to CIDR filter
+      filters.push({ field: "_cidr", operator: "=", value: ipShortcut[1] });
+    } else {
+      filters.push({ field: "sourceIp", operator: "=", value: ipShortcut[1] });
+      filters.push({ field: "destinationIp", operator: "=", value: ipShortcut[1] });
+    }
   }
 
   // net:10.0.0.0/24 — CIDR match on source or destination IP
@@ -737,7 +742,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // ── Keyword search (OR / AND) ──
   const keywordPart = baseSegment
-    // strip colon-shortcut patterns first (before word-level strips remove their suffix words)
+    // strip field=value / field op value patterns first — before word-level strips eat the value token
+    .replace(/\w+\s*[=!><]+\s*"?[^"\s|]+"?/g, "")
+    .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+"?[^"\s|]+"?/gi, "")
+    // strip colon-shortcut patterns (before word-level strips remove their suffix words)
     .replace(/\bsource:(?:"[^"]*"|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\bcat(?:egory)?:\S+/gi, "")
@@ -756,7 +764,6 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\b(mobile|mdm|byod|printer|print_server|cups|ot|scada|ics|modbus|dnp3|profinet|helpdesk|ticketing|jira|servicenow)\b/gi, "")
     .replace(/\b(git|github|gitlab|bitbucket|cicd|jenkins|devops|chat|slack|teams|discord|collab|backup|restore|snapshot|dr)\b/gi, "")
     // strip shortcuts with colons
-    .replace(/\w+\s*[=!><]+\s*"?[^"\s|]+"?/g, "")
     .replace(/\bip:\S+/g, "")
     .replace(/\bnet:\S+/g, "")
     .replace(/\buser:\S+/g, "")
@@ -1997,10 +2004,15 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           conditions.push(buildCondition(securityLogs, f));
         }
 
-        // CIDR filter using PostgreSQL inet operators
+        // CIDR filter using PostgreSQL inet operators — guard against non-IP strings in source_ip/destination_ip
         if (cidrFilter) {
           try {
-            conditions.push(sql`(${securityLogs.sourceIp}::inet << ${cidrFilter.value}::inet OR ${securityLogs.destinationIp}::inet << ${cidrFilter.value}::inet)`);
+            const ipRe = "^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$";
+            conditions.push(sql`(
+              (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ipRe} AND ${securityLogs.sourceIp}::inet << ${cidrFilter.value}::inet)
+              OR
+              (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ipRe} AND ${securityLogs.destinationIp}::inet << ${cidrFilter.value}::inet)
+            )`);
           } catch { /* invalid CIDR — skip */ }
         }
 
