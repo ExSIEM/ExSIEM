@@ -737,6 +737,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // ── Keyword search (OR / AND) ──
   const keywordPart = baseSegment
+    // strip colon-shortcut patterns first (before word-level strips remove their suffix words)
+    .replace(/\bsource:(?:"[^"]*"|\S+)/gi, "")
+    .replace(/\blevel:\S*/gi, "")
+    .replace(/\bcat(?:egory)?:\S+/gi, "")
     // strip virtual source keywords
     .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?|mitre:[A-Z0-9.]+)\b/gi, "")
     .replace(/\btenant:[\w.\- ]+/gi, "")
