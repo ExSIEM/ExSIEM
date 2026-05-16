@@ -469,10 +469,54 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_email", operator: "=", value: emailShortcut[1] });
   }
 
-  // process:cmd.exe — message contains process name
+  // process:cmd.exe — query normalized_payload.process.name (JSONB) + message fallback
   const processShortcut = baseSegment.match(/\bprocess:([\w.\-]+)/i);
   if (processShortcut) {
-    filters.push({ field: "message", operator: "contains", value: processShortcut[1] });
+    filters.push({ field: "np.process.name", operator: "contains", value: processShortcut[1] });
+  }
+
+  // eventid:4625 or eid:4625 — query normalized_payload.winlog.event_id (JSONB)
+  const eidShortcut = baseSegment.match(/\b(?:eventid|eid):(\d+)/i);
+  if (eidShortcut) {
+    filters.push({ field: "np.winlog.event_id", operator: "=", value: eidShortcut[1] });
+  }
+
+  // sha256:HASH or sha1:HASH or md5:HASH — query process.hash JSONB
+  const sha256Shortcut = baseSegment.match(/\bsha256:([a-fA-F0-9]{64})/i);
+  if (sha256Shortcut) {
+    filters.push({ field: "np.process.hash.sha256", operator: "=", value: sha256Shortcut[1].toLowerCase() });
+  }
+  const sha1Shortcut = baseSegment.match(/\bsha1:([a-fA-F0-9]{40})/i);
+  if (sha1Shortcut) {
+    filters.push({ field: "np.process.hash.sha1", operator: "=", value: sha1Shortcut[1].toLowerCase() });
+  }
+  const md5Shortcut = baseSegment.match(/\bmd5:([a-fA-F0-9]{32})/i);
+  if (md5Shortcut) {
+    filters.push({ field: "np.process.hash.md5", operator: "=", value: md5Shortcut[1].toLowerCase() });
+  }
+
+  // cmdline:value — query normalized_payload.process.command_line
+  const cmdlineShortcut = baseSegment.match(/\bcmdline:([\S]+)/i);
+  if (cmdlineShortcut) {
+    filters.push({ field: "np.process.command_line", operator: "contains", value: cmdlineShortcut[1] });
+  }
+
+  // regkey:HKLM — query normalized_payload.registry.key
+  const regkeyShortcut = baseSegment.match(/\bregkey:([\S]+)/i);
+  if (regkeyShortcut) {
+    filters.push({ field: "np.registry.key", operator: "contains", value: regkeyShortcut[1] });
+  }
+
+  // filepath:value — query normalized_payload.file.path
+  const filepathShortcut = baseSegment.match(/\bfilepath:([\S]+)/i);
+  if (filepathShortcut) {
+    filters.push({ field: "np.file.path", operator: "contains", value: filepathShortcut[1] });
+  }
+
+  // logontype:3 — query normalized_payload.winlog.logon_type
+  const logonTypeShortcut = baseSegment.match(/\blogontype:(\d+)/i);
+  if (logonTypeShortcut) {
+    filters.push({ field: "np.winlog.logon_type", operator: "=", value: logonTypeShortcut[1] });
   }
 
   // asn:AS15169 — message contains ASN
@@ -723,6 +767,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bdomain:\S+/gi, "")
     .replace(/\bemail:\S+/gi, "")
     .replace(/\bprocess:\S+/gi, "")
+    .replace(/\beventid:\d+/gi, "")
+    .replace(/\beid:\d+/gi, "")
+    .replace(/\bsha256:[a-fA-F0-9]{64}/gi, "")
+    .replace(/\bsha1:[a-fA-F0-9]{40}/gi, "")
+    .replace(/\bmd5:[a-fA-F0-9]{32}/gi, "")
+    .replace(/\bcmdline:\S+/gi, "")
+    .replace(/\bregkey:\S+/gi, "")
+    .replace(/\bfilepath:\S+/gi, "")
+    .replace(/\blogontype:\d+/gi, "")
     .replace(/\basn:AS\d+/gi, "")
     .replace(/\btag:\S+/gi, "")
     .replace(/\brule:\S+/gi, "")
@@ -770,19 +823,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     switch (cmd) {
       case "where": {
         // between: where field between X and Y
-        const betweenMatch = seg.match(/where\s+(\w+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
         if (betweenMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
           break;
         }
         // is_null / is_not_null
-        const nullMatch = seg.match(/where\s+(\w+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+        const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
         if (nullMatch) {
           const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
           pipes.push({ type: "where", args: { field: normalizeField(nullMatch[1]), operator: op, value: "" } });
           break;
         }
-        const whereMatch = seg.match(/where\s+(\w+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*"?([^"]+)"?/i);
+        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*"?([^"]+)"?/i);
         if (whereMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[3].trim() } });
         }
@@ -1173,6 +1226,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 // ── Field normalization ───────────────────────────────────────────────────────
 
 function normalizeField(field: string): string {
+  // Pass np.* and rp.* JSONB paths through unchanged
+  if (field.startsWith("np.") || field.startsWith("rp.")) return field;
   const map: Record<string, string> = {
     sourceip: "sourceIp", src: "sourceIp", src_ip: "sourceIp", srcip: "sourceIp",
     destinationip: "destinationIp", dst: "destinationIp", dst_ip: "destinationIp",
@@ -1203,6 +1258,32 @@ function normalizeField(field: string): string {
     ipaddress: "ipAddress",
     ostype: "operatingSystem",
     os: "operatingSystem",
+    // ECS shorthand aliases → normalized_payload JSONB paths
+    "process.name":           "np.process.name",
+    "process.pid":            "np.process.pid",
+    "process.command_line":   "np.process.command_line",
+    "process.executable":     "np.process.executable",
+    "process.hash.sha256":    "np.process.hash.sha256",
+    "process.hash.sha1":      "np.process.hash.sha1",
+    "process.hash.md5":       "np.process.hash.md5",
+    "process.parent.name":    "np.process.parent.name",
+    "winlog.event_id":        "np.winlog.event_id",
+    "winlog.channel":         "np.winlog.channel",
+    "winlog.logon_type":      "np.winlog.logon_type",
+    "winlog.logon_type_name": "np.winlog.logon_type_name",
+    "file.path":              "np.file.path",
+    "file.name":              "np.file.name",
+    "file.hash.sha256":       "np.file.hash.sha256",
+    "registry.key":           "np.registry.key",
+    "registry.path":          "np.registry.path",
+    "registry.data":          "np.registry.data",
+    "dns.question.name":      "np.dns.question.name",
+    "http.request.method":    "np.http.request.method",
+    "http.response.status":   "np.http.response.status",
+    "network.protocol":       "np.network.protocol",
+    "event.action":           "np.event.action",
+    "event.outcome":          "np.event.outcome",
+    "event.category":         "np.event.category",
   };
   return map[field.toLowerCase()] || field;
 }
@@ -1270,6 +1351,7 @@ const FIELD_TO_DB_COL: Record<string, string> = {
 };
 
 function safeField(field: string, fallback = "timestamp"): string {
+  if (field.startsWith("np.") || field.startsWith("rp.")) return field;
   if (!ALLOWED_EXQL_FIELDS.has(field)) {
     log.warn(`ExQL: unknown field '${field}', falling back to '${fallback}'`);
   }
@@ -3466,6 +3548,57 @@ async function applyIOCLookup(rows: any[], field: string, tenantId: string): Pro
 
 function buildCondition(table: any, filter: Filter): any {
   const validField = safeField(filter.field);
+
+  // JSONB normalized_payload path: np.process.name → normalized_payload #>> '{process,name}'
+  if (validField.startsWith("np.")) {
+    const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
+    const jsonExpr = sql.raw(`normalized_payload #>> '${jsonPath}'`);
+    switch (filter.operator) {
+      case "=":           return sql`${jsonExpr} ILIKE ${filter.value}`;
+      case "!=":          return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+      case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
+      case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
+      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
+      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
+      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
+      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case "is_null":     return sql`${jsonExpr} IS NULL`;
+      case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
+      case "regex": {
+        try { new RegExp(filter.value); } catch { return sql`1=0`; }
+        return sql`${jsonExpr} ~* ${filter.value}`;
+      }
+      default: return sql`${jsonExpr} ILIKE ${filter.value}`;
+    }
+  }
+
+  // JSONB raw_payload path: rp.field → raw_payload #>> '{field}'
+  if (validField.startsWith("rp.")) {
+    const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
+    const jsonExpr = sql.raw(`raw_payload #>> '${jsonPath}'`);
+    switch (filter.operator) {
+      case "=":           return sql`${jsonExpr} ILIKE ${filter.value}`;
+      case "!=":          return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+      case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
+      case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
+      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
+      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
+      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
+      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case "is_null":     return sql`${jsonExpr} IS NULL`;
+      case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
+      case "regex": {
+        try { new RegExp(filter.value); } catch { return sql`1=0`; }
+        return sql`${jsonExpr} ~* ${filter.value}`;
+      }
+      default: return sql`${jsonExpr} ILIKE ${filter.value}`;
+    }
+  }
+
   const col = table[validField] || sql.raw(`"${validField}"`);
   switch (filter.operator) {
     case "=":          return eq(col, filter.value);
