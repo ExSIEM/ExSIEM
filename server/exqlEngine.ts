@@ -2037,9 +2037,12 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         // Sort
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
-        const sortField = sortPipe?.args.field ? safeField(sortPipe.args.field) : "timestamp";
+        // Only apply SQL-level sort for real security_logs columns; computed fields are sorted in-memory
+        const rawSortField = sortPipe?.args.field;
+        const sortFieldIsDB = rawSortField && SECURITY_LOG_DB_FIELDS.has(rawSortField);
+        const sortField = sortFieldIsDB ? rawSortField : "timestamp";
         const orderCol = sortPipe?.type === "timeline" ? desc(securityLogs.timestamp) :
-          sortPipe ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${sortField}"`)) : desc(sql.raw(`"${sortField}"`))) :
+          (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${dbColName(sortField)}"`)) : desc(sql.raw(`"${dbColName(sortField)}"`))) :
           desc(securityLogs.timestamp);
 
         // Limit — expand fetch pool when post-query filtering (dedup, ioclookup, computed where) is active
@@ -2066,6 +2069,17 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         if (computedWheres.length > 0) {
           rows = rows.filter(r => computedWheres.every(f => applyInMemoryFilter(r, f)));
           if (computedWheres.length > 0 && totalCount === rows.length) totalCount = rows.length;
+        }
+        // Apply in-memory sort for computed/non-DB fields (e.g. riskScore from risk pipe)
+        if (sortPipe && !sortFieldIsDB && rawSortField) {
+          const sf = rawSortField, asc2 = sortPipe.args.direction === "asc";
+          rows.sort((a, b) => {
+            const av = a[sf], bv = b[sf];
+            if (av === null || av === undefined) return 1;
+            if (bv === null || bv === undefined) return -1;
+            const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+            return asc2 ? diff : -diff;
+          });
         }
         // After post-processing (dedup/transaction/computed-where), trim to requested head/tail limit
         if ((dedupPipeAhead || txPipeAhead || computedWheres.length > 0) && rows.length > requestedLimit) {
