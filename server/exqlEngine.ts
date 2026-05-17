@@ -3919,8 +3919,12 @@ function buildCondition(table: any, filter: Filter): any {
     const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
     const jsonExpr = sql.raw(`normalized_payload #>> '${jsonPath}'`);
     switch (filter.operator) {
-      case "=":           return sql`${jsonExpr} ILIKE ${filter.value}`;
-      case "!=":          return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+      case "=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
+        return sql`${jsonExpr} ILIKE ${filter.value}`;
+      case "!=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
+        return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
@@ -3944,8 +3948,12 @@ function buildCondition(table: any, filter: Filter): any {
     const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
     const jsonExpr = sql.raw(`raw_payload #>> '${jsonPath}'`);
     switch (filter.operator) {
-      case "=":           return sql`${jsonExpr} ILIKE ${filter.value}`;
-      case "!=":          return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+      case "=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
+        return sql`${jsonExpr} ILIKE ${filter.value}`;
+      case "!=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
+        return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
@@ -3966,8 +3974,12 @@ function buildCondition(table: any, filter: Filter): any {
 
   const col = table[validField] || sql.raw(`"${validField}"`);
   switch (filter.operator) {
-    case "=":          return eq(col, filter.value);
-    case "!=":         return ne(col, filter.value);
+    case "=":
+      if (filter.value === null || filter.value === "null") return sql`${col} IS NULL`;
+      return eq(col, filter.value);
+    case "!=":
+      if (filter.value === null || filter.value === "null") return sql`${col} IS NOT NULL`;
+      return ne(col, filter.value);
     // Use ::numeric cast on both sides so integer/real/float columns all work
     // with decimal literals (pg sends JS numbers as text; integer > '0.5' fails)
     case ">":          return sql`${col}::numeric > ${filter.value}::numeric`;
