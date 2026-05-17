@@ -125,7 +125,7 @@ interface ParsedQuery {
 
 interface Filter {
   field: string;
-  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "regex"
+  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "in_numeric" | "regex"
           | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with";
   value: string;
   value2?: string; // used by "between"
@@ -435,14 +435,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
   }
 
-  // port:N or port:N-M (range)
+  // port:N or port:N-M (range); multiple port:N OR port:M → IN list
   const portRangeShortcut = baseSegment.match(/\bport:(\d+)-(\d+)/i);
   if (portRangeShortcut) {
     filters.push({ field: "port", operator: "between", value: portRangeShortcut[1], value2: portRangeShortcut[2] });
   } else {
-    const portShortcut = baseSegment.match(/\bport:(\d+)/i);
-    if (portShortcut) {
-      filters.push({ field: "port", operator: "=", value: portShortcut[1] });
+    const allPorts = [...baseSegment.matchAll(/\bport:(\d+)/gi)].map(m => m[1]);
+    if (allPorts.length > 1) {
+      // Multiple port values — build comma-separated IN list
+      filters.push({ field: "port", operator: "in_numeric", value: allPorts.join(",") });
+    } else if (allPorts.length === 1) {
+      filters.push({ field: "port", operator: "=", value: allPorts[0] });
     }
   }
 
@@ -3943,6 +3946,14 @@ function buildCondition(table: any, filter: Filter): any {
       const terms = raw.split(sep).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       if (terms.length === 0) return sql`1=1`;
       return or(...terms.map(term => ilike(col, `%${escapeLike(term)}%`)));
+    }
+    case "in_numeric": {
+      // Exact numeric IN list — for port/numeric fields with OR
+      const vals = filter.value.split(",").map(t => t.trim()).filter(Boolean);
+      if (vals.length === 0) return sql`1=1`;
+      const nums = vals.map(v => Number(v)).filter(n => !isNaN(n));
+      if (nums.length === 0) return sql`1=1`;
+      return inArray(col as any, nums);
     }
     default: return eq(col, filter.value);
   }
