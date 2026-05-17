@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import SIEMNavigation from "@/components/SIEMNavigation";
 import {
   LifeBuoy,
   CheckCircle,
@@ -63,6 +64,8 @@ export default function SupportPage() {
   };
 
   return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <SIEMNavigation title="Support" icon={LifeBuoy} />
     <div className="container mx-auto max-w-3xl py-8 px-4 space-y-6">
       <div className="flex items-center gap-3">
         <LifeBuoy className="h-8 w-8 text-primary" />
@@ -209,6 +212,7 @@ export default function SupportPage() {
           </Button>
         </CardContent>
       </Card>
+    </div>
     </div>
   );
 }

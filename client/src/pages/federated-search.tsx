@@ -445,7 +445,8 @@ export default function FederatedSearchPage() {
   }, {});
 
   return (
-    <SIEMNavigation title="Federated Search" icon={Globe}>
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+    <SIEMNavigation title="Federated Search" icon={Globe} />
       <div className="space-y-6 p-6 max-w-7xl mx-auto">
         {/* Header */}
         <div className="flex items-center justify-between">
@@ -790,6 +791,6 @@ export default function FederatedSearchPage() {
           onSaved={() => queryClient.invalidateQueries({ queryKey: ["/api/federated/instances"] })}
         />
       </div>
-    </SIEMNavigation>
+    </div>
   );
 }
