@@ -4024,7 +4024,13 @@ function buildCondition(table: any, filter: Filter): any {
       const sep = raw.includes("|") ? "|" : ",";
       const terms = raw.split(sep).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       if (terms.length === 0) return sql`1=1`;
-      return or(...terms.map(term => ilike(col, `%${escapeLike(term)}%`)));
+      // If all terms are numeric, use exact integer IN list (avoids ILIKE on numeric columns)
+      const nums = terms.map(Number);
+      if (nums.every(n => !isNaN(n) && isFinite(n))) {
+        return inArray(col as any, nums);
+      }
+      // String IN: use exact equality OR (safer than ILIKE for enum-like fields)
+      return or(...terms.map(term => eq(col, term)));
     }
     case "in_numeric": {
       // Exact numeric IN list — for port/numeric fields with OR
