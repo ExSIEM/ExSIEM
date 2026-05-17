@@ -636,7 +636,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         </div>
 
         {/* Root Cause */}
-        <Card className="bg-slate-900 border-slate-700">
+        <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
           <CardHeader className="pb-2 pt-4 px-4">
             <SectionHeader icon={Target} title="Root Cause" />
           </CardHeader>
@@ -646,7 +646,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         </Card>
 
         {/* Blast Radius */}
-        <Card className="bg-slate-900 border-slate-700">
+        <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
           <CardHeader className="pb-2 pt-4 px-4">
             <SectionHeader icon={Layers} title="Blast Radius" />
           </CardHeader>
@@ -673,7 +673,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         </Card>
 
         {/* Attacker Profile */}
-        <Card className="bg-slate-900 border-slate-700">
+        <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
           <CardHeader className="pb-2 pt-4 px-4">
             <SectionHeader icon={User} title="Attacker Profile" />
           </CardHeader>
@@ -683,7 +683,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         </Card>
 
         {/* Attack Phases Timeline */}
-        <Card className="bg-slate-900 border-slate-700">
+        <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
           <CardHeader className="pb-2 pt-4 px-4">
             <SectionHeader icon={Clock} title="Attack Timeline" />
           </CardHeader>
@@ -693,7 +693,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         </Card>
 
         {/* IOC Matches */}
-        <Card className="bg-slate-900 border-slate-700">
+        <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
           <CardHeader className="pb-2 pt-4 px-4">
             <SectionHeader icon={Crosshair} title="IOC Matches" />
           </CardHeader>
@@ -703,7 +703,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         </Card>
 
         {/* MITRE ATT&CK */}
-        <Card className="bg-slate-900 border-slate-700">
+        <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
           <CardHeader className="pb-2 pt-4 px-4">
             <SectionHeader icon={Shield} title="MITRE ATT&CK Mapping" />
           </CardHeader>
@@ -713,7 +713,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
         </Card>
 
         {/* Remediation Steps */}
-        <Card className="bg-slate-900 border-slate-700">
+        <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
           <CardHeader className="pb-2 pt-4 px-4">
             <SectionHeader icon={CheckCircle2} title="Remediation Steps" />
           </CardHeader>
@@ -724,7 +724,7 @@ export default function InvestigationPanel({ triggerId, triggerType, onClose }: 
 
         {/* Recommended Playbooks */}
         {r.recommendedPlaybooks.length > 0 && (
-          <Card className="bg-slate-900 border-slate-700">
+          <Card className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700">
             <CardHeader className="pb-2 pt-4 px-4">
               <SectionHeader icon={BookOpen} title="Recommended Playbooks" />
             </CardHeader>

@@ -331,7 +331,7 @@ export default function DataFields() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950">
+    <div className="min-h-screen bg-gray-50 dark:bg-slate-950">
       <SIEMNavigation title="Data Fields" />
       
       <div className="container mx-auto p-6">
@@ -612,7 +612,7 @@ export default function DataFields() {
           resetForm();
         }
       }}>
-        <DialogContent className="bg-slate-900 border-slate-700 text-white max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Database className="h-5 w-5 text-blue-400" />

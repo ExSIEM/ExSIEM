@@ -22,9 +22,9 @@ export function NotificationSettings() {
 
   if (!isSupported) {
     return (
-      <Card className="bg-gray-900 border-gray-800">
+      <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
         <CardHeader>
-          <CardTitle className="text-white flex items-center gap-2">
+          <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
             <BellOff className="h-5 w-5 text-gray-500" />
             Notifications Not Supported
           </CardTitle>
@@ -37,11 +37,11 @@ export function NotificationSettings() {
   }
 
   return (
-    <Card className="bg-gray-900 border-gray-800">
+    <Card className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
       <CardHeader>
         <div className="flex items-center justify-between">
           <div>
-            <CardTitle className="text-white flex items-center gap-2">
+            <CardTitle className="text-gray-900 dark:text-white flex items-center gap-2">
               <Bell className="h-5 w-5 text-blue-400" />
               Push Notification Settings
             </CardTitle>
@@ -95,7 +95,7 @@ export function NotificationSettings() {
           <h4 className="text-sm font-medium text-gray-300">Alert Types</h4>
 
           <div className="grid gap-4">
-            <div className="flex items-center justify-between p-3 bg-gray-800/50 rounded-lg">
+            <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-red-500/20 rounded-lg">
                   <AlertTriangle className="h-4 w-4 text-red-400" />
@@ -112,7 +112,7 @@ export function NotificationSettings() {
               />
             </div>
 
-            <div className="flex items-center justify-between p-3 bg-gray-800/50 rounded-lg">
+            <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-orange-500/20 rounded-lg">
                   <Shield className="h-4 w-4 text-orange-400" />
@@ -129,7 +129,7 @@ export function NotificationSettings() {
               />
             </div>
 
-            <div className="flex items-center justify-between p-3 bg-gray-800/50 rounded-lg">
+            <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-purple-500/20 rounded-lg">
                   <Zap className="h-4 w-4 text-purple-400" />
@@ -146,7 +146,7 @@ export function NotificationSettings() {
               />
             </div>
 
-            <div className="flex items-center justify-between p-3 bg-gray-800/50 rounded-lg">
+            <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-cyan-500/20 rounded-lg">
                   <Globe className="h-4 w-4 text-cyan-400" />
@@ -163,7 +163,7 @@ export function NotificationSettings() {
               />
             </div>
 
-            <div className="flex items-center justify-between p-3 bg-gray-800/50 rounded-lg">
+            <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-yellow-500/20 rounded-lg">
                   <User className="h-4 w-4 text-yellow-400" />
@@ -180,7 +180,7 @@ export function NotificationSettings() {
               />
             </div>
 
-            <div className="flex items-center justify-between p-3 bg-gray-800/50 rounded-lg">
+            <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-green-500/20 rounded-lg">
                   <Server className="h-4 w-4 text-green-400" />
@@ -201,7 +201,7 @@ export function NotificationSettings() {
 
         <div className="border-t border-gray-700 pt-4">
           <h4 className="text-sm font-medium text-gray-300 mb-4">Sound Settings</h4>
-          <div className="flex items-center justify-between p-3 bg-gray-800/50 rounded-lg">
+          <div className="flex items-center justify-between p-3 bg-gray-100 dark:bg-gray-800/50 rounded-lg">
             <div className="flex items-center gap-3">
               <div className="p-2 bg-blue-500/20 rounded-lg">
                 {preferences.soundEnabled ? (

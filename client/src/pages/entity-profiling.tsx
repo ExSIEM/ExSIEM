@@ -593,7 +593,7 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
 
 export default function EntityProfilingPage() {
   return (
-    <div className="min-h-screen bg-gray-950">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
       <SIEMNavigation title="ML Entity Profiling" icon={Brain} backTo="/" />
 
       <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6">

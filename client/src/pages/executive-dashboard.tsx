@@ -395,7 +395,7 @@ export default function ExecutiveDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-[#060e1a] text-gray-100 flex items-center justify-center">
+      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-700 dark:text-gray-100 flex items-center justify-center">
         <div className="text-center">
           <Loader2 className="h-10 w-10 animate-spin text-cyan-400 mx-auto mb-3" />
           <p className="text-gray-400">Loading executive risk dashboard…</p>
@@ -406,7 +406,7 @@ export default function ExecutiveDashboard() {
 
   if (error || !data) {
     return (
-      <div className="min-h-screen bg-[#060e1a] text-gray-100 flex items-center justify-center">
+      <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-700 dark:text-gray-100 flex items-center justify-center">
         <div className="text-center">
           <XCircle className="h-10 w-10 text-red-500 mx-auto mb-3" />
           <p className="text-gray-300">Failed to load risk data</p>
@@ -439,7 +439,7 @@ export default function ExecutiveDashboard() {
     riskTrend === "worsening" ? "up" : "neutral";
 
   return (
-    <div className="min-h-screen text-gray-100" style={{ backgroundColor: "#060e1a" }}>
+    <div className="min-h-screen bg-gray-50 dark:bg-[#060e1a] text-gray-900 dark:text-gray-100">
       <SIEMNavigation
         title="Executive Risk Dashboard"
         icon={Shield}

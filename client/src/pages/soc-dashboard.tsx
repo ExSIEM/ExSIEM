@@ -158,7 +158,7 @@ export default function SocDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-black text-white p-6">
+      <div className="min-h-screen bg-gray-50 dark:bg-black text-gray-900 dark:text-white p-6">
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-4">
             <Skeleton className="h-9 w-20 bg-gray-800" />
@@ -215,7 +215,7 @@ export default function SocDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-black text-white p-6" data-testid="soc-dashboard">
+    <div className="min-h-screen bg-gray-50 dark:bg-black text-gray-900 dark:text-white p-6" data-testid="soc-dashboard">
       {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-4">

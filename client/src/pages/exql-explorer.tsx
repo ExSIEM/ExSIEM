@@ -202,7 +202,7 @@ export default function ExQLExplorer() {
   const filteredExamples = activeCategory ? (examplesByCategory[activeCategory] || []) : (syntax?.examples ?? []);
 
   return (
-    <div className="min-h-screen bg-[#070b14] text-slate-200">
+    <div className="min-h-screen bg-white dark:bg-[#070b14] text-gray-800 dark:text-slate-200">
       <SIEMNavigation title="ExQL Query Explorer" />
 
       <div className="max-w-screen-2xl mx-auto py-4 px-4 space-y-3">

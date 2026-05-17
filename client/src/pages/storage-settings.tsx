@@ -520,7 +520,7 @@ export default function StorageSettingsPage() {
                         Add Bucket
                       </Button>
                     </DialogTrigger>
-                    <DialogContent className="max-w-2xl bg-gray-900 border-gray-800 max-h-[90vh] overflow-y-auto">
+                    <DialogContent className="max-w-2xl bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 max-h-[90vh] overflow-y-auto">
                       <DialogHeader>
                         <DialogTitle className="text-white">{editingBucket ? 'Edit Storage Bucket' : 'Add Storage Bucket'}</DialogTitle>
                         <DialogDescription>Configure a cloud storage bucket for log data</DialogDescription>
@@ -909,7 +909,7 @@ export default function StorageSettingsPage() {
                                         <Trash2 className="h-4 w-4" />
                                       </Button>
                                     </AlertDialogTrigger>
-                                    <AlertDialogContent className="bg-gray-900 border-gray-800">
+                                    <AlertDialogContent className="bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800">
                                       <AlertDialogHeader>
                                         <AlertDialogTitle className="text-white">Delete Storage Bucket</AlertDialogTitle>
                                         <AlertDialogDescription>

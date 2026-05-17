@@ -74,7 +74,7 @@ export default function UnifiedDashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-950">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
       <SIEMNavigation title="Dashboard" />
       
       <div className="p-6">

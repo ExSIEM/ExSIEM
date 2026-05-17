@@ -152,7 +152,7 @@ export default function SecurityDashboard() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-cyan-400"></div>
       </div>
     );
@@ -194,7 +194,7 @@ export default function SecurityDashboard() {
   ];
 
   return (
-    <div className="min-h-screen bg-gray-950 dark:bg-gray-950 text-white dark:text-white">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
       <div className="border-b border-gray-800 bg-gray-900/80 dark:bg-gray-900/80 backdrop-blur">
         <div className="container mx-auto px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">

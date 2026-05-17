@@ -1094,7 +1094,7 @@ function getStatusBadge(status: string) {
 
 function LoadingSkeleton() {
   return (
-    <div className="min-h-screen bg-gray-950 text-white">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
       <div className="h-16 bg-gray-900 border-b border-gray-800 animate-pulse" />
       <div className="max-w-screen-2xl mx-auto px-4 py-6 space-y-4">
         <Skeleton className="h-16 w-full bg-gray-800" />
@@ -1168,7 +1168,7 @@ export default function OffenseDetail() {
 
   if (offenseError || !offense) {
     return (
-      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
         <div className="text-center max-w-md">
           <AlertTriangle className="h-12 w-12 text-red-500 mx-auto mb-4" />
           <h2 className="text-xl font-bold text-white mb-2">Failed to load offense</h2>
@@ -1189,7 +1189,7 @@ export default function OffenseDetail() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 text-white">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white">
       {/* ── Navigation ──────────────────────────────────────────────────── */}
       <SIEMNavigation title="Offense Investigation" backTo="/offenses" showRefresh={false} />
 
