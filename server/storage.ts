@@ -1958,11 +1958,33 @@ export class DatabaseStorage implements IStorage {
   async deleteAiModel(id: string): Promise<void> {
     await db.delete(aiModels).where(eq(aiModels.id, id));
   }
-  async createAiTaskAssignment(assignment: InsertAiTaskAssignment): Promise<any> { return null; }
-  async getAiTaskAssignments(tenantId: string, taskType?: string): Promise<any[]> { return []; }
-  async getAiTaskAssignment(id: string): Promise<any> { return null; }
-  async updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>): Promise<any> { return null; }
-  async deleteAiTaskAssignment(id: string): Promise<void> { }
+  async createAiTaskAssignment(assignment: InsertAiTaskAssignment): Promise<any> {
+    const [result] = await db.insert(aiTaskAssignments).values(assignment).returning();
+    return result;
+  }
+
+  async getAiTaskAssignments(tenantId: string, taskType?: string): Promise<any[]> {
+    const conditions: any[] = [eq(aiTaskAssignments.tenantId, tenantId)];
+    if (taskType) conditions.push(eq(aiTaskAssignments.taskType, taskType as any));
+    return await db.select().from(aiTaskAssignments).where(and(...conditions)).orderBy(aiTaskAssignments.priority);
+  }
+
+  async getAiTaskAssignment(id: string): Promise<any> {
+    const [result] = await db.select().from(aiTaskAssignments).where(eq(aiTaskAssignments.id, id));
+    return result ?? null;
+  }
+
+  async updateAiTaskAssignment(id: string, assignment: Partial<AiTaskAssignment>): Promise<any> {
+    const [result] = await db.update(aiTaskAssignments)
+      .set({ ...assignment, updatedAt: new Date() })
+      .where(eq(aiTaskAssignments.id, id))
+      .returning();
+    return result ?? null;
+  }
+
+  async deleteAiTaskAssignment(id: string): Promise<void> {
+    await db.delete(aiTaskAssignments).where(eq(aiTaskAssignments.id, id));
+  }
   async searchIocs(): Promise<any[]> { return []; }
   async createAiQueryCache(): Promise<any> { return null; }
   async getAiQueryCache(): Promise<any> { return null; }

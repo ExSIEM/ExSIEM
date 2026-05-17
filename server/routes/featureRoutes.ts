@@ -931,3 +931,246 @@ router.get("/saved-searches/:id/history", isAuthenticated, enforceTenantIsolatio
   }
   res.json(getRunHistory(req.params.id));
 });
+
+// ===== AI HARNESS =====
+import os from "os";
+import {
+  aiTaskPolicies, aiInferenceEvents, aiFeedbackEvents,
+  aiImprovementRecommendations,
+} from "@shared/schema";
+import { gte, lt, avg, count, lte } from "drizzle-orm";
+
+// GET /api/ai/harness/hardware — system hardware profile
+router.get("/ai/harness/hardware", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const cpus = os.cpus();
+    const totalMem = Math.round(os.totalmem() / (1024 ** 3));
+    const refresh = req.query.refresh === "1";
+
+    // Derive a recommended tier based on RAM/CPU (no GPU info available from Node)
+    const tier = totalMem >= 32 ? "gpu_large"
+      : totalMem >= 16 ? "gpu_medium"
+      : totalMem >= 8  ? "gpu_small"
+      : "cpu_small";
+
+    res.json({
+      hostname: os.hostname(),
+      osName: `${os.type()} ${os.release()}`,
+      cpuModel: cpus[0]?.model ?? "Unknown",
+      cpuCores: cpus.length,
+      ramGb: totalMem,
+      gpuAvailable: false,
+      gpuModel: null,
+      gpuVramGb: 0,
+      cudaAvailable: false,
+      recommendedTier: tier,
+      detectedAt: new Date().toISOString(),
+      refreshed: refresh,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "Hardware detection failed" });
+  }
+});
+
+// GET /api/ai/harness/config — task routing policies
+router.get("/ai/harness/config", isAuthenticated, async (_req: Request, res: Response) => {
+  try {
+    const policies = await db.select().from(aiTaskPolicies).orderBy(aiTaskPolicies.taskType);
+    res.json({ policies });
+  } catch (err: any) {
+    res.status(500).json({ error: "Config load failed" });
+  }
+});
+
+// GET /api/ai/harness/metrics — last-24h inference stats + recent events
+router.get("/ai/harness/metrics", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const conditions: any[] = [gte(aiInferenceEvents.createdAt, since)];
+    if (tenantId) conditions.push(eq(aiInferenceEvents.tenantId, tenantId));
+    const where = and(...conditions);
+
+    const [agg] = await db
+      .select({
+        totalInferences: count(),
+        escalations: sql<number>`sum(case when ${aiInferenceEvents.escalated} then 1 else 0 end)::int`,
+        avgConf: avg(aiInferenceEvents.confidence),
+        avgLatency: avg(aiInferenceEvents.latencyMs),
+      })
+      .from(aiInferenceEvents)
+      .where(where);
+
+    const recent = await db
+      .select()
+      .from(aiInferenceEvents)
+      .where(where)
+      .orderBy(desc(aiInferenceEvents.createdAt))
+      .limit(20);
+
+    const total = Number(agg?.totalInferences ?? 0);
+    const esc = Number(agg?.escalations ?? 0);
+    res.json({
+      totalInferences24h: total,
+      escalations24h: esc,
+      escalationRate: total > 0 ? esc / total : 0,
+      avgConfidence: Number(agg?.avgConf ?? 0),
+      avgLatencyMs: Number(agg?.avgLatency ?? 0),
+      recent,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "Metrics load failed" });
+  }
+});
+
+// GET /api/ai/harness/recommendations — pending improvement recommendations
+router.get("/ai/harness/recommendations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const recs = await db
+      .select()
+      .from(aiImprovementRecommendations)
+      .where(
+        and(
+          tenantId ? eq(aiImprovementRecommendations.tenantId, tenantId) : sql`1=1`,
+          eq(aiImprovementRecommendations.status, "pending")
+        )
+      )
+      .orderBy(desc(aiImprovementRecommendations.createdAt))
+      .limit(20);
+    res.json(recs);
+  } catch (err: any) {
+    res.status(500).json({ error: "Recommendations load failed" });
+  }
+});
+
+// PATCH /api/ai/harness/recommendations/:id — approve or reject
+router.patch("/ai/harness/recommendations/:id", isAuthenticated, async (req: Request, res: Response) => {
+  try {
+    const { status } = req.body as { status: "approved" | "rejected" };
+    if (status !== "approved" && status !== "rejected") {
+      return res.status(400).json({ error: "status must be 'approved' or 'rejected'" });
+    }
+    const [updated] = await db
+      .update(aiImprovementRecommendations)
+      .set({ status, reviewedAt: new Date(), reviewedBy: (req as any).user?.id })
+      .where(eq(aiImprovementRecommendations.id, req.params.id))
+      .returning();
+    if (!updated) return res.status(404).json({ error: "Not found" });
+    res.json(updated);
+  } catch (err: any) {
+    res.status(500).json({ error: "Update failed" });
+  }
+});
+
+// GET /api/ai/harness/feedback/stats — analyst feedback summary
+router.get("/ai/harness/feedback/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const cond = tenantId ? eq(aiFeedbackEvents.tenantId, tenantId) : sql`1=1`;
+
+    const [agg] = await db
+      .select({
+        total: count(),
+        fp: sql<number>`sum(case when ${aiFeedbackEvents.falsePositive} then 1 else 0 end)::int`,
+        fn: sql<number>`sum(case when ${aiFeedbackEvents.falseNegative} then 1 else 0 end)::int`,
+      })
+      .from(aiFeedbackEvents)
+      .where(cond);
+
+    const total = Number(agg?.total ?? 0);
+    const fp = Number(agg?.fp ?? 0);
+    const fn = Number(agg?.fn ?? 0);
+    const accurate = total - fp - fn;
+
+    res.json({
+      total,
+      accuracyRate: total > 0 ? accurate / total : 0,
+      falsePositiveRate: total > 0 ? fp / total : 0,
+      falseNegativeRate: total > 0 ? fn / total : 0,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "Feedback stats load failed" });
+  }
+});
+
+// ===== AI TASK ASSIGNMENTS (SIEM namespace) =====
+import { aiTaskAssignments } from "@shared/schema";
+
+// Static task type catalog (matches aiTaskAssignments.taskType enum)
+const AI_TASK_TYPES = [
+  { id: "log_ingestion",            name: "Log Ingestion",           description: "Parse and normalize incoming log entries",          category: "Log Processing" },
+  { id: "log_search",               name: "Log Search",              description: "Natural language log queries",                      category: "Log Processing" },
+  { id: "threat_analysis_low",      name: "Threat Analysis — Low",   description: "AI analysis for low-severity events (score 1-3)",   category: "Threat Detection" },
+  { id: "threat_analysis_medium",   name: "Threat Analysis — Medium",description: "AI analysis for medium-severity events (score 4-6)",category: "Threat Detection" },
+  { id: "threat_analysis_high",     name: "Threat Analysis — High",  description: "AI analysis for high-severity events (score 7-8)",  category: "Threat Detection" },
+  { id: "threat_analysis_critical", name: "Threat Analysis — Critical","description": "AI analysis for critical events (score 9-10)", category: "Threat Detection" },
+  { id: "ioc_extraction",           name: "IOC Extraction",          description: "Extract indicators of compromise from logs",         category: "Threat Detection" },
+  { id: "alert_correlation",        name: "Alert Correlation",       description: "Correlate related security alerts",                  category: "Rules & Automation" },
+  { id: "false_positive_reduction", name: "False Positive Reduction",description: "Reduce analyst alert fatigue",                      category: "Rules & Automation" },
+  { id: "report_generation",        name: "Report Generation",       description: "Generate compliance and executive reports",          category: "Compliance & Assessment" },
+  { id: "playbook_execution",       name: "Playbook Execution",      description: "Guide automated SOAR playbook steps",               category: "Incident Response" },
+  { id: "executive_summary",        name: "Executive Summary",       description: "Summarize security posture for leadership",          category: "Analysis" },
+  { id: "mitre_mapping",            name: "MITRE ATT&CK Mapping",    description: "Map events to MITRE techniques",                    category: "Analysis" },
+];
+
+// GET /api/siem/ai-task-types
+router.get("/siem/ai-task-types", isAuthenticated, async (_req: Request, res: Response) => {
+  res.json(AI_TASK_TYPES);
+});
+
+// GET /api/siem/ai-models — alias for /api/ai-models
+router.get("/siem/ai-models", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const models = await storage.getAiModels(tenantId);
+    res.json(models);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to load models" });
+  }
+});
+
+// GET /api/siem/ai-task-assignments
+router.get("/siem/ai-task-assignments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const taskType = req.query.taskType as string | undefined;
+    const rows = await storage.getAiTaskAssignments(tenantId, taskType);
+    res.json(rows);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to load assignments" });
+  }
+});
+
+// POST /api/siem/ai-task-assignments
+router.post("/siem/ai-task-assignments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const row = await storage.createAiTaskAssignment({ ...req.body, tenantId });
+    res.status(201).json(row);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to create assignment" });
+  }
+});
+
+// PATCH /api/siem/ai-task-assignments/:id
+router.patch("/siem/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const row = await storage.updateAiTaskAssignment(req.params.id, req.body);
+    res.json(row);
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to update assignment" });
+  }
+});
+
+// DELETE /api/siem/ai-task-assignments/:id
+router.delete("/siem/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    await storage.deleteAiTaskAssignment(req.params.id);
+    res.status(204).end();
+  } catch (err: any) {
+    res.status(500).json({ error: "Failed to delete assignment" });
+  }
+});
+
+// Note: /api/ai-analyst/actions is served by routes.ts (getAvailableActions)
