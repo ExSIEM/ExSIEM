@@ -120,7 +120,7 @@ function TechniqueCell({ tech }: { tech: TechniqueData }) {
             <span className="truncate opacity-90">{shortName}</span>
           </div>
         </TooltipTrigger>
-        <TooltipContent side="right" className="max-w-xs z-50">
+        <TooltipContent side="right" className="max-w-xs z-50 bg-gray-900 dark:bg-gray-800 border border-gray-700 shadow-xl">
           <div className="space-y-1.5 text-sm">
             <p className="font-semibold text-white">{tech.id} — {tech.name}</p>
             <p className="text-gray-300">

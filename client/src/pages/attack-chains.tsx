@@ -506,9 +506,10 @@ export default function AttackChains() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: chains = [], isLoading, refetch } = useQuery<AttackChain[]>({
+  const { data: chains = [], isLoading, refetch } = useQuery<any, Error, AttackChain[]>({
     queryKey: ["/api/attack-chains"],
     queryFn: () => apiJson("/api/attack-chains"),
+    select: (data: any) => Array.isArray(data) ? data : (data?.chains ?? []),
     refetchInterval: 60_000,
   });
 
@@ -533,7 +534,7 @@ export default function AttackChains() {
   const totalPredictions = activeChains.reduce((s, c) => s + (c.predictedNextTactics?.length ?? 0), 0);
 
   return (
-    <div className="flex h-screen bg-background overflow-hidden">
+    <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
       <SIEMNavigation title="Attack Chain Predictor" />
 
       <div className="flex-1 flex flex-col overflow-hidden">

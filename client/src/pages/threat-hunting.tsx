@@ -1080,7 +1080,7 @@ export default function ThreatHunting() {
     : hunts.filter((h) => ["concluded", "false_positive"].includes(h.status));
 
   return (
-    <div className="flex h-screen bg-background overflow-hidden">
+    <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
       <SIEMNavigation title="Threat Hunting" />
 
       <div className="flex-1 flex overflow-hidden">

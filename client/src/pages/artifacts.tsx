@@ -255,7 +255,7 @@ export default function ArtifactsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="Artifact Management" />
       
       <div className="container mx-auto p-6">

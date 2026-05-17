@@ -185,7 +185,7 @@ export default function SavedSearchesPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="Saved Searches" icon={Bookmark} />
       <div className="container mx-auto p-6 space-y-6">
         <div className="flex items-center justify-between">

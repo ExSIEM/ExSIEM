@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/hooks/use-toast";
 import { Cpu, Zap, RefreshCw, CheckCircle, XCircle, AlertTriangle, TrendingUp } from "lucide-react";
 import { RoleGuard } from "@/components/RoleGuard";
+import SIEMNavigation from "@/components/SIEMNavigation";
 
 // ── Tier badge ────────────────────────────────────────────────────────────────
 
@@ -99,6 +100,8 @@ export default function AiHarnessPage() {
 
   return (
     <RoleGuard minimum="content_developer" fallback="page">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+      <SIEMNavigation title="AI Harness" icon={Cpu} />
     <div className="container mx-auto p-6 space-y-6 max-w-7xl">
       <div className="flex items-center justify-between">
         <div>
@@ -394,6 +397,8 @@ export default function AiHarnessPage() {
         </div>
       </div>
     </div>
+    </div>
     </RoleGuard>
   );
 }
+

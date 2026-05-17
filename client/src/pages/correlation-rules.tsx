@@ -185,8 +185,9 @@ export default function CorrelationRules() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: rules = [], isLoading } = useQuery<CorrelationRule[]>({
+  const { data: rules = [], isLoading } = useQuery<any, Error, CorrelationRule[]>({
     queryKey: ['/api/siem/correlation-rules'],
+    select: (data: any) => Array.isArray(data) ? data : (data?.rules ?? []),
   });
 
   const { data: mitreTechniques = [] } = useQuery<any[]>({

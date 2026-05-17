@@ -412,6 +412,7 @@ export default function AssetsPage() {
 
   if (assetsLoading || segmentsLoading) {
     return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div>
@@ -427,10 +428,12 @@ export default function AssetsPage() {
           ))}
         </div>
       </div>
+      </div>
     );
   }
 
   return (
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-4">
@@ -1103,6 +1106,7 @@ export default function AssetsPage() {
           </div>
         </TabsContent>
       </Tabs>
+    </div>
     </div>
   );
 }
