@@ -464,16 +464,18 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "protocol", operator: "=", value: protoShortcut[1] });
   }
 
-  // severity:critical/high/medium/low
-  const sevShortcut = baseSegment.match(/\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/i);
+  // severity:critical/high/medium/low (NOT sev:X negates)
+  const sevShortcut = baseSegment.match(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/i);
   if (sevShortcut) {
-    filters.push({ field: "severity", operator: "=", value: sevShortcut[1] });
+    const sevNegated = /\bNOT\s+sev(?:erity)?:/i.test(baseSegment);
+    filters.push({ field: "severity", operator: sevNegated ? "!=" : "=", value: sevShortcut[1] });
   }
 
-  // category:malware/intrusion/...
-  const catShortcut = baseSegment.match(/\bcat(?:egory)?:(\S+)/i);
+  // category:malware/intrusion/... (NOT category:X negates)
+  const catShortcut = baseSegment.match(/(?:\bNOT\s+)?\bcat(?:egory)?:(\S+)/i);
   if (catShortcut) {
-    filters.push({ field: "category", operator: "=", value: catShortcut[1] });
+    const catNegated = /\bNOT\s+cat(?:egory)?:\S+/i.test(baseSegment);
+    filters.push({ field: "category", operator: catNegated ? "!=" : "=", value: catShortcut[1] });
   }
 
   // action:block/allow/deny/permit
@@ -620,9 +622,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "source", operator: "contains", value: val });
   }
 
-  // level:error/warn/info/debug/critical — direct match on the level field
-  const levelShortcut = baseSegment.match(/\blevel:(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)\b/i);
-  if (levelShortcut) filters.push({ field: "level", operator: "=", value: levelShortcut[1].toLowerCase().replace("warning", "warn").replace("informational", "info") });
+  // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
+  // NOT level:X negates the filter (level != X)
+  const levelShortcut = baseSegment.match(/(?:\bNOT\s+)?\blevel:(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/i);
+  if (levelShortcut) {
+    const raw = levelShortcut[1].toLowerCase();
+    const normalized = raw === "warning" ? "warn" : raw === "informational" ? "info" : raw;
+    const isNegated = /\bNOT\s+level:/i.test(baseSegment);
+    filters.push({ field: "level", operator: isNegated ? "!=" : "=", value: normalized });
+  }
 
   // src:IP — source IP (alias for ip:)
   const srcShortcut = baseSegment.match(/\bsrc:([\d.\/]+)/);
@@ -835,6 +843,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // strip time expressions
     .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
+    // strip bare AND/OR/NOT boolean connectors left after all shortcut removal
+    .replace(/\b(AND|OR|NOT)\b/gi, "")
     .trim();
 
   if (keywordPart.length > 1) {
@@ -2160,6 +2170,8 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
         if (makeResultsPipeAhead) totalCount = rows.length;
+        // After dedup/transaction, totalCount should reflect post-processing row count
+        if (dedupPipeAhead || txPipeAhead) totalCount = rows.length;
         // Apply computed-field where filters (from streamstats/eval/delta outputs) in-memory
         if (computedWheres.length > 0) {
           rows = rows.filter(r => computedWheres.every(f => applyInMemoryFilter(r, f)));
