@@ -793,9 +793,9 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const { query } = req.body;
+    const { query, offset } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
-    const result = await executeExQL(query, tenantId);
+    const result = await executeExQL(query, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ error: "ExQL execution failed" });
@@ -807,9 +807,9 @@ router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: R
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const { query } = req.body;
+    const { query, offset } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
-    const result = await executeExQL(query, tenantId);
+    const result = await executeExQL(query, tenantId, offset ? Math.max(0, Number(offset)) : 0);
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ error: "ExQL execution failed" });

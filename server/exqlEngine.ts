@@ -1056,6 +1056,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               fn: ss2[1].toLowerCase(), fnField: undefined,
               as: ss2[2], byField: ss2[3] ? normalizeField(ss2[3]) : undefined,
             }});
+          } else {
+            // streamstats count [by field] — no 'as' alias, default to 'running_count'
+            const ss3 = seg.match(/streamstats\s+(\w+)(?:\s+by\s+(\w+))?$/i);
+            if (ss3) {
+              pipes.push({ type: "streamstats", args: {
+                fn: ss3[1].toLowerCase(), fnField: undefined,
+                as: "running_count", byField: ss3[2] ? normalizeField(ss3[2]) : undefined,
+              }});
+            }
           }
         }
         break;
@@ -1300,6 +1309,22 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }
         break;
       }
+      // regex field="pattern" — filter rows where field matches regex pattern
+      case "regex": {
+        const rxM = seg.match(/regex\s+(\w+)\s*=\s*"([^"]+)"/i)
+          || seg.match(/regex\s+(\w+)\s*=\s*'([^']+)'/i)
+          || seg.match(/regex\s+(\w+)\s+"([^"]+)"/i)
+          || seg.match(/regex\s+(\w+)\s+'([^']+)'/i)
+          || seg.match(/regex\s+"([^"]+)"/i)
+          || seg.match(/regex\s+'([^']+)'/i);
+        if (rxM) {
+          const hasField = rxM.length >= 3 && rxM[2] !== undefined;
+          const field = hasField ? normalizeField(rxM[1]) : "message";
+          const pattern = hasField ? rxM[2] : rxM[1];
+          pipes.push({ type: "where", args: { field, operator: "regex", value: pattern } });
+        }
+        break;
+      }
       // level:X / severity:X shorthand as a pipe (e.g. | level:error | or | severity:high |)
       default: {
         const levelPipeM = cmd.match(/^(?:level|severity|lvl|sev):(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)$/i);
@@ -1497,7 +1522,7 @@ function dbColName(field: string): string {
 
 // ── Query Executor ───────────────────────────────────────────────────────────
 
-export async function executeExQL(query: string, tenantId: string): Promise<ExQLResult> {
+export async function executeExQL(query: string, tenantId: string, offset = 0): Promise<ExQLResult> {
   const t0 = Date.now();
 
   if (!query || query.trim().length === 0 || query.length > 4000) {
@@ -2133,7 +2158,13 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         // Aggregation pipes
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, securityLogs, where, aggPipe, t0, parsed.pipes);
+        if (aggPipe) {
+          // security_logs has no 'severity' column — map to 'level' for GROUP BY
+          const normAggPipe = aggPipe.args.field === "severity"
+            ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
+            : aggPipe;
+          return await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes);
+        }
 
         // Timechart pipe
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
@@ -2168,7 +2199,11 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
             : Math.min(requestedLimit, 500);
 
-        rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit);
+        const dbFetchOffset = needsPool ? 0 : Math.max(0, offset);
+        rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit).offset(dbFetchOffset);
+        // Add computed 'severity' field (security_logs stores level not severity)
+        const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
+        rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
         rows = applyPostProcessing(rows, parsed.pipes);
         // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
@@ -3807,7 +3842,9 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
 
 async function applyIOCLookup(rows: any[], field: string, tenantId: string): Promise<any[]> {
   const values = [...new Set(rows.map(r => r[field]).filter(Boolean).map(String))].slice(0, 500);
-  if (values.length === 0) return rows;
+  if (values.length === 0) {
+    return rows.map(r => ({ ...r, ioc_match: false, ioc_threat_level: null, ioc_type: null, ioc_confidence: null, ioc_source: null }));
+  }
   try {
     const matches: Array<{ value: string; threatLevel: string | null; type: string | null; confidence: number | null; source: string | null }> = await db.select({
       value: iocEntries.value,
