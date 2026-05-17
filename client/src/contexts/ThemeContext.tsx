@@ -12,11 +12,13 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>(() => {
-    // Check localStorage first, then system preference
-    const saved = localStorage.getItem('theme') as Theme;
-    if (saved) return saved;
-    
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    // v2: explicit user choice only — system dark-mode auto-detection removed.
+    // If user previously had 'dark' set by system detection (not by choice),
+    // reset them to 'light'. Only keep 'dark' if they also set theme-v2=dark.
+    const explicit = localStorage.getItem('theme-v2') as Theme | null;
+    if (explicit === 'light' || explicit === 'dark') return explicit;
+    // First visit or legacy session — default to light
+    return 'light';
   });
 
   useEffect(() => {
@@ -28,8 +30,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     // Add current theme class
     root.classList.add(theme);
     
-    // Save to localStorage
-    localStorage.setItem('theme', theme);
+    // Save to versioned key so legacy auto-dark sessions reset to light
+    localStorage.setItem('theme-v2', theme);
   }, [theme]);
 
   const toggleTheme = () => {

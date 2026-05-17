@@ -32,7 +32,7 @@ export default function SIEMNavigation({
   return (
     <div className={cn(
       "flex items-center gap-2.5 px-4 h-11 shrink-0",
-      "bg-[#0a1020] border-b border-white/[0.07]",
+      "bg-white dark:bg-[#0a1020] border-b border-gray-200 dark:border-white/[0.07]",
     )}>
       {showBack && (
         <Button
@@ -40,15 +40,15 @@ export default function SIEMNavigation({
           size="icon-sm"
           onClick={handleBack}
           aria-label="Go back"
-          className="text-slate-500 hover:text-slate-200 shrink-0 -ml-1"
+          className="text-gray-500 dark:text-slate-500 hover:text-gray-900 dark:hover:text-slate-200 shrink-0 -ml-1"
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
       )}
 
-      {Icon && <Icon className="h-4 w-4 text-sky-400 shrink-0" />}
+      {Icon && <Icon className="h-4 w-4 text-sky-500 dark:text-sky-400 shrink-0" />}
 
-      <h2 className="text-sm font-semibold text-slate-200 tracking-wide truncate flex-1">
+      <h2 className="text-sm font-semibold text-gray-800 dark:text-slate-200 tracking-wide truncate flex-1">
         {title}
       </h2>
 

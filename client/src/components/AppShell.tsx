@@ -253,20 +253,20 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
     : location.slice(1).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 px-3 bg-[#070b14] border-b border-white/[0.07]">
+    <header className="flex h-12 shrink-0 items-center gap-3 px-3 bg-white dark:bg-[#070b14] border-b border-gray-200 dark:border-white/[0.07]">
       {/* Sidebar toggle */}
       <Button
         variant="ghost"
         size="icon-sm"
         onClick={toggle}
         aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        className="text-slate-500 hover:text-white shrink-0"
+        className="text-gray-500 dark:text-slate-500 hover:text-gray-900 dark:hover:text-white shrink-0"
       >
         {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
       </Button>
 
       {/* Page label */}
-      <span className="text-sm font-semibold text-slate-300 tracking-wide truncate">
+      <span className="text-sm font-semibold text-gray-700 dark:text-slate-300 tracking-wide truncate">
         {pageLabel}
       </span>
 
@@ -274,9 +274,9 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
       <Link href="/exql">
         <a className={cn(
           "hidden md:flex items-center gap-2 px-3 h-7 rounded",
-          "border border-white/10 bg-white/[0.04]",
-          "text-slate-500 text-xs cursor-pointer",
-          "hover:border-white/20 hover:bg-white/[0.07]",
+          "border border-gray-200 dark:border-white/10 bg-gray-100 dark:bg-white/[0.04]",
+          "text-gray-500 dark:text-slate-500 text-xs cursor-pointer",
+          "hover:border-gray-300 dark:hover:border-white/20 hover:bg-gray-200 dark:hover:bg-white/[0.07]",
           "transition-colors select-none ml-2 w-56",
         )}>
           <Search className="h-3 w-3 shrink-0" />
@@ -299,7 +299,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
           size="icon-sm"
           onClick={onRefresh}
           aria-label="Refresh all data"
-          className="text-slate-400 hover:text-white"
+          className="text-gray-400 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", isRefreshing && "animate-spin")} />
         </Button>
@@ -308,7 +308,7 @@ function TopBar({ collapsed, toggle, isRefreshing, onRefresh }: TopBarProps) {
         {(systemStatus?.recentAlerts ?? 0) > 0 && (
           <Link href="/siem-alerts">
             <a className="relative flex items-center">
-              <Bell className="h-4 w-4 text-slate-400 hover:text-white transition-colors" />
+              <Bell className="h-4 w-4 text-gray-400 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white transition-colors" />
               <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-500" />
             </a>
           </Link>
@@ -367,7 +367,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <ShellContext.Provider value={{ collapsed, toggle }}>
-      <div className="flex h-screen w-full overflow-hidden bg-[#070b14]">
+      <div className="flex h-screen w-full overflow-hidden bg-gray-50 dark:bg-[#070b14]">
         <Sidebar collapsed={collapsed} criticalCount={criticalCount} />
         <div className="flex flex-col flex-1 min-w-0">
           <TopBar
@@ -376,7 +376,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             isRefreshing={isRefreshing}
             onRefresh={handleRefresh}
           />
-          <main className="flex-1 overflow-y-auto">
+          <main className="flex-1 overflow-y-auto bg-gray-50 dark:bg-[#070b14]">
             {children}
           </main>
         </div>
