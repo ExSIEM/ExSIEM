@@ -13,6 +13,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
 import { apiJson } from "@/lib/queryClient";
 import { useDropzone } from "react-dropzone";
+import { useRole } from "@/hooks/useRole";
 import { 
   Plus,
   Search,
@@ -145,9 +146,16 @@ export default function LogSources() {
     sourceType: "syslog_udp",
     parserType: "auto",
     listenPort: 514,
+    tenantId: "",
   });
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { isSuperAdmin } = useRole();
+
+  const { data: tenants = [] } = useQuery<{ id: string; name: string }[]>({
+    queryKey: ['/api/tenants'],
+    enabled: isSuperAdmin,
+  });
 
   const { data: sources = [], isLoading } = useQuery<LogSource[]>({
     queryKey: ['/api/siem/log-sources'],
@@ -330,6 +338,7 @@ export default function LogSources() {
       sourceType: "syslog_udp",
       parserType: "auto",
       listenPort: 514,
+      tenantId: "",
     });
   };
 
@@ -472,10 +481,15 @@ export default function LogSources() {
                               <ProtocolIcon className="h-6 w-6 text-gray-600 dark:text-gray-400" />
                             </div>
                             <div className="flex-1">
-                              <div className="flex items-center gap-2 mb-1">
+                              <div className="flex items-center gap-2 mb-1 flex-wrap">
                                 <span className="font-medium text-gray-900 dark:text-white">{source.name}</span>
                                 <Badge className={statusColors[source.status]}>{source.status}</Badge>
                                 <Badge variant="secondary">{SOURCE_TYPE_LABELS[source.sourceType] ?? source.sourceType}</Badge>
+                                {isSuperAdmin && source.tenantId && (
+                                  <Badge variant="outline" className="text-xs font-mono">
+                                    {(tenants as any[]).find((t: any) => t.id === source.tenantId)?.name ?? source.tenantId.slice(0, 8)}
+                                  </Badge>
+                                )}
                               </div>
                               {source.description && (
                                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{source.description}</p>
@@ -548,6 +562,7 @@ export default function LogSources() {
                                   sourceType: source.sourceType,
                                   parserType: (source as any).parserType || "auto",
                                   listenPort: (source as any).listenPort || 514,
+                                  tenantId: source.tenantId || "",
                                 });
                               }}
                               data-testid={`btn-edit-${source.id}`}
@@ -657,6 +672,25 @@ export default function LogSources() {
                   })}
                   data-testid="input-port"
                 />
+              </div>
+            )}
+            {isSuperAdmin && tenants.length > 0 && (
+              <div>
+                <Label htmlFor="tenantId">Tenant (data isolation)</Label>
+                <Select
+                  value={formData.tenantId}
+                  onValueChange={(v) => setFormData({ ...formData, tenantId: v })}
+                >
+                  <SelectTrigger data-testid="select-tenant">
+                    <SelectValue placeholder="Current tenant" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(tenants as any[]).map((t: any) => (
+                      <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-gray-500 mt-1">Logs from this source are stored under the selected tenant.</p>
               </div>
             )}
           </div>

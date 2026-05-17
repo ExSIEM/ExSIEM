@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Shield, Radio, Bell, Zap, GitBranch, Swords, UserCheck,
   Brain, Search, FolderOpen, Bot, Globe, Target, Map, Eye, Database,
   Network, Server, Cpu, Settings, Users, ChevronLeft, ChevronRight,
-  Activity, RefreshCw, User, Lock,
+  Activity, RefreshCw, User, Lock, Building2, ClipboardList, Clock,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole, type Role } from "@/hooks/useRole";
@@ -85,9 +85,13 @@ const NAV_SECTIONS: NavSection[] = [
     label: "PLATFORM",
     minRole: "admin",
     items: [
-      { icon: Cpu,      label: "AI Harness",   href: "/ai-harness",   minRole: "admin" },
-      { icon: Settings, label: "Settings",     href: "/integrations", minRole: "admin" },
-      { icon: Users,    label: "Users",        href: "/users",        minRole: "admin" },
+      { icon: Building2,    label: "Tenants",         href: "/tenants",              minRole: "admin" },
+      { icon: Bot,          label: "AI Models",       href: "/ai-models",            minRole: "admin" },
+      { icon: ClipboardList,label: "AI Tasks",        href: "/ai-task-assignments",  minRole: "admin" },
+      { icon: Cpu,          label: "AI Harness",      href: "/ai-harness",           minRole: "admin" },
+      { icon: Clock,        label: "Retention",       href: "/retention-settings",   minRole: "admin" },
+      { icon: Settings,     label: "Settings",        href: "/integrations",         minRole: "admin" },
+      { icon: Users,        label: "Users",           href: "/users",                minRole: "admin" },
     ],
   },
 ];

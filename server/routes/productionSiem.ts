@@ -193,21 +193,23 @@ async function verifyAlertTenantOwnership(alertId: string, tenantId: string): Pr
 
 router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
-    if (!tenantId) {
+    if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
     const search = (req.query.search as string || "").trim();
     const sourceType = req.query.sourceType as string | undefined;
     const status = req.query.status as string | undefined;
 
-    const conditions: any[] = [eq(logIngestionSources.tenantId, tenantId)];
+    // Superadmins see all tenants; regular users see only their own
+    const conditions: any[] = isSuperAdmin ? [] : [eq(logIngestionSources.tenantId, tenantId)];
     if (search) conditions.push(ilike(logIngestionSources.name, `%${search}%`));
     if (sourceType) conditions.push(eq(logIngestionSources.sourceType as any, sourceType));
     if (status) conditions.push(eq(logIngestionSources.status as any, status));
 
-    const sources = await db.select().from(logIngestionSources)
-      .where(and(...conditions))
+    const query = db.select().from(logIngestionSources);
+    const sources = await (conditions.length > 0 ? query.where(and(...conditions)) : query)
       .orderBy(desc(logIngestionSources.createdAt));
 
     res.json(sources.map((s: any) => ({
@@ -223,10 +225,12 @@ router.get("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: 
 
 router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    // Superadmins must specify the target tenant in the body; regular users use their session tenant
+    const tenantId = isSuperAdmin ? (req.body?.tenantId ?? null) : (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
-      return res.status(400).json({ error: "Tenant context required" });
+      return res.status(400).json({ error: isSuperAdmin ? "tenantId is required for superadmin log source creation" : "Tenant context required" });
     }
     
     const validation = logSourceCreateSchema.safeParse(req.body);
@@ -269,20 +273,26 @@ router.post("/log-sources", isAuthenticated, enforceTenantIsolation, async (req:
 
 router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
-    if (!tenantId) {
+    if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const validation = logSourceUpdateSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+
+    // Superadmins can update any source; regular users only their own tenant's sources
+    const whereClause = isSuperAdmin
+      ? eq(logIngestionSources.id, req.params.id)
+      : and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId));
+
     const [source] = await db.update(logIngestionSources)
       .set({ ...validation.data, updatedAt: new Date() })
-      .where(and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId)))
+      .where(whereClause)
       .returning();
     
     if (!source) {
@@ -304,14 +314,19 @@ router.patch("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async 
 
 router.delete("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
-    if (!tenantId) {
+    if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
+    const whereClause = isSuperAdmin
+      ? eq(logIngestionSources.id, req.params.id)
+      : and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId));
+
     const [deleted] = await db.delete(logIngestionSources)
-      .where(and(eq(logIngestionSources.id, req.params.id), eq(logIngestionSources.tenantId, tenantId)))
+      .where(whereClause)
       .returning();
     
     if (!deleted) {
