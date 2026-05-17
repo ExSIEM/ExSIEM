@@ -406,10 +406,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
-  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?)/);
+  // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
+  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
   if (ipShortcut) {
     if (ipShortcut[1].includes("/")) {
-      // CIDR notation — route to CIDR filter
+      // CIDR notation — route to CIDR filter (works for both IPv4 and IPv6 via PostgreSQL INET)
       filters.push({ field: "_cidr", operator: "=", value: ipShortcut[1] });
     } else {
       filters.push({ field: "sourceIp", operator: "=", value: ipShortcut[1] });
