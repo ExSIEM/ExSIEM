@@ -88,6 +88,15 @@ export default function ThreatIntelHub() {
     json: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
   };
 
+  const typeLabels: Record<string, string> = {
+    taxii: "STIX/TAXII 2.1",
+    misp: "MISP",
+    abusech: "Abuse.ch",
+    otx: "AlienVault OTX",
+    csv: "CSV",
+    json: "JSON",
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       <SIEMNavigation title="Threat Intelligence Hub" />
@@ -187,7 +196,7 @@ export default function ThreatIntelHub() {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-medium">{feed.name}</span>
-                        <Badge className={`text-[10px] ${typeColors[feed.type] || typeColors.csv}`}>{(feed.type || 'csv').toUpperCase()}</Badge>
+                        <Badge className={`text-[10px] ${typeColors[feed.type] || typeColors.csv}`}>{typeLabels[feed.type] || (feed.type || 'csv').toUpperCase()}</Badge>
                         {!feed.isEnabled && <Badge variant="outline" className="text-[10px]">Disabled</Badge>}
                       </div>
                       <p className="text-xs text-muted-foreground font-mono mt-0.5">{feed.url}</p>

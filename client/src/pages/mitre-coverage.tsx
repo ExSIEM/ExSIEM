@@ -23,7 +23,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import { Link } from "wouter";
+import { useLocation } from "wouter";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -100,6 +100,7 @@ function formatDate(iso: string | null): string {
 function TechniqueCell({ tech }: { tech: TechniqueData }) {
   const bg = techniqueColor(tech);
   const shortName = tech.name.length > 18 ? tech.name.slice(0, 16) + "…" : tech.name;
+  const [, navigate] = useLocation();
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -130,11 +131,14 @@ function TechniqueCell({ tech }: { tech: TechniqueData }) {
             <p className="text-gray-300">Active rules: <span className="text-white font-medium">{tech.ruleCount}</span></p>
             <p className="text-gray-300">Last detected: <span className="text-white font-medium">{formatDate(tech.lastDetected)}</span></p>
             {!tech.covered && (
-              <Link href="/correlation-rules">
-                <Button size="sm" variant="outline" className="mt-1 w-full text-xs h-6">
-                  <Plus className="h-3 w-3 mr-1" /> Add Detection Rule
-                </Button>
-              </Link>
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-1 w-full text-xs h-6"
+                onClick={() => navigate(`/correlation-rules?mitre=${tech.id}`)}
+              >
+                <Plus className="h-3 w-3 mr-1" /> Add Detection Rule
+              </Button>
             )}
           </div>
         </TooltipContent>
@@ -254,6 +258,8 @@ function MitreHeatmap({ tactics }: { tactics: TacticData[] }) {
 // ─── Gaps table ───────────────────────────────────────────────────────────────
 
 function GapsTable({ gaps }: { gaps: GapData[] }) {
+  const [, navigate] = useLocation();
+
   if (gaps.length === 0) {
     return (
       <div className="text-center py-12 text-gray-400">
@@ -311,11 +317,14 @@ function GapsTable({ gaps }: { gaps: GapData[] }) {
                   <p className="text-xs text-gray-400">{gap.recommendedRuleType}</p>
                 </TableCell>
                 <TableCell className="text-right">
-                  <Link href="/correlation-rules">
-                    <Button size="sm" variant="outline" className="h-7 text-xs border-gray-600 hover:border-cyan-500 hover:text-cyan-400">
-                      <Plus className="h-3 w-3 mr-1" /> Create Rule
-                    </Button>
-                  </Link>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs border-gray-600 hover:border-cyan-500 hover:text-cyan-400"
+                    onClick={() => navigate(`/correlation-rules?mitre=${gap.id}`)}
+                  >
+                    <Plus className="h-3 w-3 mr-1" /> Create Rule
+                  </Button>
                 </TableCell>
               </TableRow>
             );

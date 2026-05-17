@@ -9,18 +9,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
-import { 
-  Brain, 
-  Search, 
-  AlertTriangle, 
-  FileText, 
-  Loader2, 
-  Sparkles, 
-  TrendingUp, 
+import {
+  Brain,
+  Search,
+  AlertTriangle,
+  FileText,
+  Loader2,
+  Sparkles,
+  TrendingUp,
   Shield,
   MessageSquare,
   BarChart,
-  Zap
+  Zap,
+  Clock
 } from "lucide-react";
 
 interface AnalysisRequest {
@@ -442,7 +443,16 @@ export default function AIAnalystPage() {
 
           <TabsContent value="history" className="space-y-4">
             <div className="grid gap-4">
-              {recentAnalyses.map((analysis) => (
+              {recentAnalyses.length === 0 ? (
+                <Card>
+                  <CardContent className="py-12 text-center text-gray-500 dark:text-gray-400">
+                    <Clock className="h-10 w-10 mx-auto mb-3 opacity-30" />
+                    <p className="font-medium">No analysis history yet</p>
+                    <p className="text-sm mt-1">Run an AI analysis from the New Analysis tab to see results here.</p>
+                  </CardContent>
+                </Card>
+              ) : (
+              recentAnalyses.map((analysis) => (
                 <Card key={analysis.id}>
                   <CardHeader>
                     <div className="flex items-center justify-between">
@@ -516,7 +526,8 @@ export default function AIAnalystPage() {
                     </div>
                   </CardContent>
                 </Card>
-              ))}
+              ))
+              )}
             </div>
           </TabsContent>
 

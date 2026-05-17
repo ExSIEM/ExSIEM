@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -185,6 +186,17 @@ export default function CorrelationRules() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
+  const [location] = useLocation();
+  const params = new URLSearchParams(location.split("?")[1] ?? "");
+  const initialMitre = params.get("mitre") ?? "";
+
+  useEffect(() => {
+    if (initialMitre) {
+      setFormData(prev => ({ ...prev, mitreAttackIds: initialMitre }));
+      setIsCreateOpen(true);
+    }
+  }, [initialMitre]);
+
   const { data: rules = [], isLoading } = useQuery<any, Error, CorrelationRule[]>({
     queryKey: ['/api/siem/correlation-rules'],
     select: (data: any) => Array.isArray(data) ? data : (data?.rules ?? []),
@@ -192,6 +204,10 @@ export default function CorrelationRules() {
 
   const { data: mitreTechniques = [] } = useQuery<any[]>({
     queryKey: ['/api/siem/mitre-techniques'],
+  });
+
+  const { data: rulesStats } = useQuery<{ total: number; active: number }>({
+    queryKey: ['/api/siem/correlation-rules/stats'],
   });
 
   const createMutation = useMutation({
@@ -206,6 +222,7 @@ export default function CorrelationRules() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
       toast({ title: "Rule created", description: "Correlation rule has been created." });
       setIsCreateOpen(false);
       resetForm();
@@ -386,7 +403,7 @@ export default function CorrelationRules() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-gray-500">Total Rules</p>
-                    <p className="text-3xl font-bold text-blue-600">{rules.length}</p>
+                    <p className="text-3xl font-bold text-blue-600">{rulesStats?.total ?? rules.length}</p>
                   </div>
                   <GitBranch className="h-8 w-8 text-blue-500" />
                 </div>
@@ -397,7 +414,7 @@ export default function CorrelationRules() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-gray-500">Active Rules</p>
-                    <p className="text-3xl font-bold text-green-600">{activeRules}</p>
+                    <p className="text-3xl font-bold text-green-600">{rulesStats?.active ?? activeRules}</p>
                   </div>
                   <CheckCircle className="h-8 w-8 text-green-500" />
                 </div>

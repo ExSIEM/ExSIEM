@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -91,9 +91,29 @@ function coverageBarColor(pct: number): string {
   return "bg-red-500";
 }
 
+// ── Error Boundary ────────────────────────────────────────────────────────────
+
+class PurpleTeamBoundary extends React.Component<{children: React.ReactNode}, {error: boolean}> {
+  state = { error: false };
+  static getDerivedStateFromError() { return { error: true }; }
+  render() {
+    if (this.state.error) return (
+      <div className="flex items-center justify-center h-screen">
+        <div className="text-center space-y-3">
+          <p className="text-gray-500">An error occurred in the Purple Team module.</p>
+          <button className="text-sky-500 underline text-sm" onClick={() => this.setState({ error: false })}>
+            Reload module
+          </button>
+        </div>
+      </div>
+    );
+    return this.props.children;
+  }
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export default function PurpleTeamPage() {
+function PurpleTeamInner() {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -152,7 +172,7 @@ export default function PurpleTeamPage() {
   const runAll = () => runMutation.mutate({ scenarioIds: "all" });
 
   const getResult = (scenarioId: string): ScenarioResult | undefined =>
-    latestRun?.results.find(r => r.scenarioId === scenarioId);
+    (latestRun?.results ?? []).find(r => r.scenarioId === scenarioId);
 
   return (
     <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
@@ -356,7 +376,7 @@ export default function PurpleTeamPage() {
                   <CardContent className="py-3 px-4">
                     <div className="flex items-center gap-4">
                       <div className={`px-3 py-1 rounded text-xs font-bold ${run.status === "complete" ? "bg-green-100 text-green-700" : run.status === "running" ? "bg-blue-100 text-blue-700" : "bg-red-100 text-red-700"}`}>
-                        {run.status.toUpperCase()}
+                        {(run.status ?? "unknown").toUpperCase()}
                       </div>
                       <div className="flex-1">
                         <div className="text-sm font-medium">{run.totalScenariosRun} scenarios</div>
@@ -376,5 +396,13 @@ export default function PurpleTeamPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function PurpleTeam() {
+  return (
+    <PurpleTeamBoundary>
+      <PurpleTeamInner />
+    </PurpleTeamBoundary>
   );
 }

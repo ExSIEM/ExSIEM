@@ -768,10 +768,6 @@ export default function IOCManagement() {
                   <Settings className="h-12 w-12 mx-auto mb-4 text-gray-300" />
                   <h3 className="text-lg font-medium mb-2">No MISP Configurations</h3>
                   <p className="text-sm mb-4">Connect to MISP instances to automatically sync threat intelligence IOCs</p>
-                  <Button onClick={() => setShowAddMisp(true)} data-testid="button-add-first-misp">
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add Your First MISP Instance
-                  </Button>
                 </div>
               ) : (
                 Array.isArray(mispConfigs) && mispConfigs.map((config: any) => (

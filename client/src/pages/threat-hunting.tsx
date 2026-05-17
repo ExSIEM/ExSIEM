@@ -283,6 +283,7 @@ function HypothesisTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => v
     onSuccess: () => {
       toast({ title: "Hunt started!", description: "Status set to Active." });
       queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/threat-hunts", hunt.id] });
       onUpdate();
     },
   });

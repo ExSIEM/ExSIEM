@@ -1511,6 +1511,27 @@ router.get("/correlation-rules", isAuthenticated, enforceTenantIsolation, async 
   }
 });
 
+// Correlation rules stats (total + active counts)
+router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    const isSuperAdmin = (req as any).isSuperAdmin;
+    const conditions = isSuperAdmin ? [] : [eq(correlationRules.tenantId, tenantId)];
+
+    const [totalRes] = await db.select({ count: count() }).from(correlationRules)
+      .where(conditions.length > 0 ? and(...conditions) : undefined);
+    const [activeRes] = await db.select({ count: count() }).from(correlationRules)
+      .where(conditions.length > 0
+        ? and(...conditions, eq(correlationRules.isEnabled, true))
+        : eq(correlationRules.isEnabled, true));
+
+    res.json({ total: Number(totalRes.count), active: Number(activeRes.count) });
+  } catch (error: any) {
+    siemLog.error("Error fetching correlation rules stats:", { error: error?.message });
+    res.status(500).json({ error: "Failed to fetch rules stats" });
+  }
+});
+
 // AI-powered correlation rule generation
 router.post("/correlation-rules/ai-generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
@@ -2594,35 +2615,65 @@ router.post("/integrations", isAuthenticated, enforceTenantIsolation, async (req
 
 router.post("/integrations/:id/test", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
+    const isSuperAdmin = (req as any).isSuperAdmin;
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
-    if (!tenantId) {
+    if (!isSuperAdmin && !tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
-    const [connector] = await db.select().from(integrationConnectors)
-      .where(and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId)));
-    
+
+    const whereClause = isSuperAdmin
+      ? eq(integrationConnectors.id, req.params.id)
+      : and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId));
+
+    const [connector] = await db.select().from(integrationConnectors).where(whereClause);
+
     if (!connector) {
       return res.status(404).json({ error: "Integration not found" });
     }
-    
+
+    // Try to actually reach the configured URL
+    const config = (connector.config as Record<string, string>) ?? {};
+    const testUrl = config.baseUrl || config.url || config.endpoint || config.host;
+    let reachable = false;
+    let reachError = "";
+
+    if (testUrl) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        const resp = await fetch(testUrl, { method: "HEAD", signal: ctrl.signal }).catch(() =>
+          fetch(testUrl, { method: "GET", signal: ctrl.signal })
+        );
+        clearTimeout(timer);
+        reachable = resp.status < 500;
+      } catch (e: any) {
+        reachError = e.message ?? "Connection failed";
+        reachable = false;
+      }
+    } else {
+      // No URL configured — can't test; treat as failed
+      reachable = false;
+      reachError = "No endpoint URL configured for this integration";
+    }
+
+    if (!reachable) {
+      await db.update(integrationConnectors)
+        .set({ status: 'error', lastError: reachError || "Could not reach endpoint", updatedAt: new Date() })
+        .where(whereClause);
+      return res.status(422).json({ success: false, message: reachError || "Could not reach endpoint" });
+    }
+
     await db.update(integrationConnectors)
-      .set({
-        status: 'active',
-        lastSyncAt: new Date(),
-        updatedAt: new Date(),
-        errorCount: 0,
-        lastError: null
-      })
-      .where(and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId)));
-    
+      .set({ status: 'active', lastSyncAt: new Date(), updatedAt: new Date(), errorCount: 0, lastError: null })
+      .where(whereClause);
+
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
       action: 'integration_tested',
       connectorId: connector.id,
-      tenantId
+      tenantId: connector.tenantId
     });
-    
+
     res.json({ success: true, message: "Connection test successful" });
   } catch (error: any) {
     siemLog.error("Error testing integration:", { error: error?.message });

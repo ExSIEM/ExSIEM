@@ -130,7 +130,7 @@ const defaultForm: CreateCaseFormData = {
   priority: "medium",
   severity: "medium",
   category: "",
-  assignedTo: "",
+  assignedTo: "unassigned",
   offenseId: "",
   slaDeadline: "",
 };
@@ -177,7 +177,7 @@ function CreateCaseDialog({
       priority: form.priority,
       severity: form.severity,
       category: form.category || undefined,
-      assignedTo: form.assignedTo || undefined,
+      assignedTo: (form.assignedTo === "unassigned" || form.assignedTo === "") ? null : form.assignedTo,
       offenseId: form.offenseId || undefined,
       slaDeadline: form.slaDeadline || undefined,
     };
@@ -275,7 +275,7 @@ function CreateCaseDialog({
                 <SelectValue placeholder="Unassigned" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="">Unassigned</SelectItem>
+                <SelectItem value="unassigned">Unassigned</SelectItem>
                 {users.map((u) => (
                   <SelectItem key={u.id} value={u.id}>
                     {u.firstName && u.lastName
@@ -340,7 +340,7 @@ function BulkActionsDialog({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [action, setAction] = useState<"close" | "assign">("close");
-  const [assignTo, setAssignTo] = useState("");
+  const [assignTo, setAssignTo] = useState("unassigned");
   const [loading, setLoading] = useState(false);
 
   const handleApply = async () => {
@@ -349,7 +349,7 @@ function BulkActionsDialog({
       const updates =
         action === "close"
           ? { status: "closed" }
-          : { assignedTo: assignTo || null };
+          : { assignedTo: (assignTo === "unassigned" || assignTo === "") ? null : assignTo };
 
       await Promise.all(
         selectedIds.map((id) => apiJson(`/api/cases/${id}`, "PATCH", updates)),
@@ -396,7 +396,7 @@ function BulkActionsDialog({
                   <SelectValue placeholder="Select user" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="">Unassigned</SelectItem>
+                  <SelectItem value="unassigned">Unassigned</SelectItem>
                   {users.map((u) => (
                     <SelectItem key={u.id} value={u.id}>
                       {u.firstName && u.lastName

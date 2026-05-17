@@ -7,7 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Brain, Bell, User, ArrowLeft, Globe, Activity, Shield, Target, AlertTriangle, Eye, Network, Zap, ExternalLink, Hash, Mail, Database, X, Copy, Search, MapPin, Clock, Download, Settings, TrendingUp, BarChart3 } from "lucide-react";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useAuth } from "@/hooks/useAuth";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import FileUpload from "@/components/FileUpload";
 import ProcessingPipeline from "@/components/ProcessingPipeline";
 import AIModelCard from "@/components/AIModelCard";
@@ -887,6 +887,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
 
 export default function Dashboard() {
   const { user } = useAuth();
+  const [, navigate] = useLocation();
   const { data: metrics } = useQuery<SystemMetrics>({
     queryKey: ["/api/metrics"],
   });
@@ -971,13 +972,13 @@ export default function Dashboard() {
               <div>
                 <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Quick Actions</h3>
                 <div className="space-y-2">
-                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded" onClick={() => navigate("/executive-dashboard")}>
                     📄 Generate Report
                   </button>
-                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded" onClick={() => navigate("/offenses")}>
                     📥 Export Data
                   </button>
-                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded">
+                  <button className="w-full text-left p-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded" onClick={() => navigate("/ai-models")}>
                     ⚙️ Configure Models
                   </button>
                 </div>

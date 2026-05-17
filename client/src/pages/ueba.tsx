@@ -680,7 +680,7 @@ export default function UebaPage() {
                         <h4 className="font-semibold text-sm mb-2 flex items-center gap-2">
                           <Shield className="h-4 w-4 text-cyan-600" />
                           {group.tactic}
-                          <span className="text-xs text-muted-foreground font-normal">({group.detectors.length} detectors)</span>
+                          <span className="text-xs text-muted-foreground font-normal">({group.detectors.length} {group.detectors.length === 1 ? 'detector' : 'detectors'})</span>
                         </h4>
                         <div className="flex flex-wrap gap-2">
                           {group.detectors.map((d: string) => (

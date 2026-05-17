@@ -446,7 +446,14 @@ export default function Integrations() {
                 <Label htmlFor={field}>{field.replace(/([A-Z])/g, ' $1').replace(/^./, str => str.toUpperCase())}</Label>
                 <Input
                   id={field}
-                  type={field.toLowerCase().includes('key') || field.toLowerCase().includes('secret') ? 'password' : 'text'}
+                  type={
+                    field.toLowerCase().includes('apikey') ||
+                    field.toLowerCase().includes('secret') ||
+                    field.toLowerCase().includes('token') ||
+                    field.toLowerCase().includes('password') ||
+                    (field.toLowerCase().includes('key') && !field.toLowerCase().includes('project'))
+                      ? 'password' : 'text'
+                  }
                   value={formData.config[field] || ''}
                   onChange={(e) => setFormData({ 
                     ...formData, 
