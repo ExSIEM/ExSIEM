@@ -470,10 +470,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_cidr", operator: "=", value: netShortcut[1] });
   }
 
-  // user:name
-  const userShortcut = baseSegment.match(/\buser:([^\s()]+)/);
-  if (userShortcut) {
-    filters.push({ field: "user", operator: "=", value: userShortcut[1] });
+  // user:name — supports multiple via OR: user:root OR user:admin → in filter
+  const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
+  if (userShortcutAll.length === 1) {
+    filters.push({ field: "user", operator: "=", value: userShortcutAll[0][1] });
+  } else if (userShortcutAll.length > 1) {
+    const userVals = [...new Set(userShortcutAll.map(m => m[1]))];
+    filters.push({ field: "user", operator: "in", value: userVals.join(",") });
   }
 
   // hostname:name / host:name — search source OR message (security_logs has no hostname column)
@@ -537,8 +540,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "category", operator: "in", value: catVals.join(",") });
   }
 
-  // action:block/allow/deny/permit
-  const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block|allow|deny|permit|drop|pass|reject)\b/gi)];
+  // action:value — broad set of action values used in real security logs
+  const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
   if (actionShortcutAll.length === 1) {
     filters.push({ field: "action", operator: "=", value: actionShortcutAll[0][1] });
   } else if (actionShortcutAll.length > 1) {
@@ -618,6 +621,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const asnShortcut = baseSegment.match(/\basn:(AS\d+)/i);
   if (asnShortcut) {
     filters.push({ field: "message", operator: "contains", value: asnShortcut[1].toUpperCase() });
+  }
+
+  // storageTier:hot/warm/cold — direct field filter on storage_tier column
+  const storageTierShortcut = baseSegment.match(/\bstorageTier:(hot|warm|cold)\b/i);
+  if (storageTierShortcut) {
+    filters.push({ field: "storageTier", operator: "=", value: storageTierShortcut[1].toLowerCase() });
   }
 
   // tag:value — category or message contains tag
@@ -907,6 +916,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bfilepath:\S+/gi, "")
     .replace(/\blogontype:\d+/gi, "")
     .replace(/\basn:AS\d+/gi, "")
+    .replace(/\bstorageTier:\S+/gi, "")
     .replace(/\btag:\S+/gi, "")
     .replace(/\brule:\S+/gi, "")
     .replace(/\bcountry:\S+/gi, "")
