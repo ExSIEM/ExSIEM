@@ -1279,9 +1279,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }
         break;
       }
-      // transaction by <field> [maxspan=5m] [maxevents=100]
+      // transaction [by] <field> [maxspan=5m] [maxevents=100]
       case "transaction": {
-        const byM = seg.match(/by\s+(\w+)/i);
+        // Accept both "transaction by source" and "transaction source" (without by)
+        const byM = seg.match(/\bby\s+(\w+)/i) || seg.match(/^transaction\s+(\w+)(?:\s|$)/i);
         const spanM = seg.match(/maxspan=(\d+)(s|m|h|d)/i);
         const evM = seg.match(/maxevents=(\d+)/i);
         const spanMs = spanM
@@ -3154,6 +3155,11 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
       source: "makeresults",
       message: `Synthetic row ${i + 1}`,
     }));
+    // Apply eval/rename/fillnull/replace on synthetic rows (they bypass applyPostProcessing above)
+    const syntheticPipes = pipes.filter(p =>
+      ["eval", "rename", "fillnull", "replace", "coalesce", "addtotals", "table", "fields"].includes(p.type as string)
+    );
+    if (syntheticPipes.length > 0) result = applyPostProcessing(result, syntheticPipes);
   }
 
   // multisort — sort by multiple fields

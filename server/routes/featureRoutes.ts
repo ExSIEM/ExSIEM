@@ -789,14 +789,37 @@ router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsola
 
 import { executeExQL, EXQL_SYNTAX_HELP } from "../exqlEngine";
 
+// Inject timeRange and limit body params into the ExQL query text if not already present
+function enrichExQLQuery(query: string, timeRange?: string, limit?: number): string {
+  let q = query.trim();
+  // Inject time range if not already in query
+  const hasTimeExpr = /\b(last\s+\d+|today|yesterday|this\s+week|this\s+month|after\s+\d{4}|before\s+\d{4})\b/i.test(q);
+  if (!hasTimeExpr && timeRange && /^\d+[hdmws]$/.test(timeRange)) {
+    const pipeIdx = q.indexOf("|");
+    const timeToken = `last ${timeRange}`;
+    if (pipeIdx >= 0) {
+      q = q.slice(0, pipeIdx).trimEnd() + " " + timeToken + " " + q.slice(pipeIdx);
+    } else {
+      q = q + " " + timeToken;
+    }
+  }
+  // Inject limit as head pipe if not already present
+  const hasHead = /\|\s*(?:head|tail|limit)\s+\d+/i.test(q);
+  if (!hasHead && limit && Number.isInteger(limit) && limit > 0 && limit <= 10000) {
+    q = q.trimEnd() + " | head " + limit;
+  }
+  return q;
+}
+
 router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const { query, offset } = req.body;
+    const { query, offset, timeRange, limit } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
-    const result = await executeExQL(query, tenantId, offset ? Math.max(0, Number(offset)) : 0);
-    res.json(result);
+    const enriched = enrichExQLQuery(query, timeRange, limit ? Number(limit) : undefined);
+    const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
     res.status(500).json({ error: "ExQL execution failed" });
   }
@@ -807,10 +830,11 @@ router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: R
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
-    const { query, offset } = req.body;
+    const { query, offset, timeRange, limit } = req.body;
     if (!query || typeof query !== "string") return res.status(400).json({ error: "Query required" });
-    const result = await executeExQL(query, tenantId, offset ? Math.max(0, Number(offset)) : 0);
-    res.json(result);
+    const enriched = enrichExQLQuery(query, timeRange, limit ? Number(limit) : undefined);
+    const result = await executeExQL(enriched, tenantId, offset ? Math.max(0, Number(offset)) : 0);
+    res.json({ ...result, query: result.query || enriched });
   } catch (error: any) {
     res.status(500).json({ error: "ExQL execution failed" });
   }
