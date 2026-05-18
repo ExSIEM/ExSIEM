@@ -3188,7 +3188,20 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           "concat", "concatv", "replace_str", "round", "abs", "pow", "floor", "ceil", "log",
           "sqrt", "now", "coalesce", "mvcount", "tonumber", "tostring", "strftime", "toepoch",
           "fromepoch", "to_epoch", "from_epoch", "epoch", "age_hours", "age_days", "true", "false",
-          "null", "and", "or", "not", "in"]);
+          "null", "and", "or", "not", "in",
+          // Type-check functions
+          "isnull", "is_null", "isnotnull", "is_not_null", "isnum", "isstr", "isbool", "isnumber",
+          // Network/CIDR functions
+          "cidrmatch", "cidr_match",
+          // String/format functions
+          "urlencode", "urldecode", "base64encode", "base64decode", "md5", "sha1", "sha256",
+          // Math functions
+          "mod", "min", "max", "random", "log2", "exp", "trunc", "sign",
+          // Date functions
+          "dateadd", "datediff", "strptime", "date",
+          // Misc eval functions
+          "mvexpand", "mvindex", "mvjoin", "mvsort", "mvfilter", "mvfind",
+          "typeof", "typeof_str", "match", "like", "exact", "true_fn", "false_fn"]);
         const referencesUnknownField = exprTokens.some(t => !knownFns.has(t) && !rawFields.has(t) && isNaN(Number(t)));
         if (referencesUnknownField) continue; // defer to post-stats eval section
         preAppliedPipes.add(pipe);
