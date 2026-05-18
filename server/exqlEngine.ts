@@ -2362,10 +2362,12 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         const inMemStatsPipeAhead = aggPipe && (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField) ||
           (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))));
         const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
+        // Non-DB dedup field (computed by eval) needs a larger pool to cover rare values
+        const dedupIsComputedField = dedupPipeAhead && !SECURITY_LOG_DB_FIELDS.has(dedupPipeAhead.args.field);
         // multistats needs a much larger pool to get representative counts across the dataset
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(requestedLimit * 100, 5000))
-          : inMemStatsPipeAhead
+          : inMemStatsPipeAhead || dedupIsComputedField
             ? Math.min(50000, Math.max(requestedLimit * 50, 10000))
           : needsPool
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
@@ -2869,16 +2871,20 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   let result = rows;
 
-  // dedup
+  // dedup — only run here if the dedup field already exists in rows (i.e. not computed by eval later)
   const dedupPipe = pipes.find(p => p.type === "dedup");
-  if (dedupPipe) {
+  const applyDedup = (rows: any[]) => {
     const seen = new Set<string>();
-    result = result.filter(r => {
-      const key = String(r[dedupPipe.args.field] ?? "");
+    return rows.filter(r => {
+      const key = String(r[dedupPipe!.args.field] ?? "");
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
+  };
+  const dedupFieldExistsNow = dedupPipe && (result.length === 0 || dedupPipe.args.field in result[0]);
+  if (dedupPipe && dedupFieldExistsNow) {
+    result = applyDedup(result);
   }
 
   // If a stats pipe will aggregate in-memory, pre-apply eval+bin so computed fields exist for grouping.
@@ -2989,6 +2995,11 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
         }));
       }
     }
+  }
+
+  // deferred dedup — for fields created by eval that didn't exist before eval ran
+  if (dedupPipe && !dedupFieldExistsNow) {
+    result = applyDedup(result);
   }
 
   // fillnull
