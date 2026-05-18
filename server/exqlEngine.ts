@@ -2804,6 +2804,41 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             rows = rows.slice(0, Math.min(requestedLimit, 500));
           }
         }
+        // In-memory aggregation for skipDbAgg without ioclookup (e.g. bin+top, bin+stats)
+        // applyPostProcessing handles "stats" in-memory, but not top/count/rare.
+        // When skipDbAgg=true and aggPipe is top/count/rare, aggregate here.
+        if (skipDbAgg && aggPipe && !iocPipeAhead && (aggPipe.type === "top" || aggPipe.type === "count" || aggPipe.type === "rare")) {
+          const fn: string = (aggPipe.args.fn || "count").toLowerCase();
+          const fnField: string | undefined = aggPipe.args.fnField;
+          const byField = aggPipe.args.field || (Array.isArray(aggPipe.args.byFields) ? aggPipe.args.byFields[0] : null);
+          const aggLabel = fnField ? `${fn}_${fnField}` : "count";
+          if (byField) {
+            const groups = new Map<string, any[]>();
+            for (const r of rows) {
+              const key = String(r[byField] ?? "__null__");
+              const arr = groups.get(key) ?? [];
+              arr.push(r);
+              groups.set(key, arr);
+            }
+            const isRareSort = aggPipe.type === "rare";
+            rows = [...groups.entries()].map(([k, g]) => {
+              const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+              let aggVal: number;
+              switch (fn) {
+                case "avg": aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
+                case "sum": aggVal = vals.reduce((a, b) => a + b, 0); break;
+                case "min": aggVal = vals.length ? Math.min(...vals) : 0; break;
+                case "max": aggVal = vals.length ? Math.max(...vals) : 0; break;
+                default: aggVal = g.length; break;
+              }
+              return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
+            }).sort((a, b) => isRareSort ? a[aggLabel] - b[aggLabel] : b[aggLabel] - a[aggLabel]);
+          } else {
+            rows = [{ [aggLabel]: rows.length }];
+          }
+          totalCount = rows.length;
+          rows = rows.slice(0, aggPipe.args.n || requestedLimit);
+        }
         // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
         for (const pipe of parsed.pipes) {
           if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
