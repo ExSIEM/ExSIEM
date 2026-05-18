@@ -1099,29 +1099,34 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           break;
         }
 
-        // Paren-aware AND split first (higher precedence): (A OR B) AND C
+        // Split OR first (lower precedence) so "A AND B OR C" parses as "(A AND B) OR C"
+        // Each OR-part may itself be an AND group (e.g. "(A AND B) OR C" or "A AND B OR C")
+        const topOrParts = parenAwareSplit(body, "OR");
+        if (topOrParts.length > 1) {
+          const orGroups: Filter[][] = [];
+          for (const orPart of topOrParts) {
+            const inner = orPart.trim().replace(/^\(|\)$/g, "").trim();
+            const andSubParts = parenAwareSplit(inner, "AND");
+            if (andSubParts.length > 1) {
+              const andFilters = andSubParts.map(p => parseWhereClause(p.trim())).filter(Boolean) as Filter[];
+              if (andFilters.length > 0) orGroups.push(andFilters);
+            } else {
+              const f = parseWhereClause(inner);
+              if (f) orGroups.push([f]);
+            }
+          }
+          if (orGroups.length > 0) { pipes.push({ type: "where_or", args: { orGroups } }); break; }
+        }
+
+        // No top-level OR — split on AND (all AND semantics, each becomes a separate where pipe)
         const andParts = parenAwareSplit(body, "AND");
         if (andParts.length > 1) {
           for (const part of andParts) {
             const inner = part.trim().replace(/^\(|\)$/g, "").trim();
-            // Check if the inner part is itself an OR group
-            const orParts = parenAwareSplit(inner, "OR");
-            if (orParts.length > 1) {
-              const orFilters = orParts.map(p => parseWhereClause(p)).filter(Boolean) as Filter[];
-              if (orFilters.length > 0) pipes.push({ type: "where_or", args: { filters: orFilters } });
-            } else {
-              const f = parseWhereClause(inner);
-              if (f) pipes.push({ type: "where", args: f });
-            }
+            const f = parseWhereClause(inner);
+            if (f) pipes.push({ type: "where", args: f });
           }
           break;
-        }
-
-        // Top-level OR (no AND at top level): where A OR B OR C
-        const orParts = parenAwareSplit(body, "OR");
-        if (orParts.length > 1) {
-          const orFilters = orParts.map(p => parseWhereClause(p)).filter(Boolean) as Filter[];
-          if (orFilters.length > 0) { pipes.push({ type: "where_or", args: { filters: orFilters } }); break; }
         }
 
         // Single clause
@@ -1228,9 +1233,28 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "eval": {
-        const evalMatch = seg.match(/eval\s+(\w+)\s*=\s*(.+)/i);
-        if (evalMatch) {
-          pipes.push({ type: "eval", args: { name: evalMatch[1], expression: evalMatch[2].trim() } });
+        // Support multi-assignment: | eval a = expr1, b = expr2, c = expr3
+        // Split on ", word =" boundaries (outside parentheses) to find each assignment.
+        const evalBody = seg.replace(/^eval\s+/i, "");
+        // Paren-aware split on ", identifier =" boundaries
+        const evalAssignments: string[] = [];
+        let depth = 0, start = 0;
+        for (let i = 0; i < evalBody.length; i++) {
+          if (evalBody[i] === "(") { depth++; continue; }
+          if (evalBody[i] === ")") { depth--; continue; }
+          if (depth === 0 && evalBody[i] === "," && i > 0) {
+            // Peek ahead: is the next non-space a word followed by " ="?
+            const ahead = evalBody.slice(i + 1).trimStart();
+            if (/^\w+\s*=/.test(ahead)) {
+              evalAssignments.push(evalBody.slice(start, i).trim());
+              start = i + 1;
+            }
+          }
+        }
+        evalAssignments.push(evalBody.slice(start).trim());
+        for (const assignment of evalAssignments) {
+          const m = assignment.match(/^(\w+)\s*=\s*(.+)/i);
+          if (m) pipes.push({ type: "eval", args: { name: m[1], expression: m[2].trim() } });
         }
         break;
       }
@@ -2503,11 +2527,14 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
               conditions.push(buildCondition(securityLogs, f));
             }
           } else if (pipe.type === "where_or") {
-            const orFilters = (pipe.args.filters as Filter[]).map(normalizeSecLogFilter);
-            const orConditions = orFilters
-              .filter(f => !IOC_VIRTUAL_FIELDS.has(f.field) && (SECURITY_LOG_DB_FIELDS.has(f.field) || f.field.startsWith("np.") || f.field.startsWith("rp.")))
-              .map(f => buildCondition(securityLogs, f));
-            if (orConditions.length > 0) conditions.push(orConditions.length === 1 ? orConditions[0] : or(...orConditions));
+            const orGroups = (pipe.args.orGroups as Filter[][]);
+            const ors = orGroups.map(group => {
+              const andConds = group.map(normalizeSecLogFilter)
+                .filter(f => !IOC_VIRTUAL_FIELDS.has(f.field) && (SECURITY_LOG_DB_FIELDS.has(f.field) || f.field.startsWith("np.") || f.field.startsWith("rp.")))
+                .map(f => buildCondition(securityLogs, f));
+              return andConds.length === 1 ? andConds[0] : andConds.length > 1 ? and(...andConds) : undefined;
+            }).filter(Boolean);
+            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
           }
         }
 
@@ -2758,7 +2785,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         for (const p of parsed.pipes) {
           if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter));
           else if (p.type === "where_or") {
-            const ors = (p.args.filters as Filter[]).map(f => buildAlertCondition(f));
+            const orGroups = (p.args.orGroups as Filter[][]);
+            const ors = orGroups.map(group => {
+              const andConds = group.map(f => buildAlertCondition(f));
+              return andConds.length === 1 ? andConds[0] : and(...andConds);
+            });
             if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
           }
         }
@@ -2783,7 +2814,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         for (const p of parsed.pipes) {
           if (p.type === "where_or") {
-            const ors = (p.args.filters as Filter[]).map(f => buildCondition(offenses, f));
+            const orGroups = (p.args.orGroups as Filter[][]);
+            const ors = orGroups.map(group => {
+              const andConds = group.map(f => buildCondition(offenses, f));
+              return andConds.length === 1 ? andConds[0] : and(...andConds);
+            });
             if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
           }
         }
@@ -3417,7 +3452,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     }
   }
 
-  // Post-eval where: apply where pipes for fields added by post-stats eval (not applied pre-stats).
+  // Post-eval where: apply where/where_or pipes for fields added by post-stats eval (not applied pre-stats).
   // Only for fields NOT in the original rows (i.e. fields added by eval after stats).
   // Skip fields handled by lateWheres (those reference eventstats-produced fields).
   // Example: | stats count by level | eval pct = count * 100 | where pct > 0
@@ -3430,6 +3465,18 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       if (originalRowFields.has(effectiveField) || lateWhereFields.has(effectiveField)) continue;
       if (result.length > 0 && effectiveField in result[0]) {
         result = result.filter(r => applyInMemoryFilter(r, f));
+      }
+    } else if (pipe.type === "where_or") {
+      const orGroups = (pipe.args.orGroups as Filter[][]);
+      // Only apply in-memory if any group references a non-original, non-lateWhere field
+      const hasComputedField = orGroups.some(group => group.some(f => {
+        const ef = (f.rawField && result.length > 0 && f.rawField in result[0]) ? f.rawField : f.field;
+        return !originalRowFields.has(ef) && !lateWhereFields.has(ef);
+      }));
+      if (hasComputedField && result.length > 0) {
+        result = result.filter(r => orGroups.some(group =>
+          group.every(f => applyInMemoryFilter(r, f))
+        ));
       }
     }
   }
@@ -4022,7 +4069,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     }
   }
 
-  // Post-transform where: apply any where pipes for fields added by rex/extract/streamstats/join
+  // Post-transform where: apply any where/where_or pipes for fields added by rex/extract/streamstats/join
   // that were not applied in the pre-stats or post-eval-where sections.
   // Runs last to catch fields created by transforms that execute after the post-eval-where section.
   if (result.length > 0) {
@@ -4037,6 +4084,17 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         // AND the effective field EXISTS in the transformed result
         if (!originalRowFields.has(effectiveField) && !lateWhereFields.has(effectiveField) && transformedFields.has(effectiveField)) {
           result = result.filter(r => applyInMemoryFilter(r, f));
+        }
+      } else if (pipe.type === "where_or") {
+        const orGroups = (pipe.args.orGroups as Filter[][]);
+        const hasTransformedField = orGroups.some(group => group.some(f => {
+          const ef = (f.rawField && transformedFields.has(f.rawField)) ? f.rawField : f.field;
+          return !originalRowFields.has(ef) && !lateWhereFields.has(ef) && transformedFields.has(ef);
+        }));
+        if (hasTransformedField) {
+          result = result.filter(r => orGroups.some(group =>
+            group.every(f => applyInMemoryFilter(r, f))
+          ));
         }
       }
     }
@@ -4248,11 +4306,17 @@ class ExprParser {
     while (this.peek() === '+' || this.peek() === '-') {
       const op = this.consume()!;
       const right = this.parseMulDiv(row);
-      if (typeof left === 'string' || typeof right === 'string') {
-        left = op === '+' ? String(left ?? '') + String(right ?? '') : left;
+      // If both are numeric (or numeric strings), use arithmetic; + on strings concatenates
+      const lNum = Number(left), rNum = Number(right);
+      const bothNumeric = !isNaN(lNum) && left !== '' && left !== null
+                       && !isNaN(rNum) && right !== '' && right !== null;
+      if (bothNumeric) {
+        left = op === '+' ? lNum + rNum : lNum - rNum;
+      } else if (op === '+') {
+        left = String(left ?? '') + String(right ?? '');
       } else {
-        left = op === '+' ? (Number(left) || 0) + (Number(right) || 0)
-                          : (Number(left) || 0) - (Number(right) || 0);
+        // subtraction from non-numeric string: attempt numeric coercion
+        left = (Number(left) || 0) - (Number(right) || 0);
       }
     }
     return left;
@@ -4747,7 +4811,11 @@ async function applyIOCLookup(rows: any[], field: string, tenantId: string): Pro
 function applyWhereOr(pipes: Pipe[], table: any, conditions: any[]): void {
   for (const p of pipes) {
     if (p.type === "where_or") {
-      const ors = (p.args.filters as Filter[]).map(f => buildCondition(table, f));
+      const orGroups = (p.args.orGroups as Filter[][]);
+      const ors = orGroups.map(group => {
+        const andConds = group.map(f => buildCondition(table, f));
+        return andConds.length === 1 ? andConds[0] : and(...andConds);
+      });
       if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
     }
   }
@@ -4968,7 +5036,14 @@ async function executeAggregation(
     }
     const [result] = await db.select({ value: aggExpr2 }).from(table).where(where);
     const val = result?.value ?? 0;
-    return { success: true, query, rows: [{ [alias]: val }], totalCount: 1, executionMs: Date.now() - t0, columns: [alias] };
+    let totalOnlyRows: any[] = [{ [alias]: val }];
+    if (allPipes) {
+      const postPipes = allPipes.filter(p =>
+        ["eval", "rename", "replace", "coalesce", "addtotals", "fillnull", "transpose", "format", "table", "fields"].includes(p.type as string)
+      );
+      if (postPipes.length > 0) totalOnlyRows = applyPostProcessing(totalOnlyRows, postPipes);
+    }
+    return { success: true, query, rows: totalOnlyRows, totalCount: totalOnlyRows.length, executionMs: Date.now() - t0, columns: totalOnlyRows.length > 0 ? Object.keys(totalOnlyRows[0]) : [alias] };
   }
   // Support multi-field GROUP BY: parse byFields array (from parser) or fall back to single field
   const rawByFields: string[] = Array.isArray(pipe.args.byFields) && pipe.args.byFields.length > 0
