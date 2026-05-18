@@ -873,6 +873,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // ── Keyword search (OR / AND) ──
+  // Quoted phrases: if the entire base segment is a quoted phrase (e.g. "failed login"),
+  // extract it directly as a message:contains filter — bypassing word-list security-term strips.
+  const fullQuoteMatch = baseSegment.trim().match(/^["'](.+?)["']$/);
+  if (fullQuoteMatch && !filters.some(f => f.field === "message")) {
+    filters.push({ field: "message", operator: "contains", value: fullQuoteMatch[1] });
+  }
   const keywordPart = baseSegment
     // strip field=value / field op value patterns first — before word-level strips eat the value token
     .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
@@ -984,15 +990,20 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/[()]/g, "")
     .trim();
 
-  if (keywordPart.length > 1) {
-    if (/\bOR\b/i.test(keywordPart)) {
-      const terms = keywordPart.split(/\s+OR\s+/i).map(t => t.trim()).filter(Boolean);
+  // Strip surrounding quotes from keyword part (quoted phrase search → contains exact phrase)
+  const stripKwQuotes = (s: string) => s.replace(/^["'](.+?)["']$/, "$1").trim();
+  // Strip any leftover bare quote characters (e.g. "" after word-list stripped content from "failed")
+  const cleanKw = keywordPart.replace(/^["']+|["']+$/g, "").trim();
+  // Skip keyword filter if fullQuoteMatch already handled a quoted phrase filter
+  if (cleanKw.length > 1 && !fullQuoteMatch) {
+    if (/\bOR\b/i.test(cleanKw)) {
+      const terms = cleanKw.split(/\s+OR\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
       filters.push({ field: "message", operator: "in", value: terms.join("|") });
-    } else if (/\bAND\b/i.test(keywordPart)) {
-      const terms = keywordPart.split(/\s+AND\s+/i).map(t => t.trim()).filter(Boolean);
+    } else if (/\bAND\b/i.test(cleanKw)) {
+      const terms = cleanKw.split(/\s+AND\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
       for (const term of terms) filters.push({ field: "message", operator: "contains", value: term });
     } else {
-      filters.push({ field: "message", operator: "contains", value: keywordPart });
+      filters.push({ field: "message", operator: "contains", value: stripKwQuotes(cleanKw) });
     }
   }
 
