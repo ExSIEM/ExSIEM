@@ -1023,10 +1023,18 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "fillnull": {
-        // fillnull value=0  OR  fillnull 0
-        const valMatch = seg.match(/fillnull\s+(?:value=)?(.+)/i);
-        const fillValue = valMatch?.[1]?.replace(/^["']|["']$/g, "") ?? "";
-        pipes.push({ type: "fillnull", args: { value: fillValue } });
+        // fillnull value=X             → fill all null fields with X
+        // fillnull field1 field2 value=X → fill only those fields with X
+        // fillnull 0                   → fill all null fields with 0
+        const valEqMatch = seg.match(/\bvalue=([^\s]+)/i);
+        const fillValue = valEqMatch
+          ? valEqMatch[1].replace(/^["']|["']$/g, "")
+          : seg.replace(/^fillnull\s+/i, "").trim().replace(/^["']|["']$/g, "");
+        const fieldsPart = valEqMatch
+          ? seg.replace(/^fillnull\s+/i, "").replace(/\bvalue=[^\s]+/i, "").trim()
+          : "";
+        const specificFields = fieldsPart ? fieldsPart.split(/\s+/).filter(Boolean) : [];
+        pipes.push({ type: "fillnull", args: { value: fillValue, fields: specificFields } });
         break;
       }
       case "fields": {
@@ -1186,10 +1194,21 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // replace field pattern=regex replacement=str [as name]
       // OR: replace "old" with "new" in field
+      // OR: replace field s/pattern/replacement/[flags]  (sed-style)
       case "replace": {
-        const replaceMatch = seg.match(/replace\s+(\w+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
-          || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+(\w+)/i);
-        if (replaceMatch) {
+        const sedMatch = seg.match(/replace\s+(\w+)\s+s\/([^\/]+)\/([^\/]*)\/([gi]*)?/i);
+        const replaceMatch = !sedMatch && (
+          seg.match(/replace\s+(\w+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
+          || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+(\w+)/i)
+        );
+        if (sedMatch) {
+          pipes.push({ type: "replace", args: {
+            field: normalizeField(sedMatch[1]),
+            pattern: sedMatch[2],
+            replacement: sedMatch[3],
+            as: seg.match(/\bas\s+(\w+)/i)?.[1],
+          }});
+        } else if (replaceMatch) {
           const fieldIdx = seg.includes(" in ") ? 2 : 0;
           const patIdx = fieldIdx === 2 ? 0 : 1;
           const repIdx = fieldIdx === 2 ? 1 : 2;
@@ -2757,8 +2776,13 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   if (fillnullPipe) {
     result = result.map(r => {
       const out = { ...r };
-      for (const key of Object.keys(out)) {
-        if (out[key] === null || out[key] === undefined) out[key] = fillnullPipe.args.value;
+      const targetFields = fillnullPipe.args.fields?.length > 0
+        ? fillnullPipe.args.fields
+        : Object.keys(out);
+      for (const key of targetFields) {
+        if (out[key] === null || out[key] === undefined || out[key] === "") {
+          out[key] = fillnullPipe.args.value;
+        }
       }
       return out;
     });
