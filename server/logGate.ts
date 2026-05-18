@@ -66,7 +66,8 @@ const NOISE_PATTERNS: RegExp[] = [
 // ── Layer 3: Security scoring ─────────────────────────────────────────────────
 
 const SCORE_POSITIVE: [RegExp, number][] = [
-  [/\bfail(?:ed|ure)?\b|\bdenied?\b|\bblocked?\b|\brejected?\b/i,                   2],
+  // Fixed: deny/block/reject patterns now correctly match base forms AND past tense
+  [/\bfail(?:ed|ure)?\b|\bden(?:y|ied?)\b|\bblock(?:ed)?\b|\breject(?:ed)?\b/i,      2],
   [/\bunauthori[sz]ed\b|\binvalid\s+(?:user|password|token|credential|key)\b/i,      3],
   [/\bbrute[\s_-]?force\b|\bpassword\s+spray\b|\bdictionary\s+attack\b/i,            4],
   [/\bexploit\b|\bmalware\b|\bransomware\b|\bbackdoor\b|\btrojan\b|\bworm\b/i,       5],
@@ -75,7 +76,8 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   // Raw reverse-shell indicators (bash TCP redirect, mkfifo, netcat bind)
   [/\/dev\/tcp\/|\/dev\/udp\/|\bmkfifo\b|\bnc\s+-[elp]\b|\bbash\s+-i\s+>&/i,         5],
   [/\bprivilege\s+escalat|\bsuid\s+bit\b|\bchmod\s+[u+]s\b|\bsudo\s+-i\b/i,         3],
-  [/\broot\s+login\b|\bsu\s+-\s*$|\bsudo\s+su\b|\bsudoers\b/i,                      3],
+  // Fixed: root login pattern now matches even with words between "root" and "login"
+  [/\broot\b[\w\s]*\blogin\b|\bsu\s+-\s*$|\bsudo\s+su\b|\bsudoers\b/i,              3],
   [/\bcve-\d{4}-\d{4,}\b/i,                                                          4],
   [/\bport\s*scan\b|\bnmap\b|\bmasscan\b|\bnetwork\s+scan\b/i,                       3],
   [/\bphish(?:ing)?\b|\bspam\b|\bmalicious\s+url\b|\bblacklisted?\b/i,               3],
@@ -96,6 +98,38 @@ const SCORE_POSITIVE: [RegExp, number][] = [
   // Lockbit, ransomware note, and encryption indicators
   [/\blockbit\b|\bwannacry\b|\bpetya\b|\bryuk\b|\bconti\b|\bblackcat\b|\brevil\b/i,  5],
   [/files?\s+encrypted\b|\bransom\s+note\b|\.locky\b|\.crypt\b/i,                    5],
+  // Cloud/identity security: MFA bypass, unusual location, account takeover indicators
+  [/\bmfa[=_\s](?:false|bypass|disabled|off)\b|\bmulti.factor.*(?:bypass|fail)\b/i,  3],
+  [/\bunusual\s+(?:location|country|ip|device|time)\b/i,                             2],
+  [/\baccount\s+(?:lockout|lock(?:ed)?|comprom|takeover|hijack)\b/i,                 3],
+  [/\bprivilege[d\s]+account\b|\broot\s+account\b|\badmin\s+account\b/i,             2],
+  // Network security: firewall block/deny actions
+  [/\baction\s*=\s*(?:block|deny|drop|reject)\b|\brule.*(?:block|deny|drop)\b/i,     2],
+  // Suricata/Snort Emerging Threats (ET) rules — all are curated security detections
+  [/\bET\s+(?:SCAN|EXPLOIT|TROJAN|MALWARE|ATTACK|WEB_SERVER|POLICY|INFO|HUNTING)\b/i, 3],
+  [/\bSNORT\s+ALERT\b|\bSuricata\s+Alert\b|\balert\s+(?:sid|gid):\s*\d+/i,           3],
+  // Windows security-critical event IDs (auth, privilege, account, service, process)
+  [/\bEventCode[=:]\s*(?:4625|4648|4672|4688|4697|4724|4728|4732|4740|4756|4768|4769|4771|4776|7045|7036)\b/i, 3],
+  [/\bEventID[=:]\s*(?:4625|4648|4672|4688|4697|4724|4728|4732|4740|4756|4768|4769|4771|4776|7045|7036)\b/i, 3],
+  // Successful privileged auth is forensically important (audit trail)
+  [/\bAccepted\s+(?:publickey|password|keyboard-interactive)\b.*\b(?:root|admin|svc|service|sudo)\b/i, 2],
+  // DGA / DNS beaconing indicators
+  [/\bNXDomain\b.*(?:count=\d{2,}|dga|beacon|random|generated)/i,                    3],
+  [/\bdga-|beaconing\b|\bdns.*(?:tunnel|exfil)\b/i,                                   4],
+  // Endpoint detection platform categories
+  [/\bquarantined\b|\bisolated\b|\bremediated\b/i,                                    3],
+  [/\bPowerShell.*-[Ee]nc(?:oded(?:Command)?)?\b|\bWMIC\s+(?:process|shadow)\b/i,     4],
+  // IOC and threat intelligence matches
+  [/\bIOC\s+match\b|\bmalicious\s+(?:hash|sha256|md5|sha1|ip|domain|url)\b/i,         4],
+  [/\bthreat[\s_-]intel(?:ligence)?\b|\bindicator\s+of\s+compromise\b/i,              3],
+  [/\bsha256=[a-f0-9]{6,}\b|\bmd5=[a-f0-9]{6,}\b|\bsha1=[a-f0-9]{6,}\b/i,            2],
+  // Cloud security platform alerts (GuardDuty, Sentinel, Defender, etc.)
+  [/\bGuardDuty\b|\bSentinel\s+Alert\b|\bDefender\s+for\b|\bCloud\s+SIEM\b/i,         3],
+  [/\bImpossible\s+travel\b|\banomalous\s+sign-?in\b|\bsuspicious\s+sign-?in\b/i,     4],
+  [/\bTorIPCaller\b|\bTor\s+exit\s+node\b|\bmalicious\s+IP\b/i,                       4],
+  // Generic "malicious" and "detection" keywords from security tools
+  [/\bmalicious\b/i,                                                                   2],
+  [/\bdetection\s+(?:rule|alert|triggered)\b|\bsecurity\s+(?:alert|event|incident)\b/i, 2],
 ];
 
 const SCORE_NEGATIVE: [RegExp, number][] = [
@@ -448,15 +482,23 @@ export async function gateLog(
   const parsed = parseLogLine(text);
 
   if (parsed) {
-    const score = scoreSecurityRelevance(parsed.message || text, parsed.level, parsed.category);
+    // If parser assigned a generic category/level, prefer caller-supplied values
+    // (caller knows the source type; parser only sees log text)
+    const GENERIC_CATS = new Set(['raw', 'unknown', 'generic', 'other']);
+    const effectiveCategory = GENERIC_CATS.has(parsed.category) ? (category || parsed.category) : parsed.category;
+    const LEVEL_RANK: Record<string, number> = { error: 3, warn: 2, info: 1, debug: 0 };
+    const effectiveLevel = (LEVEL_RANK[parsed.level] ?? 1) >= (LEVEL_RANK[level] ?? 1)
+      ? parsed.level : level;
+    const score = scoreSecurityRelevance(parsed.message || text, effectiveLevel, effectiveCategory);
+
+    const parsedFields = { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, protocol: parsed.protocol, port: parsed.port };
 
     if (score < MIN_SCORE) {
       gateStats.droppedLowScore++;
       return {
         action: 'drop', reason: `low-score:${score}`,
-        level: parsed.level, category: parsed.category, message: parsed.message,
-        parsedFields: { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, protocol: parsed.protocol, port: parsed.port },
-        parserUsed: parsed.parserUsed, isDuplicate: false,
+        level: effectiveLevel, category: effectiveCategory, message: parsed.message,
+        parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false,
       };
     }
 
@@ -465,9 +507,8 @@ export async function gateLog(
       gateStats.droppedDuplicate++;
       return {
         action: 'drop', reason: 'duplicate',
-        level: parsed.level, category: parsed.category, message: parsed.message,
-        parsedFields: { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, protocol: parsed.protocol, port: parsed.port },
-        parserUsed: parsed.parserUsed, isDuplicate: true,
+        level: effectiveLevel, category: effectiveCategory, message: parsed.message,
+        parsedFields, parserUsed: parsed.parserUsed, isDuplicate: true,
       };
     }
 
@@ -475,19 +516,18 @@ export async function gateLog(
     const rateResult = checkSourceRate(source);
     if (rateResult.verdict === 'block') {
       gateStats.droppedRateLimit++;
-      return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: parsed.level, category: parsed.category, message: parsed.message, parsedFields: {}, isDuplicate: false };
+      return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };
     }
     if (score < rateResult.minScore) {
       gateStats.droppedRateLimit++;
-      return { action: 'drop', reason: `rate-tighten:${rateResult.verdict}:score=${score}<${rateResult.minScore}`, level: parsed.level, category: parsed.category, message: parsed.message, parsedFields: {}, isDuplicate: false };
+      return { action: 'drop', reason: `rate-tighten:${rateResult.verdict}:score=${score}<${rateResult.minScore}`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };
     }
 
     gateStats.stored++;
     return {
       action: 'store', reason: `parsed:score=${score}`,
-      level: parsed.level, category: parsed.category, message: parsed.message,
-      parsedFields: { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, protocol: parsed.protocol, port: parsed.port },
-      parserUsed: parsed.parserUsed, isDuplicate: false,
+      level: effectiveLevel, category: effectiveCategory, message: parsed.message,
+      parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false,
     };
   }
 
