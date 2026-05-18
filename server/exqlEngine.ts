@@ -125,7 +125,7 @@ interface ParsedQuery {
 
 interface Filter {
   field: string;
-  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "in_numeric" | "regex"
+  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "regex"
           | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
           | "startswith" | "endswith";
   value: string;
@@ -212,6 +212,35 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       const ms = unit === "h" ? n * 3600000 : unit === "d" ? n * 86400000 : unit === "w" ? n * 604800000 : n * 60000;
       start = new Date(Date.now() - ms);
       cleaned = cleaned.replace(lastMatch[0], "").trim();
+    }
+  }
+
+  // "from YYYY-MM-DD to YYYY-MM-DD" / "from YYYY-MM-DD"
+  if (!start) {
+    const fromToMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    if (fromToMatch) {
+      const ds = new Date(fromToMatch[1].replace(" ", "T"));
+      const de = new Date(fromToMatch[2].replace(" ", "T") + (fromToMatch[2].length === 10 ? "T23:59:59Z" : ""));
+      if (!isNaN(ds.getTime())) start = ds;
+      if (!isNaN(de.getTime())) end = de;
+      cleaned = cleaned.replace(fromToMatch[0], "").trim();
+    } else {
+      const fromMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+      if (fromMatch) {
+        const d = new Date(fromMatch[1].replace(" ", "T"));
+        if (!isNaN(d.getTime())) start = d;
+        cleaned = cleaned.replace(fromMatch[0], "").trim();
+      }
+    }
+  }
+
+  // "since YYYY-MM-DD[T...]"
+  if (!start) {
+    const sinceMatch = cleaned.match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    if (sinceMatch) {
+      const d = new Date(sinceMatch[1].replace(" ", "T"));
+      if (!isNaN(d.getTime())) start = d;
+      cleaned = cleaned.replace(sinceMatch[0], "").trim();
     }
   }
 
@@ -918,7 +947,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           if (bMatch) return { field: normalizeField(bMatch[1]), operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() };
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) return { field: normalizeField(nMatch[1]), operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" };
-          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) return { field: normalizeField(wMatch[1]), operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[4].trim() };
           return null;
         };
@@ -994,7 +1023,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           pipes.push({ type: "where", args: { field: normalizeField(nullMatch[1]), operator: op, value: "" } });
           break;
         }
-        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|in)\s*(['"]?)(.+?)\3\s*$/i);
+        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
         if (whereMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[4].trim() } });
         }
@@ -4097,8 +4126,14 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       return !isNaN(n) && !isNaN(lo) && !isNaN(hi) && n >= lo && n <= hi;
     }
     case "in": {
-      const inVals = cmpStr.split(",").map(s => s.trim().toLowerCase());
+      const raw3 = cmpStr.replace(/^[\[(]|[\])]$/g, "");
+      const inVals = raw3.split(",").map(s => s.trim().replace(/^["']|["']$/g, "").toLowerCase());
       return inVals.includes(rowStr.toLowerCase());
+    }
+    case "not_in": {
+      const raw4 = cmpStr.replace(/^[\[(]|[\])]$/g, "");
+      const notInVals = raw4.split(",").map(s => s.trim().replace(/^["']|["']$/g, "").toLowerCase());
+      return !notInVals.includes(rowStr.toLowerCase());
     }
     case "regex": {
       try { return new RegExp(f.value, "i").test(rowStr); } catch { return false; }
@@ -4272,6 +4307,17 @@ function buildCondition(table: any, filter: Filter): any {
       }
       // String IN: use exact equality OR (safer than ILIKE for enum-like fields)
       return or(...terms.map(term => eq(col, term)));
+    }
+    case "not_in": {
+      const raw2 = filter.value.replace(/^[\[(]|[\])]$/g, "").trim();
+      const sep2 = raw2.includes("|") ? "|" : ",";
+      const terms2 = raw2.split(sep2).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+      if (terms2.length === 0) return sql`1=1`;
+      const nums2 = terms2.map(Number);
+      if (nums2.every(n => !isNaN(n) && isFinite(n))) {
+        return not(inArray(col as any, nums2));
+      }
+      return and(...terms2.map(term => ne(col, term)));
     }
     case "in_numeric": {
       // Exact numeric IN list — for port/numeric fields with OR
