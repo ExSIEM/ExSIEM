@@ -894,8 +894,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     switch (cmd) {
       case "where": {
         // Parse a single where sub-clause → Filter | null
-        const unquote = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
         const parseWhereClause = (clause: string): Filter | null => {
+          // Strip surrounding parens
+          clause = clause.trim();
+          while (clause.startsWith("(") && clause.endsWith(")")) clause = clause.slice(1, -1).trim();
           const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
           if (bMatch) return { field: normalizeField(bMatch[1]), operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() };
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
@@ -903,6 +905,35 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) return { field: normalizeField(wMatch[1]), operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[4].trim() };
           return null;
+        };
+
+        // Paren-aware split: split string by a top-level keyword (AND or OR), respecting nested parens
+        const parenAwareSplit = (s: string, keyword: string): string[] => {
+          const upper = keyword.toUpperCase();
+          const parts: string[] = [];
+          let depth = 0, start = 0, i = 0;
+          while (i < s.length) {
+            if (s[i] === "(") { depth++; i++; continue; }
+            if (s[i] === ")") { depth--; i++; continue; }
+            if (depth === 0) {
+              // Check if s[i..] starts with a word-boundary-delimited keyword
+              const ahead = s.slice(i);
+              const kLen = upper.length;
+              if (
+                ahead.slice(0, kLen).toUpperCase() === upper &&
+                (i === 0 || !/\w/.test(s[i - 1])) &&
+                (i + kLen >= s.length || !/\w/.test(s[i + kLen]))
+              ) {
+                parts.push(s.slice(start, i));
+                start = i + kLen;
+                i = start;
+                continue;
+              }
+            }
+            i++;
+          }
+          parts.push(s.slice(start));
+          return parts.map(p => p.trim()).filter(Boolean);
         };
 
         const body = seg.replace(/^where\s+/i, "");
@@ -915,21 +946,29 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           break;
         }
 
-        // Compound OR: where A OR B
-        if (/\bOR\b/i.test(body)) {
-          const parts2 = body.split(/\bOR\b/i);
-          const orFilters = parts2.map(p => parseWhereClause(p.trim())).filter(Boolean) as Filter[];
-          if (orFilters.length > 0) { pipes.push({ type: "where_or", args: { filters: orFilters } }); break; }
-        }
-
-        // Compound AND: where A AND B — push as separate where pipes (they are ANDed)
-        if (/\bAND\b/i.test(body)) {
-          const parts2 = body.split(/\bAND\b/i);
-          for (const part of parts2) {
-            const f = parseWhereClause(part.trim());
-            if (f) pipes.push({ type: "where", args: f });
+        // Paren-aware AND split first (higher precedence): (A OR B) AND C
+        const andParts = parenAwareSplit(body, "AND");
+        if (andParts.length > 1) {
+          for (const part of andParts) {
+            const inner = part.trim().replace(/^\(|\)$/g, "").trim();
+            // Check if the inner part is itself an OR group
+            const orParts = parenAwareSplit(inner, "OR");
+            if (orParts.length > 1) {
+              const orFilters = orParts.map(p => parseWhereClause(p)).filter(Boolean) as Filter[];
+              if (orFilters.length > 0) pipes.push({ type: "where_or", args: { filters: orFilters } });
+            } else {
+              const f = parseWhereClause(inner);
+              if (f) pipes.push({ type: "where", args: f });
+            }
           }
           break;
+        }
+
+        // Top-level OR (no AND at top level): where A OR B OR C
+        const orParts = parenAwareSplit(body, "OR");
+        if (orParts.length > 1) {
+          const orFilters = orParts.map(p => parseWhereClause(p)).filter(Boolean) as Filter[];
+          if (orFilters.length > 0) { pipes.push({ type: "where_or", args: { filters: orFilters } }); break; }
         }
 
         // Single clause
@@ -1016,9 +1055,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "rename": {
-        const renameMatch = seg.match(/rename\s+(\w+)\s+as\s+(\w+)/i);
-        if (renameMatch) {
-          pipes.push({ type: "eval", args: { name: renameMatch[2], expression: renameMatch[1], rename: true } });
+        // rename f1 as a, f2 as b, ...  (comma-separated pairs)
+        const renamePart = seg.replace(/^rename\s+/i, "");
+        const renamePairs = renamePart.split(/\s*,\s*/);
+        for (const pair of renamePairs) {
+          const m = pair.match(/^(\w+)\s+as\s+(\w+)$/i);
+          if (m) pipes.push({ type: "eval", args: { name: m[2], expression: m[1], rename: true } });
         }
         break;
       }
