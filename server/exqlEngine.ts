@@ -1089,14 +1089,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "extract": {
-        // extract "regex" from field as newField
-        const extractMatch = seg.match(/extract\s+"([^"]+)"\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        // extract "regex" from field as newField   (canonical syntax)
+        // extract field=fieldname "regex"          (SPL-style syntax)
+        const extractMatch = seg.match(/extract\s+"([^"]+)"\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i)
+          || seg.match(/extract\s+field=(\w+)\s+"([^"]+)"(?:\s+as\s+(\w+))?/i);
         if (extractMatch) {
-          pipes.push({ type: "extract", args: {
-            pattern: extractMatch[1],
-            field: normalizeField(extractMatch[2]),
-            as: extractMatch[3] || "extracted",
-          }});
+          // Detect which syntax: canonical has pattern at [1], SPL has field at [1]
+          const isCanonical = seg.match(/extract\s+"[^"]+"\s+from/i);
+          const pattern  = isCanonical ? extractMatch[1] : extractMatch[2];
+          const field    = isCanonical ? normalizeField(extractMatch[2]) : normalizeField(extractMatch[1]);
+          const asName   = extractMatch[3] || "extracted";
+          pipes.push({ type: "extract", args: { pattern, field, as: asName } });
         }
         break;
       }
