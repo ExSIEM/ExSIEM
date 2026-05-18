@@ -3148,6 +3148,10 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
 function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
   let result = rows;
+  // Capture the original row fields at entry so post-eval where only applies to eval-added fields
+  const originalRowFields = rows.length > 0 ? new Set(Object.keys(rows[0])) : new Set<string>();
+  // Build a set of fields referenced by lateWheres so post-eval where doesn't double-apply them
+  const lateWhereFields = lateWheres ? new Set(lateWheres.map(f => f.field)) : new Set<string>();
 
   // dedup — only run here if the dedup field already exists in rows (i.e. not computed by eval later)
   const dedupPipe = pipes.find(p => p.type === "dedup");
@@ -3167,12 +3171,26 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   }
 
   // If a stats pipe will aggregate in-memory, pre-apply eval+bin so computed fields exist for grouping.
+  // Only pre-apply eval pipes whose expression references fields that exist in raw rows
+  // (skip eval pipes that reference stats-produced fields like 'count' which don't exist yet).
   // Track which pipes were pre-applied to skip them in the later eval/bin sections.
   const preAppliedPipes = new Set<Pipe>();
   const hasInMemStats = pipes.some(p => p.type === "stats");
   if (hasInMemStats) {
+    const rawFields = result.length > 0 ? new Set(Object.keys(result[0])) : new Set<string>();
     for (const pipe of pipes) {
       if (pipe.type === "eval") {
+        // Skip if the expression references a field not yet in raw rows (it will be a stats-produced field)
+        // Simple heuristic: if ANY identifier in the expression is NOT in rawFields and NOT a literal/function,
+        // defer this eval pipe to the post-stats phase.
+        const exprTokens = String(pipe.args.expression).match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) || [];
+        const knownFns = new Set(["if", "case", "len", "lower", "upper", "trim", "substr", "split",
+          "concat", "concatv", "replace_str", "round", "abs", "pow", "floor", "ceil", "log",
+          "sqrt", "now", "coalesce", "mvcount", "tonumber", "tostring", "strftime", "toepoch",
+          "fromepoch", "to_epoch", "from_epoch", "epoch", "age_hours", "age_days", "true", "false",
+          "null", "and", "or", "not", "in"]);
+        const referencesUnknownField = exprTokens.some(t => !knownFns.has(t) && !rawFields.has(t) && isNaN(Number(t)));
+        if (referencesUnknownField) continue; // defer to post-stats eval section
         preAppliedPipes.add(pipe);
         if (pipe.args.rename) {
           result = result.map(r => {
@@ -3228,15 +3246,16 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   }
 
   // Apply where pipes that reference eval-computed fields (non-DB fields) BEFORE stats aggregation.
-  // This ensures: eval → where-filter → stats  (correct pipeline order)
-  // DB-field where pipes are applied as SQL conditions; only non-DB field pipes need in-memory handling here.
+  // Track applied pipes so we don't double-apply them in the post-eval where section.
+  const preAppliedWherePipes = new Set<Pipe>();
   if (hasInMemStats) {
     for (const pipe of pipes) {
       if (pipe.type === "where") {
         const f = pipe.args as Filter;
-        // Only apply here if the field was likely added by eval (not a pre-existing row field from DB)
+        // Only apply here if the field exists in the current result rows
         if (result.length > 0 && f.field in result[0]) {
           result = result.filter(r => applyInMemoryFilter(r, f));
+          preAppliedWherePipes.add(pipe);
         }
       }
     }
@@ -3304,6 +3323,21 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           ...r,
           [pipe.args.name]: evalExpression(pipe.args.expression, r),
         }));
+      }
+    }
+  }
+
+  // Post-eval where: apply where pipes for fields added by post-stats eval (not applied pre-stats).
+  // Only for fields NOT in the original rows (i.e. fields added by eval after stats).
+  // Skip fields handled by lateWheres (those reference eventstats-produced fields).
+  // Example: | stats count by level | eval pct = count * 100 | where pct > 0
+  for (const pipe of pipes) {
+    if (pipe.type === "where" && !preAppliedWherePipes.has(pipe)) {
+      const f = pipe.args as Filter;
+      // Skip if this field exists in original rows (handled as DB condition or lateWhere)
+      if (originalRowFields.has(f.field) || lateWhereFields.has(f.field)) continue;
+      if (result.length > 0 && f.field in result[0]) {
+        result = result.filter(r => applyInMemoryFilter(r, f));
       }
     }
   }
