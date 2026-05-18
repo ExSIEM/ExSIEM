@@ -2452,7 +2452,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         // iocPipeAhead must be declared before the aggPipe block since needsInMemAgg uses it
         const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
-        // skipDbAgg is set inside aggPipe block when in-memory aggregation is needed (ioclookup+stats)
+        // skipDbAgg is set when in-memory aggregation is needed (ioclookup+stats, non-DB group fields)
         let skipDbAgg = false;
 
         // Aggregation pipes
@@ -2479,6 +2479,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           }
           // Has non-DB by fields (computed): fetch all matching rows with a cap, then in-memory agg
           // (falls through to regular row fetch path below, where applyPostProcessing handles in-memory stats)
+        }
+        // multistats + ioclookup virtual-where: aggregation must happen after enrichment
+        const preMultistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
+        if (!aggPipe && preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0) {
+          skipDbAgg = true;
         }
 
         // Timechart pipe
@@ -2511,12 +2516,12 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // those filters need to run before aggregation, which requires the full row pool.
         // Also required when ioclookup + iocVirtualWheres precede stats (ioc_match filter runs
         // after ioclookup enrichment, so stats must aggregate the enriched/filtered result in-memory).
-        const inMemStatsPipeAhead = aggPipe && (
+        const inMemStatsPipeAhead = (aggPipe && (
           (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField)) ||
           (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))) ||
           computedWheres.length > 0 ||
           !!(iocPipeAhead && iocVirtualWheres.length > 0)
-        );
+        )) || !!(preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0);
         const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
         // Non-DB dedup field (computed by eval) needs a larger pool to cover rare values
         const dedupIsComputedField = dedupPipeAhead && !SECURITY_LOG_DB_FIELDS.has(dedupPipeAhead.args.field);
@@ -2561,10 +2566,13 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // Add computed 'severity' field (security_logs stores level not severity)
         const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
         rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
-        // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it
+        // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it.
+        // Also skip stats/multistats when ioclookup+skipDbAgg: aggregation runs after ioclookup enrichment.
         const pipesForProcessing = (dedupPipeAhead && dedupIsDbField)
-          ? parsed.pipes.filter(p => p !== dedupPipeAhead)
-          : parsed.pipes;
+          ? parsed.pipes.filter(p => p !== dedupPipeAhead && !(iocPipeAhead && skipDbAgg && (p === aggPipe || (p.type as string) === "multistats")))
+          : (iocPipeAhead && skipDbAgg)
+            ? parsed.pipes.filter(p => p !== aggPipe && (p.type as string) !== "multistats")
+            : parsed.pipes;
         // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
         const lateComputedWheres = computedWheres.filter(f => computedFieldNames.has(f.value));
         const earlyComputedWheres = computedWheres.filter(f => !computedFieldNames.has(f.value));
@@ -2595,9 +2603,12 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         }
         // After post-processing (dedup/transaction/computed-where/stats), trim to requested head/tail limit.
         // Skip trim when skipDbAgg (ioclookup+stats): all rows are needed for post-ioclookup aggregation.
+        // When both head AND tail pipes are present, the sequential head/tail loop below handles both;
+        // only use tail-from-end here when tail is the ONLY slice pipe.
         if (!skipDbAgg && (dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && rows.length > requestedLimit) {
-          const tailPipeDedup = parsed.pipes.find(p => p.type === "tail");
-          if (tailPipeDedup) {
+          const hasHeadPipe = parsed.pipes.some(p => p.type === "head");
+          const hasTailPipe = parsed.pipes.some(p => p.type === "tail");
+          if (hasTailPipe && !hasHeadPipe) {
             rows = rows.slice(Math.max(0, rows.length - requestedLimit));
           } else {
             rows = rows.slice(0, requestedLimit);
@@ -2611,30 +2622,61 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             rows = rows.filter(r => iocVirtualWheres.every(f => applyInMemoryFilter(r, f)));
             totalCount = rows.length;
           }
-          // If stats/count aggregation was deferred (skipDbAgg), apply it now after enrichment
-          if (skipDbAgg && aggPipe) {
-            const byField = aggPipe.args.field || (Array.isArray(aggPipe.args.byFields) ? aggPipe.args.byFields[0] : null);
-            if (byField) {
-              const groups = new Map<string, any[]>();
-              for (const r of rows) {
-                const key = String(r[byField] ?? "__null__");
-                const arr = groups.get(key) ?? [];
-                arr.push(r);
-                groups.set(key, arr);
-              }
-              rows = [...groups.entries()].map(([k, g]) => ({
-                [byField]: k === "__null__" ? null : k,
-                count: g.length,
-              })).sort((a, b) => b.count - a.count);
-              totalCount = rows.length;
+          // If aggregation was deferred (skipDbAgg), apply in-memory after enrichment
+          const postIocMultistats = preMultistatsPipeAhead && skipDbAgg ? preMultistatsPipeAhead : null;
+          if (skipDbAgg && (aggPipe || postIocMultistats)) {
+            if (postIocMultistats) {
+              // multistats: multiple aggregate functions (e.g. count, avg(X)) by field(s)
+              rows = applyPostProcessing(rows, [postIocMultistats]);
             } else {
-              rows = [{ count: rows.length }];
-              totalCount = 1;
+              // single agg: count/top/rare/stats by field
+              const fn: string = (aggPipe!.args.fn || "count").toLowerCase();
+              const fnField: string | undefined = aggPipe!.args.fnField;
+              const byField = aggPipe!.args.field || (Array.isArray(aggPipe!.args.byFields) ? aggPipe!.args.byFields[0] : null);
+              const aggLabel = fnField ? `${fn}_${fnField}` : "count";
+              if (byField) {
+                const groups = new Map<string, any[]>();
+                for (const r of rows) {
+                  const key = String(r[byField] ?? "__null__");
+                  const arr = groups.get(key) ?? [];
+                  arr.push(r);
+                  groups.set(key, arr);
+                }
+                rows = [...groups.entries()].map(([k, g]) => {
+                  const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+                  let aggVal: number;
+                  switch (fn) {
+                    case "avg":  aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
+                    case "sum":  aggVal = vals.reduce((a, b) => a + b, 0); break;
+                    case "min":  aggVal = vals.length ? Math.min(...vals) : 0; break;
+                    case "max":  aggVal = vals.length ? Math.max(...vals) : 0; break;
+                    default:     aggVal = g.length; break;
+                  }
+                  return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
+                }).sort((a, b) => b[aggLabel] - a[aggLabel]);
+              } else {
+                const allVals = fnField ? rows.map(r => Number(r[fnField] ?? 0)) : [];
+                let aggVal: number;
+                switch (fn) {
+                  case "avg":  aggVal = allVals.length ? allVals.reduce((a, b) => a + b, 0) / allVals.length : 0; break;
+                  case "sum":  aggVal = allVals.reduce((a, b) => a + b, 0); break;
+                  case "min":  aggVal = allVals.length ? Math.min(...allVals) : 0; break;
+                  case "max":  aggVal = allVals.length ? Math.max(...allVals) : 0; break;
+                  default:     aggVal = rows.length; break;
+                }
+                rows = [{ [aggLabel]: aggVal }];
+              }
             }
+            totalCount = rows.length;
             rows = rows.slice(0, requestedLimit);
           } else {
             rows = rows.slice(0, Math.min(requestedLimit, 500));
           }
+        }
+        // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
+        for (const pipe of parsed.pipes) {
+          if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
+          else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
         }
         break;
       }
@@ -3156,7 +3198,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   if (hasInMemStats) {
     for (const pipe of pipes) {
       if (pipe.type === "where") {
-        const f = pipe.args as { field: string; operator: string; value: string; value2?: string };
+        const f = pipe.args as Filter;
         // Only apply here if the field was likely added by eval (not a pre-existing row field from DB)
         if (result.length > 0 && f.field in result[0]) {
           result = result.filter(r => applyInMemoryFilter(r, f));
