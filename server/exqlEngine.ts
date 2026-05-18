@@ -2549,12 +2549,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         }
         applyWhereOr(parsed.pipes, correlationRules, conditions);
         const where = and(...conditions);
-        const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, correlationRules, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(where);
         totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
+        const inMemAggPipe = parsed.pipes.find(p => p.type === "stats" || p.type === "count" || p.type === "top" || p.type === "rare");
         const RULE_SORT: Record<string, any> = {
           triggerCount: correlationRules.triggerCount, name: correlationRules.name,
           outputSeverity: correlationRules.outputSeverity, lastTriggered: correlationRules.lastTriggered,
@@ -2562,12 +2561,17 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         };
         const sortColRef = (sortPipe?.args.field && RULE_SORT[sortPipe.args.field]) || correlationRules.triggerCount;
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(sortColRef) : desc(sortColRef);
+        const fetchLimit = inMemAggPipe ? 10000 : Math.min(headPipe?.args.n || 200, 500);
         rows = await db.select({
           id: correlationRules.id, name: correlationRules.name, ruleType: correlationRules.ruleType,
           outputSeverity: correlationRules.outputSeverity, isEnabled: correlationRules.isEnabled,
           triggerCount: correlationRules.triggerCount, lastTriggered: correlationRules.lastTriggered,
           falsePositiveCount: correlationRules.falsePositiveCount, createdAt: correlationRules.createdAt,
-        }).from(correlationRules).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+          outputCategory: correlationRules.outputCategory,
+          category: correlationRules.outputCategory, // alias for user-facing field name
+          severity: correlationRules.outputSeverity,
+          type: correlationRules.ruleType,
+        }).from(correlationRules).where(where).orderBy(orderCol).limit(fetchLimit);
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -2745,6 +2749,47 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
       seen.add(key);
       return true;
     });
+  }
+
+  // in-memory stats grouping (for non-SQL sources like users, playbooks, blade:*)
+  const inMemStatsPipe = pipes.find(p => p.type === "stats");
+  if (inMemStatsPipe) {
+    const { fn = "count", fnField, byFields, fnAlias, totalOnly } = inMemStatsPipe.args;
+    const aggLabel = fnAlias || (fnField ? `${fn}_${fnField}` : "count");
+    const computeAgg = (rows: any[]): number => {
+      const vals = rows.map(r => Number(r[fnField] ?? 0));
+      switch (fn) {
+        case "sum":      return vals.reduce((a, b) => a + b, 0);
+        case "avg":      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+        case "max":      return vals.length ? Math.max(...vals) : 0;
+        case "min":      return vals.length ? Math.min(...vals) : 0;
+        case "dc": case "distinct": return new Set(rows.map(r => r[fnField])).size;
+        default:         return rows.length;
+      }
+    };
+    if (totalOnly || !byFields?.length) {
+      result = [{ [aggLabel]: parseFloat(computeAgg(result).toFixed(4)) }];
+    } else {
+      const groups = new Map<string, any[]>();
+      for (const r of result) {
+        const key = byFields.map((f: string) => String(r[f] ?? "\x00null\x00")).join("\x01");
+        const arr = groups.get(key) ?? [];
+        arr.push(r);
+        groups.set(key, arr);
+      }
+      const grouped: any[] = [];
+      for (const [key, gRows] of groups) {
+        const keyParts = key.split("\x01");
+        const row: any = {};
+        for (let i = 0; i < byFields.length; i++) {
+          row[byFields[i]] = keyParts[i] === "\x00null\x00" ? null : keyParts[i];
+        }
+        row[aggLabel] = parseFloat(computeAgg(gRows).toFixed(4));
+        grouped.push(row);
+      }
+      grouped.sort((a, b) => (b[aggLabel] ?? 0) - (a[aggLabel] ?? 0));
+      result = grouped;
+    }
   }
 
   // sample — random subset
