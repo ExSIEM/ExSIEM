@@ -2367,7 +2367,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           );
           const fnField = aggPipe.args.fnField;
           const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
-          if (!hasNonDbByField && !hasNonDbFnField) {
+          if (!hasNonDbByField && !hasNonDbFnField && computedWheres.length === 0) {
             // security_logs has no 'severity' column — map to 'level' for GROUP BY
             const normAggPipe = aggPipe.args.field === "severity"
               ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
@@ -2403,15 +2403,24 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
         const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
         const multistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
-        // in-memory stats: eval-computed fnField or byField requires fetching a large pool
-        const inMemStatsPipeAhead = aggPipe && (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField) ||
-          (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))));
+        // in-memory stats: eval-computed fnField or byField requires fetching a large pool.
+        // Also treat as in-memory when there are computedWheres (eval-field filters) alongside stats —
+        // those filters need to run before aggregation, which requires the full row pool.
+        const inMemStatsPipeAhead = aggPipe && (
+          (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField)) ||
+          (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))) ||
+          computedWheres.length > 0
+        );
         const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
         // Non-DB dedup field (computed by eval) needs a larger pool to cover rare values
         const dedupIsComputedField = dedupPipeAhead && !SECURITY_LOG_DB_FIELDS.has(dedupPipeAhead.args.field);
-        // multistats needs a much larger pool to get representative counts across the dataset
+        // multistats needs a much larger pool to get representative counts across the dataset;
+        // in-memory stats with computedWheres needs all matching rows for accurate aggregation
+        const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(requestedLimit * 100, 5000))
+          : statsWithComputedWherePool
+            ? 200000
           : inMemStatsPipeAhead || dedupIsComputedField
             ? Math.min(50000, Math.max(requestedLimit * 50, 10000))
           : needsPool
@@ -2447,8 +2456,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         if (makeResultsPipeAhead) totalCount = rows.length;
         // After dedup/transaction, totalCount should reflect post-processing row count
         if (dedupPipeAhead || txPipeAhead) totalCount = rows.length;
-        // Apply computed-field where filters (from streamstats/eval/delta outputs) in-memory
-        if (computedWheres.length > 0) {
+        // Apply computed-field where filters (from streamstats/eval/delta outputs) in-memory.
+        // Skip when in-memory stats was involved: applyPostProcessing already applied the where
+        // filters before aggregation, and the aggregated rows no longer carry the filter field.
+        const statsHandledComputedWhere = !!aggPipe && inMemStatsPipeAhead;
+        if (computedWheres.length > 0 && !statsHandledComputedWhere) {
           rows = rows.filter(r => computedWheres.every(f => applyInMemoryFilter(r, f)));
           if (computedWheres.length > 0 && totalCount === rows.length) totalCount = rows.length;
         }
@@ -2975,6 +2987,21 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
           }
           return { ...r, [asName]: String(raw ?? "") };
         });
+      }
+    }
+  }
+
+  // Apply where pipes that reference eval-computed fields (non-DB fields) BEFORE stats aggregation.
+  // This ensures: eval → where-filter → stats  (correct pipeline order)
+  // DB-field where pipes are applied as SQL conditions; only non-DB field pipes need in-memory handling here.
+  if (hasInMemStats) {
+    for (const pipe of pipes) {
+      if (pipe.type === "where") {
+        const f = pipe.args as { field: string; operator: string; value: string; value2?: string };
+        // Only apply here if the field was likely added by eval (not a pre-existing row field from DB)
+        if (result.length > 0 && f.field in result[0]) {
+          result = result.filter(r => applyInMemoryFilter(r, f));
+        }
       }
     }
   }
