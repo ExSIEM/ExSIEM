@@ -356,6 +356,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   else if (/^blade:malware/i.test(baseSegment))      { source = "logs"; filters.push({ field: "_virtual_malware",   operator: "=", value: "malware" }); }
   else if (/^blade:phishing/i.test(baseSegment))     { source = "logs"; filters.push({ field: "_virtual_phishing",  operator: "=", value: "phishing" }); }
   else if (/^blade:logs?/i.test(baseSegment))        { source = "logs"; }
+  // blade:vendor catch-all — filter logs by source name containing the vendor keyword
+  else if (/^blade:(\w[\w.-]*)/i.test(baseSegment)) {
+    const vendorM = baseSegment.match(/^blade:(\w[\w.-]*)/i);
+    if (vendorM) { source = "logs"; filters.push({ field: "source", operator: "contains", value: vendorM[1] }); }
+  }
   else if (/^iocs?\b(?!\s*[=!><])/i.test(baseSegment))            { source = "iocs"; }
   else if (/^(?:assets?\b|^network\b)(?!\s*[=!><])/i.test(baseSegment)) { source = "assets"; }
   else if (/^(?:rules?\b|correlations?\b)(?!\s*[=!><])/i.test(baseSegment)) { source = "rules"; }
