@@ -1138,12 +1138,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "fields": {
-        // fields f1,f2  OR  fields - f1 f2  (exclude)
-        const exclude = parts[1] === "-";
-        const fieldList = exclude
-          ? parts.slice(2).join(",").split(",").map(f => f.trim()).filter(Boolean)
-          : parts.slice(1).join(",").split(",").map(f => f.trim()).filter(Boolean);
-        pipes.push({ type: "fields", args: { fields: fieldList, exclude } });
+        // fields f1,f2  OR  fields - f1,f2  OR  fields -f1 -f2  (exclude)
+        const isExclude = parts[1] === "-" || parts.slice(1).every(p => p.startsWith("-"));
+        let fieldList: string[];
+        if (parts[1] === "-") {
+          // "fields - f1, f2" form
+          fieldList = parts.slice(2).join(",").split(",").map(f => f.trim()).filter(Boolean);
+        } else if (isExclude) {
+          // "fields -f1 -f2" or "fields -f1,-f2" form
+          fieldList = parts.slice(1).join(",").split(",").map(f => f.trim().replace(/^-/, "")).filter(Boolean);
+        } else {
+          fieldList = parts.slice(1).join(",").split(",").map(f => f.trim()).filter(Boolean);
+        }
+        pipes.push({ type: "fields", args: { fields: fieldList, exclude: isExclude } });
         break;
       }
       case "extract": {
