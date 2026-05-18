@@ -472,11 +472,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
   const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
-  if (userShortcutAll.length === 1) {
-    filters.push({ field: "user", operator: "=", value: userShortcutAll[0][1] });
-  } else if (userShortcutAll.length > 1) {
-    const userVals = [...new Set(userShortcutAll.map(m => m[1]))];
-    filters.push({ field: "user", operator: "in", value: userVals.join(",") });
+  if (userShortcutAll.length >= 1) {
+    // Support user:root,admin (comma-separated) or multiple user: entries
+    const userVals = [...new Set(
+      userShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim()).filter(Boolean))
+    )];
+    if (userVals.length === 1) {
+      filters.push({ field: "user", operator: "=", value: userVals[0] });
+    } else if (userVals.length > 1) {
+      filters.push({ field: "user", operator: "in", value: userVals.join(",") });
+    }
   }
 
   // hostname:name / host:name — search source OR message (security_logs has no hostname column)
@@ -2445,6 +2450,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         const where = conditions.length > 1 ? and(...conditions) : conditions[0];
 
+        // iocPipeAhead must be declared before the aggPipe block since needsInMemAgg uses it
+        const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
+        // skipDbAgg is set inside aggPipe block when in-memory aggregation is needed (ioclookup+stats)
+        let skipDbAgg = false;
+
         // Aggregation pipes
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) {
@@ -2457,7 +2467,10 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           );
           const fnField = aggPipe.args.fnField;
           const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
-          if (!hasNonDbByField && !hasNonDbFnField && computedWheres.length === 0) {
+          const needsInMemAgg = hasNonDbByField || hasNonDbFnField || computedWheres.length > 0
+            || !!(iocPipeAhead && iocVirtualWheres.length > 0);
+          skipDbAgg = needsInMemAgg;
+          if (!needsInMemAgg) {
             // security_logs has no 'severity' column — map to 'level' for GROUP BY
             const normAggPipe = aggPipe.args.field === "severity"
               ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
@@ -2489,17 +2502,20 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // Limit — expand fetch pool when post-query filtering (dedup, ioclookup, computed where) is active
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const requestedLimit = headPipe?.args.n || parsed.limit;
-        const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
+        // iocPipeAhead is declared above (before aggPipe block) to avoid TDZ error
         const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
         const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
         const multistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
         // in-memory stats: eval-computed fnField or byField requires fetching a large pool.
         // Also treat as in-memory when there are computedWheres (eval-field filters) alongside stats —
         // those filters need to run before aggregation, which requires the full row pool.
+        // Also required when ioclookup + iocVirtualWheres precede stats (ioc_match filter runs
+        // after ioclookup enrichment, so stats must aggregate the enriched/filtered result in-memory).
         const inMemStatsPipeAhead = aggPipe && (
           (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField)) ||
           (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))) ||
-          computedWheres.length > 0
+          computedWheres.length > 0 ||
+          !!(iocPipeAhead && iocVirtualWheres.length > 0)
         );
         const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
         // Non-DB dedup field (computed by eval) needs a larger pool to cover rare values
@@ -2517,6 +2533,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
           : statsWithComputedWherePool || eventstatsWherePool
             ? 200000
+          : skipDbAgg
+            // ioclookup+stats: use same pool as plain ioclookup for consistency
+            ? Math.min(2000, Math.max(requestedLimit * 20, 500))
           : inMemStatsPipeAhead || dedupIsComputedField
             ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : needsPool
@@ -2574,8 +2593,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             return asc2 ? diff : -diff;
           });
         }
-        // After post-processing (dedup/transaction/computed-where/stats), trim to requested head/tail limit
-        if ((dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && rows.length > requestedLimit) {
+        // After post-processing (dedup/transaction/computed-where/stats), trim to requested head/tail limit.
+        // Skip trim when skipDbAgg (ioclookup+stats): all rows are needed for post-ioclookup aggregation.
+        if (!skipDbAgg && (dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && rows.length > requestedLimit) {
           const tailPipeDedup = parsed.pipes.find(p => p.type === "tail");
           if (tailPipeDedup) {
             rows = rows.slice(Math.max(0, rows.length - requestedLimit));
@@ -2586,10 +2606,33 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // ioclookup enrichment (async, after main query)
         if (iocPipeAhead) {
           rows = await applyIOCLookup(rows, iocPipeAhead.args.field, tenantId);
-          // Apply post-enrichment where filters on virtual IOC fields, then trim to requested limit
+          // Apply post-enrichment where filters on virtual IOC fields
           if (iocVirtualWheres.length > 0) {
             rows = rows.filter(r => iocVirtualWheres.every(f => applyInMemoryFilter(r, f)));
             totalCount = rows.length;
+          }
+          // If stats/count aggregation was deferred (skipDbAgg), apply it now after enrichment
+          if (skipDbAgg && aggPipe) {
+            const byField = aggPipe.args.field || (Array.isArray(aggPipe.args.byFields) ? aggPipe.args.byFields[0] : null);
+            if (byField) {
+              const groups = new Map<string, any[]>();
+              for (const r of rows) {
+                const key = String(r[byField] ?? "__null__");
+                const arr = groups.get(key) ?? [];
+                arr.push(r);
+                groups.set(key, arr);
+              }
+              rows = [...groups.entries()].map(([k, g]) => ({
+                [byField]: k === "__null__" ? null : k,
+                count: g.length,
+              })).sort((a, b) => b.count - a.count);
+              totalCount = rows.length;
+            } else {
+              rows = [{ count: rows.length }];
+              totalCount = 1;
+            }
+            rows = rows.slice(0, requestedLimit);
+          } else {
             rows = rows.slice(0, Math.min(requestedLimit, 500));
           }
         }
