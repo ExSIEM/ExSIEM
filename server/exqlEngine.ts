@@ -1216,10 +1216,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         pipes.push({ type: "sort", args: { field, direction } });
         break;
       }
-      case "head":   pipes.push({ type: "head",   args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
-      case "tail":   pipes.push({ type: "tail",   args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
-      case "limit":  pipes.push({ type: "head",   args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
-      case "sample": pipes.push({ type: "sample", args: { n: Math.max(1, parseInt(parts[1]) || 100) } }); break;
+      case "head":   { const hn = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(1, isNaN(hn) ? 10 : hn) } }); break; }
+      case "tail":   { const tn = parseInt(parts[1]); pipes.push({ type: "tail",   args: { n: Math.max(1, isNaN(tn) ? 10 : tn) } }); break; }
+      case "limit":  { const ln = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(1, isNaN(ln) ? 10 : ln) } }); break; }
+      case "sample": { const sn = parseInt(parts[1]); pipes.push({ type: "sample", args: { n: Math.max(1, isNaN(sn) ? 100 : sn) } }); break; }
       case "timeline": pipes.push({ type: "timeline", args: {} }); break;
       case "enrich":   pipes.push({ type: "enrich",   args: {} }); break;
       case "dedup": {
