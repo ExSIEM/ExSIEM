@@ -2718,7 +2718,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
           : needsPool
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
-            : Math.min(requestedLimit, 500);
+            : Math.min(requestedLimit, 10000);
 
         const dbFetchOffset = needsPool ? 0 : Math.max(0, offset);
 
@@ -2850,7 +2850,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             totalCount = rows.length;
             rows = rows.slice(0, requestedLimit);
           } else {
-            rows = rows.slice(0, Math.min(requestedLimit, 500));
+            rows = rows.slice(0, requestedLimit);
           }
         }
         // In-memory aggregation for skipDbAgg without ioclookup (e.g. bin+top, bin+stats)
