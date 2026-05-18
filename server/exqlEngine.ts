@@ -1019,7 +1019,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "timeline": pipes.push({ type: "timeline", args: {} }); break;
       case "enrich":   pipes.push({ type: "enrich",   args: {} }); break;
       case "dedup":    pipes.push({ type: "dedup",    args: { field: normalizeField(parts[1] || "message") } }); break;
-      case "table":    pipes.push({ type: "table",    args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim()).filter(Boolean) } }); break;
+      case "table":    pipes.push({ type: "table",    args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim().replace(/[\[\]]/g, "")).filter(Boolean) } }); break;
       case "stats": {
         const byIdx = parts.indexOf("by");
         const rawFnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
@@ -1228,10 +1228,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "bin":
       case "bucket": {
         const binField = normalizeField(parts[1] || "threatScore");
-        const spanMatch2 = seg.match(/span=(\d+(?:\.\d+)?)/i);
+        const spanMatch2 = seg.match(/span=(\d+(?:\.\d+)?)([smhdwMy]?)/i);
         const asMatch = seg.match(/\bas\s+(\w+)/i);
-        const span = parseFloat(spanMatch2?.[1] || "10");
-        pipes.push({ type: "bin", args: { field: binField, span, as: asMatch?.[1] || `${binField}_bin` } });
+        // Parse span with optional time unit → milliseconds for timestamp fields
+        const spanNum = parseFloat(spanMatch2?.[1] || "10");
+        const spanUnit = (spanMatch2?.[2] || "").toLowerCase();
+        const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000 };
+        const span = spanUnit && spanMs[spanUnit] ? spanNum * spanMs[spanUnit] : spanNum;
+        pipes.push({ type: "bin", args: { field: binField, span, spanUnit, as: asMatch?.[1] || `${binField}_bin` } });
         break;
       }
       // replace field pattern=regex replacement=str [as name]
@@ -2261,11 +2265,22 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // Aggregation pipes
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) {
-          // security_logs has no 'severity' column — map to 'level' for GROUP BY
-          const normAggPipe = aggPipe.args.field === "severity"
-            ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
-            : aggPipe;
-          return await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes);
+          // Check if any GROUP BY field is a computed (non-DB) field (e.g. from | bin or | eval).
+          // If so, we must fetch rows first, apply pre-processing, then aggregate in-memory.
+          const byFields: string[] = Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.length > 0
+            ? aggPipe.args.byFields : [aggPipe.args.field].filter(Boolean);
+          const hasNonDbByField = byFields.some(f =>
+            f && !SECURITY_LOG_DB_FIELDS.has(f) && !f.startsWith("np.") && !f.startsWith("rp.")
+          );
+          if (!hasNonDbByField) {
+            // security_logs has no 'severity' column — map to 'level' for GROUP BY
+            const normAggPipe = aggPipe.args.field === "severity"
+              ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
+              : aggPipe;
+            return await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes);
+          }
+          // Has non-DB by fields (computed): fetch all matching rows with a cap, then in-memory agg
+          // (falls through to regular row fetch path below, where applyPostProcessing handles in-memory stats)
         }
 
         // Timechart pipe
@@ -2793,6 +2808,50 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     });
   }
 
+  // If a stats pipe will aggregate in-memory, pre-apply eval+bin so computed fields exist for grouping.
+  // Track which pipes were pre-applied to skip them in the later eval/bin sections.
+  const preAppliedPipes = new Set<Pipe>();
+  const hasInMemStats = pipes.some(p => p.type === "stats");
+  if (hasInMemStats) {
+    for (const pipe of pipes) {
+      if (pipe.type === "eval") {
+        preAppliedPipes.add(pipe);
+        if (pipe.args.rename) {
+          result = result.map(r => {
+            const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
+            delete out[pipe.args.expression];
+            return out;
+          });
+        } else {
+          result = result.map(r => ({
+            ...r,
+            [pipe.args.name]: evalExpression(pipe.args.expression, r),
+          }));
+        }
+      }
+      if ((pipe.type as string) === "bin") {
+        preAppliedPipes.add(pipe);
+        const { field, span, spanUnit, as: asName } = pipe.args;
+        result = result.map(r => {
+          const raw = r[field];
+          if (raw instanceof Date || (typeof raw === "string" && field === "timestamp")) {
+            const epoch = new Date(raw).getTime();
+            if (!isNaN(epoch) && spanUnit) {
+              const bucketMs = Math.floor(epoch / span) * span;
+              return { ...r, [asName]: new Date(bucketMs).toISOString() };
+            }
+          }
+          const val = Number(raw ?? 0);
+          if (!isNaN(val)) {
+            const bin = Math.floor(val / span) * span;
+            return { ...r, [asName]: `${bin}-${bin + span}` };
+          }
+          return { ...r, [asName]: String(raw ?? "") };
+        });
+      }
+    }
+  }
+
   // in-memory stats grouping (for non-SQL sources like users, playbooks, blade:*)
   const inMemStatsPipe = pipes.find(p => p.type === "stats");
   if (inMemStatsPipe) {
@@ -2841,8 +2900,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   }
 
   // eval / rename — uses full expression evaluator (if()/case()/math/string ops all work)
+  // Skip pipes already applied in the pre-stats section
   for (const pipe of pipes) {
-    if (pipe.type === "eval") {
+    if (pipe.type === "eval" && !preAppliedPipes.has(pipe)) {
       if (pipe.args.rename) {
         result = result.map(r => {
           const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
@@ -3058,14 +3118,27 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     result = [...result, totals];
   }
 
-  // bin/bucket — bucket numeric field into equal-width bins
+  // bin/bucket — bucket numeric field into equal-width bins (skip if pre-applied before stats)
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "bin") {
-      const { field, span, as: asName } = pipe.args;
+    if ((pipe.type as string) === "bin" && !preAppliedPipes.has(pipe)) {
+      const { field, span, spanUnit, as: asName } = pipe.args;
       result = result.map(r => {
-        const val = Number(r[field] ?? 0);
-        const bin = Math.floor(val / span) * span;
-        return { ...r, [asName]: `${bin}-${bin + span}` };
+        const raw = r[field];
+        // Timestamp fields: bucket into time intervals, return ISO string bucket start
+        if (raw instanceof Date || (typeof raw === "string" && field === "timestamp")) {
+          const epoch = new Date(raw).getTime();
+          if (!isNaN(epoch) && spanUnit) {
+            const bucketMs = Math.floor(epoch / span) * span;
+            return { ...r, [asName]: new Date(bucketMs).toISOString() };
+          }
+        }
+        // Numeric fields: bucket into numeric ranges
+        const val = Number(raw ?? 0);
+        if (!isNaN(val)) {
+          const bin = Math.floor(val / span) * span;
+          return { ...r, [asName]: `${bin}-${bin + span}` };
+        }
+        return { ...r, [asName]: String(raw ?? "") };
       });
     }
   }
