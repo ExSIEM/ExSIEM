@@ -3614,10 +3614,14 @@ class ExprParser {
     if (tl === 'false') { this.consume(); return false; }
     if (tl === 'null')  { this.consume(); return null; }
 
-    // Field reference
+    // Field reference — if field doesn't exist in row, treat identifier as string literal
+    // (SPL-like behavior: unquoted values in comparisons work without quotes)
     this.consume();
     const normalized = normalizeField(t);
-    return row[normalized] !== undefined ? row[normalized] : row[t];
+    if (row[normalized] !== undefined) return row[normalized];
+    if (row[t] !== undefined) return row[t];
+    // Identifier not found as field — return as string literal (e.g. level=error)
+    return t;
   }
 }
 
