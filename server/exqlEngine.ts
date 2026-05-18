@@ -4234,12 +4234,20 @@ async function executeAggregation(
     else if (tailPipe) rows = rows.slice(-tailPipe.args.n);
   }
 
+  // Apply post-processing pipes (transpose, eval, rename) that executeAggregation otherwise bypasses
+  if (allPipes) {
+    const postPipes = allPipes.filter(p =>
+      ["transpose", "eval", "rename", "replace", "coalesce", "addtotals", "fillnull"].includes(p.type as string)
+    );
+    if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
+  }
+
   return {
     success: true, query,
     rows,
     totalCount: rows.length,
     executionMs: Date.now() - t0,
-    columns: [...groupFields, aggLabel],
+    columns: rows.length > 0 ? Object.keys(rows[0]) : [...groupFields, aggLabel],
     aggregation: { groupBy: groupField, values },
   };
 }
