@@ -2365,11 +2365,29 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             : Math.min(requestedLimit, 500);
 
         const dbFetchOffset = needsPool ? 0 : Math.max(0, offset);
-        rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit).offset(dbFetchOffset);
+
+        // For dedup on a DB column, push DISTINCT ON to SQL to guarantee all distinct values are returned
+        const dedupField = dedupPipeAhead?.args.field;
+        const dedupIsDbField = dedupField && SECURITY_LOG_DB_FIELDS.has(dedupField);
+        if (dedupPipeAhead && dedupIsDbField) {
+          const col = (securityLogs as any)[dedupField];
+          if (col) {
+            // DISTINCT ON returns proper camelCase-mapped rows via Drizzle
+            rows = await db.selectDistinctOn([col]).from(securityLogs).where(where).orderBy(col, desc(securityLogs.timestamp));
+          } else {
+            rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(50000).offset(0);
+          }
+        } else {
+          rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit).offset(dbFetchOffset);
+        }
         // Add computed 'severity' field (security_logs stores level not severity)
         const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
         rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
-        rows = applyPostProcessing(rows, parsed.pipes);
+        // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it
+        const pipesForProcessing = (dedupPipeAhead && dedupIsDbField)
+          ? parsed.pipes.filter(p => p !== dedupPipeAhead)
+          : parsed.pipes;
+        rows = applyPostProcessing(rows, pipesForProcessing);
         // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
         if (makeResultsPipeAhead) totalCount = rows.length;
