@@ -1445,8 +1445,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             field = m ? normalizeField(m[1]) : "message";
             pattern = m ? m[2] : rexMatch[2] || rexMatch[1];
           } else {
-            pattern = rexMatch[1];
-            const fromM = seg.match(/from\s+(\w+)/i);
+            // rexMatch from first regex: group1=field(undef), group2=pattern
+            // rexMatch from second regex (||): group1=pattern
+            pattern = rexMatch[2] || rexMatch[1];
+            const fromM = seg.match(/\bfrom\s+(\w+)/i);
             if (fromM) field = normalizeField(fromM[1]);
           }
           pipes.push({ type: "rex", args: { pattern, field, sedMode: !!modeMatch } });
