@@ -1331,13 +1331,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         // extract "regex" from field as newField   (canonical)
         // extract field=fieldname "regex"          (SPL-style)
         // extract field=fieldname pattern='regex'  (pattern= variant)
-        const quotedPattern = /["']([^"']+)["']/;
+        // extract "regex"                          (bare — applies to message, uses named groups)
         const fromSyntax = seg.match(/extract\s+["']([^"']+)["']\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
         const fieldSyntax = seg.match(/extract\s+field=["']?(\w+)["']?\s+(?:pattern=)?["']([^"']+)["'](?:\s+as\s+(\w+))?/i);
+        const bareSyntax = seg.match(/^extract\s+["']([^"']+)["']\s*$/i);
         if (fromSyntax) {
           pipes.push({ type: "extract", args: { pattern: fromSyntax[1], field: normalizeField(fromSyntax[2]), as: fromSyntax[3] || "extracted" } });
         } else if (fieldSyntax) {
           pipes.push({ type: "extract", args: { pattern: fieldSyntax[2], field: normalizeField(fieldSyntax[1]), as: fieldSyntax[3] || "extracted" } });
+        } else if (bareSyntax) {
+          pipes.push({ type: "extract", args: { pattern: bareSyntax[1], field: "message", as: "extracted" } });
         }
         break;
       }
@@ -2563,8 +2566,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         const where = conditions.length > 1 ? and(...conditions) : conditions[0];
 
-        // iocPipeAhead must be declared before the aggPipe block since needsInMemAgg uses it
+        // iocPipeAhead / dedupPipeAhead must be declared before the aggPipe block since needsInMemAgg uses them
         const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
+        const dedupPipeAheadEarly = parsed.pipes.find(p => p.type === "dedup");
         // skipDbAgg is set when in-memory aggregation is needed (ioclookup+stats, non-DB group fields, makeresults)
         let skipDbAgg = false;
         const makeresultsPipeAheadAgg = parsed.pipes.find(p => (p.type as string) === "makeresults");
@@ -2586,7 +2590,8 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
           const needsInMemAgg = hasNonDbByField || hasNonDbFnField || computedWheres.length > 0
             || !!(iocPipeAhead && iocVirtualWheres.length > 0)
-            || !!makeresultsPipeAheadAgg;
+            || !!makeresultsPipeAheadAgg
+            || !!dedupPipeAheadEarly;
           skipDbAgg = needsInMemAgg;
           if (!needsInMemAgg) {
             // security_logs has no 'severity' column — map to 'level' for GROUP BY
