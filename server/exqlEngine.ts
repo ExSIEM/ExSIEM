@@ -471,6 +471,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_cidr", operator: "=", value: netShortcut[1] });
   }
 
+  // Bare CIDR notation: 10.0.0.0/8 or 192.168.0.0/24 (no prefix required)
+  if (!ipShortcut && !netShortcut) {
+    const bareCidr = baseSegment.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})\s*$/);
+    if (bareCidr) {
+      filters.push({ field: "_cidr", operator: "=", value: bareCidr[1] });
+    }
+  }
+
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
   const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
   if (userShortcutAll.length >= 1) {
@@ -1017,6 +1025,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\blast\s+\d+\s*\w+/g, "")
     // strip bare AND/OR/NOT boolean connectors left after all shortcut removal
     .replace(/\b(AND|OR|NOT)\b/gi, "")
+    // strip bare CIDR notation (e.g. 192.168.1.0/24) — handled by the CIDR filter, not keyword search
+    .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}\b/g, "")
+    // strip bare IPv4 addresses (e.g. 10.0.0.1) — handled by ip: filter
+    .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, "")
     // strip leftover parentheses (from paren-grouped shortcuts like (level:error OR level:warn))
     .replace(/[()]/g, "")
     .trim();
