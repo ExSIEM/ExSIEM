@@ -2685,11 +2685,18 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         const dbFetchOffset = needsPool ? 0 : Math.max(0, offset);
 
-        // For dedup on a DB column, push DISTINCT ON to SQL to guarantee all distinct values are returned
+        // For dedup on a DB column, push DISTINCT ON to SQL to guarantee all distinct values are returned.
+        // Exception: if an eventstats pipe precedes dedup, skip DISTINCT ON — eventstats needs all rows to
+        // compute accurate aggregates, so we fetch the full pool and let in-memory dedup handle it.
         const dedupField = dedupPipeAhead?.args.field;
         const dedupIsDbField = dedupField && SECURITY_LOG_DB_FIELDS.has(dedupField);
-        if (dedupPipeAhead && dedupIsDbField) {
-          const col = (securityLogs as any)[dedupField];
+        const dedupPipeIdx = dedupPipeAhead ? parsed.pipes.indexOf(dedupPipeAhead) : -1;
+        const eventstatsBeforeDedup = dedupPipeAhead && parsed.pipes.some((p, i) =>
+          (p.type as string) === "eventstats" && i < dedupPipeIdx
+        );
+        const useDistinctOnDedup = dedupPipeAhead && dedupIsDbField && !eventstatsBeforeDedup;
+        if (useDistinctOnDedup) {
+          const col = (securityLogs as any)[dedupField!];
           if (col) {
             // DISTINCT ON returns proper camelCase-mapped rows via Drizzle
             rows = await db.selectDistinctOn([col]).from(securityLogs).where(where).orderBy(col, desc(securityLogs.timestamp));
@@ -2704,7 +2711,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
         // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it.
         // Also skip stats/multistats when ioclookup+skipDbAgg: aggregation runs after ioclookup enrichment.
-        const pipesForProcessing = (dedupPipeAhead && dedupIsDbField)
+        const pipesForProcessing = useDistinctOnDedup
           ? parsed.pipes.filter(p => p !== dedupPipeAhead && !(iocPipeAhead && skipDbAgg && (p === aggPipe || (p.type as string) === "multistats")))
           : (iocPipeAhead && skipDbAgg)
             ? parsed.pipes.filter(p => p !== aggPipe && (p.type as string) !== "multistats")
@@ -3313,7 +3320,10 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       return true;
     });
   };
-  const dedupFieldExistsNow = dedupPipe && (result.length === 0 || dedupPipe.args.field in result[0]);
+  // If an eventstats pipe appears BEFORE dedup in the pipeline, defer dedup until after eventstats runs.
+  const dedupIdx = dedupPipe ? pipes.indexOf(dedupPipe) : -1;
+  const eventstatsBeforeDedup = dedupPipe && pipes.some((p, i) => (p.type as string) === "eventstats" && i < dedupIdx);
+  const dedupFieldExistsNow = dedupPipe && !eventstatsBeforeDedup && (result.length === 0 || dedupPipe.args.field in result[0]);
   if (dedupPipe && dedupFieldExistsNow) {
     result = applyDedup(result);
   }
