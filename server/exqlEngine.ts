@@ -2320,7 +2320,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           const hasNonDbByField = byFields.some(f =>
             f && !SECURITY_LOG_DB_FIELDS.has(f) && !f.startsWith("np.") && !f.startsWith("rp.")
           );
-          if (!hasNonDbByField) {
+          const fnField = aggPipe.args.fnField;
+          const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
+          if (!hasNonDbByField && !hasNonDbFnField) {
             // security_logs has no 'severity' column — map to 'level' for GROUP BY
             const normAggPipe = aggPipe.args.field === "severity"
               ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
@@ -2356,10 +2358,15 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
         const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
         const multistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
-        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead;
+        // in-memory stats: eval-computed fnField or byField requires fetching a large pool
+        const inMemStatsPipeAhead = aggPipe && (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField) ||
+          (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))));
+        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
         // multistats needs a much larger pool to get representative counts across the dataset
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(requestedLimit * 100, 5000))
+          : inMemStatsPipeAhead
+            ? Math.min(50000, Math.max(requestedLimit * 50, 10000))
           : needsPool
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
             : Math.min(requestedLimit, 500);
