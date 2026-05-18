@@ -1046,13 +1046,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       case "timechart": {
         // timechart span=1h count  OR  timechart span=15m count by source
-        const spanMatch = seg.match(/span=(\d+)(h|m|d)/i);
+        const spanMatch = seg.match(/span=(\d+)(w|d|h|m)/i);
         const byIdx = parts.indexOf("by");
         const fn = parts.find(p => ["count", "avg", "sum", "min", "max"].includes(p.toLowerCase())) || "count";
         const byField = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : undefined;
         const spanMinutes = spanMatch
-          ? (spanMatch[2].toLowerCase() === "h" ? parseInt(spanMatch[1]) * 60
+          ? (spanMatch[2].toLowerCase() === "w" ? parseInt(spanMatch[1]) * 10080
            : spanMatch[2].toLowerCase() === "d" ? parseInt(spanMatch[1]) * 1440
+           : spanMatch[2].toLowerCase() === "h" ? parseInt(spanMatch[1]) * 60
            : parseInt(spanMatch[1]))
           : 60;
         pipes.push({ type: "timechart", args: { spanMinutes, fn, byField } });
