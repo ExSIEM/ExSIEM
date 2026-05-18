@@ -3237,8 +3237,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       switch (fn) {
         case "sum":      return vals.reduce((a, b) => a + b, 0);
         case "avg":      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-        case "max":      return vals.length ? Math.max(...vals) : 0;
-        case "min":      return vals.length ? Math.min(...vals) : 0;
+        case "max":      return vals.length ? vals.reduce((a, b) => a > b ? a : b, -Infinity) : 0;
+        case "min":      return vals.length ? vals.reduce((a, b) => a < b ? a : b, Infinity) : 0;
         case "dc": case "distinct": return new Set(rows.map(r => r[fnField])).size;
         default:         return rows.length;
       }
@@ -3442,8 +3442,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         switch (fn) {
           case "sum":   stat = vals.reduce((a, b) => a + b, 0); break;
           case "avg":   stat = vals.reduce((a, b) => a + b, 0) / vals.length; break;
-          case "min":   stat = Math.min(...vals); break;
-          case "max":   stat = Math.max(...vals); break;
+          case "min":   stat = vals.reduce((a, b) => a < b ? a : b, Infinity); break;
+          case "max":   stat = vals.reduce((a, b) => a > b ? a : b, -Infinity); break;
           default:      stat = vals.length; break;
         }
         aggByKey.set(key, parseFloat(stat.toFixed(4)));
@@ -3785,8 +3785,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           case "count":   row[alias] = arr.length; break;
           case "sum":     row[alias] = arr.reduce((a, b) => a + b, 0); break;
           case "avg": case "mean": row[alias] = arr.length ? parseFloat((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(4)) : 0; break;
-          case "min":     row[alias] = arr.length ? Math.min(...arr) : 0; break;
-          case "max":     row[alias] = arr.length ? Math.max(...arr) : 0; break;
+          case "min":     row[alias] = arr.length ? arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
+          case "max":     row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) : 0; break;
           case "p50": case "median": row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.50)] : 0; break;
           case "p75":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.75)] : 0; break;
           case "p90":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.90)] : 0; break;
@@ -3805,7 +3805,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
             row[alias] = parseFloat((arr.reduce((a: number, b: number) => a + (b - mean2) ** 2, 0) / arr.length).toFixed(4));
             break;
           }
-          case "range":   row[alias] = arr.length ? Math.max(...arr) - Math.min(...arr) : 0; break;
+          case "range":   row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) - arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
           default:        row[alias] = arr.length;
         }
       }
