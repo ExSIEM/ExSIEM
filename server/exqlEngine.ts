@@ -534,9 +534,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   const catShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
   if (catShortcutAll.length === 1) {
     const catNegated = /\bNOT\s+cat(?:egory)?:\S+/i.test(baseSegment);
-    filters.push({ field: "category", operator: catNegated ? "!=" : "=", value: catShortcutAll[0][1] });
+    const catVal = catShortcutAll[0][1];
+    // Use contains for partial match (e.g. cat:auth matches "authentication", cat:cmd matches "command_execution")
+    filters.push({ field: "category", operator: catNegated ? "not_contains" : "contains", value: catVal });
   } else if (catShortcutAll.length > 1) {
     const catVals = [...new Set(catShortcutAll.map(m => m[1].toLowerCase()))];
+    // Multi-value: each val is ORed as contains via "in" (pipe-separated for ILIKE-based in)
     filters.push({ field: "category", operator: "in", value: catVals.join(",") });
   }
 
