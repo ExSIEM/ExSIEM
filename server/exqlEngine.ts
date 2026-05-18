@@ -718,15 +718,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
   // NOT level:X negates the filter (level != X)
   const levelShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
+  const normalizeLevel = (raw: string) => raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" :
+    raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
   if (levelShortcutAll.length === 1) {
     const raw = levelShortcutAll[0][1].toLowerCase();
-    const normalized = raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" : raw;
+    const normalized = normalizeLevel(raw);
     const isNegated = /\bNOT\s+level:/i.test(baseSegment);
     filters.push({ field: "level", operator: isNegated ? "!=" : "=", value: normalized });
   } else if (levelShortcutAll.length > 1) {
     // Multiple level: shortcuts → build an IN list for OR semantics
-    const normalizeLevel = (raw: string) => raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" :
-      raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
     const levels = [...new Set(levelShortcutAll.map(m => normalizeLevel(m[1].toLowerCase())))];
     filters.push({ field: "level", operator: "in", value: levels.join(",") });
   } else {
