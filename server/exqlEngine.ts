@@ -3366,47 +3366,63 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // Track which pipes were pre-applied to skip them in the later eval/bin sections.
   const preAppliedPipes = new Set<Pipe>();
   const hasInMemStats = pipes.some(p => p.type === "stats");
-  if (hasInMemStats) {
-    // Build the set of field names that will be produced by stats/multistats pipes.
-    // Only defer an eval that references one of these — unquoted string literals like A, B, C
-    // look like identifiers but are NOT field references and must not cause deferral.
-    const statsOutputFields = new Set<string>();
-    for (const p of pipes) {
-      if (p.type === "stats") {
-        const fn = p.args.fn || "count";
-        const fnField = p.args.fnField as string | undefined;
-        statsOutputFields.add(p.args.fnAlias || (fnField ? `${fn}_${fnField}` : "count"));
-        statsOutputFields.add("count"); // always present as fallback key
-      }
-      if ((p.type as string) === "multistats") {
-        const fns = (p.args.fns as Array<{fn: string; field?: string; alias?: string}>) || [];
-        for (const f of fns) {
-          statsOutputFields.add(f.alias || (f.field ? `${f.fn}_${f.field}` : f.fn));
-        }
+
+  // Hoisted so both the pre-stats block and the mid-pipeline (post-eventstats) block can access them.
+  // evalDeferFields: ALL fields produced by downstream pipes — defer eval at pre-stats stage if referenced.
+  // statsOnlyDeferFields: only stats/multistats output fields — defer at mid-pipeline stage if referenced.
+  const evalDeferFields = new Set<string>();
+  const statsOnlyDeferFields = new Set<string>();
+  for (const p of pipes) {
+    if (p.type === "stats") {
+      const fn = p.args.fn || "count";
+      const fnField = p.args.fnField as string | undefined;
+      const label = p.args.fnAlias || (fnField ? `${fn}_${fnField}` : "count");
+      evalDeferFields.add(label); evalDeferFields.add("count");
+      statsOnlyDeferFields.add(label); statsOnlyDeferFields.add("count");
+    }
+    if ((p.type as string) === "multistats") {
+      const fns = (p.args.fns as Array<{fn: string; field?: string; alias?: string}>) || [];
+      for (const f of fns) {
+        const label = f.alias || (f.field ? `${f.fn}_${f.field}` : f.fn);
+        evalDeferFields.add(label); statsOnlyDeferFields.add(label);
       }
     }
+    // Only in evalDeferFields (produced before stats but after pre-apply eval loop):
+    if ((p.type as string) === "eventstats" || (p.type as string) === "streamstats") {
+      if (p.args.as) evalDeferFields.add(p.args.as as string);
+    }
+    if ((p.type as string) === "accum" || (p.type as string) === "delta") {
+      if (p.args.as) evalDeferFields.add(p.args.as as string);
+      if (p.args.field) evalDeferFields.add(`delta_${p.args.field}`);
+    }
+    if ((p.type as string) === "risk") {
+      evalDeferFields.add(p.args.as || "riskScore");
+    }
+  }
+  const evalKnownFns = new Set(["if", "case", "len", "lower", "upper", "trim", "substr", "split",
+    "concat", "concatv", "replace_str", "round", "abs", "pow", "floor", "ceil", "log",
+    "sqrt", "now", "coalesce", "mvcount", "tonumber", "tostring", "strftime", "toepoch",
+    "fromepoch", "to_epoch", "from_epoch", "epoch", "age_hours", "age_days", "true", "false",
+    "null", "and", "or", "not", "in",
+    "isnull", "is_null", "isnotnull", "is_not_null", "isnum", "isstr", "isbool", "isnumber",
+    "cidrmatch", "cidr_match",
+    "urlencode", "urldecode", "base64encode", "base64decode", "md5", "sha1", "sha256",
+    "mod", "min", "max", "random", "log2", "exp", "trunc", "sign",
+    "dateadd", "datediff", "strptime", "date",
+    "mvexpand", "mvindex", "mvjoin", "mvsort", "mvfilter", "mvfind",
+    "typeof", "typeof_str", "match", "like", "exact", "true_fn", "false_fn"]);
+
+  if (hasInMemStats) {
     // rawFields tracks DB fields + fields added by previously pre-applied evals; updated after each eval.
     const rawFields = result.length > 0 ? new Set(Object.keys(result[0])) : new Set<string>();
-    const knownFns = new Set(["if", "case", "len", "lower", "upper", "trim", "substr", "split",
-      "concat", "concatv", "replace_str", "round", "abs", "pow", "floor", "ceil", "log",
-      "sqrt", "now", "coalesce", "mvcount", "tonumber", "tostring", "strftime", "toepoch",
-      "fromepoch", "to_epoch", "from_epoch", "epoch", "age_hours", "age_days", "true", "false",
-      "null", "and", "or", "not", "in",
-      "isnull", "is_null", "isnotnull", "is_not_null", "isnum", "isstr", "isbool", "isnumber",
-      "cidrmatch", "cidr_match",
-      "urlencode", "urldecode", "base64encode", "base64decode", "md5", "sha1", "sha256",
-      "mod", "min", "max", "random", "log2", "exp", "trunc", "sign",
-      "dateadd", "datediff", "strptime", "date",
-      "mvexpand", "mvindex", "mvjoin", "mvsort", "mvfilter", "mvfind",
-      "typeof", "typeof_str", "match", "like", "exact", "true_fn", "false_fn"]);
     for (const pipe of pipes) {
       if (pipe.type === "eval") {
         // Only defer eval if it references a field PRODUCED BY stats (doesn't exist until after aggregation).
         // Unquoted identifiers used as string literals in if() branches (e.g. if(x>5, High, Low)) are
         // passed through evalExpression correctly — do NOT treat them as missing fields.
         const exprTokens = String(pipe.args.expression).match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) || [];
-        const referencesStatsOutput = exprTokens.some(t => !knownFns.has(t) && statsOutputFields.has(t));
-        if (referencesStatsOutput) continue; // defer to post-stats eval section
+        const referencesStatsOutput = exprTokens.some(t => !evalKnownFns.has(t) && evalDeferFields.has(t));
+        if (referencesStatsOutput) continue; // defer to mid-pipeline or post-stats eval section
         preAppliedPipes.add(pipe);
         if (pipe.args.rename) {
           result = result.map(r => {
@@ -3562,6 +3578,31 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // Apply lateWheres (which reference eventstats-computed fields) BEFORE in-memory stats
   if (lateWheres && lateWheres.length > 0) {
     result = result.filter(r => lateWheres!.every(f => applyInMemoryFilter(r, f)));
+  }
+
+  // Mid-pipeline eval: apply evals deferred from the pre-stats block that can now run because
+  // eventstats has added its output fields (global_avg etc.) to all rows. Runs BEFORE in-memory
+  // stats so that `eval above = if(x > global_avg, yes, no)` creates `above` for stats to group by.
+  if (hasInMemStats && result.length > 0) {
+    for (const pipe of pipes) {
+      if (pipe.type === "eval" && !preAppliedPipes.has(pipe)) {
+        const exprTokens = String(pipe.args.expression).match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) || [];
+        // Still defer if the expression references a stats-output field (count, avg_X, etc.).
+        // At this point eventstats output fields ARE in rows, so they're no longer in statsOnlyDeferFields.
+        const stillRefersToStats = exprTokens.some(t => !evalKnownFns.has(t) && statsOnlyDeferFields.has(t));
+        if (stillRefersToStats) continue; // defer to post-stats eval section
+        preAppliedPipes.add(pipe);
+        if (pipe.args.rename) {
+          result = result.map(r => {
+            const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
+            delete out[pipe.args.expression];
+            return out;
+          });
+        } else {
+          result = result.map(r => ({ ...r, [pipe.args.name]: evalExpression(pipe.args.expression, r) }));
+        }
+      }
+    }
   }
 
   // in-memory stats grouping (for non-SQL sources like users, playbooks, blade:*)
