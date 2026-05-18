@@ -4424,16 +4424,23 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
       return isNaN(ts.getTime()) ? null : Math.round((Date.now() - ts.getTime()) / 86400000);
     }
     case 'strftime': {
-      const d = args[1] ? new Date(args[1]) : new Date();
+      // Convention: strftime(timestamp_field, format_string)
+      // args[0] = date value, args[1] = format string (e.g. "%Y-%m-%d")
+      const d = args[0] ? new Date(args[0]) : new Date();
       if (isNaN(d.getTime())) return null;
+      const fmt = args[1] != null ? String(args[1]) : '%Y-%m-%d';
       // Simple subset of strftime
-      return String(args[0] ?? '%Y-%m-%d')
+      return fmt
         .replace('%Y', String(d.getUTCFullYear()))
+        .replace('%y', String(d.getUTCFullYear()).slice(-2))
         .replace('%m', String(d.getUTCMonth() + 1).padStart(2, '0'))
         .replace('%d', String(d.getUTCDate()).padStart(2, '0'))
         .replace('%H', String(d.getUTCHours()).padStart(2, '0'))
         .replace('%M', String(d.getUTCMinutes()).padStart(2, '0'))
         .replace('%S', String(d.getUTCSeconds()).padStart(2, '0'))
+        .replace('%w', String(d.getUTCDay()))
+        .replace('%W', String(Math.floor((d.getUTCDate() + new Date(d.getUTCFullYear(), d.getUTCMonth(), 1).getUTCDay()) / 7)))
+        .replace('%j', String(Math.ceil((d.getTime() - new Date(d.getUTCFullYear(), 0, 0).getTime()) / 86400000)))
         .replace('%s', String(Math.floor(d.getTime() / 1000)));
     }
     case 'dateadd': {
