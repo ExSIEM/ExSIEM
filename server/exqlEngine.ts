@@ -2448,7 +2448,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         }
         applyWhereOr(parsed.pipes, iocEntries, conditions);
         const where = and(...conditions);
-        const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare");
+        const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
         if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(iocEntries).where(where);
         totalCount = cnt?.count || 0;
