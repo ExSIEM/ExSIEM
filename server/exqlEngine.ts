@@ -1169,14 +1169,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       case "top": {
         const n = Math.min(Math.max(1, parseInt(parts[1]) || 10), 1000);
-        const field = normalizeField(parts[2] || "source");
-        pipes.push({ type: "top", args: { n, field } });
+        const rawField = parts[2] || "source";
+        const field = normalizeField(rawField);
+        pipes.push({ type: "top", args: { n, field, rawField: rawField !== field ? rawField : undefined } });
         break;
       }
       case "rare": {
         const n = Math.min(Math.max(1, parseInt(parts[1]) || 10), 1000);
-        const field = normalizeField(parts[2] || "source");
-        pipes.push({ type: "rare", args: { n, field } });
+        const rawField = parts[2] || "source";
+        const field = normalizeField(rawField);
+        pipes.push({ type: "rare", args: { n, field, rawField: rawField !== field ? rawField : undefined } });
         break;
       }
       case "count": {
@@ -2589,11 +2591,13 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           const byFields: string[] = Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.length > 0
             ? aggPipe.args.byFields : [aggPipe.args.field].filter(Boolean);
           const rawByFieldsAgg: string[] = Array.isArray(aggPipe.args.rawByFields) ? aggPipe.args.rawByFields : [];
+          // Also check the single rawField (from top/rare) if present
+          const singleRawField: string | undefined = aggPipe.args.rawField;
           const hasNonDbByField = byFields.some((f, i) =>
             (f && !SECURITY_LOG_DB_FIELDS.has(f) && !f.startsWith("np.") && !f.startsWith("rp."))
             // Also check if the raw (un-normalized) field name is a computed field (e.g. rex-extracted 'proto')
             || (rawByFieldsAgg[i] && computedFieldNames.has(rawByFieldsAgg[i]))
-          );
+          ) || !!(singleRawField && computedFieldNames.has(singleRawField));
           const fnField = aggPipe.args.fnField;
           const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
           const needsInMemAgg = hasNonDbByField || hasNonDbFnField || computedWheres.length > 0
@@ -2810,7 +2814,10 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         if (skipDbAgg && aggPipe && !iocPipeAhead && (aggPipe.type === "top" || aggPipe.type === "count" || aggPipe.type === "rare")) {
           const fn: string = (aggPipe.args.fn || "count").toLowerCase();
           const fnField: string | undefined = aggPipe.args.fnField;
-          const byField = aggPipe.args.field || (Array.isArray(aggPipe.args.byFields) ? aggPipe.args.byFields[0] : null);
+          const normalizedByField = aggPipe.args.field || (Array.isArray(aggPipe.args.byFields) ? aggPipe.args.byFields[0] : null);
+          // Use rawField if present (e.g. "cat" normalized to "category") so we read the computed value
+          const byField = (aggPipe.args.rawField && rows.length > 0 && aggPipe.args.rawField in rows[0])
+            ? aggPipe.args.rawField : normalizedByField;
           const aggLabel = fnField ? `${fn}_${fnField}` : "count";
           if (byField) {
             const groups = new Map<string, any[]>();
