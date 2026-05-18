@@ -2683,11 +2683,12 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
           : statsWithComputedWherePool || eventstatsWherePool
             ? 200000
+          : inMemStatsPipeAhead || dedupIsComputedField
+            // in-memory stats on computed fields (eval/rex/bin) needs a large representative sample
+            ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : skipDbAgg
             // ioclookup+stats: use same pool as plain ioclookup for consistency
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
-          : inMemStatsPipeAhead || dedupIsComputedField
-            ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : needsPool
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
             : Math.min(requestedLimit, 500);
@@ -3344,33 +3345,46 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   const preAppliedPipes = new Set<Pipe>();
   const hasInMemStats = pipes.some(p => p.type === "stats");
   if (hasInMemStats) {
+    // Build the set of field names that will be produced by stats/multistats pipes.
+    // Only defer an eval that references one of these — unquoted string literals like A, B, C
+    // look like identifiers but are NOT field references and must not cause deferral.
+    const statsOutputFields = new Set<string>();
+    for (const p of pipes) {
+      if (p.type === "stats") {
+        const fn = p.args.fn || "count";
+        const fnField = p.args.fnField as string | undefined;
+        statsOutputFields.add(p.args.fnAlias || (fnField ? `${fn}_${fnField}` : "count"));
+        statsOutputFields.add("count"); // always present as fallback key
+      }
+      if ((p.type as string) === "multistats") {
+        const fns = (p.args.fns as Array<{fn: string; field?: string; alias?: string}>) || [];
+        for (const f of fns) {
+          statsOutputFields.add(f.alias || (f.field ? `${f.fn}_${f.field}` : f.fn));
+        }
+      }
+    }
+    // rawFields tracks DB fields + fields added by previously pre-applied evals; updated after each eval.
     const rawFields = result.length > 0 ? new Set(Object.keys(result[0])) : new Set<string>();
+    const knownFns = new Set(["if", "case", "len", "lower", "upper", "trim", "substr", "split",
+      "concat", "concatv", "replace_str", "round", "abs", "pow", "floor", "ceil", "log",
+      "sqrt", "now", "coalesce", "mvcount", "tonumber", "tostring", "strftime", "toepoch",
+      "fromepoch", "to_epoch", "from_epoch", "epoch", "age_hours", "age_days", "true", "false",
+      "null", "and", "or", "not", "in",
+      "isnull", "is_null", "isnotnull", "is_not_null", "isnum", "isstr", "isbool", "isnumber",
+      "cidrmatch", "cidr_match",
+      "urlencode", "urldecode", "base64encode", "base64decode", "md5", "sha1", "sha256",
+      "mod", "min", "max", "random", "log2", "exp", "trunc", "sign",
+      "dateadd", "datediff", "strptime", "date",
+      "mvexpand", "mvindex", "mvjoin", "mvsort", "mvfilter", "mvfind",
+      "typeof", "typeof_str", "match", "like", "exact", "true_fn", "false_fn"]);
     for (const pipe of pipes) {
       if (pipe.type === "eval") {
-        // Skip if the expression references a field not yet in raw rows (it will be a stats-produced field)
-        // Simple heuristic: if ANY identifier in the expression is NOT in rawFields and NOT a literal/function,
-        // defer this eval pipe to the post-stats phase.
+        // Only defer eval if it references a field PRODUCED BY stats (doesn't exist until after aggregation).
+        // Unquoted identifiers used as string literals in if() branches (e.g. if(x>5, High, Low)) are
+        // passed through evalExpression correctly — do NOT treat them as missing fields.
         const exprTokens = String(pipe.args.expression).match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) || [];
-        const knownFns = new Set(["if", "case", "len", "lower", "upper", "trim", "substr", "split",
-          "concat", "concatv", "replace_str", "round", "abs", "pow", "floor", "ceil", "log",
-          "sqrt", "now", "coalesce", "mvcount", "tonumber", "tostring", "strftime", "toepoch",
-          "fromepoch", "to_epoch", "from_epoch", "epoch", "age_hours", "age_days", "true", "false",
-          "null", "and", "or", "not", "in",
-          // Type-check functions
-          "isnull", "is_null", "isnotnull", "is_not_null", "isnum", "isstr", "isbool", "isnumber",
-          // Network/CIDR functions
-          "cidrmatch", "cidr_match",
-          // String/format functions
-          "urlencode", "urldecode", "base64encode", "base64decode", "md5", "sha1", "sha256",
-          // Math functions
-          "mod", "min", "max", "random", "log2", "exp", "trunc", "sign",
-          // Date functions
-          "dateadd", "datediff", "strptime", "date",
-          // Misc eval functions
-          "mvexpand", "mvindex", "mvjoin", "mvsort", "mvfilter", "mvfind",
-          "typeof", "typeof_str", "match", "like", "exact", "true_fn", "false_fn"]);
-        const referencesUnknownField = exprTokens.some(t => !knownFns.has(t) && !rawFields.has(t) && isNaN(Number(t)));
-        if (referencesUnknownField) continue; // defer to post-stats eval section
+        const referencesStatsOutput = exprTokens.some(t => !knownFns.has(t) && statsOutputFields.has(t));
+        if (referencesStatsOutput) continue; // defer to post-stats eval section
         preAppliedPipes.add(pipe);
         if (pipe.args.rename) {
           result = result.map(r => {
@@ -3384,6 +3398,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
             [pipe.args.name]: evalExpression(pipe.args.expression, r),
           }));
         }
+        // Update rawFields so subsequent chained evals see the newly computed field.
+        rawFields.add(pipe.args.name as string);
       }
       if ((pipe.type as string) === "bin") {
         preAppliedPipes.add(pipe);
