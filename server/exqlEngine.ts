@@ -355,13 +355,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   else if (/^blade:malware/i.test(baseSegment))      { source = "logs"; filters.push({ field: "_virtual_malware",   operator: "=", value: "malware" }); }
   else if (/^blade:phishing/i.test(baseSegment))     { source = "logs"; filters.push({ field: "_virtual_phishing",  operator: "=", value: "phishing" }); }
   else if (/^blade:logs?/i.test(baseSegment))        { source = "logs"; }
-  else if (/^iocs?\b/i.test(baseSegment))            { source = "iocs"; }
-  else if (/^assets?\b|^network\b/i.test(baseSegment)) { source = "assets"; }
-  else if (/^rules?\b|^correlations?\b/i.test(baseSegment)) { source = "rules"; }
-  else if (/^users?\b(?!:)/i.test(baseSegment))      { source = "users"; }
-  else if (/^playbooks?\b/i.test(baseSegment))       { source = "playbooks"; }
-  else if (/^agents?\b/i.test(baseSegment))          { source = "agents"; }
-  else if (/^tenants?\b/i.test(baseSegment))         { source = "tenants"; }
+  else if (/^iocs?\b(?!\s*[=!><])/i.test(baseSegment))            { source = "iocs"; }
+  else if (/^(?:assets?\b|^network\b)(?!\s*[=!><])/i.test(baseSegment)) { source = "assets"; }
+  else if (/^(?:rules?\b|correlations?\b)(?!\s*[=!><])/i.test(baseSegment)) { source = "rules"; }
+  else if (/^users?\b(?!:|\s*[=!><])/i.test(baseSegment))      { source = "users"; }
+  else if (/^playbooks?\b(?!\s*[=!><])/i.test(baseSegment))     { source = "playbooks"; }
+  else if (/^agents?\b(?!\s*[=!><])/i.test(baseSegment))        { source = "agents"; }
+  else if (/^tenants?\b(?!\s*[=!><])/i.test(baseSegment))       { source = "tenants"; }
   // Virtual sources — all map to securityLogs with category/source OR conditions
   else if (/^auth\b/i.test(baseSegment))            { source = "logs"; filters.push({ field: "_virtual_auth",      operator: "=", value: "auth" }); }
   else if (/^firewall\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_firewall",  operator: "=", value: "firewall" }); }
@@ -821,16 +821,54 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // ── key=value filters ──
-  const kvMatches = baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*"?([^"\s|]+)"?/g);
+  const KV_ALLOWED_FIELDS = new Set([
+    "source", "level", "category", "sourceip", "destinationip", "user", "action",
+    "protocol", "hostname", "severity", "status", "entity", "port", "type",
+    "criticality", "risklevel", "assignedto", "ruletype",
+    "threatscore", "riskscore", "confidence", "message",
+  ]);
+
+  // Helper to extract kv value from regex groups (double-quoted, single-quoted, unquoted)
+  const kvVal = (m: RegExpMatchArray, offset: number) => m[offset] ?? m[offset + 1] ?? m[offset + 2] ?? "";
+
+  // If the base segment contains top-level OR, process each OR branch and collect OR filters for same field.
+  // e.g. "level = error OR level = warn" → {field:"level", operator:"in", value:"error,warn"}
+  const orKvMap = new Map<string, string[]>(); // normalizedField → [value, ...]
+  if (/\bOR\b/i.test(baseSegment)) {
+    const orParts = baseSegment.split(/\s+OR\s+/i);
+    const kvRx = /^(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))$/;
+    for (const part of orParts) {
+      const pm = part.trim().match(kvRx);
+      if (pm && KV_ALLOWED_FIELDS.has(pm[1].toLowerCase())) {
+        const nf = normalizeField(pm[1]);
+        if (!orKvMap.has(nf)) orKvMap.set(nf, []);
+        orKvMap.get(nf)!.push(pm[3] ?? pm[4] ?? pm[5] ?? "");
+      }
+    }
+  }
+  for (const [field, vals] of orKvMap) {
+    if (vals.length === 1) filters.push({ field, operator: "=", value: vals[0] });
+    else filters.push({ field, operator: "in", value: vals.join(",") });
+  }
+
+  // Comparison operators: field = value, field >= value, etc. (only when no OR detected for that field)
+  const kvMatches = orKvMap.size === 0
+    ? baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
+    : ([] as RegExpMatchArray[]).values() as ReturnType<typeof baseSegment.matchAll>;
   for (const m of kvMatches) {
     const field = m[1].toLowerCase();
-    const allowedKv = [
-      "source", "level", "category", "sourceip", "destinationip", "user", "action",
-      "protocol", "hostname", "severity", "status", "entity", "port", "type",
-      "criticality", "riskLevel", "assignedTo", "ruleType",
-    ];
-    if (allowedKv.includes(field)) {
-      filters.push({ field: normalizeField(field), operator: m[2] as any, value: m[3] });
+    if (KV_ALLOWED_FIELDS.has(field)) {
+      const value = m[3] ?? m[4] ?? m[5] ?? "";
+      filters.push({ field: normalizeField(m[1]), operator: m[2] as any, value });
+    }
+  }
+  // Text operators: field contains value, field starts_with value, etc.
+  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(contains|not_contains|starts_with|startswith|ends_with|endswith|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  for (const m of kvTextMatches) {
+    const field = m[1].toLowerCase();
+    if (KV_ALLOWED_FIELDS.has(field)) {
+      const value = m[3] ?? m[4] ?? m[5] ?? "";
+      filters.push({ field: normalizeField(m[1]), operator: m[2].toLowerCase().replace(/\s+/g, "_") as any, value });
     }
   }
 
