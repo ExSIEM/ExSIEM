@@ -541,6 +541,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   } else if (sevShortcutAll.length > 1) {
     const sevVals = [...new Set(sevShortcutAll.map(m => m[1].toLowerCase()))];
     filters.push({ field: "severity", operator: "in", value: sevVals.join(",") });
+  } else {
+    // Fallback: sev:X with unrecognized value still adds a filter (returns 0 rows rather than wildcard)
+    const unknownSev = baseSegment.match(/\bsev(?:erity)?:(\S+)/i);
+    if (unknownSev) {
+      filters.push({ field: "severity", operator: "=", value: unknownSev[1].toLowerCase() });
+    }
   }
 
   // category:malware/intrusion/... (NOT category:X negates)
@@ -723,6 +729,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
     const levels = [...new Set(levelShortcutAll.map(m => normalizeLevel(m[1].toLowerCase())))];
     filters.push({ field: "level", operator: "in", value: levels.join(",") });
+  } else {
+    // Fallback: level:X with an unrecognized value — still add an equality filter so unknown
+    // level values return 0 rows instead of silently becoming a wildcard "*" query.
+    const unknownLevel = baseSegment.match(/\blevel:(\S+)/i);
+    if (unknownLevel) {
+      filters.push({ field: "level", operator: "=", value: unknownLevel[1].toLowerCase() });
+    }
   }
 
   // src:IP / src_ip:IP / srcip:IP — source IP (alias for ip:)
@@ -1544,9 +1557,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }});
         break;
       }
-      // makeresults count=N — generate synthetic test rows
+      // makeresults count=N or makeresults N — generate synthetic test rows
       case "makeresults": {
-        const cntM = seg.match(/count=(\d+)/i);
+        const cntM = seg.match(/count=(\d+)/i) || seg.match(/makeresults\s+(\d+)/i);
         pipes.push({ type: "makeresults", args: { count: cntM ? parseInt(cntM[1]) : 5 } });
         break;
       }
@@ -2471,8 +2484,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         // iocPipeAhead must be declared before the aggPipe block since needsInMemAgg uses it
         const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
-        // skipDbAgg is set when in-memory aggregation is needed (ioclookup+stats, non-DB group fields)
+        // skipDbAgg is set when in-memory aggregation is needed (ioclookup+stats, non-DB group fields, makeresults)
         let skipDbAgg = false;
+        const makeresultsPipeAheadAgg = parsed.pipes.find(p => (p.type as string) === "makeresults");
 
         // Aggregation pipes
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
@@ -2487,7 +2501,8 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           const fnField = aggPipe.args.fnField;
           const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
           const needsInMemAgg = hasNonDbByField || hasNonDbFnField || computedWheres.length > 0
-            || !!(iocPipeAhead && iocVirtualWheres.length > 0);
+            || !!(iocPipeAhead && iocVirtualWheres.length > 0)
+            || !!makeresultsPipeAheadAgg;
           skipDbAgg = needsInMemAgg;
           if (!needsInMemAgg) {
             // security_logs has no 'severity' column — map to 'level' for GROUP BY
@@ -2505,9 +2520,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           skipDbAgg = true;
         }
 
-        // Timechart pipe
+        // Timechart pipe (skip DB path when makeresults generates synthetic data)
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
-        if (tcPipe) return await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
+        if (tcPipe && !makeresultsPipeAheadAgg) return await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
 
         // Count
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where);
@@ -3722,16 +3737,20 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   const makeResultsPipe = pipes.find(p => (p.type as string) === "makeresults");
   if (makeResultsPipe) {
     const n = Math.min(Math.max(1, makeResultsPipe.args.count ?? 5), 1000);
-    result = Array.from({ length: n }, (_, i) => ({
-      _row: i + 1,
-      timestamp: new Date(Date.now() - i * 60000).toISOString(),
-      source: "makeresults",
-      message: `Synthetic row ${i + 1}`,
-    }));
-    // Apply eval/rename/fillnull/replace on synthetic rows (they bypass applyPostProcessing above)
-    const syntheticPipes = pipes.filter(p =>
-      ["eval", "rename", "fillnull", "replace", "coalesce", "addtotals", "table", "fields"].includes(p.type as string)
-    );
+    result = Array.from({ length: n }, (_, i) => {
+      const ts = new Date(Date.now() - i * 60000).toISOString();
+      return {
+        id: `makeresults-${i + 1}`,
+        _row: i + 1,
+        _time: ts,
+        timestamp: ts,
+        source: "makeresults",
+        level: "info",
+        message: `Synthetic row ${i + 1}`,
+      };
+    });
+    // Apply all downstream pipes on synthetic rows
+    const syntheticPipes = pipes.filter(p => (p.type as string) !== "makeresults");
     if (syntheticPipes.length > 0) result = applyPostProcessing(result, syntheticPipes);
   }
 
@@ -4628,6 +4647,9 @@ function buildCondition(table: any, filter: Filter): any {
   }
 
   const col = table[validField] || sql.raw(`"${validField}"`);
+  // Timestamp columns cannot be cast to ::numeric directly — use EXTRACT(EPOCH FROM …) for numeric comparisons
+  const TIMESTAMP_FIELDS = new Set(["timestamp", "createdAt", "created_at", "updatedAt", "updated_at", "aiTriagedAt", "ai_triaged_at", "lastLoginAt", "last_login_at", "lockedUntil", "locked_until"]);
+  const isTimestampField = TIMESTAMP_FIELDS.has(validField) || TIMESTAMP_FIELDS.has(filter.field);
   switch (filter.operator) {
     case "=":
       if (filter.value === null || filter.value === "null") return sql`${col} IS NULL`;
@@ -4637,10 +4659,11 @@ function buildCondition(table: any, filter: Filter): any {
       return ne(col, filter.value);
     // Use ::numeric cast on both sides so integer/real/float columns all work
     // with decimal literals (pg sends JS numbers as text; integer > '0.5' fails)
-    case ">":          return sql`${col}::numeric > ${filter.value}::numeric`;
-    case "<":          return sql`${col}::numeric < ${filter.value}::numeric`;
-    case ">=":         return sql`${col}::numeric >= ${filter.value}::numeric`;
-    case "<=":         return sql`${col}::numeric <= ${filter.value}::numeric`;
+    // Timestamp columns use EXTRACT(EPOCH FROM …) for numeric comparisons
+    case ">":          return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) > ${filter.value}::numeric` : sql`${col}::numeric > ${filter.value}::numeric`;
+    case "<":          return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) < ${filter.value}::numeric` : sql`${col}::numeric < ${filter.value}::numeric`;
+    case ">=":         return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) >= ${filter.value}::numeric` : sql`${col}::numeric >= ${filter.value}::numeric`;
+    case "<=":         return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) <= ${filter.value}::numeric` : sql`${col}::numeric <= ${filter.value}::numeric`;
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
     case "or_contains": {
