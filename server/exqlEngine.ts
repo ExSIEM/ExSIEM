@@ -2760,12 +2760,20 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   // extract — regex capture group → new field
   for (const pipe of pipes) {
     if (pipe.type === "extract") {
-      const regex = safeRegex(pipe.args.pattern);
+      // Convert Python-style named groups (?P<name>...) to JS-style (?<name>...)
+      const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+      const regex = safeRegex(jsPattern);
       if (regex) {
         result = result.map(r => {
           const fieldVal = String(r[pipe.args.field] ?? "");
           const match = fieldVal.match(regex);
-          return { ...r, [pipe.args.as]: match?.[1] ?? null };
+          if (!match) return r;
+          // If named groups exist, spread them all as individual fields
+          if (match.groups && Object.keys(match.groups).length > 0) {
+            return { ...r, ...match.groups };
+          }
+          // Fall back to first capture group stored in pipe.args.as
+          return { ...r, [pipe.args.as]: match[1] ?? null };
         });
       }
     }
