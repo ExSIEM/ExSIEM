@@ -128,7 +128,7 @@ interface Filter {
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "regex"
           | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
-          | "startswith" | "endswith" | "or_contains";
+          | "startswith" | "endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
   value: string;
   value2?: string; // used by "between"
 }
@@ -1072,8 +1072,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
-          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
-          if (wMatch) { const nf = normalizeField(wMatch[1]); return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[4].trim() }; }
+          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          if (wMatch) {
+            const nf = normalizeField(wMatch[1]);
+            const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
+            // Map SQL-style operators to internal operator names
+            const op = (rawOp === "like" ? "ilike" : rawOp === "not_like" ? "not_ilike" : rawOp) as Filter["operator"];
+            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: wMatch[4].trim() };
+          }
           return null;
         };
 
@@ -1165,11 +1171,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           pipes.push({ type: "where", args: { field: nf, rawField: nullMatch[1] !== nf ? nullMatch[1] : undefined, operator: op, value: "" } });
           break;
         }
-        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
-        if (whereMatch) {
-          const nf = normalizeField(whereMatch[1]);
-          pipes.push({ type: "where", args: { field: nf, rawField: whereMatch[1] !== nf ? whereMatch[1] : undefined, operator: whereMatch[2].toLowerCase(), value: whereMatch[4].trim() } });
-        }
+        // Delegate to parseWhereClause so all operators (ilike, like, not_ilike, etc.) are handled uniformly
+        const wcf = parseWhereClause(body);
+        if (wcf) pipes.push({ type: "where", args: wcf });
         break;
       }
       case "top": {
@@ -1216,10 +1220,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         pipes.push({ type: "sort", args: { field, direction } });
         break;
       }
-      case "head":   { const hn = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(1, isNaN(hn) ? 10 : hn) } }); break; }
-      case "tail":   { const tn = parseInt(parts[1]); pipes.push({ type: "tail",   args: { n: Math.max(1, isNaN(tn) ? 10 : tn) } }); break; }
-      case "limit":  { const ln = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(1, isNaN(ln) ? 10 : ln) } }); break; }
-      case "sample": { const sn = parseInt(parts[1]); pipes.push({ type: "sample", args: { n: Math.max(1, isNaN(sn) ? 100 : sn) } }); break; }
+      case "head":   { const hn = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(0, isNaN(hn) ? 10 : hn) } }); break; }
+      case "tail":   { const tn = parseInt(parts[1]); pipes.push({ type: "tail",   args: { n: Math.max(0, isNaN(tn) ? 10 : tn) } }); break; }
+      case "limit":  { const ln = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(0, isNaN(ln) ? 10 : ln) } }); break; }
+      case "sample": { const sn = parseInt(parts[1]); pipes.push({ type: "sample", args: { n: Math.max(0, isNaN(sn) ? 100 : sn) } }); break; }
       case "timeline": pipes.push({ type: "timeline", args: {} }); break;
       case "enrich":   pipes.push({ type: "enrich",   args: {} }); break;
       case "dedup": {
@@ -2674,7 +2678,8 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         // Limit — expand fetch pool when post-query filtering (dedup, ioclookup, computed where) is active
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
-        const requestedLimit = headPipe?.args.n || parsed.limit;
+        // Use nullish coalescing so head 0 is respected (not treated as falsy "no limit")
+        const requestedLimit = (headPipe != null ? headPipe.args.n : null) ?? parsed.limit;
         // iocPipeAhead is declared above (before aggPipe block) to avoid TDZ error
         const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
         const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
@@ -4112,7 +4117,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // Syntax: makeresults count=10
   const makeResultsPipe = pipes.find(p => (p.type as string) === "makeresults");
   if (makeResultsPipe) {
-    const n = Math.min(Math.max(1, makeResultsPipe.args.count ?? 5), 1000);
+    const n = Math.min(Math.max(0, makeResultsPipe.args.count ?? 5), 1000);
     result = Array.from({ length: n }, (_, i) => {
       const ts = new Date(Date.now() - i * 60000).toISOString();
       return {
@@ -4930,6 +4935,15 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "<=":           return Number(rawVal) <= Number(resolvedValue);
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
+    case "ilike": {
+      // SQL ILIKE pattern with % and _ wildcards, case-insensitive
+      const ilikeRe = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+      return ilikeRe.test(rowStr.toLowerCase());
+    }
+    case "not_ilike": {
+      const notIlikeRe = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+      return !notIlikeRe.test(rowStr.toLowerCase());
+    }
     case "starts_with":
     case "startswith":   return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
     case "ends_with":
@@ -5112,6 +5126,9 @@ function buildCondition(table: any, filter: Filter): any {
     }
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
+    // ilike/like: user supplies the full pattern (may include % wildcards themselves)
+    case "ilike":      return sql`${col} ILIKE ${filter.value}`;
+    case "not_ilike":  return sql`${col} NOT ILIKE ${filter.value}`;
     case "or_contains": {
       const ocTerms = filter.value.split(",").map(t => t.trim()).filter(Boolean);
       if (ocTerms.length === 0) return sql`1=1`;
