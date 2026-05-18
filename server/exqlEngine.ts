@@ -464,8 +464,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     }
   }
 
-  // net:10.0.0.0/24 — CIDR match on source or destination IP
-  const netShortcut = baseSegment.match(/\bnet:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
+  // net:10.0.0.0/24 or cidr:10.0.0.0/24 — CIDR match on source or destination IP
+  const netShortcut = baseSegment.match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
   if (netShortcut) {
     filters.push({ field: "_cidr", operator: "=", value: netShortcut[1] });
   }
@@ -725,12 +725,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "level", operator: "in", value: levels.join(",") });
   }
 
-  // src:IP — source IP (alias for ip:)
-  const srcShortcut = baseSegment.match(/\bsrc:([\d.\/]+)/);
+  // src:IP / src_ip:IP / srcip:IP — source IP (alias for ip:)
+  const srcShortcut = baseSegment.match(/\b(?:src|src_ip|srcip):([\d.\/]+)/);
   if (srcShortcut) filters.push({ field: "sourceIp", operator: "=", value: srcShortcut[1] });
 
-  // dst:IP / dest:IP — destination IP filter
-  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?):([\d.\/]+)/);
+  // dst:IP / dest:IP / dst_ip:IP — destination IP filter
+  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):([\d.\/]+)/);
   if (dstShortcut) filters.push({ field: "destinationIp", operator: "=", value: dstShortcut[1] });
 
   // file:name.exe — filename in message
@@ -902,10 +902,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // strip ALL colon-shortcut patterns first (BEFORE word-level strips eat the prefix word)
     .replace(/\buser:\S+/g, "")
     .replace(/\bip:\S+/g, "")
-    .replace(/\bnet:\S+/g, "")
+    .replace(/\b(?:net|cidr):\S+/g, "")
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
-    .replace(/\bsrc:\S+/gi, "")
+    .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
+    .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):\S+/gi, "")
     .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\bcat(?:egory)?:\S+/gi, "")
@@ -938,14 +939,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\b(git|github|gitlab|bitbucket|cicd|jenkins|devops|chat|slack|teams|discord|collab|backup|restore|snapshot|dr)\b/gi, "")
     // strip shortcuts with colons
     .replace(/\bip:\S+/g, "")
-    .replace(/\bnet:\S+/g, "")
+    .replace(/\b(?:net|cidr):\S+/g, "")
     .replace(/\buser:\S+/g, "")
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
-    .replace(/\bsrc:\S+/gi, "")
+    .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
     .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
-    .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
+    .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):\S+/gi, "")
     .replace(/\bport:[\d,]+-[\d,]+/g, "").replace(/\bport:[\d,]+/g, "")
     .replace(/\bhash:[a-fA-F0-9]+/gi, "")
     .replace(/\bfile:\S+/gi, "")
@@ -1404,7 +1405,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // OR: replace field s/pattern/replacement/[flags]  (sed-style)
       case "replace": {
         const sedMatch = seg.match(/replace\s+(\w+)\s+s\/([^\/]+)\/([^\/]*)\/([gi]*)?/i);
-        const replaceMatch = !sedMatch && (
+        // Arrow syntax: replace field val1->val2 [val3->val4] ...
+        const arrowMatch = !sedMatch && seg.match(/replace\s+(\w+)\s+([\w.*]+->[^,\s]+(?:\s*,\s*[\w.*]+->[^,\s]+)*)/i);
+        const replaceMatch = !sedMatch && !arrowMatch && (
           seg.match(/replace\s+(\w+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
           || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+(\w+)/i)
         );
@@ -1415,6 +1418,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             replacement: sedMatch[3],
             as: seg.match(/\bas\s+(\w+)/i)?.[1],
           }});
+        } else if (arrowMatch) {
+          // Parse all A->B pairs and build alternation regex
+          const field = normalizeField(arrowMatch[1]);
+          const pairs = arrowMatch[2].split(/\s*,\s*/).map(p => p.trim());
+          for (const pair of pairs) {
+            const [from, to] = pair.split(/->(.*)/).map(s => s?.trim());
+            if (from && to !== undefined) {
+              pipes.push({ type: "replace", args: { field, pattern: `^${from}$`, replacement: to } });
+            }
+          }
         } else if (replaceMatch) {
           const fieldIdx = seg.includes(" in ") ? 2 : 0;
           const patIdx = fieldIdx === 2 ? 0 : 1;
