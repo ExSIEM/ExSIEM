@@ -1157,7 +1157,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "sample": pipes.push({ type: "sample", args: { n: Math.max(1, parseInt(parts[1]) || 100) } }); break;
       case "timeline": pipes.push({ type: "timeline", args: {} }); break;
       case "enrich":   pipes.push({ type: "enrich",   args: {} }); break;
-      case "dedup":    pipes.push({ type: "dedup",    args: { field: normalizeField(parts[1] || "message") } }); break;
+      case "dedup": {
+        // Support comma-separated multi-field dedup: | dedup source, level
+        const dedupFields = parts.slice(1).join(" ").split(",").map(f => normalizeField(f.trim())).filter(Boolean);
+        if (dedupFields.length === 0) dedupFields.push("message");
+        pipes.push({ type: "dedup", args: { field: dedupFields[0], fields: dedupFields } });
+        break;
+      }
       case "table":    pipes.push({ type: "table",    args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim().replace(/[\[\]]/g, "")).filter(Boolean) } }); break;
       case "stats": {
         const byIdx = parts.indexOf("by");
@@ -3132,8 +3138,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   const dedupPipe = pipes.find(p => p.type === "dedup");
   const applyDedup = (rows: any[]) => {
     const seen = new Set<string>();
+    const dedupFields: string[] = (dedupPipe!.args.fields as string[] | undefined) || [dedupPipe!.args.field];
     return rows.filter(r => {
-      const key = String(r[dedupPipe!.args.field] ?? "");
+      const key = dedupFields.map(f => String(r[f] ?? "")).join("|");
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -4339,11 +4346,11 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
     // ── Time functions ────────────────────────────────────────────────────────
     case 'now':           return new Date().toISOString();
     case 'now_epoch':     return Math.floor(Date.now() / 1000);
-    case 'toepoch': {
+    case 'toepoch': case 'to_epoch': case 'epoch': {
       const d = new Date(args[0]);
       return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
     }
-    case 'fromepoch': {
+    case 'fromepoch': case 'from_epoch': case 'from_unix': {
       const d = new Date((Number(args[0]) || 0) * 1000);
       return isNaN(d.getTime()) ? null : d.toISOString();
     }
