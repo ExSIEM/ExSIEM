@@ -2404,12 +2404,32 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         const iocVirtualWheres: Filter[] = [];
         const computedWheres: Filter[] = [];
 
+        // Collect all field names produced by computed pipes (eventstats/eval/streamstats/delta/accum/bin/risk)
+        // so that | where fieldA > computedField can be classified as in-memory (not SQL)
+        const computedFieldNames = new Set<string>();
+        for (const pipe of parsed.pipes) {
+          if (pipe.type === "eventstats" || pipe.type === "streamstats") {
+            // eventstats uses pipe.args.as; streamstats may use fnAlias
+            if (pipe.args.as) computedFieldNames.add(pipe.args.as);
+            if (pipe.args.fnAlias) computedFieldNames.add(pipe.args.fnAlias);
+            const fnField = pipe.args.fnField;
+            if (!fnField) computedFieldNames.add("count");
+            else computedFieldNames.add(`${pipe.args.fn || "count"}_${fnField}`);
+          } else if (pipe.type === "eval" || pipe.type === "delta" || pipe.type === "accum" || pipe.type === "bin" || pipe.type === "risk") {
+            if (pipe.args.name) computedFieldNames.add(pipe.args.name);
+            if (pipe.args.as) computedFieldNames.add(pipe.args.as);
+          }
+        }
+
         for (const pipe of parsed.pipes) {
           if (pipe.type === "where") {
             const f = normalizeSecLogFilter(pipe.args as Filter);
             if (IOC_VIRTUAL_FIELDS.has(f.field)) {
               iocVirtualWheres.push(f);
             } else if (!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) {
+              computedWheres.push(f);
+            } else if (computedFieldNames.has(f.value)) {
+              // Value references a computed field (e.g. threatScore > avg_threat) → must be in-memory
               computedWheres.push(f);
             } else {
               conditions.push(buildCondition(securityLogs, f));
@@ -2487,12 +2507,15 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // multistats needs a much larger pool to get representative counts across the dataset;
         // in-memory stats with computedWheres needs all matching rows for accurate aggregation
         const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
+        // eventstats with a where that references its output needs all matching rows for accuracy
+        const eventstatsWherePool = parsed.pipes.some(p => p.type === "eventstats")
+          && computedWheres.some(f => computedFieldNames.has(f.value));
         // For stats/multistats pools, use parsed.limit (default 500) not requestedLimit (head arg),
         // so "| stats ... | head 3" still fetches a full representative sample for grouping.
         const statsPoolBase = Math.max(requestedLimit, parsed.limit);
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
-          : statsWithComputedWherePool
+          : statsWithComputedWherePool || eventstatsWherePool
             ? 200000
           : inMemStatsPipeAhead || dedupIsComputedField
             ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
@@ -2523,19 +2546,22 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         const pipesForProcessing = (dedupPipeAhead && dedupIsDbField)
           ? parsed.pipes.filter(p => p !== dedupPipeAhead)
           : parsed.pipes;
-        rows = applyPostProcessing(rows, pipesForProcessing);
+        // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
+        const lateComputedWheres = computedWheres.filter(f => computedFieldNames.has(f.value));
+        const earlyComputedWheres = computedWheres.filter(f => !computedFieldNames.has(f.value));
+        rows = applyPostProcessing(rows, pipesForProcessing, lateComputedWheres.length > 0 ? lateComputedWheres : undefined);
         // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
         if (makeResultsPipeAhead) totalCount = rows.length;
         // After dedup/transaction/multistats/in-memory-stats, totalCount reflects post-processing row count
-        if (dedupPipeAhead || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead) totalCount = rows.length;
-        // Apply computed-field where filters (from streamstats/eval/delta outputs) in-memory.
+        if (dedupPipeAhead || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || lateComputedWheres.length > 0) totalCount = rows.length;
+        // Apply early computed-field where filters (eval/streamstats outputs not from eventstats) in-memory.
         // Skip when in-memory stats was involved: applyPostProcessing already applied the where
         // filters before aggregation, and the aggregated rows no longer carry the filter field.
         const statsHandledComputedWhere = !!aggPipe && inMemStatsPipeAhead;
-        if (computedWheres.length > 0 && !statsHandledComputedWhere) {
-          rows = rows.filter(r => computedWheres.every(f => applyInMemoryFilter(r, f)));
-          if (computedWheres.length > 0 && totalCount === rows.length) totalCount = rows.length;
+        if (earlyComputedWheres.length > 0 && !statsHandledComputedWhere) {
+          rows = rows.filter(r => earlyComputedWheres.every(f => applyInMemoryFilter(r, f)));
+          if (earlyComputedWheres.length > 0) totalCount = rows.length;
         }
         // Apply in-memory sort for computed/non-DB fields (e.g. riskScore from risk pipe)
         if (sortPipe && !sortFieldIsDB && rawSortField) {
@@ -3001,7 +3027,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
 // ── Post-processing pipes ─────────────────────────────────────────────────────
 
-function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
+function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
   let result = rows;
 
   // dedup — only run here if the dedup field already exists in rows (i.e. not computed by eval later)
@@ -3322,6 +3348,11 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
         return { ...r, [asName]: aggByKey.get(key) ?? 0 };
       });
     }
+  }
+
+  // Apply late where filters (referencing eventstats-computed fields) after eventstats runs
+  if (lateWheres && lateWheres.length > 0) {
+    result = result.filter(r => lateWheres!.every(f => applyInMemoryFilter(r, f)));
   }
 
   // delta — difference between consecutive rows for a numeric field
@@ -4328,7 +4359,9 @@ const IOC_VIRTUAL_FIELDS = new Set(["ioc_match", "ioc_threat_level", "ioc_type",
 function applyInMemoryFilter(row: any, f: Filter): boolean {
   const rawVal = row[f.field];
   const rowStr = rawVal === null || rawVal === undefined ? "" : String(rawVal);
-  const cmpStr = String(f.value ?? "");
+  // If the value is a field name that exists in the row, use that row value (field-vs-field comparison)
+  const resolvedValue = (f.value in row) ? row[f.value] : f.value;
+  const cmpStr = String(resolvedValue ?? f.value ?? "");
   switch (f.operator) {
     case "=": {
       // Handle boolean comparison: ioc_match = true/false
@@ -4341,10 +4374,10 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       if (cmpStr.toLowerCase() === "false") return rawVal === true || rawVal === "true" || rawVal === 1;
       return rowStr.toLowerCase() !== cmpStr.toLowerCase();
     }
-    case ">":            return Number(rawVal) > Number(f.value);
-    case "<":            return Number(rawVal) < Number(f.value);
-    case ">=":           return Number(rawVal) >= Number(f.value);
-    case "<=":           return Number(rawVal) <= Number(f.value);
+    case ">":            return Number(rawVal) > Number(resolvedValue);
+    case "<":            return Number(rawVal) < Number(resolvedValue);
+    case ">=":           return Number(rawVal) >= Number(resolvedValue);
+    case "<=":           return Number(rawVal) <= Number(resolvedValue);
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "starts_with":
