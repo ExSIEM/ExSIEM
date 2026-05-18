@@ -989,8 +989,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           const field = fnField || "source";
           pipes.push({ type: "stats", args: { fn, field, fnField, fnAlias, totalOnly: true } });
         } else {
-          const field = normalizeField(parts[byIdx + 1]);
-          pipes.push({ type: "stats", args: { fn, field, fnField, fnAlias } });
+          // Support multi-field GROUP BY: "stats count by category, level"
+          const byFields = parts.slice(byIdx + 1).join("").split(",")
+            .map(f => normalizeField(f.trim())).filter(Boolean);
+          const field = byFields[0] || "source";
+          pipes.push({ type: "stats", args: { fn, field, byFields, fnField, fnAlias } });
         }
         break;
       }
@@ -4100,8 +4103,13 @@ async function executeAggregation(
     const val = result?.value ?? 0;
     return { success: true, query, rows: [{ [alias]: val }], totalCount: 1, executionMs: Date.now() - t0, columns: [alias] };
   }
-  const groupField = safeField(pipe.args.field || "source", "source");
-  const groupSql = fieldSqlExpr(groupField);
+  // Support multi-field GROUP BY: parse byFields array (from parser) or fall back to single field
+  const rawByFields: string[] = Array.isArray(pipe.args.byFields) && pipe.args.byFields.length > 0
+    ? pipe.args.byFields
+    : [pipe.args.field || "source"];
+  const groupFields = rawByFields.map(f => safeField(f, "source"));
+  const groupField = groupFields[0];
+  const groupSql = groupFields.map(f => fieldSqlExpr(f)).join(", ");
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
   // Only use fnField if it's a real DB column; eval-computed fields are post-SQL and can't be aggregated in SQL
   const rawAggFnField = pipe.args.fnField;
@@ -4139,10 +4147,15 @@ async function executeAggregation(
   }
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
+  // Build composite select: one column per group field + the aggregate
+  const selectFields: Record<string, any> = { value: aggExpr };
+  for (let i = 0; i < groupFields.length; i++) {
+    selectFields[`key${i}`] = sql.raw(fieldSqlExpr(groupFields[i]));
+  }
   let results: any[];
   try {
     results = await db
-      .select({ key: sql.raw(groupSql), value: aggExpr })
+      .select(selectFields)
       .from(table).where(where)
       .groupBy(sql.raw(groupSql))
       .orderBy(orderExpr)
@@ -4152,8 +4165,12 @@ async function executeAggregation(
     const msg = String(aggErr?.message || aggErr);
     if (msg.includes("does not exist") || msg.includes("Failed query")) {
       try {
+        const fallbackSelect: Record<string, any> = { value: sql<number>`count(*)::int` };
+        for (let i = 0; i < groupFields.length; i++) {
+          fallbackSelect[`key${i}`] = sql.raw(fieldSqlExpr(groupFields[i]));
+        }
         const countResults = await db
-          .select({ key: sql.raw(groupSql), value: sql<number>`count(*)::int` })
+          .select(fallbackSelect)
           .from(table).where(where)
           .groupBy(sql.raw(groupSql))
           .orderBy(isRare ? asc(sql<number>`count(*)::int`) : desc(sql<number>`count(*)::int`))
@@ -4162,7 +4179,7 @@ async function executeAggregation(
         results = countResults;
       } catch {
         // Group field also doesn't exist in this table — return empty result
-        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [groupField, "count"] };
+        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"] };
       }
     } else {
       throw aggErr;
@@ -4171,14 +4188,18 @@ async function executeAggregation(
 
   const values: Record<string, number> = {};
   for (const r of results) {
-    values[String((r as any).key ?? "null")] = Number((r as any).value);
+    values[String((r as any).key0 ?? "null")] = Number((r as any).value);
   }
 
   // Convert values to numbers (PostgreSQL bigint/numeric come back as strings in JS)
-  let rows = results.map((r: any) => ({
-    [groupField]: r.key,
-    [aggLabel]: r.value !== null && r.value !== undefined ? Number(r.value) : null,
-  }));
+  let rows = results.map((r: any) => {
+    const row: Record<string, any> = {};
+    for (let i = 0; i < groupFields.length; i++) {
+      row[groupFields[i]] = (r as any)[`key${i}`];
+    }
+    row[aggLabel] = r.value !== null && r.value !== undefined ? Number(r.value) : null;
+    return row;
+  });
 
   // Sort NULLS LAST (PostgreSQL DESC puts NULLs first by default)
   rows.sort((a, b) => {
@@ -4218,7 +4239,7 @@ async function executeAggregation(
     rows,
     totalCount: rows.length,
     executionMs: Date.now() - t0,
-    columns: [groupField, aggLabel],
+    columns: [...groupFields, aggLabel],
     aggregation: { groupBy: groupField, values },
   };
 }
