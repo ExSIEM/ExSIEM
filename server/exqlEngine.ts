@@ -125,6 +125,7 @@ interface ParsedQuery {
 
 interface Filter {
   field: string;
+  rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "regex"
           | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
           | "startswith" | "endswith" | "or_contains";
@@ -1051,11 +1052,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           clause = clause.trim();
           while (clause.startsWith("(") && clause.endsWith(")")) clause = clause.slice(1, -1).trim();
           const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
-          if (bMatch) return { field: normalizeField(bMatch[1]), operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() };
+          if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
-          if (nMatch) return { field: normalizeField(nMatch[1]), operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" };
+          if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
           const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
-          if (wMatch) return { field: normalizeField(wMatch[1]), operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[4].trim() };
+          if (wMatch) { const nf = normalizeField(wMatch[1]); return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[4].trim() }; }
           return null;
         };
 
@@ -1127,12 +1128,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
         if (nullMatch) {
           const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
-          pipes.push({ type: "where", args: { field: normalizeField(nullMatch[1]), operator: op, value: "" } });
+          const nf = normalizeField(nullMatch[1]);
+          pipes.push({ type: "where", args: { field: nf, rawField: nullMatch[1] !== nf ? nullMatch[1] : undefined, operator: op, value: "" } });
           break;
         }
         const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
         if (whereMatch) {
-          pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[4].trim() } });
+          const nf = normalizeField(whereMatch[1]);
+          pipes.push({ type: "where", args: { field: nf, rawField: whereMatch[1] !== nf ? whereMatch[1] : undefined, operator: whereMatch[2].toLowerCase(), value: whereMatch[4].trim() } });
         }
         break;
       }
@@ -1191,9 +1194,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "stats": {
         const byIdx = parts.indexOf("by");
         const rawFnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
-        const byFields = byIdx > 0
-          ? parts.slice(byIdx + 1).join("").split(",").map(f => normalizeField(f.trim())).filter(Boolean)
+        const rawByFields = byIdx > 0
+          ? parts.slice(byIdx + 1).join("").split(",").map(f => f.trim()).filter(Boolean)
           : [];
+        const byFields = rawByFields.map(normalizeField);
         // Detect multiple comma-separated agg functions → route to multistats
         const fnsArr = rawFnPart.split(",").map(f => f.trim()).filter(Boolean);
         if (fnsArr.length > 1) {
@@ -1202,7 +1206,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             const m = f.match(/^(\w+)(?:\((\w+)\))?(?:\s+as\s+(\w+))?$/i);
             if (m) fns.push({ fn: m[1].toLowerCase(), field: m[2] ? normalizeField(m[2]) : undefined, as: m[3] || (m[2] ? `${m[1]}_${m[2]}` : m[1]) });
           }
-          if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields } });
+          if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields, rawByFields } });
           break;
         }
         // Single aggregation function
@@ -1219,7 +1223,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         } else {
           // Support multi-field GROUP BY: "stats count by category, level"
           const field = byFields[0] || "source";
-          pipes.push({ type: "stats", args: { fn, field, byFields, fnField, fnAlias } });
+          pipes.push({ type: "stats", args: { fn, field, byFields, rawByFields, fnField, fnAlias } });
         }
         break;
       }
@@ -1277,17 +1281,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "extract": {
-        // extract "regex" from field as newField   (canonical syntax)
-        // extract field=fieldname "regex"          (SPL-style syntax)
-        const extractMatch = seg.match(/extract\s+"([^"]+)"\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i)
-          || seg.match(/extract\s+field=(\w+)\s+"([^"]+)"(?:\s+as\s+(\w+))?/i);
-        if (extractMatch) {
-          // Detect which syntax: canonical has pattern at [1], SPL has field at [1]
-          const isCanonical = seg.match(/extract\s+"[^"]+"\s+from/i);
-          const pattern  = isCanonical ? extractMatch[1] : extractMatch[2];
-          const field    = isCanonical ? normalizeField(extractMatch[2]) : normalizeField(extractMatch[1]);
-          const asName   = extractMatch[3] || "extracted";
-          pipes.push({ type: "extract", args: { pattern, field, as: asName } });
+        // extract "regex" from field as newField   (canonical)
+        // extract field=fieldname "regex"          (SPL-style)
+        // extract field=fieldname pattern='regex'  (pattern= variant)
+        const quotedPattern = /["']([^"']+)["']/;
+        const fromSyntax = seg.match(/extract\s+["']([^"']+)["']\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        const fieldSyntax = seg.match(/extract\s+field=["']?(\w+)["']?\s+(?:pattern=)?["']([^"']+)["'](?:\s+as\s+(\w+))?/i);
+        if (fromSyntax) {
+          pipes.push({ type: "extract", args: { pattern: fromSyntax[1], field: normalizeField(fromSyntax[2]), as: fromSyntax[3] || "extracted" } });
+        } else if (fieldSyntax) {
+          pipes.push({ type: "extract", args: { pattern: fieldSyntax[2], field: normalizeField(fieldSyntax[1]), as: fieldSyntax[3] || "extracted" } });
         }
         break;
       }
@@ -1370,14 +1373,23 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // rex "(?P<name>pattern)" from field as name
       // OR: rex field="fieldname" "pattern"
       case "rex": {
-        const rexMatch = seg.match(/rex\s+"([^"]+)"(?:\s+from\s+(\w+))?/i);
+        // Support single and double quotes; also field= syntax; mode=sed
+        const modeMatch = seg.match(/mode=sed/i);
+        const rexMatch = seg.match(/rex\s+(?:mode=sed\s+)?(?:field=["']?(\w+)["']?\s+)?["']([^"']+)["']/i)
+          || seg.match(/rex\s+["']([^"']+)["'](?:\s+from\s+(\w+))?/i);
         if (rexMatch) {
-          pipes.push({ type: "rex", args: { pattern: rexMatch[1], field: rexMatch[2] ? normalizeField(rexMatch[2]) : "message" }});
-        } else {
-          const rex2 = seg.match(/rex\s+field="?(\w+)"?\s+"([^"]+)"/i);
-          if (rex2) {
-            pipes.push({ type: "rex", args: { field: normalizeField(rex2[1]), pattern: rex2[2] }});
+          let field = "message", pattern = "";
+          // Detect: field= prefix form vs bare-pattern form
+          if (seg.match(/rex\s+(?:mode=sed\s+)?field=/i)) {
+            const m = seg.match(/rex\s+(?:mode=sed\s+)?field=["']?(\w+)["']?\s+["']([^"']+)["']/i);
+            field = m ? normalizeField(m[1]) : "message";
+            pattern = m ? m[2] : rexMatch[2] || rexMatch[1];
+          } else {
+            pattern = rexMatch[1];
+            const fromM = seg.match(/from\s+(\w+)/i);
+            if (fromM) field = normalizeField(fromM[1]);
           }
+          pipes.push({ type: "rex", args: { pattern, field, sedMode: !!modeMatch } });
         }
         break;
       }
@@ -2465,6 +2477,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           } else if (pipe.type === "eval" || pipe.type === "delta" || pipe.type === "accum" || pipe.type === "bin" || pipe.type === "risk") {
             if (pipe.args.name) computedFieldNames.add(pipe.args.name);
             if (pipe.args.as) computedFieldNames.add(pipe.args.as);
+          } else if (pipe.type === "rex" || pipe.type === "extract") {
+            // Named groups from rex/extract become computed fields — must use in-memory stats
+            const jsPattern = String(pipe.args.pattern || "").replace(/\(\?P</g, "(?<");
+            for (const m of jsPattern.matchAll(/\(\?<(\w+)>/g)) computedFieldNames.add(m[1]);
+            if (pipe.args.as) computedFieldNames.add(pipe.args.as);
           }
         }
 
@@ -2478,6 +2495,10 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             } else if (computedFieldNames.has(f.value)) {
               // Value references a computed field (e.g. threatScore > avg_threat) → must be in-memory
               computedWheres.push(f);
+            } else if (f.rawField && computedFieldNames.has(f.rawField)) {
+              // Raw (pre-normalization) field name is a computed field (e.g. rex-extracted 'proto' normalized to 'protocol')
+              // Route to in-memory filter using rawField
+              computedWheres.push({ ...f, field: f.rawField });
             } else {
               conditions.push(buildCondition(securityLogs, f));
             }
@@ -2505,8 +2526,11 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           // If so, we must fetch rows first, apply pre-processing, then aggregate in-memory.
           const byFields: string[] = Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.length > 0
             ? aggPipe.args.byFields : [aggPipe.args.field].filter(Boolean);
-          const hasNonDbByField = byFields.some(f =>
-            f && !SECURITY_LOG_DB_FIELDS.has(f) && !f.startsWith("np.") && !f.startsWith("rp.")
+          const rawByFieldsAgg: string[] = Array.isArray(aggPipe.args.rawByFields) ? aggPipe.args.rawByFields : [];
+          const hasNonDbByField = byFields.some((f, i) =>
+            (f && !SECURITY_LOG_DB_FIELDS.has(f) && !f.startsWith("np.") && !f.startsWith("rp."))
+            // Also check if the raw (un-normalized) field name is a computed field (e.g. rex-extracted 'proto')
+            || (rawByFieldsAgg[i] && computedFieldNames.has(rawByFieldsAgg[i]))
           );
           const fnField = aggPipe.args.fnField;
           const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
@@ -3265,6 +3289,42 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           return { ...r, [asName]: normalized };
         });
       }
+      // Pre-apply extract so extracted fields are available for pre-stats where and stats grouping
+      if (pipe.type === "extract") {
+        preAppliedPipes.add(pipe);
+        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+        const regex = safeRegex(jsPattern);
+        if (regex) {
+          const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+          const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
+          result = result.map(r => {
+            const fieldVal = String(r[pipe.args.field] ?? "");
+            const match = fieldVal.match(regex);
+            if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : { ...r, [pipe.args.as]: null };
+            if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
+            return { ...r, [pipe.args.as]: match[1] ?? null };
+          });
+        }
+      }
+      // Pre-apply rex so extracted fields are available for pre-stats where and stats grouping
+      if (pipe.type === "rex" && !pipe.args.sedMode) {
+        preAppliedPipes.add(pipe);
+        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+        const regex = safeRegex(jsPattern);
+        if (regex) {
+          const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+          const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
+          result = result.map(r => {
+            const fieldVal = String(r[pipe.args.field] ?? "");
+            const match = fieldVal.match(regex);
+            if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : r;
+            if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
+            const extras: any = {};
+            for (let i = 1; i < match.length; i++) extras[`_extracted_${i}`] = match[i] ?? null;
+            return { ...r, ...extras };
+          });
+        }
+      }
     }
   }
 
@@ -3275,8 +3335,10 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     for (const pipe of pipes) {
       if (pipe.type === "where") {
         const f = pipe.args as Filter;
+        // Use rawField if it exists in rows (for rex/extract-extracted fields with normalized names)
+        const effectiveField = (f.rawField && result.length > 0 && f.rawField in result[0]) ? f.rawField : f.field;
         // Only apply here if the field exists in the current result rows
-        if (result.length > 0 && f.field in result[0]) {
+        if (result.length > 0 && effectiveField in result[0]) {
           result = result.filter(r => applyInMemoryFilter(r, f));
           preAppliedWherePipes.add(pipe);
         }
@@ -3287,7 +3349,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // in-memory stats grouping (for non-SQL sources like users, playbooks, blade:*)
   const inMemStatsPipe = pipes.find(p => p.type === "stats");
   if (inMemStatsPipe) {
-    const { fn = "count", fnField, byFields, fnAlias, totalOnly } = inMemStatsPipe.args;
+    const { fn = "count", fnField, byFields, rawByFields, fnAlias, totalOnly } = inMemStatsPipe.args;
     const aggLabel = fnAlias || (fnField ? `${fn}_${fnField}` : "count");
     const computeAgg = (rows: any[]): number => {
       const vals = rows.map(r => Number(r[fnField] ?? 0));
@@ -3303,9 +3365,14 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     if (totalOnly || !byFields?.length) {
       result = [{ [aggLabel]: parseFloat(computeAgg(result).toFixed(4)) }];
     } else {
+      // Resolve effective field names: prefer rawByField when it exists in rows (for rex/extract-added fields)
+      const effectiveByFields = byFields.map((f: string, i: number) => {
+        const raw = rawByFields?.[i];
+        return (raw && raw !== f && result.length > 0 && raw in result[0]) ? raw : f;
+      });
       const groups = new Map<string, any[]>();
       for (const r of result) {
-        const key = byFields.map((f: string) => String(r[f] ?? "\x00null\x00")).join("\x01");
+        const key = effectiveByFields.map((f: string) => String(r[f] ?? "\x00null\x00")).join("\x01");
         const arr = groups.get(key) ?? [];
         arr.push(r);
         groups.set(key, arr);
@@ -3314,8 +3381,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       for (const [key, gRows] of groups) {
         const keyParts = key.split("\x01");
         const row: any = {};
-        for (let i = 0; i < byFields.length; i++) {
-          row[byFields[i]] = keyParts[i] === "\x00null\x00" ? null : keyParts[i];
+        for (let i = 0; i < effectiveByFields.length; i++) {
+          row[effectiveByFields[i]] = keyParts[i] === "\x00null\x00" ? null : keyParts[i];
         }
         row[aggLabel] = parseFloat(computeAgg(gRows).toFixed(4));
         grouped.push(row);
@@ -3357,9 +3424,11 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   for (const pipe of pipes) {
     if (pipe.type === "where" && !preAppliedWherePipes.has(pipe)) {
       const f = pipe.args as Filter;
+      // Use rawField if set and exists in result (handles rex-extracted fields whose name was normalized)
+      const effectiveField = (f.rawField && result.length > 0 && f.rawField in result[0]) ? f.rawField : f.field;
       // Skip if this field exists in original rows (handled as DB condition or lateWhere)
-      if (originalRowFields.has(f.field) || lateWhereFields.has(f.field)) continue;
-      if (result.length > 0 && f.field in result[0]) {
+      if (originalRowFields.has(effectiveField) || lateWhereFields.has(effectiveField)) continue;
+      if (result.length > 0 && effectiveField in result[0]) {
         result = result.filter(r => applyInMemoryFilter(r, f));
       }
     }
@@ -3389,22 +3458,55 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
 
   // extract — regex capture group → new field
   for (const pipe of pipes) {
-    if (pipe.type === "extract") {
+    if (pipe.type === "extract" && !preAppliedPipes.has(pipe)) {
       // Convert Python-style named groups (?P<name>...) to JS-style (?<name>...)
       const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
       const regex = safeRegex(jsPattern);
       if (regex) {
+        const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+        const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
         result = result.map(r => {
           const fieldVal = String(r[pipe.args.field] ?? "");
           const match = fieldVal.match(regex);
-          if (!match) return r;
-          // If named groups exist, spread them all as individual fields
-          if (match.groups && Object.keys(match.groups).length > 0) {
-            return { ...r, ...match.groups };
-          }
-          // Fall back to first capture group stored in pipe.args.as
+          if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : { ...r, [pipe.args.as]: null };
+          if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
           return { ...r, [pipe.args.as]: match[1] ?? null };
         });
+      }
+    }
+  }
+
+  // rex — named capture group extraction or sed substitution
+  // Pre-applied in the pre-stats section if stats is present; only run here if not pre-applied.
+  for (const pipe of pipes) {
+    if (pipe.type === "rex" && !preAppliedPipes.has(pipe)) {
+      if (pipe.args.sedMode) {
+        // mode=sed: s/pattern/replacement/flags
+        const sedM = String(pipe.args.pattern).match(/^s\/(.+?)\/(.*)\/([gimsuy]*)$/);
+        if (sedM) {
+          const [, pat, repl, flags] = sedM;
+          const re = safeRegex(pat, flags || 'g');
+          if (re) result = result.map(r => ({ ...r, [pipe.args.field]: String(r[pipe.args.field] ?? "").replace(re, repl) }));
+        }
+      } else {
+        // Support (?P<name>pattern) named groups → convert to JS (?<name>pattern)
+        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+        const regex = safeRegex(jsPattern);
+        if (regex) {
+          // Pre-compute named group names to always initialize them (even on non-match)
+          const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+          const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
+          result = result.map(r => {
+            const fieldVal = String(r[pipe.args.field] ?? "");
+            const match = fieldVal.match(regex);
+            if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : r;
+            if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
+            // Unnamed capture groups: add as _extracted_1, _extracted_2, ...
+            const extras: any = {};
+            for (let i = 1; i < match.length; i++) extras[`_extracted_${i}`] = match[i] ?? null;
+            return { ...r, ...extras };
+          });
+        }
       }
     }
   }
@@ -3447,23 +3549,6 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const bucket = ts ? new Date(Math.floor(new Date(ts).getTime() / spanMs) * spanMs).toISOString() : null;
       return { ...r, _timeBucket: bucket };
     });
-  }
-
-  // rex — named capture group extraction from a field
-  for (const pipe of pipes) {
-    if (pipe.type === "rex") {
-      // Support (?P<name>pattern) named groups → convert to JS (?<name>pattern)
-      const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
-      const regex = safeRegex(jsPattern);
-      if (regex) {
-        result = result.map(r => {
-          const fieldVal = String(r[pipe.args.field] ?? "");
-          const match = fieldVal.match(regex);
-          if (!match?.groups) return r;
-          return { ...r, ...match.groups };
-        });
-      }
-    }
   }
 
   // streamstats — running statistic per group, added to each row
@@ -3934,6 +4019,26 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         }
       }
       result = matched;
+    }
+  }
+
+  // Post-transform where: apply any where pipes for fields added by rex/extract/streamstats/join
+  // that were not applied in the pre-stats or post-eval-where sections.
+  // Runs last to catch fields created by transforms that execute after the post-eval-where section.
+  if (result.length > 0) {
+    const transformedFields = new Set(Object.keys(result[0]));
+    for (const pipe of pipes) {
+      if (pipe.type === "where" && !preAppliedWherePipes.has(pipe)) {
+        const f = pipe.args as Filter;
+        // Use rawField if set and exists in result (handles rex-extracted fields whose name was normalized)
+        const effectiveField = (f.rawField && transformedFields.has(f.rawField)) ? f.rawField : f.field;
+        // Only apply here if field is NOT in originalRowFields (not a DB field)
+        // AND NOT already handled by lateWheres
+        // AND the effective field EXISTS in the transformed result
+        if (!originalRowFields.has(effectiveField) && !lateWhereFields.has(effectiveField) && transformedFields.has(effectiveField)) {
+          result = result.filter(r => applyInMemoryFilter(r, f));
+        }
+      }
     }
   }
 
@@ -4545,19 +4650,25 @@ const IOC_VIRTUAL_FIELDS = new Set(["ioc_match", "ioc_threat_level", "ioc_type",
 
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)
 function applyInMemoryFilter(row: any, f: Filter): boolean {
-  const rawVal = row[f.field];
+  // Prefer rawField when it exists in row (handles rex/extract-extracted fields whose name was normalized)
+  const effectiveField = (f.rawField && f.rawField in row) ? f.rawField : f.field;
+  const rawVal = row[effectiveField];
   const rowStr = rawVal === null || rawVal === undefined ? "" : String(rawVal);
   // If the value is a field name that exists in the row, use that row value (field-vs-field comparison)
   const resolvedValue = (f.value in row) ? row[f.value] : f.value;
   const cmpStr = String(resolvedValue ?? f.value ?? "");
   switch (f.operator) {
     case "=": {
+      // Null comparison: field = null → rawVal is null/undefined
+      if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal === null || rawVal === undefined;
       // Handle boolean comparison: ioc_match = true/false
       if (cmpStr.toLowerCase() === "true")  return rawVal === true || rawVal === "true" || rawVal === 1;
       if (cmpStr.toLowerCase() === "false") return rawVal === false || rawVal === "false" || rawVal === 0 || rawVal === null || rawVal === undefined;
       return rowStr.toLowerCase() === cmpStr.toLowerCase();
     }
     case "!=": {
+      // Null comparison: field != null → rawVal is not null/undefined
+      if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal !== null && rawVal !== undefined;
       if (cmpStr.toLowerCase() === "true")  return rawVal !== true && rawVal !== "true" && rawVal !== 1;
       if (cmpStr.toLowerCase() === "false") return rawVal === true || rawVal === "true" || rawVal === 1;
       return rowStr.toLowerCase() !== cmpStr.toLowerCase();
