@@ -2427,12 +2427,15 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // multistats needs a much larger pool to get representative counts across the dataset;
         // in-memory stats with computedWheres needs all matching rows for accurate aggregation
         const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
+        // For stats/multistats pools, use parsed.limit (default 500) not requestedLimit (head arg),
+        // so "| stats ... | head 3" still fetches a full representative sample for grouping.
+        const statsPoolBase = Math.max(requestedLimit, parsed.limit);
         const fetchLimit = multistatsPipeAhead
-          ? Math.min(50000, Math.max(requestedLimit * 100, 5000))
+          ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
           : statsWithComputedWherePool
             ? 200000
           : inMemStatsPipeAhead || dedupIsComputedField
-            ? Math.min(50000, Math.max(requestedLimit * 50, 10000))
+            ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : needsPool
             ? Math.min(2000, Math.max(requestedLimit * 20, 500))
             : Math.min(requestedLimit, 500);
@@ -2464,8 +2467,8 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // If makeresults replaced the rows, update totalCount to reflect synthetic row count
         const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
         if (makeResultsPipeAhead) totalCount = rows.length;
-        // After dedup/transaction, totalCount should reflect post-processing row count
-        if (dedupPipeAhead || txPipeAhead) totalCount = rows.length;
+        // After dedup/transaction/multistats/in-memory-stats, totalCount reflects post-processing row count
+        if (dedupPipeAhead || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead) totalCount = rows.length;
         // Apply computed-field where filters (from streamstats/eval/delta outputs) in-memory.
         // Skip when in-memory stats was involved: applyPostProcessing already applied the where
         // filters before aggregation, and the aggregated rows no longer carry the filter field.
@@ -2485,8 +2488,8 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             return asc2 ? diff : -diff;
           });
         }
-        // After post-processing (dedup/transaction/computed-where), trim to requested head/tail limit
-        if ((dedupPipeAhead || txPipeAhead || computedWheres.length > 0) && rows.length > requestedLimit) {
+        // After post-processing (dedup/transaction/computed-where/stats), trim to requested head/tail limit
+        if ((dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && rows.length > requestedLimit) {
           const tailPipeDedup = parsed.pipes.find(p => p.type === "tail");
           if (tailPipeDedup) {
             rows = rows.slice(Math.max(0, rows.length - requestedLimit));
