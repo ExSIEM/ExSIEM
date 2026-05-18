@@ -522,8 +522,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "message", operator: "contains", value: hashShortcut[1] });
   }
 
-  // cve:CVE-YYYY-N
-  const cveShortcut = baseSegment.match(/\bcve:(CVE-\d{4}-\d+)/i);
+  // cve:CVE-YYYY-N (also handles partial like cve:CVE-2024 or cve:log4j)
+  const cveShortcut = baseSegment.match(/\bcve:(CVE-[\d-]+|\S+)/i);
   if (cveShortcut) {
     filters.push({ field: "message", operator: "contains", value: cveShortcut[1].toUpperCase() });
   }
@@ -1202,8 +1202,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "sort": {
-        const field = normalizeField(parts[1] || "timestamp");
-        const direction = (parts[2] || "desc").toLowerCase();
+        const rawSortArg = parts[1] || "timestamp";
+        // Support +field (asc), -field (desc) prefix syntax, e.g. | sort +threatScore | sort -timestamp
+        const direction = rawSortArg.startsWith("+") ? "asc"
+          : rawSortArg.startsWith("-") ? "desc"
+          : (parts[2] || "desc").toLowerCase();
+        const field = normalizeField(rawSortArg.replace(/^[+-]/, ""));
         pipes.push({ type: "sort", args: { field, direction } });
         break;
       }
