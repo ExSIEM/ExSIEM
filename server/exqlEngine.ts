@@ -897,7 +897,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           if (bMatch) return { field: normalizeField(bMatch[1]), operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() };
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
           if (nMatch) return { field: normalizeField(nMatch[1]), operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" };
-          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*(['"]?)(.+?)\3\s*$/i);
+          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|in)\s*(['"]?)(.+?)\3\s*$/i);
           if (wMatch) return { field: normalizeField(wMatch[1]), operator: wMatch[2].toLowerCase() as Filter["operator"], value: wMatch[4].trim() };
           return null;
         };
@@ -933,7 +933,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           pipes.push({ type: "where", args: { field: normalizeField(nullMatch[1]), operator: op, value: "" } });
           break;
         }
-        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*(['"]?)(.+?)\3\s*$/i);
+        const whereMatch = seg.match(/where\s+([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|in)\s*(['"]?)(.+?)\3\s*$/i);
         if (whereMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[4].trim() } });
         }
@@ -3858,8 +3858,10 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "<=":           return Number(rawVal) <= Number(f.value);
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
-    case "starts_with":  return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
-    case "ends_with":    return rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
+    case "starts_with":
+    case "startswith":   return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
+    case "ends_with":
+    case "endswith":     return rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
     case "is_null":      return rawVal === null || rawVal === undefined;
     case "is_not_null":  return rawVal !== null && rawVal !== undefined;
     case "in": {
@@ -3970,8 +3972,10 @@ function buildCondition(table: any, filter: Filter): any {
         return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
       case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
-      case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
-      case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
+      case "starts_with":
+      case "startswith":  return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
+      case "ends_with":
+      case "endswith":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
       case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
       case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
       case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
@@ -4002,8 +4006,10 @@ function buildCondition(table: any, filter: Filter): any {
     case "<=":         return sql`${col}::numeric <= ${filter.value}::numeric`;
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
-    case "starts_with": return ilike(col, `${escapeLike(filter.value)}%`);
-    case "ends_with":   return ilike(col, `%${escapeLike(filter.value)}`);
+    case "starts_with":
+    case "startswith":  return ilike(col, `${escapeLike(filter.value)}%`);
+    case "ends_with":
+    case "endswith":    return ilike(col, `%${escapeLike(filter.value)}`);
     case "is_null":     return sql`${col} IS NULL`;
     case "is_not_null": return sql`${col} IS NOT NULL`;
     case "between": {
