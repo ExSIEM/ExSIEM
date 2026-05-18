@@ -486,7 +486,8 @@ export async function gateLog(
     // (caller knows the source type; parser only sees log text)
     const GENERIC_CATS = new Set(['raw', 'unknown', 'generic', 'other']);
     const effectiveCategory = GENERIC_CATS.has(parsed.category) ? (category || parsed.category) : parsed.category;
-    const LEVEL_RANK: Record<string, number> = { error: 3, warn: 2, info: 1, debug: 0 };
+    // critical/fatal are highest; high maps to error-tier; warning/informational are aliases
+    const LEVEL_RANK: Record<string, number> = { fatal: 5, critical: 4, high: 4, error: 3, medium: 2, warn: 2, warning: 2, info: 1, informational: 1, low: 0, debug: 0 };
     const effectiveLevel = (LEVEL_RANK[parsed.level] ?? 1) >= (LEVEL_RANK[level] ?? 1)
       ? parsed.level : level;
     const score = scoreSecurityRelevance(parsed.message || text, effectiveLevel, effectiveCategory);

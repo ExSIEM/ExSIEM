@@ -296,18 +296,29 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
     const tenantId = (req as any).tenantId;
     const body = req.body;
 
+    // Normalize any level value to valid enum (critical/fatal/high → error, etc.)
+    const normLevel = (v: string): "error"|"warn"|"info"|"debug" => {
+      const s = (v ?? "").toLowerCase();
+      if (["emergency","alert","critical","fatal","severe","high","error"].includes(s)) return "error";
+      if (["warn","warning","notice","medium"].includes(s)) return "warn";
+      if (["debug","trace","verbose","low"].includes(s)) return "debug";
+      return "info";
+    };
+
     // Handle array payloads (Elastic/Logstash style batch)
     if (Array.isArray(body)) {
       let accepted = 0, dropped = 0;
       await Promise.all(body.map(async (item: any) => {
         const raw = item.raw || item.message || item.msg || JSON.stringify(item);
-        const lvl: "error"|"warn"|"info"|"debug" = item.level || item.severity || "info";
-        const gate = await gateLog(raw, item.source || item.host?.name || item.hostname || "api", lvl, item.category || item.type || "ingested");
+        const lvl = normLevel(item.level || item.severity || "info");
+        const src = item.source || item.host?.name || item.hostname || "api";
+        const gate = await gateLog(raw, src, lvl, item.category || item.type || "ingested");
         if (gate.action === 'drop') { dropped++; return; }
         accepted++;
+        const rp = { ...item, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
         batchLogWriter.enqueue({
           tenantId,
-          source:        item.source || item.host?.name || item.hostname || "api",
+          source:        src,
           level:         gate.level,
           category:      gate.category,
           message:       gate.message,
@@ -316,6 +327,7 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
           user:          gate.parsedFields.user,
           action:        gate.parsedFields.action,
           timestamp:     item.timestamp || item["@timestamp"] ? new Date(item.timestamp || item["@timestamp"]) : new Date(),
+          rawPayload:    rp,
         } as any);
       }));
       return res.json({ success: true, accepted, dropped, total: body.length });
@@ -325,7 +337,7 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
     if (!message && !body.raw) return res.status(400).json({ error: "message or raw log required" });
 
     const raw = body.raw || message;
-    const lvl: "error"|"warn"|"info"|"debug" = (level as any) || "info";
+    const lvl = normLevel((level as any) || "info");
     const cat: string = category || "general";
 
     const gate = await gateLog(raw, source || "api", lvl, cat);
@@ -333,6 +345,7 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
       return res.json({ success: true, action: 'dropped', reason: gate.reason, parser: gate.parserUsed || 'none' });
     }
 
+    const rp = { ...body, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
     batchLogWriter.enqueue({
       tenantId,
       source:        source || "api",
@@ -344,6 +357,7 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
       user:          gate.parsedFields.user,
       action:        gate.parsedFields.action,
       timestamp:     timestamp ? new Date(timestamp) : new Date(),
+      rawPayload:    rp,
     } as any);
 
     res.json({ success: true, action: 'stored', parser: gate.parserUsed || 'raw', reason: gate.reason });
@@ -361,13 +375,22 @@ router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async
     if (!Array.isArray(logs)) return res.status(400).json({ error: "logs array required" });
     if (logs.length > 10000) return res.status(400).json({ error: "Max 10,000 logs per batch" });
 
+    const normLvl = (v: string): "error"|"warn"|"info"|"debug" => {
+      const s = (v ?? "").toLowerCase();
+      if (["emergency","alert","critical","fatal","severe","high","error"].includes(s)) return "error";
+      if (["warn","warning","notice","medium"].includes(s)) return "warn";
+      if (["debug","trace","verbose","low"].includes(s)) return "debug";
+      return "info";
+    };
+
     // Gate all entries in parallel (AI batch window groups them efficiently)
     const results = await Promise.all(logs.map(async (entry: any) => {
       const raw = entry.raw || entry.message || "";
       if (!raw) return 'skip';
-      const lvl: "error"|"warn"|"info"|"debug" = entry.level || "info";
+      const lvl = normLvl(entry.level || "info");
       const gate = await gateLog(raw, entry.source || "api-batch", lvl, entry.category || "general");
       if (gate.action === 'drop') return 'drop';
+      const rp = { ...entry, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
       batchLogWriter.enqueue({
         tenantId,
         source:        entry.source || "api-batch",
@@ -379,6 +402,7 @@ router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async
         user:          gate.parsedFields.user ?? entry.user,
         action:        gate.parsedFields.action,
         timestamp:     entry.timestamp ? new Date(entry.timestamp) : new Date(),
+        rawPayload:    rp,
       } as any);
       return 'store';
     }));

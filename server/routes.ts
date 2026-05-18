@@ -9506,6 +9506,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         const gate = await gateLog(log.message, log.source, log.level, log.category);
         if (gate.action === 'drop') { gateDropped++; return; }
         gateAccepted++;
+        const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
         batchLogWriter.enqueue({
           tenantId,
           source:          log.source,
@@ -9519,7 +9520,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           action:          gate.parsedFields.action,
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
-          rawPayload:      { ...log.rawPayload, parserUsed: gate.parserUsed, gateReason: gate.reason },
+          rawPayload:      rp,
         } as any);
         // Publish to Kafka for Go processor → ClickHouse high-throughput path
         kafkaBatch.push({
