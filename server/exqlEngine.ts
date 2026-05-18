@@ -906,6 +906,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
         const body = seg.replace(/^where\s+/i, "");
 
+        // Single between clause — must be checked BEFORE compound AND split because
+        // "between N and M" contains the word "and" which would be misidentified as a compound AND
+        const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        if (betweenMatch) {
+          pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
+          break;
+        }
+
         // Compound OR: where A OR B
         if (/\bOR\b/i.test(body)) {
           const parts2 = body.split(/\bOR\b/i);
@@ -923,8 +931,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           break;
         }
 
-        // Single clause
-        const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        // Single clause (was: const betweenMatch = ...
         if (betweenMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
           break;
@@ -3881,6 +3888,10 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "endswith":     return rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
     case "is_null":      return rawVal === null || rawVal === undefined;
     case "is_not_null":  return rawVal !== null && rawVal !== undefined;
+    case "between": {
+      const n = Number(rawVal), lo = Number(f.value), hi = Number(f.value2 ?? f.value);
+      return !isNaN(n) && !isNaN(lo) && !isNaN(hi) && n >= lo && n <= hi;
+    }
     case "in": {
       const inVals = cmpStr.split(",").map(s => s.trim().toLowerCase());
       return inVals.includes(rowStr.toLowerCase());
