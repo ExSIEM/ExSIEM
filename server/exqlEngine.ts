@@ -1149,12 +1149,22 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "count": {
+        // | count as alias → total count with alias (e.g. | count as total_events)
+        if (parts[1] === "as" && parts[2]) {
+          pipes.push({ type: "count", args: { field: null, totalOnly: true, fnAlias: parts[2] } });
+          break;
+        }
         const rawCountField = parts[1] === "by" ? parts[2] : parts[1];
         if (!rawCountField) {
           // | count with no field → total count (no grouping)
           pipes.push({ type: "count", args: { field: null, totalOnly: true } });
         } else {
-          pipes.push({ type: "count", args: { field: normalizeField(rawCountField) } });
+          // Support: | count by field as alias
+          const byIdx = parts.indexOf("by");
+          const asIdx = parts.indexOf("as");
+          const field = byIdx >= 0 ? parts[byIdx + 1] : rawCountField;
+          const alias = asIdx >= 0 ? parts[asIdx + 1] : undefined;
+          pipes.push({ type: "count", args: { field: normalizeField(field), fnAlias: alias } });
         }
         break;
       }
