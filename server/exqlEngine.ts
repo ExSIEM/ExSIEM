@@ -1068,6 +1068,21 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "stats": {
         const byIdx = parts.indexOf("by");
         const rawFnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
+        const byFields = byIdx > 0
+          ? parts.slice(byIdx + 1).join("").split(",").map(f => normalizeField(f.trim())).filter(Boolean)
+          : [];
+        // Detect multiple comma-separated agg functions → route to multistats
+        const fnsArr = rawFnPart.split(",").map(f => f.trim()).filter(Boolean);
+        if (fnsArr.length > 1) {
+          const fns: Array<{ fn: string; field?: string; as: string }> = [];
+          for (const f of fnsArr) {
+            const m = f.match(/^(\w+)(?:\((\w+)\))?(?:\s+as\s+(\w+))?$/i);
+            if (m) fns.push({ fn: m[1].toLowerCase(), field: m[2] ? normalizeField(m[2]) : undefined, as: m[3] || (m[2] ? `${m[1]}_${m[2]}` : m[1]) });
+          }
+          if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields } });
+          break;
+        }
+        // Single aggregation function
         // Strip trailing " as alias" so "avg(score) as a" parses as fn=avg fnField=score
         const fnPart = rawFnPart.replace(/\s+as\s+\w+$/i, "").trim();
         const fnAlias = rawFnPart.match(/\bas\s+(\w+)$/i)?.[1];
@@ -1080,8 +1095,6 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           pipes.push({ type: "stats", args: { fn, field, fnField, fnAlias, totalOnly: true } });
         } else {
           // Support multi-field GROUP BY: "stats count by category, level"
-          const byFields = parts.slice(byIdx + 1).join("").split(",")
-            .map(f => normalizeField(f.trim())).filter(Boolean);
           const field = byFields[0] || "source";
           pipes.push({ type: "stats", args: { fn, field, byFields, fnField, fnAlias } });
         }
@@ -2843,7 +2856,10 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
     }
 
     const formatPipe = parsed.pipes.find(p => p.type === "format");
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    // Union keys from first 50 rows to capture fields added by extract/rex/eval on non-matching rows
+    const columns = rows.length > 0
+      ? Array.from(new Set(rows.slice(0, 50).flatMap(r => Object.keys(r))))
+      : [];
     const executionMs = Date.now() - t0;
 
     log.info("ExQL executed", {
@@ -3712,9 +3728,12 @@ class ExprParser {
     let left = this.parseConcat(row);
     const op = this.peek();
     const opL = op?.toLowerCase();
-    if (op && ['=','==','!=','<','>','<=','>=','like','matches','in'].includes(opL ?? op)) {
+    if (op && ['=','==','!=','<','>','<=','>=','like','matches','in',
+               'contains','not_contains','startswith','endswith','not_in'].includes(opL ?? op)) {
       this.consume();
       const right = this.parseConcat(row);
+      const l = String(left ?? '').toLowerCase();
+      const r = String(right ?? '').toLowerCase();
       switch (opL ?? op) {
         case '=': case '==': return String(left ?? '') === String(right ?? '') || left == right;
         case '!=': return String(left ?? '') !== String(right ?? '') && left != right;
@@ -3730,9 +3749,17 @@ class ExprParser {
           return safeRegex(String(right), 'i')?.test(String(left ?? '')) ?? false;
         }
         case 'in': {
-          if (Array.isArray(right)) return right.some(r => String(r) === String(left ?? ''));
+          if (Array.isArray(right)) return right.some(rv => String(rv) === String(left ?? ''));
           return false;
         }
+        case 'not_in': {
+          if (Array.isArray(right)) return !right.some(rv => String(rv) === String(left ?? ''));
+          return true;
+        }
+        case 'contains':     return l.includes(r);
+        case 'not_contains': return !l.includes(r);
+        case 'startswith':   return l.startsWith(r);
+        case 'endswith':     return l.endsWith(r);
         default: return left == right;
       }
     }
@@ -4437,6 +4464,16 @@ async function executeAggregation(
       case "p90":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
       case "p95":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
       case "p99":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "mean":     aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
+      case "stddev":   aggExpr2 = fldSql ? sql<number>`stddev_pop(${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "variance": aggExpr2 = fldSql ? sql<number>`var_pop(${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "range":    aggExpr2 = fldSql ? sql<number>`(max(${sql.raw(fldSql)}::numeric) - min(${sql.raw(fldSql)}::numeric))::numeric(10,2)` : sql`null`; break;
+      case "sumsq":    aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)}::numeric * ${sql.raw(fldSql)}::numeric)` : sql`null`; break;
+      case "mode":     aggExpr2 = fldSql ? sql<string>`mode() within group (order by ${sql.raw(fldSql)})` : sql`null`; break;
+      case "values":   aggExpr2 = fldSql ? sql<string>`array_to_string(array_agg(distinct ${sql.raw(fldSql)}), ',')` : sql`null`; break;
+      case "list":     aggExpr2 = fldSql ? sql<string>`array_to_string(array_agg(${sql.raw(fldSql)}), ',')` : sql`null`; break;
+      case "first":    aggExpr2 = fldSql ? sql<string>`(array_agg(${sql.raw(fldSql)} ORDER BY ctid ASC))[1]` : sql`null`; break;
+      case "last":     aggExpr2 = fldSql ? sql<string>`(array_agg(${sql.raw(fldSql)} ORDER BY ctid DESC))[1]` : sql`null`; break;
       default:         aggExpr2 = sql<number>`count(*)::int`; break;
     }
     const [result] = await db.select({ value: aggExpr2 }).from(table).where(where);
@@ -4482,7 +4519,7 @@ async function executeAggregation(
     case "last":     aggExpr = sql<string>`(array_agg(${sql.raw(aggSql)} ORDER BY ctid DESC))[1]`;                    aggLabel = `last_${aggField}`; break;
     case "mean":     aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                                   aggLabel = `mean_${aggField}`; break;
     case "mode":     aggExpr = sql<string>`mode() within group (order by ${sql.raw(aggSql)})`;                         aggLabel = `mode_${aggField}`; break;
-    case "sumsq":    aggExpr = sql<number>`sum(${sql.raw(aggSql)}::numeric * ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `sumsq_${aggField}`; break;
+    case "sumsq":    aggExpr = sql<number>`sum(${sql.raw(aggSql)}::numeric * ${sql.raw(aggSql)}::numeric)`;            aggLabel = `sumsq_${aggField}`; break;
     default:         aggExpr = sql<number>`count(*)::int`;                                                                aggLabel = "count"; break;
   }
   // Apply user-specified alias (e.g. "stats sum(port) as total_port")
