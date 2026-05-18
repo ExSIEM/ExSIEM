@@ -127,7 +127,7 @@ interface Filter {
   field: string;
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "regex"
           | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
-          | "startswith" | "endswith";
+          | "startswith" | "endswith" | "or_contains";
   value: string;
   value2?: string; // used by "between"
 }
@@ -485,14 +485,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
   }
 
-  // port:N or port:N-M (range); multiple port:N OR port:M → IN list
+  // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
   const portRangeShortcut = baseSegment.match(/\bport:(\d+)-(\d+)/i);
   if (portRangeShortcut) {
     filters.push({ field: "port", operator: "between", value: portRangeShortcut[1], value2: portRangeShortcut[2] });
   } else {
-    const allPorts = [...baseSegment.matchAll(/\bport:(\d+)/gi)].map(m => m[1]);
+    // Support port:80,443,8080 (comma-separated in a single shortcut) as well as multiple port: entries
+    const portListMatch = baseSegment.match(/\bport:([\d,]+)/i);
+    const allPorts = portListMatch
+      ? [...new Set(portListMatch[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p)))]
+      : [...baseSegment.matchAll(/\bport:(\d+)/gi)].map(m => m[1]);
     if (allPorts.length > 1) {
-      // Multiple port values — build comma-separated IN list
       filters.push({ field: "port", operator: "in_numeric", value: allPorts.join(",") });
     } else if (allPorts.length === 1) {
       filters.push({ field: "port", operator: "=", value: allPorts[0] });
@@ -511,13 +514,18 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "message", operator: "contains", value: cveShortcut[1].toUpperCase() });
   }
 
-  // proto:tcp/udp/http/dns
+  // proto:tcp/udp/http/dns — supports proto:tcp,udp (comma list) or multiple proto: entries
   const protoShortcutAll = [...baseSegment.matchAll(/\bproto(?:col)?:([^\s()]+)/gi)];
-  if (protoShortcutAll.length === 1) {
-    filters.push({ field: "protocol", operator: "=", value: protoShortcutAll[0][1] });
-  } else if (protoShortcutAll.length > 1) {
-    const protoVals = [...new Set(protoShortcutAll.map(m => m[1].toLowerCase()))];
-    filters.push({ field: "protocol", operator: "in", value: protoVals.join(",") });
+  if (protoShortcutAll.length >= 1) {
+    // Flatten all captured values; each may be comma-separated (e.g. proto:tcp,udp)
+    const protoVals = [...new Set(
+      protoShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim().toLowerCase())).filter(Boolean)
+    )];
+    if (protoVals.length === 1) {
+      filters.push({ field: "protocol", operator: "=", value: protoVals[0] });
+    } else if (protoVals.length > 1) {
+      filters.push({ field: "protocol", operator: "in", value: protoVals.join(",") });
+    }
   }
 
   // severity:critical/high/medium/low (NOT sev:X negates)
@@ -539,8 +547,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "category", operator: catNegated ? "not_contains" : "contains", value: catVal });
   } else if (catShortcutAll.length > 1) {
     const catVals = [...new Set(catShortcutAll.map(m => m[1].toLowerCase()))];
-    // Multi-value: each val is ORed as contains via "in" (pipe-separated for ILIKE-based in)
-    filters.push({ field: "category", operator: "in", value: catVals.join(",") });
+    // Multi-value: each val is ORed as ILIKE contains (partial match like single-cat case)
+    filters.push({ field: "category", operator: "or_contains", value: catVals.join(",") });
   }
 
   // action:value — broad set of action values used in real security logs
@@ -903,7 +911,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bdomain:\S+/gi, "")
     .replace(/\bemail:\S+/gi, "")
     .replace(/\bprocess:\S+/gi, "")
-    .replace(/\bport:\d+-\d+/g, "").replace(/\bport:\d+/g, "")
+    .replace(/\bport:[\d,]+-[\d,]+/g, "").replace(/\bport:[\d,]+/g, "")
     .replace(/\bcve:CVE-[\d-]+/gi, "")
     .replace(/\bsha256:[a-fA-F0-9]{64}/gi, "")
     .replace(/\bsha1:[a-fA-F0-9]{40}/gi, "")
@@ -933,7 +941,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
     .replace(/\blevel:\S*/gi, "")
     .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
-    .replace(/\bport:\d+-\d+/g, "").replace(/\bport:\d+/g, "")
+    .replace(/\bport:[\d,]+-[\d,]+/g, "").replace(/\bport:[\d,]+/g, "")
     .replace(/\bhash:[a-fA-F0-9]+/gi, "")
     .replace(/\bfile:\S+/gi, "")
     .replace(/\bcmd:\S+/gi, "")
@@ -4497,6 +4505,11 @@ function buildCondition(table: any, filter: Filter): any {
     case "<=":         return sql`${col}::numeric <= ${filter.value}::numeric`;
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
+    case "or_contains": {
+      const ocTerms = filter.value.split(",").map(t => t.trim()).filter(Boolean);
+      if (ocTerms.length === 0) return sql`1=1`;
+      return ocTerms.length === 1 ? ilike(col, `%${escapeLike(ocTerms[0])}%`) : or(...ocTerms.map(t => ilike(col, `%${escapeLike(t)}%`)));
+    }
     case "starts_with":
     case "startswith":  return ilike(col, `${escapeLike(filter.value)}%`);
     case "ends_with":
