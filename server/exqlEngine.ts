@@ -1135,8 +1135,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         if (andParts.length > 1) {
           for (const part of andParts) {
             const inner = part.trim().replace(/^\(|\)$/g, "").trim();
-            const f = parseWhereClause(inner);
-            if (f) pipes.push({ type: "where", args: f });
+            // This AND part may itself contain an OR group (e.g. "(A OR B) AND C")
+            const innerOrParts = parenAwareSplit(inner, "OR");
+            if (innerOrParts.length > 1) {
+              const orGroup: Filter[][] = [];
+              for (const orPart of innerOrParts) {
+                const f2 = parseWhereClause(orPart.trim().replace(/^\(|\)$/g, "").trim());
+                if (f2) orGroup.push([f2]);
+              }
+              if (orGroup.length > 0) pipes.push({ type: "where_or", args: { orGroups: orGroup } });
+            } else {
+              const f = parseWhereClause(inner);
+              if (f) pipes.push({ type: "where", args: f });
+            }
           }
           break;
         }
