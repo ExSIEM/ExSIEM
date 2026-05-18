@@ -2665,9 +2665,8 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         // multistats needs a much larger pool to get representative counts across the dataset;
         // in-memory stats with computedWheres needs all matching rows for accurate aggregation
         const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
-        // eventstats with a where that references its output needs all matching rows for accuracy
-        const eventstatsWherePool = parsed.pipes.some(p => p.type === "eventstats")
-          && computedWheres.some(f => computedFieldNames.has(f.value));
+        // eventstats always needs a large pool — computing avg/sum over a limited row set produces wrong stats
+        const eventstatsWherePool = parsed.pipes.some(p => p.type === "eventstats");
         // For stats/multistats pools, use parsed.limit (default 500) not requestedLimit (head arg),
         // so "| stats ... | head 3" still fetches a full representative sample for grouping.
         const statsPoolBase = Math.max(requestedLimit, parsed.limit);
@@ -3446,10 +3445,15 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   // Apply where pipes that reference eval-computed fields (non-DB fields) BEFORE stats aggregation.
   // Track applied pipes so we don't double-apply them in the post-eval where section.
   const preAppliedWherePipes = new Set<Pipe>();
+  // Build a set of late-where Filter objects to skip — they reference eventstats-produced fields
+  // and must run AFTER eventstats appends computed fields to each row.
+  const lateWhereFilterSet = new Set<Filter>(lateWheres || []);
   if (hasInMemStats) {
     for (const pipe of pipes) {
       if (pipe.type === "where") {
         const f = pipe.args as Filter;
+        // Skip if this filter is a lateWhere (its value references a not-yet-computed field)
+        if (lateWhereFilterSet.has(f)) continue;
         // Use rawField if it exists in rows (for rex/extract-extracted fields with normalized names)
         const effectiveField = (f.rawField && result.length > 0 && f.rawField in result[0]) ? f.rawField : f.field;
         // Only apply here if the field exists in the current result rows
@@ -3459,6 +3463,48 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         }
       }
     }
+  }
+
+  // Apply eventstats before in-memory stats and lateWheres so computed fields are available for filtering
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "eventstats" && !preAppliedPipes.has(pipe)) {
+      preAppliedPipes.add(pipe);
+      const { fn, fnField, as: asName, byField } = pipe.args;
+      // Groups map: key → array of non-null numeric values (for numeric fns) or count (for count)
+      const groups = new Map<string, { vals: number[]; total: number }>();
+      for (const r of result) {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        const grp = groups.get(key) ?? { vals: [], total: 0 };
+        grp.total++;
+        if (fnField !== undefined) {
+          const raw = r[fnField];
+          if (raw !== null && raw !== undefined && !isNaN(Number(raw))) grp.vals.push(Number(raw));
+        } else {
+          grp.vals.push(1);
+        }
+        groups.set(key, grp);
+      }
+      const aggByKey = new Map<string, number>();
+      for (const [key, { vals, total }] of groups) {
+        let stat: number;
+        switch (fn) {
+          case "sum":   stat = vals.reduce((a, b) => a + b, 0); break;
+          case "avg":   stat = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
+          case "min":   stat = vals.length ? vals.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
+          case "max":   stat = vals.length ? vals.reduce((a, b) => a > b ? a : b, -Infinity) : 0; break;
+          default:      stat = total; break;
+        }
+        aggByKey.set(key, parseFloat(stat.toFixed(4)));
+      }
+      result = result.map(r => {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        return { ...r, [asName]: aggByKey.get(key) ?? 0 };
+      });
+    }
+  }
+  // Apply lateWheres (which reference eventstats-computed fields) BEFORE in-memory stats
+  if (lateWheres && lateWheres.length > 0) {
+    result = result.filter(r => lateWheres!.every(f => applyInMemoryFilter(r, f)));
   }
 
   // in-memory stats grouping (for non-SQL sources like users, playbooks, blade:*)
@@ -3705,43 +3751,6 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         return { ...r, [asName]: parseFloat(stat.toFixed(4)) };
       });
     }
-  }
-
-  // eventstats — compute aggregate over entire result set, append to every row
-  for (const pipe of pipes) {
-    if ((pipe.type as string) === "eventstats") {
-      const { fn, fnField, as: asName, byField } = pipe.args;
-      // Compute aggregates per group
-      const groups = new Map<string, number[]>();
-      for (const r of result) {
-        const key = byField ? String(r[byField] ?? "_") : "_all";
-        const val = fnField ? (Number(r[fnField]) || 0) : 1;
-        const arr = groups.get(key) ?? [];
-        arr.push(val);
-        groups.set(key, arr);
-      }
-      const aggByKey = new Map<string, number>();
-      for (const [key, vals] of groups) {
-        let stat: number;
-        switch (fn) {
-          case "sum":   stat = vals.reduce((a, b) => a + b, 0); break;
-          case "avg":   stat = vals.reduce((a, b) => a + b, 0) / vals.length; break;
-          case "min":   stat = vals.reduce((a, b) => a < b ? a : b, Infinity); break;
-          case "max":   stat = vals.reduce((a, b) => a > b ? a : b, -Infinity); break;
-          default:      stat = vals.length; break;
-        }
-        aggByKey.set(key, parseFloat(stat.toFixed(4)));
-      }
-      result = result.map(r => {
-        const key = byField ? String(r[byField] ?? "_") : "_all";
-        return { ...r, [asName]: aggByKey.get(key) ?? 0 };
-      });
-    }
-  }
-
-  // Apply late where filters (referencing eventstats-computed fields) after eventstats runs
-  if (lateWheres && lateWheres.length > 0) {
-    result = result.filter(r => lateWheres!.every(f => applyInMemoryFilter(r, f)));
   }
 
   // delta — difference between consecutive rows for a numeric field
