@@ -1282,8 +1282,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         break;
       }
       case "search": {
-        const searchTerm = parts.slice(1).join(" ").replace(/^"|"$/g, "");
-        if (searchTerm) pipes.push({ type: "where", args: { field: "message", operator: "contains", value: searchTerm } });
+        const searchBody = seg.replace(/^search\s+/i, "").trim();
+        // Support "search field op value" (field comparison) — e.g. search level=error, search message contains "foo"
+        const fieldOp = searchBody.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|starts_with|ends_with|regex|in)\s*['"]?(.+?)['"]?\s*$/i);
+        if (fieldOp) {
+          const nf = normalizeField(fieldOp[1]);
+          pipes.push({ type: "where", args: { field: nf, rawField: fieldOp[1] !== nf ? fieldOp[1] : undefined, operator: fieldOp[2].toLowerCase() as Filter["operator"], value: fieldOp[3].trim() } });
+        } else {
+          const searchTerm = searchBody.replace(/^["']|["']$/g, "");
+          if (searchTerm) pipes.push({ type: "where", args: { field: "message", operator: "contains", value: searchTerm } });
+        }
         break;
       }
       case "rename": {
