@@ -628,10 +628,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
   // NOT level:X negates the filter (level != X)
-  const levelShortcut = baseSegment.match(/(?:\bNOT\s+)?\blevel:(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/i);
+  const levelShortcut = baseSegment.match(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/i);
   if (levelShortcut) {
     const raw = levelShortcut[1].toLowerCase();
-    const normalized = raw === "warning" ? "warn" : raw === "informational" ? "info" : raw;
+    const normalized = raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" : raw;
     const isNegated = /\bNOT\s+level:/i.test(baseSegment);
     filters.push({ field: "level", operator: isNegated ? "!=" : "=", value: normalized });
   }
@@ -1350,10 +1350,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       }
       // level:X / severity:X shorthand as a pipe (e.g. | level:error | or | severity:high |)
       default: {
-        const levelPipeM = cmd.match(/^(?:level|severity|lvl|sev):(error|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)$/i);
+        const levelPipeM = cmd.match(/^(?:level|severity|lvl|sev):(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)$/i);
         if (levelPipeM) {
           // Map severity shorthand values to level values (security_logs uses 'level' not 'severity')
-          const rawVal = levelPipeM[1].toLowerCase().replace("warning", "warn").replace("informational", "info");
+          const rawVal = levelPipeM[1].toLowerCase().replace("warning", "warn").replace("informational", "info").replace(/^err$/, "error");
           const val = rawVal === "high" ? "error" : rawVal === "medium" ? "warn" : rawVal === "low" ? "info" : rawVal;
           pipes.push({ type: "where", args: { field: "level", operator: "=", value: val } });
           break;
