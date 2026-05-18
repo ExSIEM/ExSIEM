@@ -3477,15 +3477,35 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     result = [];
     for (const { keys, vals } of groupMap.values()) {
       const row: any = { ...keys };
-      for (const { fn, as: alias } of fns) {
+      for (const { fn, field, as: alias } of fns) {
         const arr = vals[alias] ?? [];
+        const sorted = fn.startsWith("p") || fn === "median" ? [...arr].sort((a, b) => a - b) : arr;
         switch (fn) {
-          case "count": row[alias] = arr.length; break;
-          case "sum":   row[alias] = arr.reduce((a, b) => a + b, 0); break;
-          case "avg":   row[alias] = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0; break;
-          case "min":   row[alias] = arr.length ? Math.min(...arr) : 0; break;
-          case "max":   row[alias] = arr.length ? Math.max(...arr) : 0; break;
-          default:      row[alias] = arr.length;
+          case "count":   row[alias] = arr.length; break;
+          case "sum":     row[alias] = arr.reduce((a, b) => a + b, 0); break;
+          case "avg": case "mean": row[alias] = arr.length ? parseFloat((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(4)) : 0; break;
+          case "min":     row[alias] = arr.length ? Math.min(...arr) : 0; break;
+          case "max":     row[alias] = arr.length ? Math.max(...arr) : 0; break;
+          case "p50": case "median": row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.50)] : 0; break;
+          case "p75":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.75)] : 0; break;
+          case "p90":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.90)] : 0; break;
+          case "p95":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0; break;
+          case "p99":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.99)] : 0; break;
+          case "dc": case "distinct": row[alias] = new Set(arr).size; break;
+          case "stddev": case "std": {
+            if (!arr.length) { row[alias] = 0; break; }
+            const mean = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
+            row[alias] = parseFloat(Math.sqrt(arr.reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / arr.length).toFixed(4));
+            break;
+          }
+          case "variance": {
+            if (!arr.length) { row[alias] = 0; break; }
+            const mean2 = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
+            row[alias] = parseFloat((arr.reduce((a: number, b: number) => a + (b - mean2) ** 2, 0) / arr.length).toFixed(4));
+            break;
+          }
+          case "range":   row[alias] = arr.length ? Math.max(...arr) - Math.min(...arr) : 0; break;
+          default:        row[alias] = arr.length;
         }
       }
       result.push(row);
@@ -4513,13 +4533,22 @@ async function executeAggregation(
     values[String((r as any).key0 ?? "null")] = Number((r as any).value);
   }
 
-  // Convert values to numbers (PostgreSQL bigint/numeric come back as strings in JS)
+  // Convert values to appropriate type — numeric aggs become Number, string aggs stay as string
+  const STRING_AGG_FNS = new Set(["values", "list", "first", "last", "mode"]);
+  const isStringAgg = STRING_AGG_FNS.has(aggFn);
   let rows = results.map((r: any) => {
     const row: Record<string, any> = {};
     for (let i = 0; i < groupFields.length; i++) {
       row[groupFields[i]] = (r as any)[`key${i}`];
     }
-    row[aggLabel] = r.value !== null && r.value !== undefined ? Number(r.value) : null;
+    const v = r.value;
+    if (v === null || v === undefined) {
+      row[aggLabel] = null;
+    } else if (isStringAgg) {
+      row[aggLabel] = String(v);
+    } else {
+      row[aggLabel] = Number(v);
+    }
     return row;
   });
 
