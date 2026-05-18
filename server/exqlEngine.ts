@@ -310,6 +310,22 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   else if (/^blade:user/i.test(baseSegment))         { source = "users"; }
   else if (/^blade:playbook/i.test(baseSegment))     { source = "playbooks"; }
   else if (/^blade:agent/i.test(baseSegment))        { source = "agents"; }
+  // blade:X security-product shortcuts → virtual log filters
+  else if (/^blade:firewall/i.test(baseSegment))     { source = "logs"; filters.push({ field: "_virtual_firewall",  operator: "=", value: "firewall" }); }
+  else if (/^blade:(?:ids|ips|intrusion)/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" }); }
+  else if (/^blade:waf/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_waf",       operator: "=", value: "waf" }); }
+  else if (/^blade:dlp/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_dlp",       operator: "=", value: "dlp" }); }
+  else if (/^blade:auth/i.test(baseSegment))         { source = "logs"; filters.push({ field: "_virtual_auth",      operator: "=", value: "auth" }); }
+  else if (/^blade:dns/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_dns",       operator: "=", value: "dns" }); }
+  else if (/^blade:(?:endpoint|edr)/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  else if (/^blade:cloud/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_cloud",     operator: "=", value: "cloud" }); }
+  else if (/^blade:(?:web|proxy)/i.test(baseSegment)){ source = "logs"; filters.push({ field: "_virtual_web",       operator: "=", value: "web" }); }
+  else if (/^blade:vpn/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_vpn",       operator: "=", value: "vpn" }); }
+  else if (/^blade:(?:db|database)/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_database", operator: "=", value: "database" }); }
+  else if (/^blade:(?:email|mail)/i.test(baseSegment)){ source = "logs"; filters.push({ field: "_virtual_email",    operator: "=", value: "email" }); }
+  else if (/^blade:malware/i.test(baseSegment))      { source = "logs"; filters.push({ field: "_virtual_malware",   operator: "=", value: "malware" }); }
+  else if (/^blade:phishing/i.test(baseSegment))     { source = "logs"; filters.push({ field: "_virtual_phishing",  operator: "=", value: "phishing" }); }
+  else if (/^blade:logs?/i.test(baseSegment))        { source = "logs"; }
   else if (/^iocs?\b/i.test(baseSegment))            { source = "iocs"; }
   else if (/^assets?\b|^network\b/i.test(baseSegment)) { source = "assets"; }
   else if (/^rules?\b|^correlations?\b/i.test(baseSegment)) { source = "rules"; }
