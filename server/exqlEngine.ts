@@ -4200,6 +4200,8 @@ async function executeAggregation(
     case "sumsq":    aggExpr = sql<number>`sum(${sql.raw(aggSql)}::numeric * ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `sumsq_${aggField}`; break;
     default:         aggExpr = sql<number>`count(*)::int`;                                                                aggLabel = "count"; break;
   }
+  // Apply user-specified alias (e.g. "stats sum(port) as total_port")
+  if (pipe.args.fnAlias) aggLabel = pipe.args.fnAlias;
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
   // Build composite select: one column per group field + the aggregate
