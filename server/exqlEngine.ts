@@ -5087,13 +5087,29 @@ function buildCondition(table: any, filter: Filter): any {
     case "!=":
       if (filter.value === null || filter.value === "null") return sql`${col} IS NOT NULL`;
       return ne(col, filter.value);
-    // Use ::numeric cast on both sides so integer/real/float columns all work
-    // with decimal literals (pg sends JS numbers as text; integer > '0.5' fails)
-    // Timestamp columns use EXTRACT(EPOCH FROM …) for numeric comparisons
-    case ">":          return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) > ${filter.value}::numeric` : sql`${col}::numeric > ${filter.value}::numeric`;
-    case "<":          return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) < ${filter.value}::numeric` : sql`${col}::numeric < ${filter.value}::numeric`;
-    case ">=":         return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) >= ${filter.value}::numeric` : sql`${col}::numeric >= ${filter.value}::numeric`;
-    case "<=":         return isTimestampField ? sql`EXTRACT(EPOCH FROM ${col}) <= ${filter.value}::numeric` : sql`${col}::numeric <= ${filter.value}::numeric`;
+    // For numeric DB columns (threatScore, port, etc.) cast to ::numeric to support decimal literals.
+    // For text/varchar columns with non-numeric values, use plain text comparison instead.
+    // Timestamp columns use EXTRACT(EPOCH FROM …) for numeric comparisons.
+    case ">": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) > ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric > ${filter.value}::numeric` : sql`${col} > ${filter.value}`;
+    }
+    case "<": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) < ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric < ${filter.value}::numeric` : sql`${col} < ${filter.value}`;
+    }
+    case ">=": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) >= ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric >= ${filter.value}::numeric` : sql`${col} >= ${filter.value}`;
+    }
+    case "<=": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) <= ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric <= ${filter.value}::numeric` : sql`${col} <= ${filter.value}`;
+    }
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
     case "or_contains": {
