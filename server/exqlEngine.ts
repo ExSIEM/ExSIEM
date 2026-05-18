@@ -431,7 +431,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // hostname:name / host:name — search source OR message (security_logs has no hostname column)
-  const hostShortcut = baseSegment.match(/\bhostname?:(\S+)/i);
+  const hostShortcut = baseSegment.match(/\b(?:hostname?|host):(\S+)/i);
   if (hostShortcut) {
     filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
   }
