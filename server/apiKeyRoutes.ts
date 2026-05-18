@@ -159,6 +159,19 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
+  app.get("/api/compliance/frameworks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId = req.tenantId;
+      const frameworks = await storage.getComplianceFrameworks(tenantId);
+      const framework = frameworks.find((f: any) => f.id === req.params.id);
+      if (!framework) return res.status(404).json({ error: "Compliance framework not found" });
+      res.json(framework);
+    } catch (error: any) {
+      apiKeyLog.error("Error fetching compliance framework:", { error: error?.message });
+      res.status(500).json({ error: "Failed to fetch compliance framework" });
+    }
+  });
+
   app.post("/api/compliance/frameworks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;

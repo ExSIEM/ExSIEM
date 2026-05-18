@@ -285,10 +285,12 @@ router.get("/ueba/user-profiles/:id", isAuthenticated, enforceTenantIsolation, a
 router.get("/ueba/anomalies", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    const limitParam = parseInt(req.query.limit as string);
+    const pageLimit = !isNaN(limitParam) && limitParam > 0 && limitParam <= 1000 ? limitParam : 200;
     const q = db.select().from(uebaAnomalies);
     const anomalies = await (tenantId ? q.where(eq(uebaAnomalies.tenantId, tenantId)) : q)
       .orderBy(desc(uebaAnomalies.detectedAt))
-      .limit(200);
+      .limit(pageLimit);
     res.json(anomalies);
   } catch (error: any) {
     res.status(500).json({ error: "Failed to fetch anomalies" });

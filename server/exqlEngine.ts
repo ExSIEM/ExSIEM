@@ -126,7 +126,8 @@ interface ParsedQuery {
 interface Filter {
   field: string;
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "in_numeric" | "regex"
-          | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with";
+          | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
+          | "startswith" | "endswith";
   value: string;
   value2?: string; // used by "between"
 }
@@ -931,11 +932,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           break;
         }
 
-        // Single clause (was: const betweenMatch = ...
-        if (betweenMatch) {
-          pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
-          break;
-        }
+        // Single clause
         const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
         if (nullMatch) {
           const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";

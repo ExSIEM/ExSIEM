@@ -4244,7 +4244,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Network Assets API
-  app.get('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  async function handleGetNetworkAssets(req: any, res: any) {
     try {
       const userId = req.user.claims.sub;
       const user = await storage.getUser(userId);
@@ -4254,7 +4254,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.error("Error fetching network assets:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch network assets" });
     }
-  });
+  }
+
+  app.get('/api/network-assets', apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetNetworkAssets);
+  // Alias
+  app.get('/api/network/assets', apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetNetworkAssets);
 
   app.post('/api/network-assets', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -6026,24 +6030,24 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // IOC management API endpoints
-  app.get("/api/iocs", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  // IOC list handler used by both /api/iocs and /api/ioc-entries
+  async function handleGetIocs(req: any, res: any) {
     try {
-      const tenantId = (req as any).tenantId;
+      const tenantId = req.tenantId;
       const { search } = req.query;
-      
-      let iocs;
-      if (search) {
-        iocs = await storage.searchIocEntries(search as string, tenantId);
-      } else {
-        iocs = await storage.getIocEntries(tenantId);
-      }
-      
+      const iocs = search
+        ? await storage.searchIocEntries(search as string, tenantId)
+        : await storage.getIocEntries(tenantId);
       res.json(iocs);
     } catch (error: any) {
       routeLog.error("Error fetching IOCs:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch IOCs" });
     }
-  });
+  }
+
+  app.get("/api/iocs", apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetIocs);
+  // Alias for backwards-compat
+  app.get("/api/ioc-entries", apiLimiter, isAuthenticated, enforceTenantIsolation, handleGetIocs);
 
   app.post("/api/iocs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -7967,6 +7971,18 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
     } catch (error: any) {
       routeLog.error("Error fetching detection rules:", { error: error?.message });
       res.status(500).json({ message: "Failed to fetch detection rules" });
+    }
+  });
+
+  app.get("/api/detection-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const rule = await storage.getDetectionRule(req.params.id);
+      if (!rule) return res.status(404).json({ message: "Detection rule not found" });
+      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Rule")) return;
+      res.json(rule);
+    } catch (error: any) {
+      routeLog.error("Error fetching detection rule:", { error: error?.message });
+      res.status(500).json({ message: "Failed to fetch detection rule" });
     }
   });
 
