@@ -1351,15 +1351,25 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         // extract field=fieldname "regex"          (SPL-style)
         // extract field=fieldname pattern='regex'  (pattern= variant)
         // extract "regex"                          (bare — applies to message, uses named groups)
+        // extract pattern from field as name       (unquoted pattern)
         const fromSyntax = seg.match(/extract\s+["']([^"']+)["']\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
         const fieldSyntax = seg.match(/extract\s+field=["']?(\w+)["']?\s+(?:pattern=)?["']([^"']+)["'](?:\s+as\s+(\w+))?/i);
         const bareSyntax = seg.match(/^extract\s+["']([^"']+)["']\s*$/i);
+        // Unquoted fallback: extract PATTERN from FIELD [as NAME]  or  extract field=FIELD PATTERN [as NAME]
+        const unquotedFromSyntax = !fromSyntax && !fieldSyntax && !bareSyntax
+          ? seg.match(/extract\s+(\S+)\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i) : null;
+        const unquotedFieldSyntax = !fromSyntax && !fieldSyntax && !bareSyntax && !unquotedFromSyntax
+          ? seg.match(/extract\s+field=(\w+)\s+(\S+)(?:\s+as\s+(\w+))?/i) : null;
         if (fromSyntax) {
           pipes.push({ type: "extract", args: { pattern: fromSyntax[1], field: normalizeField(fromSyntax[2]), as: fromSyntax[3] || "extracted" } });
         } else if (fieldSyntax) {
           pipes.push({ type: "extract", args: { pattern: fieldSyntax[2], field: normalizeField(fieldSyntax[1]), as: fieldSyntax[3] || "extracted" } });
         } else if (bareSyntax) {
           pipes.push({ type: "extract", args: { pattern: bareSyntax[1], field: "message", as: "extracted" } });
+        } else if (unquotedFromSyntax) {
+          pipes.push({ type: "extract", args: { pattern: unquotedFromSyntax[1], field: normalizeField(unquotedFromSyntax[2]), as: unquotedFromSyntax[3] || "extracted" } });
+        } else if (unquotedFieldSyntax) {
+          pipes.push({ type: "extract", args: { pattern: unquotedFieldSyntax[2], field: normalizeField(unquotedFieldSyntax[1]), as: unquotedFieldSyntax[3] || "extracted" } });
         }
         break;
       }
@@ -1446,6 +1456,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const modeMatch = seg.match(/mode=sed/i);
         const rexMatch = seg.match(/rex\s+(?:mode=sed\s+)?(?:field=["']?(\w+)["']?\s+)?["']([^"']+)["']/i)
           || seg.match(/rex\s+["']([^"']+)["'](?:\s+from\s+(\w+))?/i);
+        // Fallback: unquoted pattern — rex field=F pattern  or  rex pattern from F
+        const rexUnquoted = !rexMatch
+          ? (seg.match(/rex\s+field=(\w+)\s+(.+)/i) || seg.match(/rex\s+(.+?)(?:\s+from\s+(\w+))?$/i))
+          : null;
         if (rexMatch) {
           let field = "message", pattern = "";
           // Detect: field= prefix form vs bare-pattern form
@@ -1461,6 +1475,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
             if (fromM) field = normalizeField(fromM[1]);
           }
           pipes.push({ type: "rex", args: { pattern, field, sedMode: !!modeMatch } });
+        } else if (rexUnquoted) {
+          // Unquoted: rex field=message pattern  or  rex pattern from field
+          const hasFieldEq = seg.match(/rex\s+field=/i);
+          const field = hasFieldEq
+            ? normalizeField(rexUnquoted[1])
+            : (rexUnquoted[2] ? normalizeField(rexUnquoted[2]) : "message");
+          const pattern = hasFieldEq ? rexUnquoted[2] : rexUnquoted[1];
+          if (pattern) pipes.push({ type: "rex", args: { pattern: pattern.trim(), field, sedMode: !!modeMatch } });
         }
         break;
       }
