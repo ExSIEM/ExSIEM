@@ -2228,7 +2228,7 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
 
         // Timechart pipe
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
-        if (tcPipe) return await executeTimechart(query, securityLogs, where, tcPipe, t0);
+        if (tcPipe) return await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
 
         // Count
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where);
@@ -4289,10 +4289,11 @@ async function executeAggregation(
     else if (tailPipe) rows = rows.slice(-tailPipe.args.n);
   }
 
-  // Apply post-processing pipes (transpose, eval, rename) that executeAggregation otherwise bypasses
+  // Apply post-processing pipes that executeAggregation otherwise bypasses
   if (allPipes) {
     const postPipes = allPipes.filter(p =>
-      ["transpose", "eval", "rename", "replace", "coalesce", "addtotals", "fillnull"].includes(p.type as string)
+      ["transpose", "eval", "rename", "replace", "coalesce", "addtotals", "fillnull",
+       "delta", "accum", "eventstats", "streamstats", "sample", "bin", "format"].includes(p.type as string)
     );
     if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
   }
@@ -4308,7 +4309,7 @@ async function executeAggregation(
 }
 
 async function executeTimechart(
-  query: string, table: any, where: any, pipe: Pipe, t0: number,
+  query: string, table: any, where: any, pipe: Pipe, t0: number, allPipes?: Pipe[],
 ): Promise<ExQLResult> {
   const spanMinutes = Math.max(1, pipe.args.spanMinutes || 60);
   const spanSeconds = spanMinutes * 60;
@@ -4337,17 +4338,30 @@ async function executeTimechart(
       .orderBy(sql`1`).limit(500);
   }
 
-  const rows = results.map((r: any) => ({
+  let rows: any[] = results.map((r: any) => ({
     _bucket: r.bucket ? new Date(r.bucket).toISOString() : null,
     ...(byField ? { [byField]: r.groupValue } : {}),
     count: r.count,
   }));
 
+  // Apply downstream post-processing pipes (delta, accum, eval, rename, etc.)
+  if (allPipes) {
+    const postPipes = allPipes.filter(p =>
+      ["delta", "accum", "eventstats", "streamstats", "eval", "rename", "replace",
+       "fillnull", "addtotals", "sample", "transpose", "coalesce"].includes(p.type as string)
+    );
+    if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
+    const headPipe = allPipes.find(p => p.type === "head");
+    const tailPipe = allPipes.find(p => p.type === "tail");
+    if (headPipe) rows = rows.slice(0, headPipe.args.n);
+    else if (tailPipe) rows = rows.slice(-tailPipe.args.n);
+  }
+
   return {
     success: true, query, rows,
     totalCount: rows.length,
     executionMs: Date.now() - t0,
-    columns: ["_bucket", ...(byField ? [byField] : []), "count"],
+    columns: rows.length > 0 ? Object.keys(rows[0]) : ["_bucket", ...(byField ? [byField] : []), "count"],
     timechart: { buckets: rows },
   };
 }
