@@ -425,13 +425,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // user:name
-  const userShortcut = baseSegment.match(/\buser:(\S+)/);
+  const userShortcut = baseSegment.match(/\buser:([^\s()]+)/);
   if (userShortcut) {
     filters.push({ field: "user", operator: "=", value: userShortcut[1] });
   }
 
   // hostname:name / host:name — search source OR message (security_logs has no hostname column)
-  const hostShortcut = baseSegment.match(/\b(?:hostname?|host):(\S+)/i);
+  const hostShortcut = baseSegment.match(/\b(?:hostname?|host):([^\s()]+)/i);
   if (hostShortcut) {
     filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
   }
@@ -463,7 +463,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // proto:tcp/udp/http/dns
-  const protoShortcut = baseSegment.match(/\bproto(?:col)?:(\S+)/i);
+  const protoShortcut = baseSegment.match(/\bproto(?:col)?:([^\s()]+)/i);
   if (protoShortcut) {
     filters.push({ field: "protocol", operator: "=", value: protoShortcut[1] });
   }
@@ -476,7 +476,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // category:malware/intrusion/... (NOT category:X negates)
-  const catShortcut = baseSegment.match(/(?:\bNOT\s+)?\bcat(?:egory)?:(\S+)/i);
+  const catShortcut = baseSegment.match(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/i);
   if (catShortcut) {
     const catNegated = /\bNOT\s+cat(?:egory)?:\S+/i.test(baseSegment);
     filters.push({ field: "category", operator: catNegated ? "!=" : "=", value: catShortcut[1] });
@@ -489,7 +489,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // app:nginx/apache/sshd — matches source field
-  const appShortcut = baseSegment.match(/\bapp:(\S+)/i);
+  const appShortcut = baseSegment.match(/\bapp:([^\s()]+)/i);
   if (appShortcut) {
     filters.push({ field: "source", operator: "contains", value: appShortcut[1] });
   }
@@ -563,13 +563,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // tag:value — category or message contains tag
-  const tagShortcut = baseSegment.match(/\btag:(\S+)/i);
+  const tagShortcut = baseSegment.match(/\btag:([^\s()]+)/i);
   if (tagShortcut) {
     filters.push({ field: "category", operator: "contains", value: tagShortcut[1] });
   }
 
   // rule:name — message or source contains rule name
-  const ruleShortcut = baseSegment.match(/\brule:(\S+)/i);
+  const ruleShortcut = baseSegment.match(/\brule:([^\s()]+)/i);
   if (ruleShortcut) {
     filters.push({ field: "_rule", operator: "=", value: ruleShortcut[1] });
   }
@@ -581,7 +581,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // org:finance / dept:hr — user department or category filter
-  const orgShortcut = baseSegment.match(/\b(?:org|dept):(\S+)/i);
+  const orgShortcut = baseSegment.match(/\b(?:org|dept):([^\s()]+)/i);
   if (orgShortcut) {
     filters.push({ field: "_org", operator: "=", value: orgShortcut[1] });
   }
@@ -593,7 +593,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // actor:APT28 — threat actor name in message
-  const actorShortcut = baseSegment.match(/\bactor:(\S+)/i);
+  const actorShortcut = baseSegment.match(/\bactor:([^\s()]+)/i);
   if (actorShortcut) {
     filters.push({ field: "message", operator: "contains", value: actorShortcut[1] });
   }
@@ -605,7 +605,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // sig:sigma-rule-id — Sigma rule ID in message
-  const sigShortcut = baseSegment.match(/\bsig:(\S+)/i);
+  const sigShortcut = baseSegment.match(/\bsig:([^\s()]+)/i);
   if (sigShortcut) {
     filters.push({ field: "message", operator: "contains", value: sigShortcut[1] });
   }
@@ -653,7 +653,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (cmdShortcut) filters.push({ field: "message", operator: "contains", value: cmdShortcut[1] });
 
   // url:path — URL or path in message
-  const urlShortcut = baseSegment.match(/\burl:(\S+)/i);
+  const urlShortcut = baseSegment.match(/\burl:([^\s()]+)/i);
   if (urlShortcut) filters.push({ field: "message", operator: "contains", value: urlShortcut[1] });
 
   // status:200 / status:4xx — HTTP response status
@@ -665,7 +665,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (methodShortcut) filters.push({ field: "message", operator: "contains", value: methodShortcut[1].toUpperCase() });
 
   // family:mirai — malware family in message
-  const familyShortcut = baseSegment.match(/\bfamily:(\S+)/i);
+  const familyShortcut = baseSegment.match(/\bfamily:([^\s()]+)/i);
   if (familyShortcut) filters.push({ field: "message", operator: "contains", value: familyShortcut[1] });
 
   // verdict:malicious/benign/suspicious — classification verdict in message
@@ -673,11 +673,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (verdictShortcut) filters.push({ field: "message", operator: "contains", value: verdictShortcut[1].toLowerCase() });
 
   // agent:name — agent/collector name in source
-  const agentShortcut = baseSegment.match(/\bagent:(\S+)/i);
+  const agentShortcut = baseSegment.match(/\bagent:([^\s()]+)/i);
   if (agentShortcut) filters.push({ field: "source", operator: "contains", value: agentShortcut[1] });
 
   // sensor:name — sensor/log source name
-  const sensorShortcut = baseSegment.match(/\bsensor:(\S+)/i);
+  const sensorShortcut = baseSegment.match(/\bsensor:([^\s()]+)/i);
   if (sensorShortcut) filters.push({ field: "source", operator: "contains", value: sensorShortcut[1] });
 
   // high: / med: / medium: / low: / warn: / info: / error: — severity/level quick filters
@@ -729,7 +729,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (beforeShortcut && !end) { const ed = new Date(beforeShortcut[1]); if (!isNaN(ed.getTime())) end = ed; }
 
   // alert:name — alert name in message
-  const alertShortcut = baseSegment.match(/\balert:(\S+)/i);
+  const alertShortcut = baseSegment.match(/\balert:([^\s()]+)/i);
   if (alertShortcut) filters.push({ field: "message", operator: "contains", value: alertShortcut[1] });
 
   // offense:ID — offense ID reference
@@ -737,7 +737,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (offenseShortcut) filters.push({ field: "message", operator: "contains", value: offenseShortcut[1] });
 
   // id:value — specific log/event ID
-  const idShortcut = baseSegment.match(/\bid:(\S+)/i);
+  const idShortcut = baseSegment.match(/\bid:([^\s()]+)/i);
   if (idShortcut) filters.push({ field: "message", operator: "contains", value: idShortcut[1] });
 
   // tenant:name — switch to tenants source and filter by name (superadmin only)
@@ -868,6 +868,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\blast\s+\d+\s*\w+/g, "")
     // strip bare AND/OR/NOT boolean connectors left after all shortcut removal
     .replace(/\b(AND|OR|NOT)\b/gi, "")
+    // strip leftover parentheses (from paren-grouped shortcuts like (level:error OR level:warn))
+    .replace(/[()]/g, "")
     .trim();
 
   if (keywordPart.length > 1) {
