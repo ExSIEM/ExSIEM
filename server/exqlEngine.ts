@@ -4899,12 +4899,12 @@ async function executeAggregation(
     }
   }
 
-  // Apply head/tail slicing from downstream pipe (e.g. | count by source | head 3)
+  // Apply head/tail pipes in pipe order (supports chaining: | head 5 | tail 3)
   if (allPipes) {
-    const headPipe = allPipes.find(p => p.type === "head");
-    const tailPipe = allPipes.find(p => p.type === "tail");
-    if (headPipe) rows = rows.slice(0, headPipe.args.n);
-    else if (tailPipe) rows = rows.slice(-tailPipe.args.n);
+    for (const pipe of allPipes) {
+      if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
+      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+    }
   }
 
   // Apply post-processing pipes that executeAggregation otherwise bypasses
@@ -4969,10 +4969,10 @@ async function executeTimechart(
        "fillnull", "addtotals", "sample", "transpose", "coalesce"].includes(p.type as string)
     );
     if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
-    const headPipe = allPipes.find(p => p.type === "head");
-    const tailPipe = allPipes.find(p => p.type === "tail");
-    if (headPipe) rows = rows.slice(0, headPipe.args.n);
-    else if (tailPipe) rows = rows.slice(-tailPipe.args.n);
+    for (const pipe of allPipes) {
+      if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
+      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+    }
   }
 
   return {
