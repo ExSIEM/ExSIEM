@@ -2988,6 +2988,23 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
           return { ...r, [asName]: String(raw ?? "") };
         });
       }
+      // risk pipe — pre-apply so riskScore exists as a group/agg field and for pre-stats where filters
+      if ((pipe.type as string) === "risk") {
+        preAppliedPipes.add(pipe);
+        const { weights: rawWeights, as: asName } = pipe.args;
+        let weights = (rawWeights && Object.keys(rawWeights).length > 0)
+          ? rawWeights as Record<string, number>
+          : { threatScore: 0.7, aiPriorityScore: 0.3 };
+        result = result.map(r => {
+          let score = 0, totalWeight = 0;
+          for (const [f, w] of Object.entries(weights)) {
+            const val = Number(r[f] ?? 0);
+            if (!isNaN(val)) { score += val * w; totalWeight += w; }
+          }
+          const normalized = totalWeight > 0 ? Math.min(100, Math.round(score / totalWeight)) : 0;
+          return { ...r, [asName]: normalized };
+        });
+      }
     }
   }
 
@@ -3390,9 +3407,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     }
   }
 
-  // risk — compute weighted risk score from multiple numeric fields
+  // risk — compute weighted risk score from multiple numeric fields (skip if pre-applied)
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "risk") {
+    if ((pipe.type as string) === "risk" && !preAppliedPipes.has(pipe)) {
       const { weights: rawWeights, as: asName } = pipe.args;
       let weights = rawWeights as Record<string, number>;
       // Default weights when none specified: use available numeric security fields
