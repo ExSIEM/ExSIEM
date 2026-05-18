@@ -509,29 +509,41 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // proto:tcp/udp/http/dns
-  const protoShortcut = baseSegment.match(/\bproto(?:col)?:([^\s()]+)/i);
-  if (protoShortcut) {
-    filters.push({ field: "protocol", operator: "=", value: protoShortcut[1] });
+  const protoShortcutAll = [...baseSegment.matchAll(/\bproto(?:col)?:([^\s()]+)/gi)];
+  if (protoShortcutAll.length === 1) {
+    filters.push({ field: "protocol", operator: "=", value: protoShortcutAll[0][1] });
+  } else if (protoShortcutAll.length > 1) {
+    const protoVals = [...new Set(protoShortcutAll.map(m => m[1].toLowerCase()))];
+    filters.push({ field: "protocol", operator: "in", value: protoVals.join(",") });
   }
 
   // severity:critical/high/medium/low (NOT sev:X negates)
-  const sevShortcut = baseSegment.match(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/i);
-  if (sevShortcut) {
+  const sevShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/gi)];
+  if (sevShortcutAll.length === 1) {
     const sevNegated = /\bNOT\s+sev(?:erity)?:/i.test(baseSegment);
-    filters.push({ field: "severity", operator: sevNegated ? "!=" : "=", value: sevShortcut[1] });
+    filters.push({ field: "severity", operator: sevNegated ? "!=" : "=", value: sevShortcutAll[0][1] });
+  } else if (sevShortcutAll.length > 1) {
+    const sevVals = [...new Set(sevShortcutAll.map(m => m[1].toLowerCase()))];
+    filters.push({ field: "severity", operator: "in", value: sevVals.join(",") });
   }
 
   // category:malware/intrusion/... (NOT category:X negates)
-  const catShortcut = baseSegment.match(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/i);
-  if (catShortcut) {
+  const catShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
+  if (catShortcutAll.length === 1) {
     const catNegated = /\bNOT\s+cat(?:egory)?:\S+/i.test(baseSegment);
-    filters.push({ field: "category", operator: catNegated ? "!=" : "=", value: catShortcut[1] });
+    filters.push({ field: "category", operator: catNegated ? "!=" : "=", value: catShortcutAll[0][1] });
+  } else if (catShortcutAll.length > 1) {
+    const catVals = [...new Set(catShortcutAll.map(m => m[1].toLowerCase()))];
+    filters.push({ field: "category", operator: "in", value: catVals.join(",") });
   }
 
   // action:block/allow/deny/permit
-  const actionShortcut = baseSegment.match(/\baction:(block|allow|deny|permit|drop|pass|reject)\b/i);
-  if (actionShortcut) {
-    filters.push({ field: "action", operator: "=", value: actionShortcut[1] });
+  const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block|allow|deny|permit|drop|pass|reject)\b/gi)];
+  if (actionShortcutAll.length === 1) {
+    filters.push({ field: "action", operator: "=", value: actionShortcutAll[0][1] });
+  } else if (actionShortcutAll.length > 1) {
+    const actVals = [...new Set(actionShortcutAll.map(m => m[1].toLowerCase()))];
+    filters.push({ field: "action", operator: "in", value: actVals.join(",") });
   }
 
   // app:nginx/apache/sshd — matches source field
@@ -674,12 +686,18 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
   // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
   // NOT level:X negates the filter (level != X)
-  const levelShortcut = baseSegment.match(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/i);
-  if (levelShortcut) {
-    const raw = levelShortcut[1].toLowerCase();
+  const levelShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
+  if (levelShortcutAll.length === 1) {
+    const raw = levelShortcutAll[0][1].toLowerCase();
     const normalized = raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" : raw;
     const isNegated = /\bNOT\s+level:/i.test(baseSegment);
     filters.push({ field: "level", operator: isNegated ? "!=" : "=", value: normalized });
+  } else if (levelShortcutAll.length > 1) {
+    // Multiple level: shortcuts → build an IN list for OR semantics
+    const normalizeLevel = (raw: string) => raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" :
+      raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
+    const levels = [...new Set(levelShortcutAll.map(m => normalizeLevel(m[1].toLowerCase())))];
+    filters.push({ field: "level", operator: "in", value: levels.join(",") });
   }
 
   // src:IP — source IP (alias for ip:)
@@ -2283,8 +2301,15 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           informational: "info", info: "info", debug: "debug",
           error: "error", warn: "warn", warning: "warn",
         };
-        const normalizeSecLogFilter = (f: Filter): Filter =>
-          f.field === "severity" ? { ...f, field: "level", value: SEV_TO_LEVEL[f.value.toLowerCase()] ?? f.value } : f;
+        const normalizeSecLogFilter = (f: Filter): Filter => {
+          if (f.field !== "severity") return f;
+          if (f.operator === "in") {
+            // Map each sev value (comma-separated) to its level equivalent
+            const mapped = f.value.split(",").map(v => SEV_TO_LEVEL[v.trim().toLowerCase()] ?? v.trim()).join(",");
+            return { ...f, field: "level", value: mapped };
+          }
+          return { ...f, field: "level", value: SEV_TO_LEVEL[f.value.toLowerCase()] ?? f.value };
+        };
 
         for (const f of regularFilters) {
           conditions.push(buildCondition(securityLogs, normalizeSecLogFilter(f)));
