@@ -1865,13 +1865,21 @@ function parseGuardDuty(obj: any): NormalizedLog | null {
   if (!obj.accountId && !obj.resource) return null;
 
   const sev = obj.severity || 0;
+  const netConn = obj.service?.action?.networkConnectionAction;
+  const apiCall = obj.service?.action?.awsApiCallAction;
+  const instanceNets = obj.resource?.instanceDetails?.networkInterfaces;
   return {
     timestamp: obj.updatedAt || obj.createdAt ? new Date(obj.updatedAt || obj.createdAt) : new Date(),
     source: "guardduty", level: sev >= 7 ? "error" : sev >= 4 ? "warn" : "info", category: "cloud_threat",
     message: `${obj.title || obj.type || ""} — ${obj.description || ""}`.substring(0, 500),
-    sourceIp: obj.service?.action?.networkConnectionAction?.remoteIpDetails?.ipAddressV4 ||
-              obj.service?.action?.awsApiCallAction?.remoteIpDetails?.ipAddressV4,
-    user: obj.resource?.accessKeyDetails?.userName,
+    sourceIp: netConn?.remoteIpDetails?.ipAddressV4 || apiCall?.remoteIpDetails?.ipAddressV4
+              || instanceNets?.[0]?.privateIpAddresses?.[0]?.privateIpAddress || instanceNets?.[0]?.publicIp,
+    destinationIp: netConn?.localIpDetails?.ipAddressV4,
+    port: netConn?.localPortDetails?.port ?? netConn?.remotePortDetails?.port,
+    protocol: netConn?.protocol ? netConn.protocol.toLowerCase() : undefined,
+    action: normalizeAction(obj.service?.action?.actionType),
+    user: obj.resource?.accessKeyDetails?.userName || obj.resource?.iamInstanceProfile?.arn?.split("/").pop(),
+    hostname: obj.resource?.instanceDetails?.instanceId,
     rawLine: JSON.stringify(obj), parserUsed: "guardduty",
   };
 }
@@ -1901,11 +1909,19 @@ function parseS3AccessLog(line: string): NormalizedLog | null {
   const m = line.match(/^(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+("[^"]*")\s+(\d+)/);
   if (!m) return null;
 
+  // Extract username from ARN (arn:aws:iam::account:user/name or arn:aws:iam::account:root)
+  const rawUser = m[5] !== "-" ? m[5] : undefined;
+  const user = rawUser?.includes("arn:aws:") ? rawUser.split(":").pop()?.split("/").pop() : rawUser;
+  const operation = m[7]; // e.g. REST.PUT.OBJECT, REST.GET.OBJECT, REST.DELETE.OBJECT
+  const httpAction = operation?.split(".")[1]?.toLowerCase(); // PUT, GET, DELETE etc.
+
   return {
     timestamp: new Date(m[3]), source: "s3-access",
     level: parseInt(m[10]) >= 400 ? "warn" : "info", category: "cloud",
-    message: `${m[7]} ${m[8]} on s3://${m[2]} by ${m[5]} → ${m[10]}`,
-    sourceIp: m[4], user: m[5] !== "-" ? m[5] : undefined,
+    message: `${operation} ${m[8]} on s3://${m[2]} by ${user || "anon"} → HTTP ${m[10]}`,
+    sourceIp: m[4], user,
+    action: normalizeAction(httpAction === "put" ? "allow" : httpAction === "delete" ? "allow" : httpAction),
+    application: "s3",
     rawLine: line, parserUsed: "s3-access",
   };
 }
@@ -1933,18 +1949,32 @@ function parseGoogleWorkspace(obj: any): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseMeraki(line: string): NormalizedLog | null {
-  if (!/\bflows\b|\burls\b|\bevents\b|\bids-alerts\b|\bsecurity_event\b|\bair_marshal\b/i.test(line) &&
-      !/\bMeraki\b|type=\w+/.test(line)) return null;
+  // Meraki syslog: requires either Meraki-specific event keywords or meraki hostname + type= KV
+  const hasMerakiKeywords = /\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bair_marshal\b/i.test(line);
+  const hasMerakiDevice = /\bmeraki\b|\bMX\d+|\bMS\d+|\bMR\d+/i.test(line);
+  if (!hasMerakiKeywords && !(hasMerakiDevice && /\btype=\w+/.test(line))) return null;
 
   const srcMatch = line.match(/src=(\S+)/);
   const dstMatch = line.match(/dst=(\S+)/);
   const isIDS = /ids-alerts|security_event|air_marshal/i.test(line);
+  const proto = line.match(/\bprotocol[=:\s]+(\w+)/i)?.[1]?.toLowerCase()
+    ?? line.match(/\b(tcp|udp|icmp)\b/i)?.[1]?.toLowerCase();
+
+  const srcPort = srcMatch?.[1]?.includes(":") ? parseInt(srcMatch[1].split(":")[1]) : undefined;
+  const dstPort = dstMatch?.[1]?.includes(":") ? parseInt(dstMatch[1].split(":")[1]) : undefined;
+  const user = line.match(/\buser[=:\s]+(\S+)/i)?.[1];
+  const action = line.match(/\btype=(\w+)/i)?.[1]; // e.g. type=8021x_auth
 
   return {
     timestamp: new Date(), source: "meraki",
     level: isIDS ? "warn" : "info", category: isIDS ? "ids" : "firewall",
-    message: line, sourceIp: srcMatch?.[1]?.split(":")[0], destinationIp: dstMatch?.[1]?.split(":")[0],
-    action: /Allow|allow/i.test(line) ? "allowed" : /Deny|deny|block/i.test(line) ? "blocked" : undefined,
+    message: line,
+    sourceIp: srcMatch?.[1]?.split(":")[0],
+    destinationIp: dstMatch?.[1]?.split(":")[0],
+    port: dstPort ?? srcPort,
+    protocol: proto,
+    user,
+    action: normalizeAction(action) ?? (/[Aa]llow/i.test(line) ? "allow" : /[Dd]eny|[Bb]lock/i.test(line) ? "block" : undefined),
     rawLine: line, parserUsed: "meraki",
   };
 }

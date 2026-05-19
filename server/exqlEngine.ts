@@ -125,14 +125,16 @@ interface ParsedQuery {
 
 interface Filter {
   field: string;
-  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "regex"
-          | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with";
+  rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
+  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "regex"
+          | "not_regex" | "between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
+          | "startswith" | "endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
   value: string;
   value2?: string; // used by "between"
 }
 
 type PipeType =
-  | "where" | "top" | "rare" | "count" | "sort" | "head" | "tail" | "timeline"
+  | "where" | "where_or" | "top" | "rare" | "count" | "sort" | "head" | "tail" | "timeline"
   | "stats" | "enrich" | "dedup" | "table" | "eval" | "search" | "rename"
   | "sample" | "fillnull" | "fields" | "extract" | "timechart" | "format"
   | "streamstats" | "eventstats" | "mvexpand" | "rex" | "delta" | "accum"
@@ -214,6 +216,35 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
     }
   }
 
+  // "from YYYY-MM-DD to YYYY-MM-DD" / "from YYYY-MM-DD"
+  if (!start) {
+    const fromToMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+to\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    if (fromToMatch) {
+      const ds = new Date(fromToMatch[1].replace(" ", "T"));
+      const de = new Date(fromToMatch[2].replace(" ", "T") + (fromToMatch[2].length === 10 ? "T23:59:59Z" : ""));
+      if (!isNaN(ds.getTime())) start = ds;
+      if (!isNaN(de.getTime())) end = de;
+      cleaned = cleaned.replace(fromToMatch[0], "").trim();
+    } else {
+      const fromMatch = cleaned.match(/\bfrom\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+      if (fromMatch) {
+        const d = new Date(fromMatch[1].replace(" ", "T"));
+        if (!isNaN(d.getTime())) start = d;
+        cleaned = cleaned.replace(fromMatch[0], "").trim();
+      }
+    }
+  }
+
+  // "since YYYY-MM-DD[T...]"
+  if (!start) {
+    const sinceMatch = cleaned.match(/\bsince\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
+    if (sinceMatch) {
+      const d = new Date(sinceMatch[1].replace(" ", "T"));
+      if (!isNaN(d.getTime())) start = d;
+      cleaned = cleaned.replace(sinceMatch[0], "").trim();
+    }
+  }
+
   // "after YYYY-MM-DD[[ T]HH:MM[:SS][Z|±HH:MM]]"
   const afterMatch = cleaned.match(/\bafter\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (afterMatch) {
@@ -260,12 +291,31 @@ function parseExQL(rawQuery: string): ParsedQuery {
 }
 
 function _parseExQLRaw(rawQuery: string): ParsedQuery {
-  const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQuery);
+  // If query starts with a bare aggregation/pipe command (no base query), prepend implicit base
+  let rawQueryFixed = rawQuery.trim();
+  if (/^(count\s+by|top\s+\d+|rare\s+\d+|stats\s+|timechart\s+|sort\s+|table\s+|dedup\s+|head\s+\d+|tail\s+\d+|regex\s+|where\s+|eval\s+|ioclookup\s+|risk\b|streamstats\s+|eventstats\s+|delta\s+|accum\s+|transaction\s+|extract\s+|multistats\s+)/i.test(rawQueryFixed)) {
+    rawQueryFixed = "last 24h | " + rawQueryFixed;
+  }
+  // makeresults as standalone query — treat it as a pipe after a dummy base
+  if (/^makeresults\b/i.test(rawQueryFixed)) {
+    rawQueryFixed = "last 1h | " + rawQueryFixed;
+  }
+  const { start: parsedStart, end: parsedEnd, cleaned } = parseTimeRange(rawQueryFixed);
   let start = parsedStart;
   let end = parsedEnd;
 
   const normalised = cleaned.startsWith("|") ? cleaned.slice(1).trim() : cleaned;
-  const segments = normalised.split("|").map(s => s.trim()).filter(Boolean);
+  // Split on | but not inside quoted strings ("..." or '...')
+  const segments: string[] = [];
+  let seg = "", inQ: string | null = null;
+  for (let i = 0; i < normalised.length; i++) {
+    const c = normalised[i];
+    if (!inQ && (c === '"' || c === "'")) { inQ = c; seg += c; }
+    else if (inQ && c === inQ && normalised[i - 1] !== "\\") { inQ = null; seg += c; }
+    else if (!inQ && c === "|") { const t = seg.trim(); if (t) segments.push(t); seg = ""; }
+    else { seg += c; }
+  }
+  const tail = seg.trim(); if (tail) segments.push(tail);
 
   if (segments.length === 0) {
     return { source: "logs", filters: [], pipes: [], timeRange: (start || end) ? { start, end } : undefined, limit: 1000 };
@@ -279,17 +329,45 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // ── Determine source table ──
   let source: ExQLSource = "logs";
 
-  if (/^alerts?\b/i.test(baseSegment))              { source = "alerts"; }
+  if (/^logs?\b/i.test(baseSegment))                { source = "logs"; /* explicit "logs" keyword — already default */ }
+  else if (/^alerts?\b/i.test(baseSegment))         { source = "alerts"; }
   else if (/^offenses?\b/i.test(baseSegment))        { source = "offenses"; }
   else if (/^blade:anomal/i.test(baseSegment))       { source = "anomalies"; }
   else if (/^blade:profile/i.test(baseSegment))      { source = "profiles"; }
-  else if (/^iocs?\b/i.test(baseSegment))            { source = "iocs"; }
-  else if (/^assets?\b|^network\b/i.test(baseSegment)) { source = "assets"; }
-  else if (/^rules?\b|^correlations?\b/i.test(baseSegment)) { source = "rules"; }
-  else if (/^users?\b(?!:)/i.test(baseSegment))      { source = "users"; }
-  else if (/^playbooks?\b/i.test(baseSegment))       { source = "playbooks"; }
-  else if (/^agents?\b/i.test(baseSegment))          { source = "agents"; }
-  else if (/^tenants?\b/i.test(baseSegment))         { source = "tenants"; }
+  else if (/^blade:ioc/i.test(baseSegment))          { source = "iocs"; }
+  else if (/^blade:asset/i.test(baseSegment))        { source = "assets"; }
+  else if (/^blade:rule/i.test(baseSegment))         { source = "rules"; }
+  else if (/^blade:user/i.test(baseSegment))         { source = "users"; }
+  else if (/^blade:playbook/i.test(baseSegment))     { source = "playbooks"; }
+  else if (/^blade:agent/i.test(baseSegment))        { source = "agents"; }
+  // blade:X security-product shortcuts → virtual log filters
+  else if (/^blade:firewall/i.test(baseSegment))     { source = "logs"; filters.push({ field: "_virtual_firewall",  operator: "=", value: "firewall" }); }
+  else if (/^blade:(?:ids|ips|intrusion)/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_intrusion", operator: "=", value: "intrusion" }); }
+  else if (/^blade:waf/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_waf",       operator: "=", value: "waf" }); }
+  else if (/^blade:dlp/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_dlp",       operator: "=", value: "dlp" }); }
+  else if (/^blade:auth/i.test(baseSegment))         { source = "logs"; filters.push({ field: "_virtual_auth",      operator: "=", value: "auth" }); }
+  else if (/^blade:dns/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_dns",       operator: "=", value: "dns" }); }
+  else if (/^blade:(?:endpoint|edr)/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_endpoint", operator: "=", value: "endpoint" }); }
+  else if (/^blade:cloud/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_cloud",     operator: "=", value: "cloud" }); }
+  else if (/^blade:(?:web|proxy)/i.test(baseSegment)){ source = "logs"; filters.push({ field: "_virtual_web",       operator: "=", value: "web" }); }
+  else if (/^blade:vpn/i.test(baseSegment))          { source = "logs"; filters.push({ field: "_virtual_vpn",       operator: "=", value: "vpn" }); }
+  else if (/^blade:(?:db|database)/i.test(baseSegment)) { source = "logs"; filters.push({ field: "_virtual_database", operator: "=", value: "database" }); }
+  else if (/^blade:(?:email|mail)/i.test(baseSegment)){ source = "logs"; filters.push({ field: "_virtual_email",    operator: "=", value: "email" }); }
+  else if (/^blade:malware/i.test(baseSegment))      { source = "logs"; filters.push({ field: "_virtual_malware",   operator: "=", value: "malware" }); }
+  else if (/^blade:phishing/i.test(baseSegment))     { source = "logs"; filters.push({ field: "_virtual_phishing",  operator: "=", value: "phishing" }); }
+  else if (/^blade:logs?/i.test(baseSegment))        { source = "logs"; }
+  // blade:vendor catch-all — filter logs by source name containing the vendor keyword
+  else if (/^blade:(\w[\w.-]*)/i.test(baseSegment)) {
+    const vendorM = baseSegment.match(/^blade:(\w[\w.-]*)/i);
+    if (vendorM) { source = "logs"; filters.push({ field: "source", operator: "contains", value: vendorM[1] }); }
+  }
+  else if (/^iocs?\b(?!\s*[=!><])/i.test(baseSegment))            { source = "iocs"; }
+  else if (/^(?:assets?\b|^network\b)(?!\s*[=!><])/i.test(baseSegment)) { source = "assets"; }
+  else if (/^(?:rules?\b|correlations?\b)(?!\s*[=!><])/i.test(baseSegment)) { source = "rules"; }
+  else if (/^users?\b(?!:|\s*[=!><])/i.test(baseSegment))      { source = "users"; }
+  else if (/^playbooks?\b(?!\s*[=!><])/i.test(baseSegment))     { source = "playbooks"; }
+  else if (/^agents?\b(?!\s*[=!><])/i.test(baseSegment))        { source = "agents"; }
+  else if (/^tenants?\b(?!\s*[=!><])/i.test(baseSegment))       { source = "tenants"; }
   // Virtual sources — all map to securityLogs with category/source OR conditions
   else if (/^auth\b/i.test(baseSegment))            { source = "logs"; filters.push({ field: "_virtual_auth",      operator: "=", value: "auth" }); }
   else if (/^firewall\b/i.test(baseSegment))        { source = "logs"; filters.push({ field: "_virtual_firewall",  operator: "=", value: "firewall" }); }
@@ -379,35 +457,68 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "mitreTechnique", operator: "contains", value: m[1] });
   }
 
-  // ip:X.X.X.X (source or destination OR)
-  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d+)?)/);
+  // ip:X.X.X.X or ip:X.X.X.X/N (source or destination OR; CIDR if /N present)
+  // Also handles IPv6: ip:2001:db8::1 or ip:fe80::1
+  const ipShortcut = baseSegment.match(/\bip:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:\/\d{1,2})?|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){1,7}(?:\/\d{1,3})?)/);
   if (ipShortcut) {
-    filters.push({ field: "sourceIp", operator: "=", value: ipShortcut[1] });
-    filters.push({ field: "destinationIp", operator: "=", value: ipShortcut[1] });
+    if (ipShortcut[1].includes("/")) {
+      // CIDR notation — route to CIDR filter (works for both IPv4 and IPv6 via PostgreSQL INET)
+      filters.push({ field: "_cidr", operator: "=", value: ipShortcut[1] });
+    } else {
+      filters.push({ field: "sourceIp", operator: "=", value: ipShortcut[1] });
+      filters.push({ field: "destinationIp", operator: "=", value: ipShortcut[1] });
+    }
   }
 
-  // net:10.0.0.0/24 — CIDR match on source or destination IP
-  const netShortcut = baseSegment.match(/\bnet:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
+  // net:10.0.0.0/24 or cidr:10.0.0.0/24 — CIDR match on source or destination IP
+  const netShortcut = baseSegment.match(/\b(?:net|cidr):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})/);
   if (netShortcut) {
     filters.push({ field: "_cidr", operator: "=", value: netShortcut[1] });
   }
 
-  // user:name
-  const userShortcut = baseSegment.match(/\buser:(\S+)/);
-  if (userShortcut) {
-    filters.push({ field: "user", operator: "=", value: userShortcut[1] });
+  // Bare CIDR notation: 10.0.0.0/8 or 192.168.0.0/24 (no prefix required)
+  if (!ipShortcut && !netShortcut) {
+    const bareCidr = baseSegment.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})\s*$/);
+    if (bareCidr) {
+      filters.push({ field: "_cidr", operator: "=", value: bareCidr[1] });
+    }
   }
 
-  // hostname:name
-  const hostShortcut = baseSegment.match(/\bhostname?:(\S+)/i);
+  // user:name — supports multiple via OR: user:root OR user:admin → in filter
+  const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
+  if (userShortcutAll.length >= 1) {
+    // Support user:root,admin (comma-separated) or multiple user: entries
+    const userVals = [...new Set(
+      userShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim()).filter(Boolean))
+    )];
+    if (userVals.length === 1) {
+      filters.push({ field: "user", operator: "=", value: userVals[0] });
+    } else if (userVals.length > 1) {
+      filters.push({ field: "user", operator: "in", value: userVals.join(",") });
+    }
+  }
+
+  // hostname:name / host:name — search source OR message (security_logs has no hostname column)
+  const hostShortcut = baseSegment.match(/\b(?:hostname?|host):([^\s()]+)/i);
   if (hostShortcut) {
-    filters.push({ field: "hostname", operator: "contains", value: hostShortcut[1] });
+    filters.push({ field: "_hostname", operator: "contains", value: hostShortcut[1] });
   }
 
-  // port:N
-  const portShortcut = baseSegment.match(/\bport:(\d+)/i);
-  if (portShortcut) {
-    filters.push({ field: "port", operator: "=", value: portShortcut[1] });
+  // port:N or port:N-M (range) or port:N,M,P (comma list); multiple port:N OR port:M → IN list
+  const portRangeShortcut = baseSegment.match(/\bport:(\d+)-(\d+)/i);
+  if (portRangeShortcut) {
+    filters.push({ field: "port", operator: "between", value: portRangeShortcut[1], value2: portRangeShortcut[2] });
+  } else {
+    // Support port:80,443,8080 (comma-separated in a single shortcut) as well as multiple port: entries
+    const portListMatch = baseSegment.match(/\bport:([\d,]+)/i);
+    const allPorts = portListMatch
+      ? [...new Set(portListMatch[1].split(",").map(p => p.trim()).filter(p => /^\d+$/.test(p)))]
+      : [...baseSegment.matchAll(/\bport:(\d+)/gi)].map(m => m[1]);
+    if (allPorts.length > 1) {
+      filters.push({ field: "port", operator: "in_numeric", value: allPorts.join(",") });
+    } else if (allPorts.length === 1) {
+      filters.push({ field: "port", operator: "=", value: allPorts[0] });
+    }
   }
 
   // hash:MD5orSHA256
@@ -416,38 +527,66 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "message", operator: "contains", value: hashShortcut[1] });
   }
 
-  // cve:CVE-YYYY-N
-  const cveShortcut = baseSegment.match(/\bcve:(CVE-\d{4}-\d+)/i);
+  // cve:CVE-YYYY-N (also handles partial like cve:CVE-2024 or cve:log4j)
+  const cveShortcut = baseSegment.match(/\bcve:(CVE-[\d-]+|\S+)/i);
   if (cveShortcut) {
     filters.push({ field: "message", operator: "contains", value: cveShortcut[1].toUpperCase() });
   }
 
-  // proto:tcp/udp/http/dns
-  const protoShortcut = baseSegment.match(/\bproto(?:col)?:(\S+)/i);
-  if (protoShortcut) {
-    filters.push({ field: "protocol", operator: "=", value: protoShortcut[1] });
+  // proto:tcp/udp/http/dns — supports proto:tcp,udp (comma list) or multiple proto: entries
+  const protoShortcutAll = [...baseSegment.matchAll(/\bproto(?:col)?:([^\s()]+)/gi)];
+  if (protoShortcutAll.length >= 1) {
+    // Flatten all captured values; each may be comma-separated (e.g. proto:tcp,udp)
+    const protoVals = [...new Set(
+      protoShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim().toLowerCase())).filter(Boolean)
+    )];
+    if (protoVals.length === 1) {
+      filters.push({ field: "protocol", operator: "=", value: protoVals[0] });
+    } else if (protoVals.length > 1) {
+      filters.push({ field: "protocol", operator: "in", value: protoVals.join(",") });
+    }
   }
 
-  // severity:critical/high/medium/low
-  const sevShortcut = baseSegment.match(/\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/i);
-  if (sevShortcut) {
-    filters.push({ field: "severity", operator: "=", value: sevShortcut[1] });
+  // severity:critical/high/medium/low (NOT sev:X negates)
+  const sevShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bsev(?:erity)?:(critical|high|medium|low|informational|info)\b/gi)];
+  if (sevShortcutAll.length === 1) {
+    const sevNegated = /\bNOT\s+sev(?:erity)?:/i.test(baseSegment);
+    filters.push({ field: "severity", operator: sevNegated ? "!=" : "=", value: sevShortcutAll[0][1] });
+  } else if (sevShortcutAll.length > 1) {
+    const sevVals = [...new Set(sevShortcutAll.map(m => m[1].toLowerCase()))];
+    filters.push({ field: "severity", operator: "in", value: sevVals.join(",") });
+  } else {
+    // Fallback: sev:X with unrecognized value still adds a filter (returns 0 rows rather than wildcard)
+    const unknownSev = baseSegment.match(/\bsev(?:erity)?:(\S+)/i);
+    if (unknownSev) {
+      filters.push({ field: "severity", operator: "=", value: unknownSev[1].toLowerCase() });
+    }
   }
 
-  // category:malware/intrusion/...
-  const catShortcut = baseSegment.match(/\bcat(?:egory)?:(\S+)/i);
-  if (catShortcut) {
-    filters.push({ field: "category", operator: "=", value: catShortcut[1] });
+  // category:malware/intrusion/... (NOT category:X negates)
+  const catShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\bcat(?:egory)?:([^\s()]+)/gi)];
+  if (catShortcutAll.length === 1) {
+    const catNegated = /\bNOT\s+cat(?:egory)?:\S+/i.test(baseSegment);
+    const catVal = catShortcutAll[0][1];
+    // Use contains for partial match (e.g. cat:auth matches "authentication", cat:cmd matches "command_execution")
+    filters.push({ field: "category", operator: catNegated ? "not_contains" : "contains", value: catVal });
+  } else if (catShortcutAll.length > 1) {
+    const catVals = [...new Set(catShortcutAll.map(m => m[1].toLowerCase()))];
+    // Multi-value: each val is ORed as ILIKE contains (partial match like single-cat case)
+    filters.push({ field: "category", operator: "or_contains", value: catVals.join(",") });
   }
 
-  // action:block/allow/deny/permit
-  const actionShortcut = baseSegment.match(/\baction:(block|allow|deny|permit|drop|pass|reject)\b/i);
-  if (actionShortcut) {
-    filters.push({ field: "action", operator: "=", value: actionShortcut[1] });
+  // action:value — broad set of action values used in real security logs
+  const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
+  if (actionShortcutAll.length === 1) {
+    filters.push({ field: "action", operator: "=", value: actionShortcutAll[0][1] });
+  } else if (actionShortcutAll.length > 1) {
+    const actVals = [...new Set(actionShortcutAll.map(m => m[1].toLowerCase()))];
+    filters.push({ field: "action", operator: "in", value: actVals.join(",") });
   }
 
   // app:nginx/apache/sshd — matches source field
-  const appShortcut = baseSegment.match(/\bapp:(\S+)/i);
+  const appShortcut = baseSegment.match(/\bapp:([^\s()]+)/i);
   if (appShortcut) {
     filters.push({ field: "source", operator: "contains", value: appShortcut[1] });
   }
@@ -464,10 +603,54 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "_email", operator: "=", value: emailShortcut[1] });
   }
 
-  // process:cmd.exe — message contains process name
+  // process:cmd.exe — query normalized_payload.process.name (JSONB) + message fallback
   const processShortcut = baseSegment.match(/\bprocess:([\w.\-]+)/i);
   if (processShortcut) {
-    filters.push({ field: "message", operator: "contains", value: processShortcut[1] });
+    filters.push({ field: "np.process.name", operator: "contains", value: processShortcut[1] });
+  }
+
+  // eventid:4625 or eid:4625 — query normalized_payload.winlog.event_id (JSONB)
+  const eidShortcut = baseSegment.match(/\b(?:eventid|eid):(\d+)/i);
+  if (eidShortcut) {
+    filters.push({ field: "np.winlog.event_id", operator: "=", value: eidShortcut[1] });
+  }
+
+  // sha256:HASH or sha1:HASH or md5:HASH — query process.hash JSONB
+  const sha256Shortcut = baseSegment.match(/\bsha256:([a-fA-F0-9]{64})/i);
+  if (sha256Shortcut) {
+    filters.push({ field: "np.process.hash.sha256", operator: "=", value: sha256Shortcut[1].toLowerCase() });
+  }
+  const sha1Shortcut = baseSegment.match(/\bsha1:([a-fA-F0-9]{40})/i);
+  if (sha1Shortcut) {
+    filters.push({ field: "np.process.hash.sha1", operator: "=", value: sha1Shortcut[1].toLowerCase() });
+  }
+  const md5Shortcut = baseSegment.match(/\bmd5:([a-fA-F0-9]{32})/i);
+  if (md5Shortcut) {
+    filters.push({ field: "np.process.hash.md5", operator: "=", value: md5Shortcut[1].toLowerCase() });
+  }
+
+  // cmdline:value — query normalized_payload.process.command_line
+  const cmdlineShortcut = baseSegment.match(/\bcmdline:([\S]+)/i);
+  if (cmdlineShortcut) {
+    filters.push({ field: "np.process.command_line", operator: "contains", value: cmdlineShortcut[1] });
+  }
+
+  // regkey:HKLM — query normalized_payload.registry.key
+  const regkeyShortcut = baseSegment.match(/\bregkey:([\S]+)/i);
+  if (regkeyShortcut) {
+    filters.push({ field: "np.registry.key", operator: "contains", value: regkeyShortcut[1] });
+  }
+
+  // filepath:value — query normalized_payload.file.path
+  const filepathShortcut = baseSegment.match(/\bfilepath:([\S]+)/i);
+  if (filepathShortcut) {
+    filters.push({ field: "np.file.path", operator: "contains", value: filepathShortcut[1] });
+  }
+
+  // logontype:3 — query normalized_payload.winlog.logon_type
+  const logonTypeShortcut = baseSegment.match(/\blogontype:(\d+)/i);
+  if (logonTypeShortcut) {
+    filters.push({ field: "np.winlog.logon_type", operator: "=", value: logonTypeShortcut[1] });
   }
 
   // asn:AS15169 — message contains ASN
@@ -476,14 +659,20 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "message", operator: "contains", value: asnShortcut[1].toUpperCase() });
   }
 
+  // storageTier:hot/warm/cold — direct field filter on storage_tier column
+  const storageTierShortcut = baseSegment.match(/\bstorageTier:(hot|warm|cold)\b/i);
+  if (storageTierShortcut) {
+    filters.push({ field: "storageTier", operator: "=", value: storageTierShortcut[1].toLowerCase() });
+  }
+
   // tag:value — category or message contains tag
-  const tagShortcut = baseSegment.match(/\btag:(\S+)/i);
+  const tagShortcut = baseSegment.match(/\btag:([^\s()]+)/i);
   if (tagShortcut) {
     filters.push({ field: "category", operator: "contains", value: tagShortcut[1] });
   }
 
   // rule:name — message or source contains rule name
-  const ruleShortcut = baseSegment.match(/\brule:(\S+)/i);
+  const ruleShortcut = baseSegment.match(/\brule:([^\s()]+)/i);
   if (ruleShortcut) {
     filters.push({ field: "_rule", operator: "=", value: ruleShortcut[1] });
   }
@@ -495,7 +684,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // org:finance / dept:hr — user department or category filter
-  const orgShortcut = baseSegment.match(/\b(?:org|dept):(\S+)/i);
+  const orgShortcut = baseSegment.match(/\b(?:org|dept):([^\s()]+)/i);
   if (orgShortcut) {
     filters.push({ field: "_org", operator: "=", value: orgShortcut[1] });
   }
@@ -507,7 +696,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // actor:APT28 — threat actor name in message
-  const actorShortcut = baseSegment.match(/\bactor:(\S+)/i);
+  const actorShortcut = baseSegment.match(/\bactor:([^\s()]+)/i);
   if (actorShortcut) {
     filters.push({ field: "message", operator: "contains", value: actorShortcut[1] });
   }
@@ -519,28 +708,58 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // sig:sigma-rule-id — Sigma rule ID in message
-  const sigShortcut = baseSegment.match(/\bsig:(\S+)/i);
+  const sigShortcut = baseSegment.match(/\bsig:([^\s()]+)/i);
   if (sigShortcut) {
     filters.push({ field: "message", operator: "contains", value: sigShortcut[1] });
   }
 
-  // score:N or score:>N — risk/threat score filter
-  const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i);
+  // score:N or score:>N or threat_score>N or threat_score:N — risk/threat score filter
+  const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
+    ?? baseSegment.match(/\bthreat_?score\s*([><=!]{1,2})\s*(\d+)/i)
+    ?? baseSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i);
   if (scoreShortcut) {
     const op = (scoreShortcut[1] || ">=") as any;
     filters.push({ field: "threatScore", operator: op || ">=", value: scoreShortcut[2] });
   }
 
-  // host:name — hostname filter
-  const hostShortcut2 = baseSegment.match(/\bhost(?:name)?:([\w.\-]+)/i);
-  if (hostShortcut2) filters.push({ field: "source", operator: "contains", value: hostShortcut2[1] });
+  // host: is handled by the hostname?:/host: regex above; no duplicate needed
 
-  // src:IP — source IP (alias for ip:)
-  const srcShortcut = baseSegment.match(/\bsrc:([\d.\/]+)/);
+  // source:name or source:"Windows Security" or source:'Palo Alto FW' — match on the source/log-source name field
+  const sourceFieldShortcut = baseSegment.match(/\bsource:(?:"([^"]+)"|'([^']+)'|([\w.\-]+))/i);
+  if (sourceFieldShortcut) {
+    const val = sourceFieldShortcut[1] || sourceFieldShortcut[2] || sourceFieldShortcut[3];
+    filters.push({ field: "source", operator: "contains", value: val });
+  }
+
+  // level:error/warn/info/debug/critical/notice/emergency/alert — direct match on the level field
+  // NOT level:X negates the filter (level != X)
+  const levelShortcutAll = [...baseSegment.matchAll(/(?:\bNOT\s+)?\blevel:(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low|notice|emergency|alert)\b/gi)];
+  const normalizeLevel = (raw: string) => raw === "warning" ? "warn" : raw === "informational" ? "info" : raw === "err" ? "error" :
+    raw === "high" ? "error" : raw === "medium" ? "warn" : raw === "low" ? "info" : raw;
+  if (levelShortcutAll.length === 1) {
+    const raw = levelShortcutAll[0][1].toLowerCase();
+    const normalized = normalizeLevel(raw);
+    const isNegated = /\bNOT\s+level:/i.test(baseSegment);
+    filters.push({ field: "level", operator: isNegated ? "!=" : "=", value: normalized });
+  } else if (levelShortcutAll.length > 1) {
+    // Multiple level: shortcuts → build an IN list for OR semantics
+    const levels = [...new Set(levelShortcutAll.map(m => normalizeLevel(m[1].toLowerCase())))];
+    filters.push({ field: "level", operator: "in", value: levels.join(",") });
+  } else {
+    // Fallback: level:X with an unrecognized value — still add an equality filter so unknown
+    // level values return 0 rows instead of silently becoming a wildcard "*" query.
+    const unknownLevel = baseSegment.match(/\blevel:(\S+)/i);
+    if (unknownLevel) {
+      filters.push({ field: "level", operator: "=", value: unknownLevel[1].toLowerCase() });
+    }
+  }
+
+  // src:IP / src_ip:IP / srcip:IP — source IP (alias for ip:)
+  const srcShortcut = baseSegment.match(/\b(?:src|src_ip|srcip):([\d.\/]+)/);
   if (srcShortcut) filters.push({ field: "sourceIp", operator: "=", value: srcShortcut[1] });
 
-  // dst:IP / dest:IP — destination IP filter
-  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?):([\d.\/]+)/);
+  // dst:IP / dest:IP / dst_ip:IP — destination IP filter
+  const dstShortcut = baseSegment.match(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):([\d.\/]+)/);
   if (dstShortcut) filters.push({ field: "destinationIp", operator: "=", value: dstShortcut[1] });
 
   // file:name.exe — filename in message
@@ -552,7 +771,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (cmdShortcut) filters.push({ field: "message", operator: "contains", value: cmdShortcut[1] });
 
   // url:path — URL or path in message
-  const urlShortcut = baseSegment.match(/\burl:(\S+)/i);
+  const urlShortcut = baseSegment.match(/\burl:([^\s()]+)/i);
   if (urlShortcut) filters.push({ field: "message", operator: "contains", value: urlShortcut[1] });
 
   // status:200 / status:4xx — HTTP response status
@@ -564,7 +783,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (methodShortcut) filters.push({ field: "message", operator: "contains", value: methodShortcut[1].toUpperCase() });
 
   // family:mirai — malware family in message
-  const familyShortcut = baseSegment.match(/\bfamily:(\S+)/i);
+  const familyShortcut = baseSegment.match(/\bfamily:([^\s()]+)/i);
   if (familyShortcut) filters.push({ field: "message", operator: "contains", value: familyShortcut[1] });
 
   // verdict:malicious/benign/suspicious — classification verdict in message
@@ -572,11 +791,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (verdictShortcut) filters.push({ field: "message", operator: "contains", value: verdictShortcut[1].toLowerCase() });
 
   // agent:name — agent/collector name in source
-  const agentShortcut = baseSegment.match(/\bagent:(\S+)/i);
+  const agentShortcut = baseSegment.match(/\bagent:([^\s()]+)/i);
   if (agentShortcut) filters.push({ field: "source", operator: "contains", value: agentShortcut[1] });
 
   // sensor:name — sensor/log source name
-  const sensorShortcut = baseSegment.match(/\bsensor:(\S+)/i);
+  const sensorShortcut = baseSegment.match(/\bsensor:([^\s()]+)/i);
   if (sensorShortcut) filters.push({ field: "source", operator: "contains", value: sensorShortcut[1] });
 
   // high: / med: / medium: / low: / warn: / info: / error: — severity/level quick filters
@@ -628,7 +847,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (beforeShortcut && !end) { const ed = new Date(beforeShortcut[1]); if (!isNaN(ed.getTime())) end = ed; }
 
   // alert:name — alert name in message
-  const alertShortcut = baseSegment.match(/\balert:(\S+)/i);
+  const alertShortcut = baseSegment.match(/\balert:([^\s()]+)/i);
   if (alertShortcut) filters.push({ field: "message", operator: "contains", value: alertShortcut[1] });
 
   // offense:ID — offense ID reference
@@ -636,7 +855,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   if (offenseShortcut) filters.push({ field: "message", operator: "contains", value: offenseShortcut[1] });
 
   // id:value — specific log/event ID
-  const idShortcut = baseSegment.match(/\bid:(\S+)/i);
+  const idShortcut = baseSegment.match(/\bid:([^\s()]+)/i);
   if (idShortcut) filters.push({ field: "message", operator: "contains", value: idShortcut[1] });
 
   // tenant:name — switch to tenants source and filter by name (superadmin only)
@@ -647,23 +866,95 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   }
 
   // ── key=value filters ──
-  const kvMatches = baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*"?([^"\s|]+)"?/g);
+  const KV_ALLOWED_FIELDS = new Set([
+    "source", "level", "category", "sourceip", "destinationip", "user", "action",
+    "protocol", "hostname", "severity", "status", "entity", "port", "type",
+    "criticality", "risklevel", "assignedto", "ruletype",
+    "threatscore", "threat_score", "riskscore", "confidence", "message",
+    "issecurityrelevant", "is_security_relevant", "storagetier",
+  ]);
+
+  // Helper to extract kv value from regex groups (double-quoted, single-quoted, unquoted)
+  const kvVal = (m: RegExpMatchArray, offset: number) => m[offset] ?? m[offset + 1] ?? m[offset + 2] ?? "";
+
+  // If the base segment contains top-level OR, process each OR branch and collect OR filters for same field.
+  // e.g. "level = error OR level = warn" → {field:"level", operator:"in", value:"error,warn"}
+  const orKvMap = new Map<string, string[]>(); // normalizedField → [value, ...]
+  if (/\bOR\b/i.test(baseSegment)) {
+    const orParts = baseSegment.split(/\s+OR\s+/i);
+    const kvRx = /^(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))$/;
+    for (const part of orParts) {
+      const pm = part.trim().match(kvRx);
+      if (pm && KV_ALLOWED_FIELDS.has(pm[1].toLowerCase())) {
+        const nf = normalizeField(pm[1]);
+        if (!orKvMap.has(nf)) orKvMap.set(nf, []);
+        orKvMap.get(nf)!.push(pm[3] ?? pm[4] ?? pm[5] ?? "");
+      }
+    }
+  }
+  for (const [field, vals] of orKvMap) {
+    if (vals.length === 1) filters.push({ field, operator: "=", value: vals[0] });
+    else filters.push({ field, operator: "in", value: vals.join(",") });
+  }
+
+  // Comparison operators: field = value, field >= value, etc. (only when no OR detected for that field)
+  const kvMatches = orKvMap.size === 0
+    ? baseSegment.matchAll(/(\w+)\s*(=|!=|>=|<=|>|<)\s*(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/g)
+    : ([] as RegExpMatchArray[]).values() as ReturnType<typeof baseSegment.matchAll>;
   for (const m of kvMatches) {
     const field = m[1].toLowerCase();
-    const allowedKv = [
-      "source", "level", "category", "sourceip", "destinationip", "user", "action",
-      "protocol", "hostname", "severity", "status", "entity", "port", "type",
-      "criticality", "riskLevel", "assignedTo", "ruleType",
-    ];
-    if (allowedKv.includes(field)) {
-      filters.push({ field: normalizeField(field), operator: m[2] as any, value: m[3] });
+    if (KV_ALLOWED_FIELDS.has(field)) {
+      const value = m[3] ?? m[4] ?? m[5] ?? "";
+      filters.push({ field: normalizeField(m[1]), operator: m[2] as any, value });
+    }
+  }
+  // Text operators: field contains value, field starts_with value, etc.
+  const kvTextMatches = baseSegment.matchAll(/(\w+)\s+(contains|not_contains|starts_with|startswith|ends_with|endswith|in|not_in)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|]+))/gi);
+  for (const m of kvTextMatches) {
+    const field = m[1].toLowerCase();
+    if (KV_ALLOWED_FIELDS.has(field)) {
+      const value = m[3] ?? m[4] ?? m[5] ?? "";
+      filters.push({ field: normalizeField(m[1]), operator: m[2].toLowerCase().replace(/\s+/g, "_") as any, value });
     }
   }
 
   // ── Keyword search (OR / AND) ──
+  // Quoted phrases: if the entire base segment is a quoted phrase (e.g. "failed login"),
+  // extract it directly as a message:contains filter — bypassing word-list security-term strips.
+  const fullQuoteMatch = baseSegment.trim().match(/^["'](.+?)["']$/);
+  if (fullQuoteMatch && !filters.some(f => f.field === "message")) {
+    filters.push({ field: "message", operator: "contains", value: fullQuoteMatch[1] });
+  }
   const keywordPart = baseSegment
-    // strip virtual source keywords
-    .replace(/\b(alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?|mitre:[A-Z0-9.]+)\b/gi, "")
+    // strip field=value / field op value patterns first — before word-level strips eat the value token
+    .replace(/\w+\s*[=!><]+\s*(?:"[^"]*"|'[^']*'|[^"\s|]+)/g, "")
+    .replace(/\w+\s+(?:contains|not_contains|in|regex|starts_with|ends_with)\s+(?:"[^"]*"|'[^']*'|[^"\s|]+)/gi, "")
+    // strip ALL colon-shortcut patterns first (BEFORE word-level strips eat the prefix word)
+    .replace(/\buser:\S+/g, "")
+    .replace(/\bip:\S+/g, "")
+    .replace(/\b(?:net|cidr):\S+/g, "")
+    .replace(/\bhostname?:\S+/gi, "")
+    .replace(/\bhost:\S+/gi, "")
+    .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
+    .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):\S+/gi, "")
+    .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
+    .replace(/\blevel:\S*/gi, "")
+    .replace(/\bcat(?:egory)?:\S+/gi, "")
+    .replace(/\bproto(?:col)?:\S+/gi, "")
+    .replace(/\bsev(?:erity)?:\S+/gi, "")
+    .replace(/\baction:\S+/gi, "")
+    .replace(/\bapp:\S+/gi, "")
+    .replace(/\bdomain:\S+/gi, "")
+    .replace(/\bemail:\S+/gi, "")
+    .replace(/\bprocess:\S+/gi, "")
+    .replace(/\bport:[\d,]+-[\d,]+/g, "").replace(/\bport:[\d,]+/g, "")
+    .replace(/\bcve:CVE-[\d-]+/gi, "")
+    .replace(/\bsha256:[a-fA-F0-9]{64}/gi, "")
+    .replace(/\bsha1:[a-fA-F0-9]{40}/gi, "")
+    .replace(/\bmd5:[a-fA-F0-9]{32}/gi, "")
+    .replace(/\bmitre:[A-Z0-9.]+/gi, "")
+    // strip virtual source keywords (now safe since colon-shortcut prefixes already removed)
+    .replace(/\b(logs?|alerts?|offenses?|blade:\w+|iocs?|assets?|network|rules?|correlations?|users?|playbooks?|agents?|tenants?)\b/gi, "")
     .replace(/\btenant:[\w.\- ]+/gi, "")
     .replace(/\b(auth|firewall|web|proxy|dns|endpoint|edr|cloud|email_logs?|email|vpn|database|db|malware|intrusion|ids|ips|phishing)\b/gi, "")
     .replace(/\b(waf|dlp|vuln|vulnerability|scanner|container|k8s|kubernetes|docker|winlog|windows|winevent|sysmon|linux|syslog|network_flow|netflow|flow|application|app_logs?|iam|audit|cdn|api|osquery)\b/gi, "")
@@ -677,15 +968,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\b(mobile|mdm|byod|printer|print_server|cups|ot|scada|ics|modbus|dnp3|profinet|helpdesk|ticketing|jira|servicenow)\b/gi, "")
     .replace(/\b(git|github|gitlab|bitbucket|cicd|jenkins|devops|chat|slack|teams|discord|collab|backup|restore|snapshot|dr)\b/gi, "")
     // strip shortcuts with colons
-    .replace(/\w+\s*[=!><]+\s*"?[^"\s|]+"?/g, "")
     .replace(/\bip:\S+/g, "")
-    .replace(/\bnet:\S+/g, "")
+    .replace(/\b(?:net|cidr):\S+/g, "")
     .replace(/\buser:\S+/g, "")
     .replace(/\bhostname?:\S+/gi, "")
     .replace(/\bhost:\S+/gi, "")
-    .replace(/\bsrc:\S+/gi, "")
-    .replace(/\b(?:dst|dest(?:ination)?):\S+/gi, "")
-    .replace(/\bport:\d+/g, "")
+    .replace(/\b(?:src|src_ip|srcip):\S+/gi, "")
+    .replace(/\bsource:(?:"[^"]*"|'[^']*'|\S+)/gi, "")
+    .replace(/\blevel:\S*/gi, "")
+    .replace(/\b(?:dst|dest(?:ination)?|dst_ip|dstip):\S+/gi, "")
+    .replace(/\bport:[\d,]+-[\d,]+/g, "").replace(/\bport:[\d,]+/g, "")
     .replace(/\bhash:[a-fA-F0-9]+/gi, "")
     .replace(/\bfile:\S+/gi, "")
     .replace(/\bcmd:\S+/gi, "")
@@ -705,7 +997,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bdomain:\S+/gi, "")
     .replace(/\bemail:\S+/gi, "")
     .replace(/\bprocess:\S+/gi, "")
+    .replace(/\beventid:\d+/gi, "")
+    .replace(/\beid:\d+/gi, "")
+    .replace(/\bsha256:[a-fA-F0-9]{64}/gi, "")
+    .replace(/\bsha1:[a-fA-F0-9]{40}/gi, "")
+    .replace(/\bmd5:[a-fA-F0-9]{32}/gi, "")
+    .replace(/\bcmdline:\S+/gi, "")
+    .replace(/\bregkey:\S+/gi, "")
+    .replace(/\bfilepath:\S+/gi, "")
+    .replace(/\blogontype:\d+/gi, "")
     .replace(/\basn:AS\d+/gi, "")
+    .replace(/\bstorageTier:\S+/gi, "")
     .replace(/\btag:\S+/gi, "")
     .replace(/\brule:\S+/gi, "")
     .replace(/\bcountry:\S+/gi, "")
@@ -729,17 +1031,30 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // strip time expressions
     .replace(/\b(today|yesterday|this\s+week|this\s+month|this\s+year|last\s+week|last\s+month|last\s+quarter|last\s+year)\b/gi, "")
     .replace(/\blast\s+\d+\s*\w+/g, "")
+    // strip bare AND/OR/NOT boolean connectors left after all shortcut removal
+    .replace(/\b(AND|OR|NOT)\b/gi, "")
+    // strip bare CIDR notation (e.g. 192.168.1.0/24) — handled by the CIDR filter, not keyword search
+    .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}\b/g, "")
+    // strip bare IPv4 addresses (e.g. 10.0.0.1) — handled by ip: filter
+    .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, "")
+    // strip leftover parentheses (from paren-grouped shortcuts like (level:error OR level:warn))
+    .replace(/[()]/g, "")
     .trim();
 
-  if (keywordPart.length > 1) {
-    if (/\bOR\b/i.test(keywordPart)) {
-      const terms = keywordPart.split(/\s+OR\s+/i).map(t => t.trim()).filter(Boolean);
+  // Strip surrounding quotes from keyword part (quoted phrase search → contains exact phrase)
+  const stripKwQuotes = (s: string) => s.replace(/^["'](.+?)["']$/, "$1").trim();
+  // Strip any leftover bare quote characters (e.g. "" after word-list stripped content from "failed")
+  const cleanKw = keywordPart.replace(/^["']+|["']+$/g, "").trim();
+  // Skip keyword filter if fullQuoteMatch already handled a quoted phrase filter
+  if (cleanKw.length > 1 && !fullQuoteMatch) {
+    if (/\bOR\b/i.test(cleanKw)) {
+      const terms = cleanKw.split(/\s+OR\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
       filters.push({ field: "message", operator: "in", value: terms.join("|") });
-    } else if (/\bAND\b/i.test(keywordPart)) {
-      const terms = keywordPart.split(/\s+AND\s+/i).map(t => t.trim()).filter(Boolean);
+    } else if (/\bAND\b/i.test(cleanKw)) {
+      const terms = cleanKw.split(/\s+AND\s+/i).map(t => stripKwQuotes(t.trim())).filter(Boolean);
       for (const term of terms) filters.push({ field: "message", operator: "contains", value: term });
     } else {
-      filters.push({ field: "message", operator: "contains", value: keywordPart });
+      filters.push({ field: "message", operator: "contains", value: stripKwQuotes(cleanKw) });
     }
   }
 
@@ -751,122 +1066,330 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 
     switch (cmd) {
       case "where": {
-        // between: where field between X and Y
-        const betweenMatch = seg.match(/where\s+(\w+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
+        // Parse a single where sub-clause → Filter | null
+        const parseWhereClause = (clause: string): Filter | null => {
+          // Strip surrounding parens
+          clause = clause.trim();
+          while (clause.startsWith("(") && clause.endsWith(")")) clause = clause.slice(1, -1).trim();
+          const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
+          if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
+          const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+          if (nMatch) { const nf = normalizeField(nMatch[1]); return { field: nf, rawField: nMatch[1] !== nf ? nMatch[1] : undefined, operator: nMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null", value: "" }; }
+          const wMatch = clause.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|not\s+ilike|not\s+like|ilike|like|contains|not_contains|not_regex|regex|starts_with|startswith|ends_with|endswith|not_in|in)\s*(['"]?)(.+?)\3\s*$/i);
+          if (wMatch) {
+            const nf = normalizeField(wMatch[1]);
+            const rawOp = wMatch[2].toLowerCase().replace(/\s+/g, "_");
+            // Map SQL-style operators to internal operator names
+            const op = (rawOp === "like" ? "ilike" : rawOp === "not_like" ? "not_ilike" : rawOp) as Filter["operator"];
+            return { field: nf, rawField: wMatch[1] !== nf ? wMatch[1] : undefined, operator: op, value: wMatch[4].trim() };
+          }
+          return null;
+        };
+
+        // Paren-aware split: split string by a top-level keyword (AND or OR), respecting nested parens
+        const parenAwareSplit = (s: string, keyword: string): string[] => {
+          const upper = keyword.toUpperCase();
+          const parts: string[] = [];
+          let depth = 0, start = 0, i = 0;
+          while (i < s.length) {
+            if (s[i] === "(") { depth++; i++; continue; }
+            if (s[i] === ")") { depth--; i++; continue; }
+            if (depth === 0) {
+              // Check if s[i..] starts with a word-boundary-delimited keyword
+              const ahead = s.slice(i);
+              const kLen = upper.length;
+              if (
+                ahead.slice(0, kLen).toUpperCase() === upper &&
+                (i === 0 || !/\w/.test(s[i - 1])) &&
+                (i + kLen >= s.length || !/\w/.test(s[i + kLen]))
+              ) {
+                parts.push(s.slice(start, i));
+                start = i + kLen;
+                i = start;
+                continue;
+              }
+            }
+            i++;
+          }
+          parts.push(s.slice(start));
+          return parts.map(p => p.trim()).filter(Boolean);
+        };
+
+        const body = seg.replace(/^where\s+/i, "");
+
+        // Single between clause — must be checked BEFORE compound AND split because
+        // "between N and M" contains the word "and" which would be misidentified as a compound AND
+        const betweenMatch = seg.match(/where\s+([\w.]+)\s+between\s+"?([^"]+?)"?\s+and\s+"?([^"]+?)"?$/i);
         if (betweenMatch) {
           pipes.push({ type: "where", args: { field: normalizeField(betweenMatch[1]), operator: "between", value: betweenMatch[2].trim(), value2: betweenMatch[3].trim() } });
           break;
         }
-        // is_null / is_not_null
-        const nullMatch = seg.match(/where\s+(\w+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
-        if (nullMatch) {
-          const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
-          pipes.push({ type: "where", args: { field: normalizeField(nullMatch[1]), operator: op, value: "" } });
+
+        // Split OR first (lower precedence) so "A AND B OR C" parses as "(A AND B) OR C"
+        // Each OR-part may itself be an AND group (e.g. "(A AND B) OR C" or "A AND B OR C")
+        const topOrParts = parenAwareSplit(body, "OR");
+        if (topOrParts.length > 1) {
+          const orGroups: Filter[][] = [];
+          for (const orPart of topOrParts) {
+            const inner = orPart.trim().replace(/^\(|\)$/g, "").trim();
+            const andSubParts = parenAwareSplit(inner, "AND");
+            if (andSubParts.length > 1) {
+              const andFilters = andSubParts.map(p => parseWhereClause(p.trim())).filter(Boolean) as Filter[];
+              if (andFilters.length > 0) orGroups.push(andFilters);
+            } else {
+              const f = parseWhereClause(inner);
+              if (f) orGroups.push([f]);
+            }
+          }
+          if (orGroups.length > 0) { pipes.push({ type: "where_or", args: { orGroups } }); break; }
+        }
+
+        // No top-level OR — split on AND (all AND semantics, each becomes a separate where pipe)
+        const andParts = parenAwareSplit(body, "AND");
+        if (andParts.length > 1) {
+          for (const part of andParts) {
+            const inner = part.trim().replace(/^\(|\)$/g, "").trim();
+            // This AND part may itself contain an OR group (e.g. "(A OR B) AND C")
+            const innerOrParts = parenAwareSplit(inner, "OR");
+            if (innerOrParts.length > 1) {
+              const orGroup: Filter[][] = [];
+              for (const orPart of innerOrParts) {
+                const f2 = parseWhereClause(orPart.trim().replace(/^\(|\)$/g, "").trim());
+                if (f2) orGroup.push([f2]);
+              }
+              if (orGroup.length > 0) pipes.push({ type: "where_or", args: { orGroups: orGroup } });
+            } else {
+              const f = parseWhereClause(inner);
+              if (f) pipes.push({ type: "where", args: f });
+            }
+          }
           break;
         }
-        const whereMatch = seg.match(/where\s+(\w+)\s*(=|!=|>=|<=|>|<|contains|not_contains|not_regex|regex|starts_with|ends_with|in)\s*"?([^"]+)"?/i);
-        if (whereMatch) {
-          pipes.push({ type: "where", args: { field: normalizeField(whereMatch[1]), operator: whereMatch[2].toLowerCase(), value: whereMatch[3].trim() } });
+
+        // Single clause
+        const nullMatch = seg.match(/where\s+([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
+        if (nullMatch) {
+          const op = nullMatch[2].toLowerCase().replace(/\s+/g, "_") as "is_null" | "is_not_null";
+          const nf = normalizeField(nullMatch[1]);
+          pipes.push({ type: "where", args: { field: nf, rawField: nullMatch[1] !== nf ? nullMatch[1] : undefined, operator: op, value: "" } });
+          break;
         }
+        // Delegate to parseWhereClause so all operators (ilike, like, not_ilike, etc.) are handled uniformly
+        const wcf = parseWhereClause(body);
+        if (wcf) pipes.push({ type: "where", args: wcf });
         break;
       }
       case "top": {
         const n = Math.min(Math.max(1, parseInt(parts[1]) || 10), 1000);
-        const field = normalizeField(parts[2] || "source");
-        pipes.push({ type: "top", args: { n, field } });
+        const rawField = parts[2] || "source";
+        const field = normalizeField(rawField);
+        pipes.push({ type: "top", args: { n, field, rawField: rawField !== field ? rawField : undefined } });
         break;
       }
       case "rare": {
         const n = Math.min(Math.max(1, parseInt(parts[1]) || 10), 1000);
-        const field = normalizeField(parts[2] || "source");
-        pipes.push({ type: "rare", args: { n, field } });
+        const rawField = parts[2] || "source";
+        const field = normalizeField(rawField);
+        pipes.push({ type: "rare", args: { n, field, rawField: rawField !== field ? rawField : undefined } });
         break;
       }
       case "count": {
-        const byField = parts[1] === "by" ? normalizeField(parts[2] || "source") : normalizeField(parts[1] || "source");
-        pipes.push({ type: "count", args: { field: byField } });
+        // | count as alias → total count with alias (e.g. | count as total_events)
+        if (parts[1] === "as" && parts[2]) {
+          pipes.push({ type: "count", args: { field: null, totalOnly: true, fnAlias: parts[2] } });
+          break;
+        }
+        const rawCountField = parts[1] === "by" ? parts[2] : parts[1];
+        if (!rawCountField) {
+          // | count with no field → total count (no grouping)
+          pipes.push({ type: "count", args: { field: null, totalOnly: true } });
+        } else {
+          // Support: | count by field as alias
+          const byIdx = parts.indexOf("by");
+          const asIdx = parts.indexOf("as");
+          const field = byIdx >= 0 ? parts[byIdx + 1] : rawCountField;
+          const alias = asIdx >= 0 ? parts[asIdx + 1] : undefined;
+          pipes.push({ type: "count", args: { field: normalizeField(field), fnAlias: alias } });
+        }
         break;
       }
       case "sort": {
-        const field = normalizeField(parts[1] || "timestamp");
-        const direction = (parts[2] || "desc").toLowerCase();
+        const rawSortArg = parts[1] || "timestamp";
+        // +field or plain field → asc; -field → desc; explicit "asc"/"desc" keyword overrides
+        const direction = rawSortArg.startsWith("-") ? "desc"
+          : rawSortArg.startsWith("+") ? "asc"
+          : (parts[2] || "asc").toLowerCase();
+        const field = normalizeField(rawSortArg.replace(/^[+-]/, ""));
         pipes.push({ type: "sort", args: { field, direction } });
         break;
       }
-      case "head":   pipes.push({ type: "head",   args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
-      case "tail":   pipes.push({ type: "tail",   args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
-      case "limit":  pipes.push({ type: "head",   args: { n: Math.max(1, parseInt(parts[1]) || 10) } }); break;
-      case "sample": pipes.push({ type: "sample", args: { n: Math.max(1, parseInt(parts[1]) || 100) } }); break;
+      case "head":   { const hn = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(0, isNaN(hn) ? 10 : hn) } }); break; }
+      case "tail":   { const tn = parseInt(parts[1]); pipes.push({ type: "tail",   args: { n: Math.max(0, isNaN(tn) ? 10 : tn) } }); break; }
+      case "limit":  { const ln = parseInt(parts[1]); pipes.push({ type: "head",   args: { n: Math.max(0, isNaN(ln) ? 10 : ln) } }); break; }
+      case "sample": { const sn = parseInt(parts[1]); pipes.push({ type: "sample", args: { n: Math.max(0, isNaN(sn) ? 100 : sn) } }); break; }
       case "timeline": pipes.push({ type: "timeline", args: {} }); break;
       case "enrich":   pipes.push({ type: "enrich",   args: {} }); break;
-      case "dedup":    pipes.push({ type: "dedup",    args: { field: normalizeField(parts[1] || "message") } }); break;
-      case "table":    pipes.push({ type: "table",    args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim()).filter(Boolean) } }); break;
+      case "dedup": {
+        // Support comma-separated multi-field dedup: | dedup source, level
+        const dedupFields = parts.slice(1).join(" ").split(",").map(f => normalizeField(f.trim())).filter(Boolean);
+        if (dedupFields.length === 0) dedupFields.push("message");
+        pipes.push({ type: "dedup", args: { field: dedupFields[0], fields: dedupFields } });
+        break;
+      }
+      case "table":    pipes.push({ type: "table",    args: { fields: parts.slice(1).join(",").split(",").map(f => f.trim().replace(/[\[\]]/g, "")).filter(Boolean) } }); break;
       case "stats": {
         const byIdx = parts.indexOf("by");
-        const fnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
-        const field = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : "source";
+        const rawFnPart = parts.slice(1, byIdx > 0 ? byIdx : undefined).join(" ") || "count";
+        const rawByFields = byIdx > 0
+          ? parts.slice(byIdx + 1).join("").split(",").map(f => f.trim()).filter(Boolean)
+          : [];
+        const byFields = rawByFields.map(normalizeField);
+        // Detect multiple comma-separated agg functions → route to multistats
+        const fnsArr = rawFnPart.split(",").map(f => f.trim()).filter(Boolean);
+        if (fnsArr.length > 1) {
+          const fns: Array<{ fn: string; field?: string; as: string }> = [];
+          for (const f of fnsArr) {
+            const m = f.match(/^(\w+)(?:\((\w+)\))?(?:\s+as\s+(\w+))?$/i);
+            if (m) fns.push({ fn: m[1].toLowerCase(), field: m[2] ? normalizeField(m[2]) : undefined, as: m[3] || (m[2] ? `${m[1]}_${m[2]}` : m[1]) });
+          }
+          if (fns.length > 0) pipes.push({ type: "multistats", args: { fns, byFields, rawByFields } });
+          break;
+        }
+        // Single aggregation function
+        // Strip trailing " as alias" so "avg(score) as a" parses as fn=avg fnField=score
+        const fnPart = rawFnPart.replace(/\s+as\s+\w+$/i, "").trim();
+        const fnAlias = rawFnPart.match(/\bas\s+(\w+)$/i)?.[1];
         const fnMatch = fnPart.match(/^(\w+)(?:\((\w+)\))?$/);
         const fn = fnMatch?.[1] || "count";
         const fnField = fnMatch?.[2] ? normalizeField(fnMatch[2]) : undefined;
-        pipes.push({ type: "stats", args: { fn, field, fnField } });
+        if (byIdx < 0) {
+          // stats without by → single-row aggregate across all matched rows
+          const field = fnField || "source";
+          pipes.push({ type: "stats", args: { fn, field, fnField, fnAlias, totalOnly: true } });
+        } else {
+          // Support multi-field GROUP BY: "stats count by category, level"
+          const field = byFields[0] || "source";
+          pipes.push({ type: "stats", args: { fn, field, byFields, rawByFields, fnField, fnAlias } });
+        }
         break;
       }
       case "eval": {
-        const evalMatch = seg.match(/eval\s+(\w+)\s*=\s*(.+)/i);
-        if (evalMatch) {
-          pipes.push({ type: "eval", args: { name: evalMatch[1], expression: evalMatch[2].trim() } });
+        // Support multi-assignment: | eval a = expr1, b = expr2, c = expr3
+        // Split on ", word =" boundaries (outside parentheses) to find each assignment.
+        const evalBody = seg.replace(/^eval\s+/i, "");
+        // Paren-aware split on ", identifier =" boundaries
+        const evalAssignments: string[] = [];
+        let depth = 0, start = 0;
+        for (let i = 0; i < evalBody.length; i++) {
+          if (evalBody[i] === "(") { depth++; continue; }
+          if (evalBody[i] === ")") { depth--; continue; }
+          if (depth === 0 && evalBody[i] === "," && i > 0) {
+            // Peek ahead: is the next non-space a word followed by " ="?
+            const ahead = evalBody.slice(i + 1).trimStart();
+            if (/^\w+\s*=/.test(ahead)) {
+              evalAssignments.push(evalBody.slice(start, i).trim());
+              start = i + 1;
+            }
+          }
+        }
+        evalAssignments.push(evalBody.slice(start).trim());
+        for (const assignment of evalAssignments) {
+          const m = assignment.match(/^(\w+)\s*=\s*(.+)/i);
+          if (m) pipes.push({ type: "eval", args: { name: m[1], expression: m[2].trim() } });
         }
         break;
       }
       case "search": {
-        const searchTerm = parts.slice(1).join(" ").replace(/^"|"$/g, "");
-        if (searchTerm) pipes.push({ type: "where", args: { field: "message", operator: "contains", value: searchTerm } });
+        const searchBody = seg.replace(/^search\s+/i, "").trim();
+        // Support "search field op value" (field comparison) — e.g. search level=error, search message contains "foo"
+        const fieldOp = searchBody.match(/^([\w.]+)\s*(=|!=|>=|<=|>|<|contains|not_contains|starts_with|ends_with|regex|in)\s*['"]?(.+?)['"]?\s*$/i);
+        if (fieldOp) {
+          const nf = normalizeField(fieldOp[1]);
+          pipes.push({ type: "where", args: { field: nf, rawField: fieldOp[1] !== nf ? fieldOp[1] : undefined, operator: fieldOp[2].toLowerCase() as Filter["operator"], value: fieldOp[3].trim() } });
+        } else {
+          const searchTerm = searchBody.replace(/^["']|["']$/g, "");
+          if (searchTerm) pipes.push({ type: "where", args: { field: "message", operator: "contains", value: searchTerm } });
+        }
         break;
       }
       case "rename": {
-        const renameMatch = seg.match(/rename\s+(\w+)\s+as\s+(\w+)/i);
-        if (renameMatch) {
-          pipes.push({ type: "eval", args: { name: renameMatch[2], expression: renameMatch[1], rename: true } });
+        // rename f1 as a, f2 as b, ...  (comma-separated pairs)
+        const renamePart = seg.replace(/^rename\s+/i, "");
+        const renamePairs = renamePart.split(/\s*,\s*/);
+        for (const pair of renamePairs) {
+          const m = pair.match(/^(\w+)\s+as\s+(\w+)$/i);
+          if (m) pipes.push({ type: "eval", args: { name: m[2], expression: m[1], rename: true } });
         }
         break;
       }
       case "fillnull": {
-        // fillnull value=0  OR  fillnull 0
-        const valMatch = seg.match(/fillnull\s+(?:value=)?(.+)/i);
-        const fillValue = valMatch?.[1]?.replace(/^["']|["']$/g, "") ?? "";
-        pipes.push({ type: "fillnull", args: { value: fillValue } });
+        // fillnull value=X             → fill all null fields with X
+        // fillnull field1 field2 value=X → fill only those fields with X
+        // fillnull 0                   → fill all null fields with 0
+        const valEqMatch = seg.match(/\bvalue=([^\s]+)/i);
+        const fillValue = valEqMatch
+          ? valEqMatch[1].replace(/^["']|["']$/g, "")
+          : seg.replace(/^fillnull\s+/i, "").trim().replace(/^["']|["']$/g, "");
+        const fieldsPart = valEqMatch
+          ? seg.replace(/^fillnull\s+/i, "").replace(/\bvalue=[^\s]+/i, "").trim()
+          : "";
+        const specificFields = fieldsPart ? fieldsPart.split(/\s+/).filter(Boolean) : [];
+        pipes.push({ type: "fillnull", args: { value: fillValue, fields: specificFields } });
         break;
       }
       case "fields": {
-        // fields f1,f2  OR  fields - f1 f2  (exclude)
-        const exclude = parts[1] === "-";
-        const fieldList = exclude
-          ? parts.slice(2).join(",").split(",").map(f => f.trim()).filter(Boolean)
-          : parts.slice(1).join(",").split(",").map(f => f.trim()).filter(Boolean);
-        pipes.push({ type: "fields", args: { fields: fieldList, exclude } });
+        // fields f1,f2  OR  fields - f1,f2  OR  fields -f1 -f2  (exclude)
+        const isExclude = parts[1] === "-" || parts.slice(1).every(p => p.startsWith("-"));
+        let fieldList: string[];
+        if (parts[1] === "-") {
+          // "fields - f1, f2" form
+          fieldList = parts.slice(2).join(",").split(",").map(f => f.trim()).filter(Boolean);
+        } else if (isExclude) {
+          // "fields -f1 -f2" or "fields -f1,-f2" form
+          fieldList = parts.slice(1).join(",").split(",").map(f => f.trim().replace(/^-/, "")).filter(Boolean);
+        } else {
+          fieldList = parts.slice(1).join(",").split(",").map(f => f.trim()).filter(Boolean);
+        }
+        pipes.push({ type: "fields", args: { fields: fieldList, exclude: isExclude } });
         break;
       }
       case "extract": {
-        // extract "regex" from field as newField
-        const extractMatch = seg.match(/extract\s+"([^"]+)"\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
-        if (extractMatch) {
-          pipes.push({ type: "extract", args: {
-            pattern: extractMatch[1],
-            field: normalizeField(extractMatch[2]),
-            as: extractMatch[3] || "extracted",
-          }});
+        // extract "regex" from field as newField   (canonical)
+        // extract field=fieldname "regex"          (SPL-style)
+        // extract field=fieldname pattern='regex'  (pattern= variant)
+        // extract "regex"                          (bare — applies to message, uses named groups)
+        // extract pattern from field as name       (unquoted pattern)
+        const fromSyntax = seg.match(/extract\s+["']([^"']+)["']\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i);
+        const fieldSyntax = seg.match(/extract\s+field=["']?(\w+)["']?\s+(?:pattern=)?["']([^"']+)["'](?:\s+as\s+(\w+))?/i);
+        const bareSyntax = seg.match(/^extract\s+["']([^"']+)["']\s*$/i);
+        // Unquoted fallback: extract PATTERN from FIELD [as NAME]  or  extract field=FIELD PATTERN [as NAME]
+        const unquotedFromSyntax = !fromSyntax && !fieldSyntax && !bareSyntax
+          ? seg.match(/extract\s+(\S+)\s+from\s+(\w+)(?:\s+as\s+(\w+))?/i) : null;
+        const unquotedFieldSyntax = !fromSyntax && !fieldSyntax && !bareSyntax && !unquotedFromSyntax
+          ? seg.match(/extract\s+field=(\w+)\s+(\S+)(?:\s+as\s+(\w+))?/i) : null;
+        if (fromSyntax) {
+          pipes.push({ type: "extract", args: { pattern: fromSyntax[1], field: normalizeField(fromSyntax[2]), as: fromSyntax[3] || "extracted" } });
+        } else if (fieldSyntax) {
+          pipes.push({ type: "extract", args: { pattern: fieldSyntax[2], field: normalizeField(fieldSyntax[1]), as: fieldSyntax[3] || "extracted" } });
+        } else if (bareSyntax) {
+          pipes.push({ type: "extract", args: { pattern: bareSyntax[1], field: "message", as: "extracted" } });
+        } else if (unquotedFromSyntax) {
+          pipes.push({ type: "extract", args: { pattern: unquotedFromSyntax[1], field: normalizeField(unquotedFromSyntax[2]), as: unquotedFromSyntax[3] || "extracted" } });
+        } else if (unquotedFieldSyntax) {
+          pipes.push({ type: "extract", args: { pattern: unquotedFieldSyntax[2], field: normalizeField(unquotedFieldSyntax[1]), as: unquotedFieldSyntax[3] || "extracted" } });
         }
         break;
       }
       case "timechart": {
         // timechart span=1h count  OR  timechart span=15m count by source
-        const spanMatch = seg.match(/span=(\d+)(h|m|d)/i);
+        const spanMatch = seg.match(/span=(\d+)(w|d|h|m)/i);
         const byIdx = parts.indexOf("by");
         const fn = parts.find(p => ["count", "avg", "sum", "min", "max"].includes(p.toLowerCase())) || "count";
         const byField = byIdx > 0 ? normalizeField(parts[byIdx + 1]) : undefined;
         const spanMinutes = spanMatch
-          ? (spanMatch[2].toLowerCase() === "h" ? parseInt(spanMatch[1]) * 60
+          ? (spanMatch[2].toLowerCase() === "w" ? parseInt(spanMatch[1]) * 10080
            : spanMatch[2].toLowerCase() === "d" ? parseInt(spanMatch[1]) * 1440
+           : spanMatch[2].toLowerCase() === "h" ? parseInt(spanMatch[1]) * 60
            : parseInt(spanMatch[1]))
           : 60;
         pipes.push({ type: "timechart", args: { spanMinutes, fn, byField } });
@@ -893,17 +1416,36 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               fn: ss2[1].toLowerCase(), fnField: undefined,
               as: ss2[2], byField: ss2[3] ? normalizeField(ss2[3]) : undefined,
             }});
+          } else {
+            // streamstats count [by field] — no 'as' alias, default to 'running_count'
+            const ss3 = seg.match(/streamstats\s+(\w+)(?:\s+by\s+(\w+))?$/i);
+            if (ss3) {
+              pipes.push({ type: "streamstats", args: {
+                fn: ss3[1].toLowerCase(), fnField: undefined,
+                as: "running_count", byField: ss3[2] ? normalizeField(ss3[2]) : undefined,
+              }});
+            }
           }
         }
         break;
       }
       // eventstats avg(field) as alias by groupField — like streamstats but appended to ALL rows
       case "eventstats": {
+        // eventstats fn(field) as name [by field]
         const esMatch = seg.match(/eventstats\s+(\w+)\((\w+)\)\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
         if (esMatch) {
           pipes.push({ type: "eventstats", args: {
             fn: esMatch[1].toLowerCase(), fnField: normalizeField(esMatch[2]),
             as: esMatch[3], byField: esMatch[4] ? normalizeField(esMatch[4]) : undefined,
+          }});
+          break;
+        }
+        // eventstats count as name [by field] — count without field argument
+        const esCountMatch = seg.match(/eventstats\s+count\s+as\s+(\w+)(?:\s+by\s+(\w+))?/i);
+        if (esCountMatch) {
+          pipes.push({ type: "eventstats", args: {
+            fn: "count", fnField: undefined,
+            as: esCountMatch[1], byField: esCountMatch[2] ? normalizeField(esCountMatch[2]) : undefined,
           }});
         }
         break;
@@ -917,14 +1459,37 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // rex "(?P<name>pattern)" from field as name
       // OR: rex field="fieldname" "pattern"
       case "rex": {
-        const rexMatch = seg.match(/rex\s+"([^"]+)"(?:\s+from\s+(\w+))?/i);
+        // Support single and double quotes; also field= syntax; mode=sed
+        const modeMatch = seg.match(/mode=sed/i);
+        const rexMatch = seg.match(/rex\s+(?:mode=sed\s+)?(?:field=["']?(\w+)["']?\s+)?["']([^"']+)["']/i)
+          || seg.match(/rex\s+["']([^"']+)["'](?:\s+from\s+(\w+))?/i);
+        // Fallback: unquoted pattern — rex field=F pattern  or  rex pattern from F
+        const rexUnquoted = !rexMatch
+          ? (seg.match(/rex\s+field=(\w+)\s+(.+)/i) || seg.match(/rex\s+(.+?)(?:\s+from\s+(\w+))?$/i))
+          : null;
         if (rexMatch) {
-          pipes.push({ type: "rex", args: { pattern: rexMatch[1], field: rexMatch[2] ? normalizeField(rexMatch[2]) : "message" }});
-        } else {
-          const rex2 = seg.match(/rex\s+field="?(\w+)"?\s+"([^"]+)"/i);
-          if (rex2) {
-            pipes.push({ type: "rex", args: { field: normalizeField(rex2[1]), pattern: rex2[2] }});
+          let field = "message", pattern = "";
+          // Detect: field= prefix form vs bare-pattern form
+          if (seg.match(/rex\s+(?:mode=sed\s+)?field=/i)) {
+            const m = seg.match(/rex\s+(?:mode=sed\s+)?field=["']?(\w+)["']?\s+["']([^"']+)["']/i);
+            field = m ? normalizeField(m[1]) : "message";
+            pattern = m ? m[2] : rexMatch[2] || rexMatch[1];
+          } else {
+            // rexMatch from first regex: group1=field(undef), group2=pattern
+            // rexMatch from second regex (||): group1=pattern
+            pattern = rexMatch[2] || rexMatch[1];
+            const fromM = seg.match(/\bfrom\s+(\w+)/i);
+            if (fromM) field = normalizeField(fromM[1]);
           }
+          pipes.push({ type: "rex", args: { pattern, field, sedMode: !!modeMatch } });
+        } else if (rexUnquoted) {
+          // Unquoted: rex field=message pattern  or  rex pattern from field
+          const hasFieldEq = seg.match(/rex\s+field=/i);
+          const field = hasFieldEq
+            ? normalizeField(rexUnquoted[1])
+            : (rexUnquoted[2] ? normalizeField(rexUnquoted[2]) : "message");
+          const pattern = hasFieldEq ? rexUnquoted[2] : rexUnquoted[1];
+          if (pattern) pipes.push({ type: "rex", args: { pattern: pattern.trim(), field, sedMode: !!modeMatch } });
         }
         break;
       }
@@ -966,18 +1531,45 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       case "bin":
       case "bucket": {
         const binField = normalizeField(parts[1] || "threatScore");
-        const spanMatch2 = seg.match(/span=(\d+(?:\.\d+)?)/i);
+        const spanMatch2 = seg.match(/span=(\d+(?:\.\d+)?)([smhdwMy]?)/i);
         const asMatch = seg.match(/\bas\s+(\w+)/i);
-        const span = parseFloat(spanMatch2?.[1] || "10");
-        pipes.push({ type: "bin", args: { field: binField, span, as: asMatch?.[1] || `${binField}_bin` } });
+        // Parse span with optional time unit → milliseconds for timestamp fields
+        const spanNum = parseFloat(spanMatch2?.[1] || "10");
+        const spanUnit = (spanMatch2?.[2] || "").toLowerCase();
+        const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000 };
+        const span = spanUnit && spanMs[spanUnit] ? spanNum * spanMs[spanUnit] : spanNum;
+        pipes.push({ type: "bin", args: { field: binField, span, spanUnit, as: asMatch?.[1] || `${binField}_bin` } });
         break;
       }
       // replace field pattern=regex replacement=str [as name]
       // OR: replace "old" with "new" in field
+      // OR: replace field s/pattern/replacement/[flags]  (sed-style)
       case "replace": {
-        const replaceMatch = seg.match(/replace\s+(\w+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
-          || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+(\w+)/i);
-        if (replaceMatch) {
+        const sedMatch = seg.match(/replace\s+(\w+)\s+s\/([^\/]+)\/([^\/]*)\/([gi]*)?/i);
+        // Arrow syntax: replace field val1->val2 [val3->val4] ...
+        const arrowMatch = !sedMatch && seg.match(/replace\s+(\w+)\s+([\w.*]+->[^,\s]+(?:\s*,\s*[\w.*]+->[^,\s]+)*)/i);
+        const replaceMatch = !sedMatch && !arrowMatch && (
+          seg.match(/replace\s+(\w+)\s+pattern="?([^"]+)"?\s+with="?([^"]+)"?/i)
+          || seg.match(/replace\s+"([^"]+)"\s+with\s+"([^"]+)"\s+in\s+(\w+)/i)
+        );
+        if (sedMatch) {
+          pipes.push({ type: "replace", args: {
+            field: normalizeField(sedMatch[1]),
+            pattern: sedMatch[2],
+            replacement: sedMatch[3],
+            as: seg.match(/\bas\s+(\w+)/i)?.[1],
+          }});
+        } else if (arrowMatch) {
+          // Parse all A->B pairs and build alternation regex
+          const field = normalizeField(arrowMatch[1]);
+          const pairs = arrowMatch[2].split(/\s*,\s*/).map(p => p.trim());
+          for (const pair of pairs) {
+            const [from, to] = pair.split(/->(.*)/).map(s => s?.trim());
+            if (from && to !== undefined) {
+              pipes.push({ type: "replace", args: { field, pattern: `^${from}$`, replacement: to } });
+            }
+          }
+        } else if (replaceMatch) {
           const fieldIdx = seg.includes(" in ") ? 2 : 0;
           const patIdx = fieldIdx === 2 ? 0 : 1;
           const repIdx = fieldIdx === 2 ? 1 : 2;
@@ -1051,7 +1643,7 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
       // risk field=weight [field2=weight2] as score — compute weighted risk score
       case "risk": {
         const asM3 = seg.match(/\bas\s+(\w+)/i);
-        const riskAs = asM3?.[1] || "risk_score";
+        const riskAs = asM3?.[1] || "riskScore";
         const weights: Record<string, number> = {};
         for (const m of seg.matchAll(/(\w+)=([\d.]+)/g)) {
           if (m[1].toLowerCase() !== "as") weights[normalizeField(m[1])] = parseFloat(m[2]);
@@ -1071,9 +1663,10 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }
         break;
       }
-      // transaction by <field> [maxspan=5m] [maxevents=100]
+      // transaction [by] <field> [maxspan=5m] [maxevents=100]
       case "transaction": {
-        const byM = seg.match(/by\s+(\w+)/i);
+        // Accept both "transaction by source" and "transaction source" (without by)
+        const byM = seg.match(/\bby\s+(\w+)/i) || seg.match(/^transaction\s+(\w+)(?:\s|$)/i);
         const spanM = seg.match(/maxspan=(\d+)(s|m|h|d)/i);
         const evM = seg.match(/maxevents=(\d+)/i);
         const spanMs = spanM
@@ -1086,9 +1679,9 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }});
         break;
       }
-      // makeresults count=N — generate synthetic test rows
+      // makeresults count=N or makeresults N — generate synthetic test rows
       case "makeresults": {
-        const cntM = seg.match(/count=(\d+)/i);
+        const cntM = seg.match(/count=(\d+)/i) || seg.match(/makeresults\s+(\d+)/i);
         pipes.push({ type: "makeresults", args: { count: cntM ? parseInt(cntM[1]) : 5 } });
         break;
       }
@@ -1127,6 +1720,40 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         }
         break;
       }
+      // regex field="pattern" — filter rows where field matches regex pattern
+      case "regex": {
+        const rxM = seg.match(/regex\s+(\w+)\s*=\s*"([^"]+)"/i)
+          || seg.match(/regex\s+(\w+)\s*=\s*'([^']+)'/i)
+          || seg.match(/regex\s+(\w+)\s+"([^"]+)"/i)
+          || seg.match(/regex\s+(\w+)\s+'([^']+)'/i)
+          || seg.match(/regex\s+"([^"]+)"/i)
+          || seg.match(/regex\s+'([^']+)'/i);
+        if (rxM) {
+          const hasField = rxM.length >= 3 && rxM[2] !== undefined;
+          const field = hasField ? normalizeField(rxM[1]) : "message";
+          const pattern = hasField ? rxM[2] : rxM[1];
+          pipes.push({ type: "where", args: { field, operator: "regex", value: pattern } });
+        }
+        break;
+      }
+      // level:X / severity:X shorthand as a pipe (e.g. | level:error | or | severity:high |)
+      default: {
+        const levelPipeM = cmd.match(/^(?:level|severity|lvl|sev):(err(?:or)?|warn(?:ing)?|info(?:rmational)?|debug|critical|high|medium|low)$/i);
+        if (levelPipeM) {
+          // Map severity shorthand values to level values (security_logs uses 'level' not 'severity')
+          const rawVal = levelPipeM[1].toLowerCase().replace("warning", "warn").replace("informational", "info").replace(/^err$/, "error");
+          const val = rawVal === "high" ? "error" : rawVal === "medium" ? "warn" : rawVal === "low" ? "info" : rawVal;
+          pipes.push({ type: "where", args: { field: "level", operator: "=", value: val } });
+          break;
+        }
+        // category:X shorthand as a pipe
+        const catPipeM = cmd.match(/^category:(\S+)$/i);
+        if (catPipeM) {
+          pipes.push({ type: "where", args: { field: "category", operator: "=", value: catPipeM[1] } });
+          break;
+        }
+        break;
+      }
       // sequence [field=value] ... — find events matching ordered steps
       case "sequence": {
         const steps: Array<Record<string, string>> = [];
@@ -1155,6 +1782,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
 // ── Field normalization ───────────────────────────────────────────────────────
 
 function normalizeField(field: string): string {
+  // Pass np.* and rp.* JSONB paths through unchanged
+  if (field.startsWith("np.") || field.startsWith("rp.")) return field;
   const map: Record<string, string> = {
     sourceip: "sourceIp", src: "sourceIp", src_ip: "sourceIp", srcip: "sourceIp",
     destinationip: "destinationIp", dst: "destinationIp", dst_ip: "destinationIp",
@@ -1171,8 +1800,7 @@ function normalizeField(field: string): string {
     entity: "username",
     protocol: "protocol", proto: "protocol",
     port: "port", dstport: "port", dst_port: "port",
-    riskscore: "riskScore", risk: "riskScore", score: "threatScore",
-    threatscore: "threatScore",
+    riskscore: "riskScore", threatscore: "threatScore",
     isactive: "isActive",
     confidence: "confidence",
     type: "type",
@@ -1185,6 +1813,42 @@ function normalizeField(field: string): string {
     ipaddress: "ipAddress",
     ostype: "operatingSystem",
     os: "operatingSystem",
+    // snake_case → camelCase for DB columns
+    is_security_relevant: "isSecurityRelevant",
+    issecurityrelevant: "isSecurityRelevant",
+    threat_score: "threatScore",
+    storage_tier: "storageTier",
+    ai_priority_score: "aiPriorityScore",
+    source_ip: "sourceIp",
+    destination_ip: "destinationIp",
+    dest_ip: "destinationIp",
+    src_ip: "sourceIp",
+    // ECS shorthand aliases → normalized_payload JSONB paths
+    "process.name":           "np.process.name",
+    "process.pid":            "np.process.pid",
+    "process.command_line":   "np.process.command_line",
+    "process.executable":     "np.process.executable",
+    "process.hash.sha256":    "np.process.hash.sha256",
+    "process.hash.sha1":      "np.process.hash.sha1",
+    "process.hash.md5":       "np.process.hash.md5",
+    "process.parent.name":    "np.process.parent.name",
+    "winlog.event_id":        "np.winlog.event_id",
+    "winlog.channel":         "np.winlog.channel",
+    "winlog.logon_type":      "np.winlog.logon_type",
+    "winlog.logon_type_name": "np.winlog.logon_type_name",
+    "file.path":              "np.file.path",
+    "file.name":              "np.file.name",
+    "file.hash.sha256":       "np.file.hash.sha256",
+    "registry.key":           "np.registry.key",
+    "registry.path":          "np.registry.path",
+    "registry.data":          "np.registry.data",
+    "dns.question.name":      "np.dns.question.name",
+    "http.request.method":    "np.http.request.method",
+    "http.response.status":   "np.http.response.status",
+    "network.protocol":       "np.network.protocol",
+    "event.action":           "np.event.action",
+    "event.outcome":          "np.event.outcome",
+    "event.category":         "np.event.category",
   };
   return map[field.toLowerCase()] || field;
 }
@@ -1196,6 +1860,9 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
   "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
   "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
+  "iocs", "objectKey", "encryptionKeyId", "compressionFormat",
+  "aiTriageModel", "aiTriagedAt", "sourceAgentType", "sourceAgentId",
+  "ingestBatchId", "rawPayload", "normalizedPayload",
   "username", "severity", "hostname", "status",
   // offense / alert fields
   "title", "riskScore", "assignedTo", "description",
@@ -1214,6 +1881,17 @@ const ALLOWED_EXQL_FIELDS = new Set([
   "agentVersion",
 ]);
 
+// Actual columns that exist on the security_logs table — used to distinguish computed pipe
+// outputs (riskScore from risk pipe, running_count from streamstats, etc.) from real DB columns.
+const SECURITY_LOG_DB_FIELDS = new Set([
+  "id", "timestamp", "source", "level", "message", "sourceIp", "destinationIp",
+  "port", "protocol", "action", "user", "category", "threatScore", "tenantId",
+  "storageTier", "aiPriorityScore", "isSecurityRelevant", "createdAt",
+  "iocs", "objectKey", "encryptionKeyId", "compressionFormat",
+  "aiTriageModel", "aiTriagedAt", "sourceAgentType", "sourceAgentId",
+  "ingestBatchId", "rawPayload", "normalizedPayload",
+]);
+
 const FIELD_TO_DB_COL: Record<string, string> = {
   sourceIp:           "source_ip",
   destinationIp:      "destination_ip",
@@ -1223,6 +1901,16 @@ const FIELD_TO_DB_COL: Record<string, string> = {
   storageTier:        "storage_tier",
   tenantId:           "tenant_id",
   createdAt:          "created_at",
+  aiTriageModel:      "ai_triage_model",
+  aiTriagedAt:        "ai_triaged_at",
+  compressionFormat:  "compression_format",
+  encryptionKeyId:    "encryption_key_id",
+  ingestBatchId:      "ingest_batch_id",
+  normalizedPayload:  "normalized_payload",
+  objectKey:          "object_key",
+  rawPayload:         "raw_payload",
+  sourceAgentId:      "source_agent_id",
+  sourceAgentType:    "source_agent_type",
   riskScore:          "risk_score",
   assignedTo:         "assigned_to",
   threatLevel:        "threat_level",
@@ -1252,6 +1940,7 @@ const FIELD_TO_DB_COL: Record<string, string> = {
 };
 
 function safeField(field: string, fallback = "timestamp"): string {
+  if (field.startsWith("np.") || field.startsWith("rp.")) return field;
   if (!ALLOWED_EXQL_FIELDS.has(field)) {
     log.warn(`ExQL: unknown field '${field}', falling back to '${fallback}'`);
   }
@@ -1264,7 +1953,7 @@ function dbColName(field: string): string {
 
 // ── Query Executor ───────────────────────────────────────────────────────────
 
-export async function executeExQL(query: string, tenantId: string): Promise<ExQLResult> {
+export async function executeExQL(query: string, tenantId: string, offset = 0): Promise<ExQLResult> {
   const t0 = Date.now();
 
   if (!query || query.trim().length === 0 || query.length > 4000) {
@@ -1289,10 +1978,11 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         const cidrFilter = parsed.filters.find(f => f.field === "_cidr");
         const virtualFilters = parsed.filters.filter(f => f.field.startsWith("_virtual_"));
         const domainFilters = parsed.filters.filter(f => f.field === "_domain");
+        const hostnameFilters = parsed.filters.filter(f => f.field === "_hostname");
         const emailFilters = parsed.filters.filter(f => f.field === "_email");
         const ruleFilters = parsed.filters.filter(f => f.field === "_rule");
         const orgFilters = parsed.filters.filter(f => f.field === "_org");
-        const specialFields = new Set(["_cidr", "_domain", "_email", "_rule", "_org", ...virtualFilters.map(f => f.field)]);
+        const specialFields = new Set(["_cidr", "_domain", "_hostname", "_email", "_rule", "_org", ...virtualFilters.map(f => f.field)]);
         const regularFilters = parsed.filters.filter(f => !specialFields.has(f.field) && f.field !== "sourceIp" && f.field !== "destinationIp");
 
         // Virtual source category matching
@@ -1803,6 +2493,14 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           ));
         }
 
+        // hostname:/host: shortcut — source or message (security_logs has no hostname column)
+        for (const hf of hostnameFilters) {
+          conditions.push(or(
+            ilike(securityLogs.source, `%${escapeLike(hf.value)}%`),
+            ilike(securityLogs.message, `%${escapeLike(hf.value)}%`),
+          ));
+        }
+
         // email: shortcut — user or message
         for (const ef of emailFilters) {
           conditions.push(or(
@@ -1836,31 +2534,147 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           for (const f of ipFilters) conditions.push(buildCondition(securityLogs, f));
         }
 
+        // Severity→level mapping for security_logs (no 'severity' column, uses 'level')
+        // critical and high both map to "error" (our top-level bucket in the 4-tier schema)
+        const SEV_TO_LEVEL: Record<string, string> = {
+          critical: "error", high: "error", medium: "warn", low: "info",
+          informational: "info", info: "info", debug: "debug",
+          error: "error", warn: "warn", warning: "warn",
+        };
+        const normalizeSecLogFilter = (f: Filter): Filter => {
+          if (f.field !== "severity") return f;
+          if (f.operator === "in") {
+            // Map each sev value (comma-separated) to its level equivalent
+            const mapped = f.value.split(",").map(v => SEV_TO_LEVEL[v.trim().toLowerCase()] ?? v.trim()).join(",");
+            return { ...f, field: "level", value: mapped };
+          }
+          return { ...f, field: "level", value: SEV_TO_LEVEL[f.value.toLowerCase()] ?? f.value };
+        };
+
         for (const f of regularFilters) {
-          conditions.push(buildCondition(securityLogs, f));
+          conditions.push(buildCondition(securityLogs, normalizeSecLogFilter(f)));
         }
 
-        // CIDR filter using PostgreSQL inet operators
+        // CIDR filter using PostgreSQL inet operators — guard against non-IP strings in source_ip/destination_ip
         if (cidrFilter) {
           try {
-            conditions.push(sql`(${securityLogs.sourceIp}::inet << ${cidrFilter.value}::inet OR ${securityLogs.destinationIp}::inet << ${cidrFilter.value}::inet)`);
+            const ipRe = "^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$";
+            conditions.push(sql`(
+              (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ipRe} AND ${securityLogs.sourceIp}::inet << ${cidrFilter.value}::inet)
+              OR
+              (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ipRe} AND ${securityLogs.destinationIp}::inet << ${cidrFilter.value}::inet)
+            )`);
           } catch { /* invalid CIDR — skip */ }
         }
 
-        // Pipe where conditions
+        // Pipe where conditions:
+        // - IOC virtual fields (ioc_match, ioc_threat_level, etc.) → applied after ioclookup enrichment
+        // - computed fields (streamstats/eval/delta/accum output, not native DB columns) → applied in-memory
+        // - everything else → SQL WHERE
+        const iocVirtualWheres: Filter[] = [];
+        const computedWheres: Filter[] = [];
+
+        // Collect all field names produced by computed pipes (eventstats/eval/streamstats/delta/accum/bin/risk)
+        // so that | where fieldA > computedField can be classified as in-memory (not SQL)
+        const computedFieldNames = new Set<string>();
         for (const pipe of parsed.pipes) {
-          if (pipe.type === "where") conditions.push(buildCondition(securityLogs, pipe.args as Filter));
+          if (pipe.type === "eventstats" || pipe.type === "streamstats") {
+            // eventstats uses pipe.args.as; streamstats may use fnAlias
+            if (pipe.args.as) computedFieldNames.add(pipe.args.as);
+            if (pipe.args.fnAlias) computedFieldNames.add(pipe.args.fnAlias);
+            const fnField = pipe.args.fnField;
+            if (!fnField) computedFieldNames.add("count");
+            else computedFieldNames.add(`${pipe.args.fn || "count"}_${fnField}`);
+          } else if (pipe.type === "eval" || pipe.type === "delta" || pipe.type === "accum" || pipe.type === "bin" || pipe.type === "risk") {
+            if (pipe.args.name) computedFieldNames.add(pipe.args.name);
+            if (pipe.args.as) computedFieldNames.add(pipe.args.as);
+          } else if (pipe.type === "rex" || pipe.type === "extract") {
+            // Named groups from rex/extract become computed fields — must use in-memory stats
+            const jsPattern = String(pipe.args.pattern || "").replace(/\(\?P</g, "(?<");
+            for (const m of jsPattern.matchAll(/\(\?<(\w+)>/g)) computedFieldNames.add(m[1]);
+            if (pipe.args.as) computedFieldNames.add(pipe.args.as);
+          }
+        }
+
+        for (const pipe of parsed.pipes) {
+          if (pipe.type === "where") {
+            const f = normalizeSecLogFilter(pipe.args as Filter);
+            if (IOC_VIRTUAL_FIELDS.has(f.field)) {
+              iocVirtualWheres.push(f);
+            } else if (!SECURITY_LOG_DB_FIELDS.has(f.field) && !f.field.startsWith("np.") && !f.field.startsWith("rp.")) {
+              computedWheres.push(f);
+            } else if (computedFieldNames.has(f.value)) {
+              // Value references a computed field (e.g. threatScore > avg_threat) → must be in-memory
+              computedWheres.push(f);
+            } else if (f.rawField && computedFieldNames.has(f.rawField)) {
+              // Raw (pre-normalization) field name is a computed field (e.g. rex-extracted 'proto' normalized to 'protocol')
+              // Route to in-memory filter using rawField
+              computedWheres.push({ ...f, field: f.rawField });
+            } else {
+              conditions.push(buildCondition(securityLogs, f));
+            }
+          } else if (pipe.type === "where_or") {
+            const orGroups = (pipe.args.orGroups as Filter[][]);
+            const ors = orGroups.map(group => {
+              const andConds = group.map(normalizeSecLogFilter)
+                .filter(f => !IOC_VIRTUAL_FIELDS.has(f.field) && (SECURITY_LOG_DB_FIELDS.has(f.field) || f.field.startsWith("np.") || f.field.startsWith("rp.")))
+                .map(f => buildCondition(securityLogs, f));
+              return andConds.length === 1 ? andConds[0] : andConds.length > 1 ? and(...andConds) : undefined;
+            }).filter(Boolean);
+            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+          }
         }
 
         const where = conditions.length > 1 ? and(...conditions) : conditions[0];
 
+        // iocPipeAhead / dedupPipeAhead must be declared before the aggPipe block since needsInMemAgg uses them
+        const iocPipeAhead = parsed.pipes.find(p => p.type === "ioclookup");
+        const dedupPipeAheadEarly = parsed.pipes.find(p => p.type === "dedup");
+        // skipDbAgg is set when in-memory aggregation is needed (ioclookup+stats, non-DB group fields, makeresults)
+        let skipDbAgg = false;
+        const makeresultsPipeAheadAgg = parsed.pipes.find(p => (p.type as string) === "makeresults");
+
         // Aggregation pipes
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, securityLogs, where, aggPipe, t0);
+        if (aggPipe) {
+          // Check if any GROUP BY field is a computed (non-DB) field (e.g. from | bin or | eval).
+          // If so, we must fetch rows first, apply pre-processing, then aggregate in-memory.
+          const byFields: string[] = Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.length > 0
+            ? aggPipe.args.byFields : [aggPipe.args.field].filter(Boolean);
+          const rawByFieldsAgg: string[] = Array.isArray(aggPipe.args.rawByFields) ? aggPipe.args.rawByFields : [];
+          // Also check the single rawField (from top/rare) if present
+          const singleRawField: string | undefined = aggPipe.args.rawField;
+          const hasNonDbByField = byFields.some((f, i) =>
+            (f && !SECURITY_LOG_DB_FIELDS.has(f) && !f.startsWith("np.") && !f.startsWith("rp."))
+            // Also check if the raw (un-normalized) field name is a computed field (e.g. rex-extracted 'proto')
+            || (rawByFieldsAgg[i] && computedFieldNames.has(rawByFieldsAgg[i]))
+          ) || !!(singleRawField && computedFieldNames.has(singleRawField));
+          const fnField = aggPipe.args.fnField;
+          const hasNonDbFnField = fnField && !SECURITY_LOG_DB_FIELDS.has(fnField) && !fnField.startsWith("np.") && !fnField.startsWith("rp.");
+          const needsInMemAgg = hasNonDbByField || hasNonDbFnField || computedWheres.length > 0
+            || !!(iocPipeAhead && iocVirtualWheres.length > 0)
+            || !!makeresultsPipeAheadAgg
+            || !!dedupPipeAheadEarly;
+          skipDbAgg = needsInMemAgg;
+          if (!needsInMemAgg) {
+            // security_logs has no 'severity' column — map to 'level' for GROUP BY
+            const normAggPipe = aggPipe.args.field === "severity"
+              ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
+              : aggPipe;
+            return await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes);
+          }
+          // Has non-DB by fields (computed): fetch all matching rows with a cap, then in-memory agg
+          // (falls through to regular row fetch path below, where applyPostProcessing handles in-memory stats)
+        }
+        // multistats + ioclookup virtual-where: aggregation must happen after enrichment
+        const preMultistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
+        if (!aggPipe && preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0) {
+          skipDbAgg = true;
+        }
 
-        // Timechart pipe
+        // Timechart pipe (skip DB path when makeresults generates synthetic data)
         const tcPipe = parsed.pipes.find(p => p.type === "timechart");
-        if (tcPipe) return await executeTimechart(query, securityLogs, where, tcPipe, t0);
+        if (tcPipe && !makeresultsPipeAheadAgg) return await executeTimechart(query, securityLogs, where, tcPipe, t0, parsed.pipes);
 
         // Count
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where);
@@ -1868,20 +2682,237 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         // Sort
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
-        const sortField = sortPipe?.args.field ? safeField(sortPipe.args.field) : "timestamp";
+        // Only apply SQL-level sort for real security_logs columns; computed fields are sorted in-memory
+        const rawSortField = sortPipe?.args.field;
+        const sortFieldIsDB = rawSortField && SECURITY_LOG_DB_FIELDS.has(rawSortField);
+        const sortField = sortFieldIsDB ? rawSortField : "timestamp";
         const orderCol = sortPipe?.type === "timeline" ? desc(securityLogs.timestamp) :
-          sortPipe ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${sortField}"`)) : desc(sql.raw(`"${sortField}"`))) :
+          (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${dbColName(sortField)}"`)) : desc(sql.raw(`"${dbColName(sortField)}"`))) :
           desc(securityLogs.timestamp);
 
-        // Limit
+        // Limit — expand fetch pool when post-query filtering (dedup, ioclookup, computed where) is active
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
-        const limit = Math.min(headPipe?.args.n || parsed.limit, 500);
+        // Use nullish coalescing so head 0 is respected (not treated as falsy "no limit")
+        const requestedLimit = (headPipe != null ? headPipe.args.n : null) ?? parsed.limit;
+        // iocPipeAhead is declared above (before aggPipe block) to avoid TDZ error
+        const dedupPipeAhead = parsed.pipes.find(p => p.type === "dedup");
+        const txPipeAhead = parsed.pipes.find(p => (p.type as string) === "transaction");
+        const multistatsPipeAhead = parsed.pipes.find(p => (p.type as string) === "multistats");
+        // in-memory stats: eval-computed fnField or byField requires fetching a large pool.
+        // Also treat as in-memory when there are computedWheres (eval-field filters) alongside stats —
+        // those filters need to run before aggregation, which requires the full row pool.
+        // Also required when ioclookup + iocVirtualWheres precede stats (ioc_match filter runs
+        // after ioclookup enrichment, so stats must aggregate the enriched/filtered result in-memory).
+        const inMemStatsPipeAhead = (aggPipe && (
+          (aggPipe.args.fnField && !SECURITY_LOG_DB_FIELDS.has(aggPipe.args.fnField)) ||
+          (Array.isArray(aggPipe.args.byFields) && aggPipe.args.byFields.some((f: string) => !SECURITY_LOG_DB_FIELDS.has(f))) ||
+          computedWheres.length > 0 ||
+          !!(iocPipeAhead && iocVirtualWheres.length > 0)
+        )) || !!(preMultistatsPipeAhead && iocPipeAhead && iocVirtualWheres.length > 0);
+        const needsPool = (iocPipeAhead && iocVirtualWheres.length > 0) || dedupPipeAhead || computedWheres.length > 0 || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead;
+        // Non-DB dedup field (computed by eval) needs a larger pool to cover rare values
+        const dedupIsComputedField = dedupPipeAhead && !SECURITY_LOG_DB_FIELDS.has(dedupPipeAhead.args.field);
+        // multistats needs a much larger pool to get representative counts across the dataset;
+        // in-memory stats with computedWheres needs all matching rows for accurate aggregation
+        const statsWithComputedWherePool = !!aggPipe && computedWheres.length > 0;
+        // eventstats always needs a large pool — computing avg/sum over a limited row set produces wrong stats
+        const eventstatsWherePool = parsed.pipes.some(p => p.type === "eventstats");
+        // For stats/multistats pools, use parsed.limit (default 500) not requestedLimit (head arg),
+        // so "| stats ... | head 3" still fetches a full representative sample for grouping.
+        const statsPoolBase = Math.max(requestedLimit, parsed.limit);
+        // computedWheres without stats: need a large pool because the where filters
+        // run on in-memory eval output, and the top N rows may not contain matching values
+        const computedWheresNoStats = computedWheres.length > 0 && !aggPipe;
+        const fetchLimit = multistatsPipeAhead
+          ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
+          : statsWithComputedWherePool || eventstatsWherePool || computedWheresNoStats
+            ? 200000
+          : inMemStatsPipeAhead || dedupIsComputedField
+            // in-memory stats on computed fields (eval/rex/bin) needs a large representative sample
+            ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
+          : skipDbAgg
+            // ioclookup+stats: use same pool as plain ioclookup for consistency
+            ? Math.min(2000, Math.max(requestedLimit * 20, 500))
+          : needsPool
+            ? Math.min(2000, Math.max(requestedLimit * 20, 500))
+            : Math.min(requestedLimit, 10000);
 
-        rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(limit);
-        rows = applyPostProcessing(rows, parsed.pipes);
+        const dbFetchOffset = needsPool ? 0 : Math.max(0, offset);
+
+        // For dedup on a DB column, push DISTINCT ON to SQL to guarantee all distinct values are returned.
+        // Exception: if an eventstats pipe precedes dedup, skip DISTINCT ON — eventstats needs all rows to
+        // compute accurate aggregates, so we fetch the full pool and let in-memory dedup handle it.
+        const dedupField = dedupPipeAhead?.args.field;
+        const dedupIsDbField = dedupField && SECURITY_LOG_DB_FIELDS.has(dedupField);
+        const dedupPipeIdx = dedupPipeAhead ? parsed.pipes.indexOf(dedupPipeAhead) : -1;
+        const eventstatsBeforeDedup = dedupPipeAhead && parsed.pipes.some((p, i) =>
+          (p.type as string) === "eventstats" && i < dedupPipeIdx
+        );
+        const useDistinctOnDedup = dedupPipeAhead && dedupIsDbField && !eventstatsBeforeDedup;
+        if (useDistinctOnDedup) {
+          const col = (securityLogs as any)[dedupField!];
+          if (col) {
+            // DISTINCT ON returns proper camelCase-mapped rows via Drizzle
+            rows = await db.selectDistinctOn([col]).from(securityLogs).where(where).orderBy(col, desc(securityLogs.timestamp));
+          } else {
+            rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(50000).offset(0);
+          }
+        } else {
+          rows = await db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit).offset(dbFetchOffset);
+        }
+        // Add computed 'severity' field (security_logs stores level not severity)
+        const LEVEL_TO_SEV: Record<string, string> = { critical: "critical", error: "high", warn: "medium", info: "low", debug: "informational" };
+        rows = rows.map(r => ({ ...r, severity: LEVEL_TO_SEV[r.level?.toLowerCase()] ?? r.level ?? null }));
+        // Skip dedup pipe in applyPostProcessing when SQL-level DISTINCT ON already handled it.
+        // Also skip stats/multistats when ioclookup+skipDbAgg: aggregation runs after ioclookup enrichment.
+        const pipesForProcessing = useDistinctOnDedup
+          ? parsed.pipes.filter(p => p !== dedupPipeAhead && !(iocPipeAhead && skipDbAgg && (p === aggPipe || (p.type as string) === "multistats")))
+          : (iocPipeAhead && skipDbAgg)
+            ? parsed.pipes.filter(p => p !== aggPipe && (p.type as string) !== "multistats")
+            : parsed.pipes;
+        // Split computed wheres: late ones reference eventstats-computed fields and must run after eventstats
+        const lateComputedWheres = computedWheres.filter(f => computedFieldNames.has(f.value));
+        const earlyComputedWheres = computedWheres.filter(f => !computedFieldNames.has(f.value));
+        rows = applyPostProcessing(rows, pipesForProcessing, lateComputedWheres.length > 0 ? lateComputedWheres : undefined);
+        // If makeresults replaced the rows, update totalCount to reflect synthetic row count
+        const makeResultsPipeAhead = parsed.pipes.find(p => (p.type as string) === "makeresults");
+        if (makeResultsPipeAhead) totalCount = rows.length;
+        // After dedup/transaction/multistats/in-memory-stats, totalCount reflects post-processing row count
+        if (dedupPipeAhead || txPipeAhead || multistatsPipeAhead || inMemStatsPipeAhead || lateComputedWheres.length > 0) totalCount = rows.length;
+        // Apply early computed-field where filters (eval/streamstats outputs not from eventstats) in-memory.
+        // Skip when in-memory stats was involved: applyPostProcessing already applied the where
+        // filters before aggregation, and the aggregated rows no longer carry the filter field.
+        const statsHandledComputedWhere = !!aggPipe && inMemStatsPipeAhead;
+        if (earlyComputedWheres.length > 0 && !statsHandledComputedWhere) {
+          rows = rows.filter(r => earlyComputedWheres.every(f => applyInMemoryFilter(r, f)));
+          if (earlyComputedWheres.length > 0) totalCount = rows.length;
+        }
+        // Apply in-memory sort for computed/non-DB fields (e.g. riskScore from risk pipe)
+        if (sortPipe && !sortFieldIsDB && rawSortField) {
+          const sf = rawSortField, asc2 = sortPipe.args.direction === "asc";
+          rows.sort((a, b) => {
+            const av = a[sf], bv = b[sf];
+            if (av === null || av === undefined) return 1;
+            if (bv === null || bv === undefined) return -1;
+            const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+            return asc2 ? diff : -diff;
+          });
+        }
+        // After post-processing (dedup/transaction/computed-where/stats), trim to requested head/tail limit.
+        // Skip trim when skipDbAgg (ioclookup+stats): all rows are needed for post-ioclookup aggregation.
+        // When both head AND tail pipes are present, the sequential head/tail loop below handles both;
+        // only use tail-from-end here when tail is the ONLY slice pipe.
+        if (!skipDbAgg && (dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && rows.length > requestedLimit) {
+          const hasHeadPipe = parsed.pipes.some(p => p.type === "head");
+          const hasTailPipe = parsed.pipes.some(p => p.type === "tail");
+          if (hasTailPipe && !hasHeadPipe) {
+            rows = rows.slice(Math.max(0, rows.length - requestedLimit));
+          } else {
+            rows = rows.slice(0, requestedLimit);
+          }
+        }
         // ioclookup enrichment (async, after main query)
-        const iocPipe = parsed.pipes.find(p => p.type === "ioclookup");
-        if (iocPipe) rows = await applyIOCLookup(rows, iocPipe.args.field, tenantId);
+        if (iocPipeAhead) {
+          rows = await applyIOCLookup(rows, iocPipeAhead.args.field, tenantId);
+          // Apply post-enrichment where filters on virtual IOC fields
+          if (iocVirtualWheres.length > 0) {
+            rows = rows.filter(r => iocVirtualWheres.every(f => applyInMemoryFilter(r, f)));
+            totalCount = rows.length;
+          }
+          // If aggregation was deferred (skipDbAgg), apply in-memory after enrichment
+          const postIocMultistats = preMultistatsPipeAhead && skipDbAgg ? preMultistatsPipeAhead : null;
+          if (skipDbAgg && (aggPipe || postIocMultistats)) {
+            if (postIocMultistats) {
+              // multistats: multiple aggregate functions (e.g. count, avg(X)) by field(s)
+              rows = applyPostProcessing(rows, [postIocMultistats]);
+            } else {
+              // single agg: count/top/rare/stats by field
+              const fn: string = (aggPipe!.args.fn || "count").toLowerCase();
+              const fnField: string | undefined = aggPipe!.args.fnField;
+              const byField = aggPipe!.args.field || (Array.isArray(aggPipe!.args.byFields) ? aggPipe!.args.byFields[0] : null);
+              const aggLabel = fnField ? `${fn}_${fnField}` : "count";
+              if (byField) {
+                const groups = new Map<string, any[]>();
+                for (const r of rows) {
+                  const key = String(r[byField] ?? "__null__");
+                  const arr = groups.get(key) ?? [];
+                  arr.push(r);
+                  groups.set(key, arr);
+                }
+                rows = [...groups.entries()].map(([k, g]) => {
+                  const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+                  let aggVal: number;
+                  switch (fn) {
+                    case "avg":  aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
+                    case "sum":  aggVal = vals.reduce((a, b) => a + b, 0); break;
+                    case "min":  aggVal = vals.length ? Math.min(...vals) : 0; break;
+                    case "max":  aggVal = vals.length ? Math.max(...vals) : 0; break;
+                    default:     aggVal = g.length; break;
+                  }
+                  return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
+                }).sort((a, b) => b[aggLabel] - a[aggLabel]);
+              } else {
+                const allVals = fnField ? rows.map(r => Number(r[fnField] ?? 0)) : [];
+                let aggVal: number;
+                switch (fn) {
+                  case "avg":  aggVal = allVals.length ? allVals.reduce((a, b) => a + b, 0) / allVals.length : 0; break;
+                  case "sum":  aggVal = allVals.reduce((a, b) => a + b, 0); break;
+                  case "min":  aggVal = allVals.length ? Math.min(...allVals) : 0; break;
+                  case "max":  aggVal = allVals.length ? Math.max(...allVals) : 0; break;
+                  default:     aggVal = rows.length; break;
+                }
+                rows = [{ [aggLabel]: aggVal }];
+              }
+            }
+            totalCount = rows.length;
+            rows = rows.slice(0, requestedLimit);
+          } else {
+            rows = rows.slice(0, requestedLimit);
+          }
+        }
+        // In-memory aggregation for skipDbAgg without ioclookup (e.g. bin+top, bin+stats)
+        // applyPostProcessing handles "stats" in-memory, but not top/count/rare.
+        // When skipDbAgg=true and aggPipe is top/count/rare, aggregate here.
+        if (skipDbAgg && aggPipe && !iocPipeAhead && (aggPipe.type === "top" || aggPipe.type === "count" || aggPipe.type === "rare")) {
+          const fn: string = (aggPipe.args.fn || "count").toLowerCase();
+          const fnField: string | undefined = aggPipe.args.fnField;
+          const normalizedByField = aggPipe.args.field || (Array.isArray(aggPipe.args.byFields) ? aggPipe.args.byFields[0] : null);
+          // Use rawField if present (e.g. "cat" normalized to "category") so we read the computed value
+          const byField = (aggPipe.args.rawField && rows.length > 0 && aggPipe.args.rawField in rows[0])
+            ? aggPipe.args.rawField : normalizedByField;
+          const aggLabel = fnField ? `${fn}_${fnField}` : "count";
+          if (byField) {
+            const groups = new Map<string, any[]>();
+            for (const r of rows) {
+              const key = String(r[byField] ?? "__null__");
+              const arr = groups.get(key) ?? [];
+              arr.push(r);
+              groups.set(key, arr);
+            }
+            const isRareSort = aggPipe.type === "rare";
+            rows = [...groups.entries()].map(([k, g]) => {
+              const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+              let aggVal: number;
+              switch (fn) {
+                case "avg": aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
+                case "sum": aggVal = vals.reduce((a, b) => a + b, 0); break;
+                case "min": aggVal = vals.length ? Math.min(...vals) : 0; break;
+                case "max": aggVal = vals.length ? Math.max(...vals) : 0; break;
+                default: aggVal = g.length; break;
+              }
+              return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
+            }).sort((a, b) => isRareSort ? a[aggLabel] - b[aggLabel] : b[aggLabel] - a[aggLabel]);
+          } else {
+            rows = [{ [aggLabel]: rows.length }];
+          }
+          totalCount = rows.length;
+          rows = rows.slice(0, aggPipe.args.n || requestedLimit);
+        }
+        // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
+        for (const pipe of parsed.pipes) {
+          if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
+          else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+        }
         break;
       }
 
@@ -1891,10 +2922,20 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         if (parsed.timeRange?.start) conditions.push(gte(alerts.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(alerts.createdAt, parsed.timeRange.end));
         for (const f of parsed.filters) conditions.push(buildAlertCondition(f));
-        for (const p of parsed.pipes) { if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter)); }
+        for (const p of parsed.pipes) {
+          if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter));
+          else if (p.type === "where_or") {
+            const orGroups = (p.args.orGroups as Filter[][]);
+            const ors = orGroups.map(group => {
+              const andConds = group.map(f => buildAlertCondition(f));
+              return andConds.length === 1 ? andConds[0] : and(...andConds);
+            });
+            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+          }
+        }
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, alerts, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, alerts, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(where);
         totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
@@ -1910,6 +2951,17 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         const conditions: any[] = [eq(offenses.tenantId, tenantId)];
         if (parsed.timeRange?.start) conditions.push(gte(offenses.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(offenses.createdAt, parsed.timeRange.end));
+
+        for (const p of parsed.pipes) {
+          if (p.type === "where_or") {
+            const orGroups = (p.args.orGroups as Filter[][]);
+            const ors = orGroups.map(group => {
+              const andConds = group.map(f => buildCondition(offenses, f));
+              return andConds.length === 1 ? andConds[0] : and(...andConds);
+            });
+            if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+          }
+        }
 
         const allFilters = [
           ...parsed.filters,
@@ -1940,7 +2992,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, offenses, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, offenses, where, aggPipe, t0, parsed.pipes);
 
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(offenses).where(where);
         totalCount = cnt?.count || 0;
@@ -1975,9 +3027,10 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           else if (f.field === "message") conditions.push(ilike(uebaAnomalies.description, `%${escapeLike(f.value)}%`));
           else if (f.field === "type")    conditions.push(ilike(uebaAnomalies.anomalyType, `%${escapeLike(f.value)}%`));
         }
+        applyWhereOr(parsed.pipes, uebaAnomalies, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, uebaAnomalies, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(uebaAnomalies).where(where);
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2006,6 +3059,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, uebaUserProfiles, conditions);
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(uebaUserProfiles.riskScore) : desc(uebaUserProfiles.riskScore);
@@ -2035,9 +3089,10 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, iocEntries, conditions);
         const where = and(...conditions);
-        const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare");
-        if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0);
+        const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
+        if (aggPipe) return await executeAggregation(query, tenantId, iocEntries, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(iocEntries).where(where);
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2062,9 +3117,10 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           else if (f.field === "owner")       conditions.push(ilike(networkAssets.owner, `%${escapeLike(f.value)}%`));
           else if (f.field === "operatingSystem" || f.field === "os") conditions.push(ilike(networkAssets.operatingSystem, `%${escapeLike(f.value)}%`));
         }
+        applyWhereOr(parsed.pipes, networkAssets, conditions);
         const where = and(...conditions);
         const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0);
+        if (aggPipe) return await executeAggregation(query, tenantId, networkAssets, where, aggPipe, t0, parsed.pipes);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(networkAssets).where(where);
         totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
@@ -2107,13 +3163,13 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, correlationRules, conditions);
         const where = and(...conditions);
-        const aggPipe = parsed.pipes.find(p => p.type === "count" || p.type === "top" || p.type === "rare" || p.type === "stats");
-        if (aggPipe) return await executeAggregation(query, tenantId, correlationRules, where, aggPipe, t0);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(where);
         totalCount = cnt?.count || 0;
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
+        const inMemAggPipe = parsed.pipes.find(p => p.type === "stats" || p.type === "count" || p.type === "top" || p.type === "rare");
         const RULE_SORT: Record<string, any> = {
           triggerCount: correlationRules.triggerCount, name: correlationRules.name,
           outputSeverity: correlationRules.outputSeverity, lastTriggered: correlationRules.lastTriggered,
@@ -2121,12 +3177,17 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
         };
         const sortColRef = (sortPipe?.args.field && RULE_SORT[sortPipe.args.field]) || correlationRules.triggerCount;
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(sortColRef) : desc(sortColRef);
+        const fetchLimit = inMemAggPipe ? 10000 : Math.min(headPipe?.args.n || 200, 500);
         rows = await db.select({
           id: correlationRules.id, name: correlationRules.name, ruleType: correlationRules.ruleType,
           outputSeverity: correlationRules.outputSeverity, isEnabled: correlationRules.isEnabled,
           triggerCount: correlationRules.triggerCount, lastTriggered: correlationRules.lastTriggered,
           falsePositiveCount: correlationRules.falsePositiveCount, createdAt: correlationRules.createdAt,
-        }).from(correlationRules).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+          outputCategory: correlationRules.outputCategory,
+          category: correlationRules.outputCategory, // alias for user-facing field name
+          severity: correlationRules.outputSeverity,
+          type: correlationRules.ruleType,
+        }).from(correlationRules).where(where).orderBy(orderCol).limit(fetchLimit);
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -2149,6 +3210,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           }
           else if (f.field === "mfaEnabled") conditions.push(eq(users.mfaEnabled, f.value === "true" || f.value === "1"));
         }
+        applyWhereOr(parsed.pipes, users, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(users).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2183,6 +3245,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
             }
           }
         }
+        applyWhereOr(parsed.pipes, soarPlaybooks, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(soarPlaybooks).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2214,6 +3277,7 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
           else if (f.field === "status")     conditions.push(eq(agents.status, f.value));
           else if (f.field === "type")       conditions.push(eq(agents.type, f.value));
         }
+        applyWhereOr(parsed.pipes, agents, conditions);
         const [cnt] = await db.select({ count: sql<number>`count(*)::int` }).from(agents).where(and(...conditions));
         totalCount = cnt?.count || 0;
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -2263,7 +3327,10 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
     }
 
     const formatPipe = parsed.pipes.find(p => p.type === "format");
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    // Union keys from first 50 rows to capture fields added by extract/rex/eval on non-matching rows
+    const columns = rows.length > 0
+      ? Array.from(new Set(rows.slice(0, 50).flatMap(r => Object.keys(r))))
+      : [];
     const executionMs = Date.now() - t0;
 
     log.info("ExQL executed", {
@@ -2288,19 +3355,322 @@ export async function executeExQL(query: string, tenantId: string): Promise<ExQL
 
 // ── Post-processing pipes ─────────────────────────────────────────────────────
 
-function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
+function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]): any[] {
   let result = rows;
+  // Capture the original row fields at entry so post-eval where only applies to eval-added fields
+  const originalRowFields = rows.length > 0 ? new Set(Object.keys(rows[0])) : new Set<string>();
+  // Build a set of fields referenced by lateWheres so post-eval where doesn't double-apply them
+  const lateWhereFields = lateWheres ? new Set(lateWheres.map(f => f.field)) : new Set<string>();
 
-  // dedup
+  // dedup — only run here if the dedup field already exists in rows (i.e. not computed by eval later)
   const dedupPipe = pipes.find(p => p.type === "dedup");
-  if (dedupPipe) {
+  const applyDedup = (rows: any[]) => {
     const seen = new Set<string>();
-    result = result.filter(r => {
-      const key = String(r[dedupPipe.args.field] ?? "");
+    const dedupFields: string[] = (dedupPipe!.args.fields as string[] | undefined) || [dedupPipe!.args.field];
+    return rows.filter(r => {
+      const key = dedupFields.map(f => String(r[f] ?? "")).join("|");
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
+  };
+  // If an eventstats pipe appears BEFORE dedup in the pipeline, defer dedup until after eventstats runs.
+  const dedupIdx = dedupPipe ? pipes.indexOf(dedupPipe) : -1;
+  const eventstatsBeforeDedup = dedupPipe && pipes.some((p, i) => (p.type as string) === "eventstats" && i < dedupIdx);
+  const dedupFieldExistsNow = dedupPipe && !eventstatsBeforeDedup && (result.length === 0 || dedupPipe.args.field in result[0]);
+  if (dedupPipe && dedupFieldExistsNow) {
+    result = applyDedup(result);
+  }
+
+  // If a stats pipe will aggregate in-memory, pre-apply eval+bin so computed fields exist for grouping.
+  // Only pre-apply eval pipes whose expression references fields that exist in raw rows
+  // (skip eval pipes that reference stats-produced fields like 'count' which don't exist yet).
+  // Track which pipes were pre-applied to skip them in the later eval/bin sections.
+  const preAppliedPipes = new Set<Pipe>();
+  const hasInMemStats = pipes.some(p => p.type === "stats");
+
+  // Hoisted so both the pre-stats block and the mid-pipeline (post-eventstats) block can access them.
+  // evalDeferFields: ALL fields produced by downstream pipes — defer eval at pre-stats stage if referenced.
+  // statsOnlyDeferFields: only stats/multistats output fields — defer at mid-pipeline stage if referenced.
+  const evalDeferFields = new Set<string>();
+  const statsOnlyDeferFields = new Set<string>();
+  for (const p of pipes) {
+    if (p.type === "stats") {
+      const fn = p.args.fn || "count";
+      const fnField = p.args.fnField as string | undefined;
+      const label = p.args.fnAlias || (fnField ? `${fn}_${fnField}` : "count");
+      evalDeferFields.add(label); evalDeferFields.add("count");
+      statsOnlyDeferFields.add(label); statsOnlyDeferFields.add("count");
+    }
+    if ((p.type as string) === "multistats") {
+      const fns = (p.args.fns as Array<{fn: string; field?: string; alias?: string}>) || [];
+      for (const f of fns) {
+        const label = f.alias || (f.field ? `${f.fn}_${f.field}` : f.fn);
+        evalDeferFields.add(label); statsOnlyDeferFields.add(label);
+      }
+    }
+    // Only in evalDeferFields (produced before stats but after pre-apply eval loop):
+    if ((p.type as string) === "eventstats" || (p.type as string) === "streamstats") {
+      if (p.args.as) evalDeferFields.add(p.args.as as string);
+    }
+    if ((p.type as string) === "accum" || (p.type as string) === "delta") {
+      if (p.args.as) evalDeferFields.add(p.args.as as string);
+      if (p.args.field) evalDeferFields.add(`delta_${p.args.field}`);
+    }
+    if ((p.type as string) === "risk") {
+      evalDeferFields.add(p.args.as || "riskScore");
+    }
+  }
+  const evalKnownFns = new Set(["if", "case", "len", "lower", "upper", "trim", "substr", "split",
+    "concat", "concatv", "replace_str", "round", "abs", "pow", "floor", "ceil", "log",
+    "sqrt", "now", "coalesce", "mvcount", "tonumber", "tostring", "strftime", "toepoch",
+    "fromepoch", "to_epoch", "from_epoch", "epoch", "age_hours", "age_days", "true", "false",
+    "null", "and", "or", "not", "in",
+    "isnull", "is_null", "isnotnull", "is_not_null", "isnum", "isstr", "isbool", "isnumber",
+    "cidrmatch", "cidr_match",
+    "urlencode", "urldecode", "base64encode", "base64decode", "md5", "sha1", "sha256",
+    "mod", "min", "max", "random", "log2", "exp", "trunc", "sign",
+    "dateadd", "datediff", "strptime", "date",
+    "mvexpand", "mvindex", "mvjoin", "mvsort", "mvfilter", "mvfind",
+    "typeof", "typeof_str", "match", "like", "exact", "true_fn", "false_fn"]);
+
+  if (hasInMemStats) {
+    // rawFields tracks DB fields + fields added by previously pre-applied evals; updated after each eval.
+    const rawFields = result.length > 0 ? new Set(Object.keys(result[0])) : new Set<string>();
+    for (const pipe of pipes) {
+      if (pipe.type === "eval") {
+        // Only defer eval if it references a field PRODUCED BY stats (doesn't exist until after aggregation).
+        // Unquoted identifiers used as string literals in if() branches (e.g. if(x>5, High, Low)) are
+        // passed through evalExpression correctly — do NOT treat them as missing fields.
+        const exprTokens = String(pipe.args.expression).match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) || [];
+        const referencesStatsOutput = exprTokens.some(t => !evalKnownFns.has(t) && evalDeferFields.has(t));
+        if (referencesStatsOutput) continue; // defer to mid-pipeline or post-stats eval section
+        preAppliedPipes.add(pipe);
+        if (pipe.args.rename) {
+          result = result.map(r => {
+            const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
+            delete out[pipe.args.expression];
+            return out;
+          });
+        } else {
+          result = result.map(r => ({
+            ...r,
+            [pipe.args.name]: evalExpression(pipe.args.expression, r),
+          }));
+        }
+        // Update rawFields so subsequent chained evals see the newly computed field.
+        rawFields.add(pipe.args.name as string);
+      }
+      if ((pipe.type as string) === "bin") {
+        preAppliedPipes.add(pipe);
+        const { field, span, spanUnit, as: asName } = pipe.args;
+        result = result.map(r => {
+          const raw = r[field];
+          if (raw instanceof Date || (typeof raw === "string" && field === "timestamp")) {
+            const epoch = new Date(raw).getTime();
+            if (!isNaN(epoch) && spanUnit) {
+              const bucketMs = Math.floor(epoch / span) * span;
+              return { ...r, [asName]: new Date(bucketMs).toISOString() };
+            }
+          }
+          const val = Number(raw ?? 0);
+          if (!isNaN(val)) {
+            const bin = Math.floor(val / span) * span;
+            return { ...r, [asName]: `${bin}-${bin + span}` };
+          }
+          return { ...r, [asName]: String(raw ?? "") };
+        });
+      }
+      // risk pipe — pre-apply so riskScore exists as a group/agg field and for pre-stats where filters
+      if ((pipe.type as string) === "risk") {
+        preAppliedPipes.add(pipe);
+        const { weights: rawWeights, as: asName } = pipe.args;
+        let weights = (rawWeights && Object.keys(rawWeights).length > 0)
+          ? rawWeights as Record<string, number>
+          : { threatScore: 0.7, aiPriorityScore: 0.3 };
+        result = result.map(r => {
+          let score = 0, totalWeight = 0;
+          for (const [f, w] of Object.entries(weights)) {
+            const val = Number(r[f] ?? 0);
+            if (!isNaN(val)) { score += val * w; totalWeight += w; }
+          }
+          const normalized = totalWeight > 0 ? Math.min(100, Math.round(score / totalWeight)) : 0;
+          return { ...r, [asName]: normalized };
+        });
+      }
+      // Pre-apply extract so extracted fields are available for pre-stats where and stats grouping
+      if (pipe.type === "extract") {
+        preAppliedPipes.add(pipe);
+        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+        const regex = safeRegex(jsPattern);
+        if (regex) {
+          const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+          const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
+          result = result.map(r => {
+            const fieldVal = String(r[pipe.args.field] ?? "");
+            const match = fieldVal.match(regex);
+            if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : { ...r, [pipe.args.as]: null };
+            if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
+            return { ...r, [pipe.args.as]: match[1] ?? null };
+          });
+        }
+      }
+      // Pre-apply rex so extracted fields are available for pre-stats where and stats grouping
+      if (pipe.type === "rex" && !pipe.args.sedMode) {
+        preAppliedPipes.add(pipe);
+        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+        const regex = safeRegex(jsPattern);
+        if (regex) {
+          const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+          const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
+          result = result.map(r => {
+            const fieldVal = String(r[pipe.args.field] ?? "");
+            const match = fieldVal.match(regex);
+            if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : r;
+            if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
+            const extras: any = {};
+            for (let i = 1; i < match.length; i++) extras[`_extracted_${i}`] = match[i] ?? null;
+            return { ...r, ...extras };
+          });
+        }
+      }
+    }
+  }
+
+  // Apply where pipes that reference eval-computed fields (non-DB fields) BEFORE stats aggregation.
+  // Track applied pipes so we don't double-apply them in the post-eval where section.
+  const preAppliedWherePipes = new Set<Pipe>();
+  // Build a set of late-where Filter objects to skip — they reference eventstats-produced fields
+  // and must run AFTER eventstats appends computed fields to each row.
+  const lateWhereFilterSet = new Set<Filter>(lateWheres || []);
+  if (hasInMemStats) {
+    for (const pipe of pipes) {
+      if (pipe.type === "where") {
+        const f = pipe.args as Filter;
+        // Skip if this filter is a lateWhere (its value references a not-yet-computed field)
+        if (lateWhereFilterSet.has(f)) continue;
+        // Use rawField if it exists in rows (for rex/extract-extracted fields with normalized names)
+        const effectiveField = (f.rawField && result.length > 0 && f.rawField in result[0]) ? f.rawField : f.field;
+        // Only apply here if the field exists in the current result rows
+        if (result.length > 0 && effectiveField in result[0]) {
+          result = result.filter(r => applyInMemoryFilter(r, f));
+          preAppliedWherePipes.add(pipe);
+        }
+      }
+    }
+  }
+
+  // Apply eventstats before in-memory stats and lateWheres so computed fields are available for filtering
+  for (const pipe of pipes) {
+    if ((pipe.type as string) === "eventstats" && !preAppliedPipes.has(pipe)) {
+      preAppliedPipes.add(pipe);
+      const { fn, fnField, as: asName, byField } = pipe.args;
+      // Groups map: key → array of non-null numeric values (for numeric fns) or count (for count)
+      const groups = new Map<string, { vals: number[]; total: number }>();
+      for (const r of result) {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        const grp = groups.get(key) ?? { vals: [], total: 0 };
+        grp.total++;
+        if (fnField !== undefined) {
+          const raw = r[fnField];
+          if (raw !== null && raw !== undefined && !isNaN(Number(raw))) grp.vals.push(Number(raw));
+        } else {
+          grp.vals.push(1);
+        }
+        groups.set(key, grp);
+      }
+      const aggByKey = new Map<string, number>();
+      for (const [key, { vals, total }] of groups) {
+        let stat: number;
+        switch (fn) {
+          case "sum":   stat = vals.reduce((a, b) => a + b, 0); break;
+          case "avg":   stat = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
+          case "min":   stat = vals.length ? vals.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
+          case "max":   stat = vals.length ? vals.reduce((a, b) => a > b ? a : b, -Infinity) : 0; break;
+          default:      stat = total; break;
+        }
+        aggByKey.set(key, parseFloat(stat.toFixed(4)));
+      }
+      result = result.map(r => {
+        const key = byField ? String(r[byField] ?? "_") : "_all";
+        return { ...r, [asName]: aggByKey.get(key) ?? 0 };
+      });
+    }
+  }
+  // Apply lateWheres (which reference eventstats-computed fields) BEFORE in-memory stats
+  if (lateWheres && lateWheres.length > 0) {
+    result = result.filter(r => lateWheres!.every(f => applyInMemoryFilter(r, f)));
+  }
+
+  // Mid-pipeline eval: apply evals deferred from the pre-stats block that can now run because
+  // eventstats has added its output fields (global_avg etc.) to all rows. Runs BEFORE in-memory
+  // stats so that `eval above = if(x > global_avg, yes, no)` creates `above` for stats to group by.
+  if (hasInMemStats && result.length > 0) {
+    for (const pipe of pipes) {
+      if (pipe.type === "eval" && !preAppliedPipes.has(pipe)) {
+        const exprTokens = String(pipe.args.expression).match(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g) || [];
+        // Still defer if the expression references a stats-output field (count, avg_X, etc.).
+        // At this point eventstats output fields ARE in rows, so they're no longer in statsOnlyDeferFields.
+        const stillRefersToStats = exprTokens.some(t => !evalKnownFns.has(t) && statsOnlyDeferFields.has(t));
+        if (stillRefersToStats) continue; // defer to post-stats eval section
+        preAppliedPipes.add(pipe);
+        if (pipe.args.rename) {
+          result = result.map(r => {
+            const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
+            delete out[pipe.args.expression];
+            return out;
+          });
+        } else {
+          result = result.map(r => ({ ...r, [pipe.args.name]: evalExpression(pipe.args.expression, r) }));
+        }
+      }
+    }
+  }
+
+  // in-memory stats grouping (for non-SQL sources like users, playbooks, blade:*)
+  const inMemStatsPipe = pipes.find(p => p.type === "stats");
+  if (inMemStatsPipe) {
+    const { fn = "count", fnField, byFields, rawByFields, fnAlias, totalOnly } = inMemStatsPipe.args;
+    const aggLabel = fnAlias || (fnField ? `${fn}_${fnField}` : "count");
+    const computeAgg = (rows: any[]): number => {
+      const vals = rows.map(r => Number(r[fnField] ?? 0));
+      switch (fn) {
+        case "sum":      return vals.reduce((a, b) => a + b, 0);
+        case "avg":      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+        case "max":      return vals.length ? vals.reduce((a, b) => a > b ? a : b, -Infinity) : 0;
+        case "min":      return vals.length ? vals.reduce((a, b) => a < b ? a : b, Infinity) : 0;
+        case "dc": case "distinct": return new Set(rows.map(r => r[fnField])).size;
+        default:         return rows.length;
+      }
+    };
+    if (totalOnly || !byFields?.length) {
+      result = [{ [aggLabel]: parseFloat(computeAgg(result).toFixed(4)) }];
+    } else {
+      // Resolve effective field names: prefer rawByField when it exists in rows (for rex/extract-added fields)
+      const effectiveByFields = byFields.map((f: string, i: number) => {
+        const raw = rawByFields?.[i];
+        return (raw && raw !== f && result.length > 0 && raw in result[0]) ? raw : f;
+      });
+      const groups = new Map<string, any[]>();
+      for (const r of result) {
+        const key = effectiveByFields.map((f: string) => String(r[f] ?? "\x00null\x00")).join("\x01");
+        const arr = groups.get(key) ?? [];
+        arr.push(r);
+        groups.set(key, arr);
+      }
+      const grouped: any[] = [];
+      for (const [key, gRows] of groups) {
+        const keyParts = key.split("\x01");
+        const row: any = {};
+        for (let i = 0; i < effectiveByFields.length; i++) {
+          row[effectiveByFields[i]] = keyParts[i] === "\x00null\x00" ? null : keyParts[i];
+        }
+        row[aggLabel] = parseFloat(computeAgg(gRows).toFixed(4));
+        grouped.push(row);
+      }
+      grouped.sort((a, b) => (b[aggLabel] ?? 0) - (a[aggLabel] ?? 0));
+      result = grouped;
+    }
   }
 
   // sample — random subset
@@ -2310,8 +3680,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   }
 
   // eval / rename — uses full expression evaluator (if()/case()/math/string ops all work)
+  // Skip pipes already applied in the pre-stats section
   for (const pipe of pipes) {
-    if (pipe.type === "eval") {
+    if (pipe.type === "eval" && !preAppliedPipes.has(pipe)) {
       if (pipe.args.rename) {
         result = result.map(r => {
           const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
@@ -2327,13 +3698,52 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     }
   }
 
+  // Post-eval where: apply where/where_or pipes for fields added by post-stats eval (not applied pre-stats).
+  // Only for fields NOT in the original rows (i.e. fields added by eval after stats).
+  // Skip fields handled by lateWheres (those reference eventstats-produced fields).
+  // Example: | stats count by level | eval pct = count * 100 | where pct > 0
+  for (const pipe of pipes) {
+    if (pipe.type === "where" && !preAppliedWherePipes.has(pipe)) {
+      const f = pipe.args as Filter;
+      // Use rawField if set and exists in result (handles rex-extracted fields whose name was normalized)
+      const effectiveField = (f.rawField && result.length > 0 && f.rawField in result[0]) ? f.rawField : f.field;
+      // Skip if this field exists in original rows (handled as DB condition or lateWhere)
+      if (originalRowFields.has(effectiveField) || lateWhereFields.has(effectiveField)) continue;
+      if (result.length > 0 && effectiveField in result[0]) {
+        result = result.filter(r => applyInMemoryFilter(r, f));
+      }
+    } else if (pipe.type === "where_or") {
+      const orGroups = (pipe.args.orGroups as Filter[][]);
+      // Only apply in-memory if any group references a non-original, non-lateWhere field
+      const hasComputedField = orGroups.some(group => group.some(f => {
+        const ef = (f.rawField && result.length > 0 && f.rawField in result[0]) ? f.rawField : f.field;
+        return !originalRowFields.has(ef) && !lateWhereFields.has(ef);
+      }));
+      if (hasComputedField && result.length > 0) {
+        result = result.filter(r => orGroups.some(group =>
+          group.every(f => applyInMemoryFilter(r, f))
+        ));
+      }
+    }
+  }
+
+  // deferred dedup — for fields created by eval that didn't exist before eval ran
+  if (dedupPipe && !dedupFieldExistsNow) {
+    result = applyDedup(result);
+  }
+
   // fillnull
   const fillnullPipe = pipes.find(p => p.type === "fillnull");
   if (fillnullPipe) {
     result = result.map(r => {
       const out = { ...r };
-      for (const key of Object.keys(out)) {
-        if (out[key] === null || out[key] === undefined) out[key] = fillnullPipe.args.value;
+      const targetFields = fillnullPipe.args.fields?.length > 0
+        ? fillnullPipe.args.fields
+        : Object.keys(out);
+      for (const key of targetFields) {
+        if (out[key] === null || out[key] === undefined || out[key] === "") {
+          out[key] = fillnullPipe.args.value;
+        }
       }
       return out;
     });
@@ -2341,14 +3751,55 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
 
   // extract — regex capture group → new field
   for (const pipe of pipes) {
-    if (pipe.type === "extract") {
-      const regex = safeRegex(pipe.args.pattern);
+    if (pipe.type === "extract" && !preAppliedPipes.has(pipe)) {
+      // Convert Python-style named groups (?P<name>...) to JS-style (?<name>...)
+      const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+      const regex = safeRegex(jsPattern);
       if (regex) {
+        const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+        const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
         result = result.map(r => {
           const fieldVal = String(r[pipe.args.field] ?? "");
           const match = fieldVal.match(regex);
-          return { ...r, [pipe.args.as]: match?.[1] ?? null };
+          if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : { ...r, [pipe.args.as]: null };
+          if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
+          return { ...r, [pipe.args.as]: match[1] ?? null };
         });
+      }
+    }
+  }
+
+  // rex — named capture group extraction or sed substitution
+  // Pre-applied in the pre-stats section if stats is present; only run here if not pre-applied.
+  for (const pipe of pipes) {
+    if (pipe.type === "rex" && !preAppliedPipes.has(pipe)) {
+      if (pipe.args.sedMode) {
+        // mode=sed: s/pattern/replacement/flags
+        const sedM = String(pipe.args.pattern).match(/^s\/(.+?)\/(.*)\/([gimsuy]*)$/);
+        if (sedM) {
+          const [, pat, repl, flags] = sedM;
+          const re = safeRegex(pat, flags || 'g');
+          if (re) result = result.map(r => ({ ...r, [pipe.args.field]: String(r[pipe.args.field] ?? "").replace(re, repl) }));
+        }
+      } else {
+        // Support (?P<name>pattern) named groups → convert to JS (?<name>pattern)
+        const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
+        const regex = safeRegex(jsPattern);
+        if (regex) {
+          // Pre-compute named group names to always initialize them (even on non-match)
+          const namedGroups = [...jsPattern.matchAll(/\(\?<(\w+)>/g)].map(m => m[1]);
+          const defaults: Record<string, null> = Object.fromEntries(namedGroups.map(n => [n, null]));
+          result = result.map(r => {
+            const fieldVal = String(r[pipe.args.field] ?? "");
+            const match = fieldVal.match(regex);
+            if (!match) return namedGroups.length > 0 ? { ...r, ...defaults } : r;
+            if (match.groups && Object.keys(match.groups).length > 0) return { ...r, ...defaults, ...match.groups };
+            // Unnamed capture groups: add as _extracted_1, _extracted_2, ...
+            const extras: any = {};
+            for (let i = 1; i < match.length; i++) extras[`_extracted_${i}`] = match[i] ?? null;
+            return { ...r, ...extras };
+          });
+        }
       }
     }
   }
@@ -2393,23 +3844,6 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     });
   }
 
-  // rex — named capture group extraction from a field
-  for (const pipe of pipes) {
-    if (pipe.type === "rex") {
-      // Support (?P<name>pattern) named groups → convert to JS (?<name>pattern)
-      const jsPattern = pipe.args.pattern.replace(/\(\?P</g, "(?<");
-      const regex = safeRegex(jsPattern);
-      if (regex) {
-        result = result.map(r => {
-          const fieldVal = String(r[pipe.args.field] ?? "");
-          const match = fieldVal.match(regex);
-          if (!match?.groups) return r;
-          return { ...r, ...match.groups };
-        });
-      }
-    }
-  }
-
   // streamstats — running statistic per group, added to each row
   for (const pipe of pipes) {
     if ((pipe.type as string) === "streamstats") {
@@ -2435,38 +3869,6 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
           default:      stat = next.count; break;
         }
         return { ...r, [asName]: parseFloat(stat.toFixed(4)) };
-      });
-    }
-  }
-
-  // eventstats — compute aggregate over entire result set, append to every row
-  for (const pipe of pipes) {
-    if ((pipe.type as string) === "eventstats") {
-      const { fn, fnField, as: asName, byField } = pipe.args;
-      // Compute aggregates per group
-      const groups = new Map<string, number[]>();
-      for (const r of result) {
-        const key = byField ? String(r[byField] ?? "_") : "_all";
-        const val = fnField ? (Number(r[fnField]) || 0) : 1;
-        const arr = groups.get(key) ?? [];
-        arr.push(val);
-        groups.set(key, arr);
-      }
-      const aggByKey = new Map<string, number>();
-      for (const [key, vals] of groups) {
-        let stat: number;
-        switch (fn) {
-          case "sum":   stat = vals.reduce((a, b) => a + b, 0); break;
-          case "avg":   stat = vals.reduce((a, b) => a + b, 0) / vals.length; break;
-          case "min":   stat = Math.min(...vals); break;
-          case "max":   stat = Math.max(...vals); break;
-          default:      stat = vals.length; break;
-        }
-        aggByKey.set(key, parseFloat(stat.toFixed(4)));
-      }
-      result = result.map(r => {
-        const key = byField ? String(r[byField] ?? "_") : "_all";
-        return { ...r, [asName]: aggByKey.get(key) ?? 0 };
       });
     }
   }
@@ -2514,14 +3916,27 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     result = [...result, totals];
   }
 
-  // bin/bucket — bucket numeric field into equal-width bins
+  // bin/bucket — bucket numeric field into equal-width bins (skip if pre-applied before stats)
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "bin") {
-      const { field, span, as: asName } = pipe.args;
+    if ((pipe.type as string) === "bin" && !preAppliedPipes.has(pipe)) {
+      const { field, span, spanUnit, as: asName } = pipe.args;
       result = result.map(r => {
-        const val = Number(r[field] ?? 0);
-        const bin = Math.floor(val / span) * span;
-        return { ...r, [asName]: `${bin}-${bin + span}` };
+        const raw = r[field];
+        // Timestamp fields: bucket into time intervals, return ISO string bucket start
+        if (raw instanceof Date || (typeof raw === "string" && field === "timestamp")) {
+          const epoch = new Date(raw).getTime();
+          if (!isNaN(epoch) && spanUnit) {
+            const bucketMs = Math.floor(epoch / span) * span;
+            return { ...r, [asName]: new Date(bucketMs).toISOString() };
+          }
+        }
+        // Numeric fields: bucket into numeric ranges
+        const val = Number(raw ?? 0);
+        if (!isNaN(val)) {
+          const bin = Math.floor(val / span) * span;
+          return { ...r, [asName]: `${bin}-${bin + span}` };
+        }
+        return { ...r, [asName]: String(raw ?? "") };
       });
     }
   }
@@ -2614,17 +4029,21 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     }
   }
 
-  // risk — compute weighted risk score from multiple numeric fields
+  // risk — compute weighted risk score from multiple numeric fields (skip if pre-applied)
   for (const pipe of pipes) {
-    if ((pipe.type as string) === "risk") {
-      const { weights, as: asName } = pipe.args;
+    if ((pipe.type as string) === "risk" && !preAppliedPipes.has(pipe)) {
+      const { weights: rawWeights, as: asName } = pipe.args;
+      let weights = rawWeights as Record<string, number>;
+      // Default weights when none specified: use available numeric security fields
+      if (Object.keys(weights).length === 0) {
+        weights = { threatScore: 0.7, aiPriorityScore: 0.3 };
+      }
       result = result.map(r => {
         let score = 0;
         let totalWeight = 0;
-        for (const [f, w] of Object.entries(weights as Record<string, number>)) {
+        for (const [f, w] of Object.entries(weights)) {
           const val = Number(r[f] ?? 0);
-          score += val * w;
-          totalWeight += w;
+          if (!isNaN(val)) { score += val * w; totalWeight += w; }
         }
         const normalized = totalWeight > 0 ? Math.min(100, Math.round(score / totalWeight)) : 0;
         return { ...r, [asName]: normalized };
@@ -2715,13 +4134,22 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
   // Syntax: makeresults count=10
   const makeResultsPipe = pipes.find(p => (p.type as string) === "makeresults");
   if (makeResultsPipe) {
-    const n = Math.min(Math.max(1, makeResultsPipe.args.count ?? 5), 1000);
-    result = Array.from({ length: n }, (_, i) => ({
-      _row: i + 1,
-      timestamp: new Date(Date.now() - i * 60000).toISOString(),
-      source: "makeresults",
-      message: `Synthetic row ${i + 1}`,
-    }));
+    const n = Math.min(Math.max(0, makeResultsPipe.args.count ?? 5), 1000);
+    result = Array.from({ length: n }, (_, i) => {
+      const ts = new Date(Date.now() - i * 60000).toISOString();
+      return {
+        id: `makeresults-${i + 1}`,
+        _row: i + 1,
+        _time: ts,
+        timestamp: ts,
+        source: "makeresults",
+        level: "info",
+        message: `Synthetic row ${i + 1}`,
+      };
+    });
+    // Apply all downstream pipes on synthetic rows
+    const syntheticPipes = pipes.filter(p => (p.type as string) !== "makeresults");
+    if (syntheticPipes.length > 0) result = applyPostProcessing(result, syntheticPipes);
   }
 
   // multisort — sort by multiple fields
@@ -2767,15 +4195,35 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
     result = [];
     for (const { keys, vals } of groupMap.values()) {
       const row: any = { ...keys };
-      for (const { fn, as: alias } of fns) {
+      for (const { fn, field, as: alias } of fns) {
         const arr = vals[alias] ?? [];
+        const sorted = fn.startsWith("p") || fn === "median" ? [...arr].sort((a, b) => a - b) : arr;
         switch (fn) {
-          case "count": row[alias] = arr.length; break;
-          case "sum":   row[alias] = arr.reduce((a, b) => a + b, 0); break;
-          case "avg":   row[alias] = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0; break;
-          case "min":   row[alias] = arr.length ? Math.min(...arr) : 0; break;
-          case "max":   row[alias] = arr.length ? Math.max(...arr) : 0; break;
-          default:      row[alias] = arr.length;
+          case "count":   row[alias] = arr.length; break;
+          case "sum":     row[alias] = arr.reduce((a, b) => a + b, 0); break;
+          case "avg": case "mean": row[alias] = arr.length ? parseFloat((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(4)) : 0; break;
+          case "min":     row[alias] = arr.length ? arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
+          case "max":     row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) : 0; break;
+          case "p50": case "median": row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.50)] : 0; break;
+          case "p75":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.75)] : 0; break;
+          case "p90":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.90)] : 0; break;
+          case "p95":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0; break;
+          case "p99":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.99)] : 0; break;
+          case "dc": case "distinct": row[alias] = new Set(arr).size; break;
+          case "stddev": case "std": {
+            if (!arr.length) { row[alias] = 0; break; }
+            const mean = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
+            row[alias] = parseFloat(Math.sqrt(arr.reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / arr.length).toFixed(4));
+            break;
+          }
+          case "variance": {
+            if (!arr.length) { row[alias] = 0; break; }
+            const mean2 = arr.reduce((a: number, b: number) => a + b, 0) / arr.length;
+            row[alias] = parseFloat((arr.reduce((a: number, b: number) => a + (b - mean2) ** 2, 0) / arr.length).toFixed(4));
+            break;
+          }
+          case "range":   row[alias] = arr.length ? arr.reduce((a, b) => a > b ? a : b, -Infinity) - arr.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
+          default:        row[alias] = arr.length;
         }
       }
       result.push(row);
@@ -2827,6 +4275,37 @@ function applyPostProcessing(rows: any[], pipes: Pipe[]): any[] {
         }
       }
       result = matched;
+    }
+  }
+
+  // Post-transform where: apply any where/where_or pipes for fields added by rex/extract/streamstats/join
+  // that were not applied in the pre-stats or post-eval-where sections.
+  // Runs last to catch fields created by transforms that execute after the post-eval-where section.
+  if (result.length > 0) {
+    const transformedFields = new Set(Object.keys(result[0]));
+    for (const pipe of pipes) {
+      if (pipe.type === "where" && !preAppliedWherePipes.has(pipe)) {
+        const f = pipe.args as Filter;
+        // Use rawField if set and exists in result (handles rex-extracted fields whose name was normalized)
+        const effectiveField = (f.rawField && transformedFields.has(f.rawField)) ? f.rawField : f.field;
+        // Only apply here if field is NOT in originalRowFields (not a DB field)
+        // AND NOT already handled by lateWheres
+        // AND the effective field EXISTS in the transformed result
+        if (!originalRowFields.has(effectiveField) && !lateWhereFields.has(effectiveField) && transformedFields.has(effectiveField)) {
+          result = result.filter(r => applyInMemoryFilter(r, f));
+        }
+      } else if (pipe.type === "where_or") {
+        const orGroups = (pipe.args.orGroups as Filter[][]);
+        const hasTransformedField = orGroups.some(group => group.some(f => {
+          const ef = (f.rawField && transformedFields.has(f.rawField)) ? f.rawField : f.field;
+          return !originalRowFields.has(ef) && !lateWhereFields.has(ef) && transformedFields.has(ef);
+        }));
+        if (hasTransformedField) {
+          result = result.filter(r => orGroups.some(group =>
+            group.every(f => applyInMemoryFilter(r, f))
+          ));
+        }
+      }
     }
   }
 
@@ -2982,9 +4461,12 @@ class ExprParser {
     let left = this.parseConcat(row);
     const op = this.peek();
     const opL = op?.toLowerCase();
-    if (op && ['=','==','!=','<','>','<=','>=','like','matches','in'].includes(opL ?? op)) {
+    if (op && ['=','==','!=','<','>','<=','>=','like','matches','in',
+               'contains','not_contains','startswith','endswith','not_in'].includes(opL ?? op)) {
       this.consume();
       const right = this.parseConcat(row);
+      const l = String(left ?? '').toLowerCase();
+      const r = String(right ?? '').toLowerCase();
       switch (opL ?? op) {
         case '=': case '==': return String(left ?? '') === String(right ?? '') || left == right;
         case '!=': return String(left ?? '') !== String(right ?? '') && left != right;
@@ -3000,9 +4482,17 @@ class ExprParser {
           return safeRegex(String(right), 'i')?.test(String(left ?? '')) ?? false;
         }
         case 'in': {
-          if (Array.isArray(right)) return right.some(r => String(r) === String(left ?? ''));
+          if (Array.isArray(right)) return right.some(rv => String(rv) === String(left ?? ''));
           return false;
         }
+        case 'not_in': {
+          if (Array.isArray(right)) return !right.some(rv => String(rv) === String(left ?? ''));
+          return true;
+        }
+        case 'contains':     return l.includes(r);
+        case 'not_contains': return !l.includes(r);
+        case 'startswith':   return l.startsWith(r);
+        case 'endswith':     return l.endsWith(r);
         default: return left == right;
       }
     }
@@ -3025,11 +4515,17 @@ class ExprParser {
     while (this.peek() === '+' || this.peek() === '-') {
       const op = this.consume()!;
       const right = this.parseMulDiv(row);
-      if (typeof left === 'string' || typeof right === 'string') {
-        left = op === '+' ? String(left ?? '') + String(right ?? '') : left;
+      // If both are numeric (or numeric strings), use arithmetic; + on strings concatenates
+      const lNum = Number(left), rNum = Number(right);
+      const bothNumeric = !isNaN(lNum) && left !== '' && left !== null
+                       && !isNaN(rNum) && right !== '' && right !== null;
+      if (bothNumeric) {
+        left = op === '+' ? lNum + rNum : lNum - rNum;
+      } else if (op === '+') {
+        left = String(left ?? '') + String(right ?? '');
       } else {
-        left = op === '+' ? (Number(left) || 0) + (Number(right) || 0)
-                          : (Number(left) || 0) - (Number(right) || 0);
+        // subtraction from non-numeric string: attempt numeric coercion
+        left = (Number(left) || 0) - (Number(right) || 0);
       }
     }
     return left;
@@ -3103,10 +4599,14 @@ class ExprParser {
     if (tl === 'false') { this.consume(); return false; }
     if (tl === 'null')  { this.consume(); return null; }
 
-    // Field reference
+    // Field reference — if field doesn't exist in row, treat identifier as string literal
+    // (SPL-like behavior: unquoted values in comparisons work without quotes)
     this.consume();
     const normalized = normalizeField(t);
-    return row[normalized] !== undefined ? row[normalized] : row[t];
+    if (row[normalized] !== undefined) return row[normalized];
+    if (row[t] !== undefined) return row[t];
+    // Identifier not found as field — return as string literal (e.g. level=error)
+    return t;
   }
 }
 
@@ -3300,11 +4800,11 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
     // ── Time functions ────────────────────────────────────────────────────────
     case 'now':           return new Date().toISOString();
     case 'now_epoch':     return Math.floor(Date.now() / 1000);
-    case 'toepoch': {
+    case 'toepoch': case 'to_epoch': case 'epoch': {
       const d = new Date(args[0]);
       return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
     }
-    case 'fromepoch': {
+    case 'fromepoch': case 'from_epoch': case 'from_unix': {
       const d = new Date((Number(args[0]) || 0) * 1000);
       return isNaN(d.getTime()) ? null : d.toISOString();
     }
@@ -3325,16 +4825,23 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
       return isNaN(ts.getTime()) ? null : Math.round((Date.now() - ts.getTime()) / 86400000);
     }
     case 'strftime': {
-      const d = args[1] ? new Date(args[1]) : new Date();
+      // Convention: strftime(timestamp_field, format_string)
+      // args[0] = date value, args[1] = format string (e.g. "%Y-%m-%d")
+      const d = args[0] ? new Date(args[0]) : new Date();
       if (isNaN(d.getTime())) return null;
+      const fmt = args[1] != null ? String(args[1]) : '%Y-%m-%d';
       // Simple subset of strftime
-      return String(args[0] ?? '%Y-%m-%d')
+      return fmt
         .replace('%Y', String(d.getUTCFullYear()))
+        .replace('%y', String(d.getUTCFullYear()).slice(-2))
         .replace('%m', String(d.getUTCMonth() + 1).padStart(2, '0'))
         .replace('%d', String(d.getUTCDate()).padStart(2, '0'))
         .replace('%H', String(d.getUTCHours()).padStart(2, '0'))
         .replace('%M', String(d.getUTCMinutes()).padStart(2, '0'))
         .replace('%S', String(d.getUTCSeconds()).padStart(2, '0'))
+        .replace('%w', String(d.getUTCDay()))
+        .replace('%W', String(Math.floor((d.getUTCDate() + new Date(d.getUTCFullYear(), d.getUTCMonth(), 1).getUTCDay()) / 7)))
+        .replace('%j', String(Math.ceil((d.getTime() - new Date(d.getUTCFullYear(), 0, 0).getTime()) / 86400000)))
         .replace('%s', String(Math.floor(d.getTime() / 1000)));
     }
     case 'dateadd': {
@@ -3411,9 +4918,81 @@ function ipv4ToInt(ip: string): number {
 
 // ── IOC Lookup Enrichment ─────────────────────────────────────────────────────
 
+// Fields synthesized by ioclookup enrichment — never exist as DB columns
+const IOC_VIRTUAL_FIELDS = new Set(["ioc_match", "ioc_threat_level", "ioc_type", "ioc_confidence", "ioc_source"]);
+
+// Apply a single Filter condition against an in-memory row (post-enrichment filtering)
+function applyInMemoryFilter(row: any, f: Filter): boolean {
+  // Prefer rawField when it exists in row (handles rex/extract-extracted fields whose name was normalized)
+  const effectiveField = (f.rawField && f.rawField in row) ? f.rawField : f.field;
+  const rawVal = row[effectiveField];
+  const rowStr = rawVal === null || rawVal === undefined ? "" : String(rawVal);
+  // If the value is a field name that exists in the row, use that row value (field-vs-field comparison)
+  const resolvedValue = (f.value in row) ? row[f.value] : f.value;
+  const cmpStr = String(resolvedValue ?? f.value ?? "");
+  switch (f.operator) {
+    case "=": {
+      // Null comparison: field = null → rawVal is null/undefined
+      if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal === null || rawVal === undefined;
+      // Handle boolean comparison: ioc_match = true/false
+      if (cmpStr.toLowerCase() === "true")  return rawVal === true || rawVal === "true" || rawVal === 1;
+      if (cmpStr.toLowerCase() === "false") return rawVal === false || rawVal === "false" || rawVal === 0 || rawVal === null || rawVal === undefined;
+      return rowStr.toLowerCase() === cmpStr.toLowerCase();
+    }
+    case "!=": {
+      // Null comparison: field != null → rawVal is not null/undefined
+      if (f.value === null || cmpStr.toLowerCase() === "null") return rawVal !== null && rawVal !== undefined;
+      if (cmpStr.toLowerCase() === "true")  return rawVal !== true && rawVal !== "true" && rawVal !== 1;
+      if (cmpStr.toLowerCase() === "false") return rawVal === true || rawVal === "true" || rawVal === 1;
+      return rowStr.toLowerCase() !== cmpStr.toLowerCase();
+    }
+    case ">":            return Number(rawVal) > Number(resolvedValue);
+    case "<":            return Number(rawVal) < Number(resolvedValue);
+    case ">=":           return Number(rawVal) >= Number(resolvedValue);
+    case "<=":           return Number(rawVal) <= Number(resolvedValue);
+    case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
+    case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
+    case "ilike": {
+      // SQL ILIKE pattern with % and _ wildcards, case-insensitive
+      const ilikeRe = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+      return ilikeRe.test(rowStr.toLowerCase());
+    }
+    case "not_ilike": {
+      const notIlikeRe = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+      return !notIlikeRe.test(rowStr.toLowerCase());
+    }
+    case "starts_with":
+    case "startswith":   return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
+    case "ends_with":
+    case "endswith":     return rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
+    case "is_null":      return rawVal === null || rawVal === undefined;
+    case "is_not_null":  return rawVal !== null && rawVal !== undefined;
+    case "between": {
+      const n = Number(rawVal), lo = Number(f.value), hi = Number(f.value2 ?? f.value);
+      return !isNaN(n) && !isNaN(lo) && !isNaN(hi) && n >= lo && n <= hi;
+    }
+    case "in": {
+      const raw3 = cmpStr.replace(/^[\[(]|[\])]$/g, "");
+      const inVals = raw3.split(",").map(s => s.trim().replace(/^["']|["']$/g, "").toLowerCase());
+      return inVals.includes(rowStr.toLowerCase());
+    }
+    case "not_in": {
+      const raw4 = cmpStr.replace(/^[\[(]|[\])]$/g, "");
+      const notInVals = raw4.split(",").map(s => s.trim().replace(/^["']|["']$/g, "").toLowerCase());
+      return !notInVals.includes(rowStr.toLowerCase());
+    }
+    case "regex": {
+      try { return new RegExp(f.value, "i").test(rowStr); } catch { return false; }
+    }
+    default:             return true; // unknown operator — pass through
+  }
+}
+
 async function applyIOCLookup(rows: any[], field: string, tenantId: string): Promise<any[]> {
   const values = [...new Set(rows.map(r => r[field]).filter(Boolean).map(String))].slice(0, 500);
-  if (values.length === 0) return rows;
+  if (values.length === 0) {
+    return rows.map(r => ({ ...r, ioc_match: false, ioc_threat_level: null, ioc_type: null, ioc_confidence: null, ioc_source: null }));
+  }
   try {
     const matches: Array<{ value: string; threatLevel: string | null; type: string | null; confidence: number | null; source: string | null }> = await db.select({
       value: iocEntries.value,
@@ -3446,25 +5025,149 @@ async function applyIOCLookup(rows: any[], field: string, tenantId: string): Pro
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+// Apply where_or pipes to conditions using generic buildCondition
+function applyWhereOr(pipes: Pipe[], table: any, conditions: any[]): void {
+  for (const p of pipes) {
+    if (p.type === "where_or") {
+      const orGroups = (p.args.orGroups as Filter[][]);
+      const ors = orGroups.map(group => {
+        const andConds = group.map(f => buildCondition(table, f));
+        return andConds.length === 1 ? andConds[0] : and(...andConds);
+      });
+      if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
+    }
+  }
+}
+
 function buildCondition(table: any, filter: Filter): any {
+  // mitreTechnique is not a DB column — search in message field
+  if (filter.field === "mitreTechnique") {
+    return ilike(table.message, `%${escapeLike(filter.value)}%`);
+  }
+
   const validField = safeField(filter.field);
+
+  // JSONB normalized_payload path: np.process.name → normalized_payload #>> '{process,name}'
+  if (validField.startsWith("np.")) {
+    const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
+    const jsonExpr = sql.raw(`normalized_payload #>> '${jsonPath}'`);
+    switch (filter.operator) {
+      case "=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
+        return sql`${jsonExpr} ILIKE ${filter.value}`;
+      case "!=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
+        return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+      case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
+      case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
+      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
+      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
+      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
+      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case "is_null":     return sql`${jsonExpr} IS NULL`;
+      case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
+      case "regex": {
+        try { new RegExp(filter.value); } catch { return sql`1=0`; }
+        return sql`${jsonExpr} ~* ${filter.value}`;
+      }
+      default: return sql`${jsonExpr} ILIKE ${filter.value}`;
+    }
+  }
+
+  // JSONB raw_payload path: rp.field → raw_payload #>> '{field}'
+  if (validField.startsWith("rp.")) {
+    const jsonPath = `{${validField.slice(3).replace(/\./g, ",")}}`;
+    const jsonExpr = sql.raw(`raw_payload #>> '${jsonPath}'`);
+    switch (filter.operator) {
+      case "=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NULL`;
+        return sql`${jsonExpr} ILIKE ${filter.value}`;
+      case "!=":
+        if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
+        return sql`${jsonExpr} NOT ILIKE ${filter.value}`;
+      case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "starts_with":
+      case "startswith":  return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
+      case "ends_with":
+      case "endswith":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
+      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
+      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
+      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
+      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case "is_null":     return sql`${jsonExpr} IS NULL`;
+      case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
+      case "regex": {
+        try { new RegExp(filter.value); } catch { return sql`1=0`; }
+        return sql`${jsonExpr} ~* ${filter.value}`;
+      }
+      default: return sql`${jsonExpr} ILIKE ${filter.value}`;
+    }
+  }
+
   const col = table[validField] || sql.raw(`"${validField}"`);
+  // Timestamp columns cannot be cast to ::numeric directly — use EXTRACT(EPOCH FROM …) for numeric comparisons
+  const TIMESTAMP_FIELDS = new Set(["timestamp", "createdAt", "created_at", "updatedAt", "updated_at", "aiTriagedAt", "ai_triaged_at", "lastLoginAt", "last_login_at", "lockedUntil", "locked_until"]);
+  const isTimestampField = TIMESTAMP_FIELDS.has(validField) || TIMESTAMP_FIELDS.has(filter.field);
+  // Boolean columns need explicit casting to avoid string comparison against boolean column
+  const BOOLEAN_FIELDS = new Set(["isSecurityRelevant", "isActive", "isEnabled"]);
+  const isBoolField = BOOLEAN_FIELDS.has(validField);
   switch (filter.operator) {
-    case "=":          return eq(col, filter.value);
-    case "!=":         return ne(col, filter.value);
-    case ">":          return sql`${col} > ${filter.value}`;
-    case "<":          return sql`${col} < ${filter.value}`;
-    case ">=":         return sql`${col} >= ${filter.value}`;
-    case "<=":         return sql`${col} <= ${filter.value}`;
+    case "=":
+      if (filter.value === null || filter.value === "null") return sql`${col} IS NULL`;
+      if (isBoolField) return sql`${col} = ${filter.value.toLowerCase() === "true"}`;
+      return eq(col, filter.value);
+    case "!=":
+      if (filter.value === null || filter.value === "null") return sql`${col} IS NOT NULL`;
+      if (isBoolField) return sql`${col} != ${filter.value.toLowerCase() === "true"}`;
+      return ne(col, filter.value);
+    // For numeric DB columns (threatScore, port, etc.) cast to ::numeric to support decimal literals.
+    // For text/varchar columns with non-numeric values, use plain text comparison instead.
+    // Timestamp columns use EXTRACT(EPOCH FROM …) for numeric comparisons.
+    case ">": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) > ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric > ${filter.value}::numeric` : sql`${col} > ${filter.value}`;
+    }
+    case "<": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) < ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric < ${filter.value}::numeric` : sql`${col} < ${filter.value}`;
+    }
+    case ">=": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) >= ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric >= ${filter.value}::numeric` : sql`${col} >= ${filter.value}`;
+    }
+    case "<=": {
+      if (isTimestampField) return sql`EXTRACT(EPOCH FROM ${col}) <= ${filter.value}::numeric`;
+      const isNum = !isNaN(Number(filter.value)) && filter.value !== "";
+      return isNum ? sql`${col}::numeric <= ${filter.value}::numeric` : sql`${col} <= ${filter.value}`;
+    }
     case "contains":   return ilike(col, `%${escapeLike(filter.value)}%`);
     case "not_contains": return not(ilike(col, `%${escapeLike(filter.value)}%`));
-    case "starts_with": return ilike(col, `${escapeLike(filter.value)}%`);
-    case "ends_with":   return ilike(col, `%${escapeLike(filter.value)}`);
+    // ilike/like: user supplies the full pattern (may include % wildcards themselves)
+    case "ilike":      return sql`${col} ILIKE ${filter.value}`;
+    case "not_ilike":  return sql`${col} NOT ILIKE ${filter.value}`;
+    case "or_contains": {
+      const ocTerms = filter.value.split(",").map(t => t.trim()).filter(Boolean);
+      if (ocTerms.length === 0) return sql`1=1`;
+      return ocTerms.length === 1 ? ilike(col, `%${escapeLike(ocTerms[0])}%`) : or(...ocTerms.map(t => ilike(col, `%${escapeLike(t)}%`)));
+    }
+    case "starts_with":
+    case "startswith":  return ilike(col, `${escapeLike(filter.value)}%`);
+    case "ends_with":
+    case "endswith":    return ilike(col, `%${escapeLike(filter.value)}`);
     case "is_null":     return sql`${col} IS NULL`;
     case "is_not_null": return sql`${col} IS NOT NULL`;
     case "between": {
       const v2 = filter.value2 ?? filter.value;
-      return sql`${col} BETWEEN ${filter.value} AND ${v2}`;
+      const n1 = Number(filter.value), n2 = Number(v2);
+      // Cast to numeric to handle float comparisons against integer columns
+      if (!isNaN(n1) && !isNaN(n2)) return sql`${col}::numeric >= ${n1} AND ${col}::numeric <= ${n2}`;
+      return sql`${col}::numeric >= ${filter.value} AND ${col}::numeric <= ${v2}`;
     }
     case "regex": {
       try { new RegExp(filter.value); } catch { return sql`1=0`; }
@@ -3475,10 +5178,37 @@ function buildCondition(table: any, filter: Filter): any {
       return sql`NOT (${col} ~* ${filter.value})`;
     }
     case "in": {
-      const sep = filter.value.includes("|") ? "|" : ",";
-      const terms = filter.value.split(sep).map(t => t.trim()).filter(Boolean);
+      // Strip surrounding brackets from [a,b,c] or (a,b,c) syntax
+      const raw = filter.value.replace(/^[\[(]|[\])]$/g, "").trim();
+      const sep = raw.includes("|") ? "|" : ",";
+      const terms = raw.split(sep).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       if (terms.length === 0) return sql`1=1`;
-      return or(...terms.map(term => ilike(col, `%${escapeLike(term)}%`)));
+      // If all terms are numeric, use exact integer IN list (avoids ILIKE on numeric columns)
+      const nums = terms.map(Number);
+      if (nums.every(n => !isNaN(n) && isFinite(n))) {
+        return inArray(col as any, nums);
+      }
+      // String IN: use exact equality OR (safer than ILIKE for enum-like fields)
+      return or(...terms.map(term => eq(col, term)));
+    }
+    case "not_in": {
+      const raw2 = filter.value.replace(/^[\[(]|[\])]$/g, "").trim();
+      const sep2 = raw2.includes("|") ? "|" : ",";
+      const terms2 = raw2.split(sep2).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+      if (terms2.length === 0) return sql`1=1`;
+      const nums2 = terms2.map(Number);
+      if (nums2.every(n => !isNaN(n) && isFinite(n))) {
+        return not(inArray(col as any, nums2));
+      }
+      return and(...terms2.map(term => ne(col, term)));
+    }
+    case "in_numeric": {
+      // Exact numeric IN list — for port/numeric fields with OR
+      const vals = filter.value.split(",").map(t => t.trim()).filter(Boolean);
+      if (vals.length === 0) return sql`1=1`;
+      const nums = vals.map(v => Number(v)).filter(n => !isNaN(n));
+      if (nums.length === 0) return sql`1=1`;
+      return inArray(col as any, nums);
     }
     default: return eq(col, filter.value);
   }
@@ -3494,85 +5224,248 @@ function buildAlertCondition(filter: Filter): any {
   return sql`1=1`;
 }
 
+// Build a raw SQL fragment for a field that may be a JSONB path (np.* / rp.*)
+function fieldSqlExpr(field: string): string {
+  if (field.startsWith("np.")) {
+    const jsonPath = `{${field.slice(3).replace(/\./g, ",")}}`;
+    return `normalized_payload #>> '${jsonPath}'`;
+  }
+  if (field.startsWith("rp.")) {
+    const jsonPath = `{${field.slice(3).replace(/\./g, ",")}}`;
+    return `raw_payload #>> '${jsonPath}'`;
+  }
+  return `"${dbColName(field)}"`;
+}
+
 async function executeAggregation(
   query: string, tenantId: string, table: any, where: any, pipe: Pipe, t0: number,
+  allPipes?: Pipe[],
 ): Promise<ExQLResult> {
-  const groupField = safeField(pipe.args.field || "source", "source");
-  const groupDbCol = dbColName(groupField);
+  // stats/count without by field → single-row aggregate across all matched rows
+  if (pipe.args.totalOnly) {
+    const fn2: string = (pipe.args.fn || "count").toLowerCase();
+    // Only use fnField if it's a real DB field — eval-computed fields (e.g. "risk") are not DB columns
+    const rawFnField = pipe.args.fnField;
+    const isDbField = rawFnField && ALLOWED_EXQL_FIELDS.has(rawFnField) && SECURITY_LOG_DB_FIELDS.has(rawFnField);
+    const fld = isDbField ? safeField(rawFnField, "source") : null;
+    const fldSql = fld ? fieldSqlExpr(fld) : null;
+    const alias = pipe.args.fnAlias || (rawFnField ? `${fn2}_${rawFnField}` : "count");
+    let aggExpr2: any;
+    switch (fn2) {
+      case "avg":      aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
+      case "sum":      aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)})::bigint` : sql<number>`0`; break;
+      case "min":      aggExpr2 = fldSql ? sql`min(${sql.raw(fldSql)})` : sql`null`; break;
+      case "max":      aggExpr2 = fldSql ? sql`max(${sql.raw(fldSql)})` : sql`null`; break;
+      case "dc":
+      case "distinct_count":
+      case "distinct": aggExpr2 = fldSql ? sql<number>`count(distinct ${sql.raw(fldSql)})::int` : sql<number>`count(*)::int`; break;
+      case "p50":
+      case "median":   aggExpr2 = fldSql ? sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "p90":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "p95":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "p99":      aggExpr2 = fldSql ? sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "mean":     aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
+      case "stddev":   aggExpr2 = fldSql ? sql<number>`stddev_pop(${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "variance": aggExpr2 = fldSql ? sql<number>`var_pop(${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`; break;
+      case "range":    aggExpr2 = fldSql ? sql<number>`(max(${sql.raw(fldSql)}::numeric) - min(${sql.raw(fldSql)}::numeric))::numeric(10,2)` : sql`null`; break;
+      case "sumsq":    aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)}::numeric * ${sql.raw(fldSql)}::numeric)` : sql`null`; break;
+      case "mode":     aggExpr2 = fldSql ? sql<string>`mode() within group (order by ${sql.raw(fldSql)})` : sql`null`; break;
+      case "values":   aggExpr2 = fldSql ? sql<string>`array_to_string(array_agg(distinct ${sql.raw(fldSql)}), ',')` : sql`null`; break;
+      case "list":     aggExpr2 = fldSql ? sql<string>`array_to_string(array_agg(${sql.raw(fldSql)}), ',')` : sql`null`; break;
+      case "first":    aggExpr2 = fldSql ? sql<string>`(array_agg(${sql.raw(fldSql)} ORDER BY ctid ASC))[1]` : sql`null`; break;
+      case "last":     aggExpr2 = fldSql ? sql<string>`(array_agg(${sql.raw(fldSql)} ORDER BY ctid DESC))[1]` : sql`null`; break;
+      default:         aggExpr2 = sql<number>`count(*)::int`; break;
+    }
+    const [result] = await db.select({ value: aggExpr2 }).from(table).where(where);
+    const val = result?.value ?? 0;
+    let totalOnlyRows: any[] = [{ [alias]: val }];
+    if (allPipes) {
+      const postPipes = allPipes.filter(p =>
+        ["eval", "rename", "replace", "coalesce", "addtotals", "fillnull", "transpose", "format", "table", "fields"].includes(p.type as string)
+      );
+      if (postPipes.length > 0) totalOnlyRows = applyPostProcessing(totalOnlyRows, postPipes);
+    }
+    return { success: true, query, rows: totalOnlyRows, totalCount: totalOnlyRows.length, executionMs: Date.now() - t0, columns: totalOnlyRows.length > 0 ? Object.keys(totalOnlyRows[0]) : [alias] };
+  }
+  // Support multi-field GROUP BY: parse byFields array (from parser) or fall back to single field
+  const rawByFields: string[] = Array.isArray(pipe.args.byFields) && pipe.args.byFields.length > 0
+    ? pipe.args.byFields
+    : [pipe.args.field || "source"];
+  const groupFields = rawByFields.map(f => safeField(f, "source"));
+  const groupField = groupFields[0];
+  const groupSql = groupFields.map(f => fieldSqlExpr(f)).join(", ");
   const aggFn: string = (pipe.args.fn || "count").toLowerCase();
-  const aggField = pipe.args.fnField ? safeField(pipe.args.fnField, groupField) : groupField;
-  const aggDbCol = dbColName(aggField);
+  // Only use fnField if it's a real DB column; eval-computed fields are post-SQL and can't be aggregated in SQL
+  const rawAggFnField = pipe.args.fnField;
+  const isAggFieldDb = rawAggFnField && ALLOWED_EXQL_FIELDS.has(rawAggFnField) && SECURITY_LOG_DB_FIELDS.has(rawAggFnField);
+  const aggField = isAggFieldDb ? safeField(rawAggFnField, groupField) : groupField;
+  const aggSql = fieldSqlExpr(aggField);
   const limit = Math.min(Math.max(1, pipe.args.n || 50), 1000);
   const isRare = pipe.type === "rare";
 
   let aggExpr: any;
   let aggLabel: string;
   switch (aggFn) {
-    case "avg":      aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
-    case "sum":      aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}")::bigint`;                                    aggLabel = `sum_${aggField}`; break;
-    case "min":      aggExpr = sql<number>`min("${sql.raw(aggDbCol)}")`;                                            aggLabel = `min_${aggField}`; break;
-    case "max":      aggExpr = sql<number>`max("${sql.raw(aggDbCol)}")`;                                            aggLabel = `max_${aggField}`; break;
-    case "distinct": aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`;                            aggLabel = `distinct_${aggField}`; break;
-    case "dc":       aggExpr = sql<number>`count(distinct "${sql.raw(aggDbCol)}")::int`;                            aggLabel = `dc_${aggField}`; break;
+    case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
+    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::bigint`;                                    aggLabel = `sum_${aggField}`; break;
+    case "min":      aggExpr = sql<number>`min(${sql.raw(aggSql)})`;                                            aggLabel = `min_${aggField}`; break;
+    case "max":      aggExpr = sql<number>`max(${sql.raw(aggSql)})`;                                            aggLabel = `max_${aggField}`; break;
+    case "distinct": aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `distinct_${aggField}`; break;
+    case "dc":       aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `dc_${aggField}`; break;
     case "p50":
-    case "median":   aggExpr = sql<number>`percentile_cont(0.5) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p50_${aggField}`; break;
-    case "p90":      aggExpr = sql<number>`percentile_cont(0.9) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p90_${aggField}`; break;
-    case "p95":      aggExpr = sql<number>`percentile_cont(0.95) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p95_${aggField}`; break;
-    case "p99":      aggExpr = sql<number>`percentile_cont(0.99) within group (order by "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `p99_${aggField}`; break;
-    case "stddev":   aggExpr = sql<number>`stddev_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;             aggLabel = `stddev_${aggField}`; break;
-    case "variance": aggExpr = sql<number>`var_pop("${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`;                aggLabel = `variance_${aggField}`; break;
-    case "range":    aggExpr = sql<number>`(max("${sql.raw(aggDbCol)}"::numeric) - min("${sql.raw(aggDbCol)}"::numeric))::numeric(10,2)`; aggLabel = `range_${aggField}`; break;
-    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct "${sql.raw(aggDbCol)}"), ',')`;              aggLabel = `values_${aggField}`; break;
-    case "list":     aggExpr = sql<string>`array_to_string(array_agg("${sql.raw(aggDbCol)}"), ',')`;                      aggLabel = `list_${aggField}`; break;
-    case "first":    aggExpr = sql<string>`(array_agg("${sql.raw(aggDbCol)}" ORDER BY ctid ASC))[1]`;                     aggLabel = `first_${aggField}`; break;
-    case "last":     aggExpr = sql<string>`(array_agg("${sql.raw(aggDbCol)}" ORDER BY ctid DESC))[1]`;                    aggLabel = `last_${aggField}`; break;
-    case "mean":     aggExpr = sql<number>`avg("${sql.raw(aggDbCol)}")::numeric(10,2)`;                                   aggLabel = `mean_${aggField}`; break;
-    case "mode":     aggExpr = sql<string>`mode() within group (order by "${sql.raw(aggDbCol)}")`;                         aggLabel = `mode_${aggField}`; break;
-    case "sumsq":    aggExpr = sql<number>`sum("${sql.raw(aggDbCol)}"::numeric * "${sql.raw(aggDbCol)}"::numeric)::numeric(10,2)`; aggLabel = `sumsq_${aggField}`; break;
+    case "median":   aggExpr = sql<number>`percentile_cont(0.5) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p50_${aggField}`; break;
+    case "p90":      aggExpr = sql<number>`percentile_cont(0.9) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p90_${aggField}`; break;
+    case "p95":      aggExpr = sql<number>`percentile_cont(0.95) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p95_${aggField}`; break;
+    case "p99":      aggExpr = sql<number>`percentile_cont(0.99) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`; aggLabel = `p99_${aggField}`; break;
+    case "stddev":   aggExpr = sql<number>`stddev_pop(${sql.raw(aggSql)}::numeric)::numeric(10,2)`;             aggLabel = `stddev_${aggField}`; break;
+    case "variance": aggExpr = sql<number>`var_pop(${sql.raw(aggSql)}::numeric)::numeric(10,2)`;                aggLabel = `variance_${aggField}`; break;
+    case "range":    aggExpr = sql<number>`(max(${sql.raw(aggSql)}::numeric) - min(${sql.raw(aggSql)}::numeric))::numeric(10,2)`; aggLabel = `range_${aggField}`; break;
+    case "values":   aggExpr = sql<string>`array_to_string(array_agg(distinct ${sql.raw(aggSql)}), ',')`;              aggLabel = `values_${aggField}`; break;
+    case "list":     aggExpr = sql<string>`array_to_string(array_agg(${sql.raw(aggSql)}), ',')`;                      aggLabel = `list_${aggField}`; break;
+    case "first":    aggExpr = sql<string>`(array_agg(${sql.raw(aggSql)} ORDER BY ctid ASC))[1]`;                     aggLabel = `first_${aggField}`; break;
+    case "last":     aggExpr = sql<string>`(array_agg(${sql.raw(aggSql)} ORDER BY ctid DESC))[1]`;                    aggLabel = `last_${aggField}`; break;
+    case "mean":     aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                                   aggLabel = `mean_${aggField}`; break;
+    case "mode":     aggExpr = sql<string>`mode() within group (order by ${sql.raw(aggSql)})`;                         aggLabel = `mode_${aggField}`; break;
+    case "sumsq":    aggExpr = sql<number>`sum(${sql.raw(aggSql)}::numeric * ${sql.raw(aggSql)}::numeric)`;            aggLabel = `sumsq_${aggField}`; break;
     default:         aggExpr = sql<number>`count(*)::int`;                                                                aggLabel = "count"; break;
   }
+  // Apply user-specified alias (e.g. "stats sum(port) as total_port")
+  if (pipe.args.fnAlias) aggLabel = pipe.args.fnAlias;
 
   const orderExpr = isRare ? asc(aggExpr) : desc(aggExpr);
-  const results = await db
-    .select({ key: sql.raw(`"${groupDbCol}"`), value: aggExpr })
-    .from(table).where(where)
-    .groupBy(sql.raw(`"${groupDbCol}"`))
-    .orderBy(orderExpr)
-    .limit(limit);
+  // Build composite select: one column per group field + the aggregate
+  const selectFields: Record<string, any> = { value: aggExpr };
+  for (let i = 0; i < groupFields.length; i++) {
+    selectFields[`key${i}`] = sql.raw(fieldSqlExpr(groupFields[i]));
+  }
+  let results: any[];
+  try {
+    results = await db
+      .select(selectFields)
+      .from(table).where(where)
+      .groupBy(sql.raw(groupSql))
+      .orderBy(orderExpr)
+      .limit(limit);
+  } catch (aggErr: any) {
+    // Field doesn't exist or type cast fails — fall back to count-only with a warning
+    const msg = String(aggErr?.message || aggErr);
+    if (msg.includes("does not exist") || msg.includes("Failed query")) {
+      try {
+        const fallbackSelect: Record<string, any> = { value: sql<number>`count(*)::int` };
+        for (let i = 0; i < groupFields.length; i++) {
+          fallbackSelect[`key${i}`] = sql.raw(fieldSqlExpr(groupFields[i]));
+        }
+        const countResults = await db
+          .select(fallbackSelect)
+          .from(table).where(where)
+          .groupBy(sql.raw(groupSql))
+          .orderBy(isRare ? asc(sql<number>`count(*)::int`) : desc(sql<number>`count(*)::int`))
+          .limit(limit);
+        aggLabel = "count";
+        results = countResults;
+      } catch {
+        // Group field also doesn't exist in this table — return empty result
+        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"] };
+      }
+    } else {
+      throw aggErr;
+    }
+  }
 
   const values: Record<string, number> = {};
   for (const r of results) {
-    values[String((r as any).key ?? "null")] = Number((r as any).value);
+    values[String((r as any).key0 ?? "null")] = Number((r as any).value);
+  }
+
+  // Convert values to appropriate type — numeric aggs become Number, string aggs stay as string
+  const STRING_AGG_FNS = new Set(["values", "list", "first", "last", "mode"]);
+  const isStringAgg = STRING_AGG_FNS.has(aggFn);
+  let rows = results.map((r: any) => {
+    const row: Record<string, any> = {};
+    for (let i = 0; i < groupFields.length; i++) {
+      row[groupFields[i]] = (r as any)[`key${i}`];
+    }
+    const v = r.value;
+    if (v === null || v === undefined) {
+      row[aggLabel] = null;
+    } else if (isStringAgg) {
+      row[aggLabel] = String(v);
+    } else {
+      row[aggLabel] = Number(v);
+    }
+    return row;
+  });
+
+  // Sort NULLS LAST (PostgreSQL DESC puts NULLs first by default)
+  rows.sort((a, b) => {
+    const av = a[aggLabel], bv = b[aggLabel];
+    if (av === null && bv === null) return 0;
+    if (av === null) return 1;   // nulls last
+    if (bv === null) return -1;  // nulls last
+    return isRare ? av - bv : bv - av;
+  });
+
+  // Apply downstream sort pipe if present (e.g. | stats count by X | sort count desc)
+  if (allPipes) {
+    const sortPipeDown = allPipes.find(p => p.type === "sort");
+    if (sortPipeDown) {
+      const sf = sortPipeDown.args.field, sd = sortPipeDown.args.direction;
+      rows.sort((a, b) => {
+        const av = a[sf], bv = b[sf];
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        const diff = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
+        return sd === "asc" ? diff : -diff;
+      });
+    }
+  }
+
+  // Apply head/tail pipes in pipe order (supports chaining: | head 5 | tail 3)
+  if (allPipes) {
+    for (const pipe of allPipes) {
+      if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
+      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+    }
+  }
+
+  // Apply post-processing pipes that executeAggregation otherwise bypasses
+  if (allPipes) {
+    const postPipes = allPipes.filter(p =>
+      ["transpose", "eval", "rename", "replace", "coalesce", "addtotals", "fillnull",
+       "delta", "accum", "eventstats", "streamstats", "sample", "bin", "format"].includes(p.type as string)
+    );
+    if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
   }
 
   return {
     success: true, query,
-    rows: results.map((r: any) => ({ [groupField]: r.key, [aggLabel]: r.value })),
-    totalCount: results.length,
+    rows,
+    totalCount: rows.length,
     executionMs: Date.now() - t0,
-    columns: [groupField, aggLabel],
+    columns: rows.length > 0 ? Object.keys(rows[0]) : [...groupFields, aggLabel],
     aggregation: { groupBy: groupField, values },
   };
 }
 
 async function executeTimechart(
-  query: string, table: any, where: any, pipe: Pipe, t0: number,
+  query: string, table: any, where: any, pipe: Pipe, t0: number, allPipes?: Pipe[],
 ): Promise<ExQLResult> {
   const spanMinutes = Math.max(1, pipe.args.spanMinutes || 60);
   const spanSeconds = spanMinutes * 60;
   const byField = pipe.args.byField ? safeField(pipe.args.byField) : undefined;
-  const byDbCol = byField ? dbColName(byField) : undefined;
+  const byFieldSql = byField ? fieldSqlExpr(byField) : undefined;
 
   let results: any[];
-  if (byField && byDbCol) {
+  if (byField && byFieldSql) {
     results = await db
       .select({
         bucket: sql<string>`to_timestamp(floor(extract(epoch from timestamp) / ${spanSeconds}) * ${spanSeconds})`,
-        groupValue: sql.raw(`"${byDbCol}"`),
+        groupValue: sql.raw(byFieldSql),
         count: sql<number>`count(*)::int`,
       })
       .from(table).where(where)
-      .groupBy(sql`1`, sql.raw(`"${byDbCol}"`))
+      .groupBy(sql`1`, sql.raw(byFieldSql))
       .orderBy(sql`1`).limit(500);
   } else {
     results = await db
@@ -3585,17 +5478,30 @@ async function executeTimechart(
       .orderBy(sql`1`).limit(500);
   }
 
-  const rows = results.map((r: any) => ({
+  let rows: any[] = results.map((r: any) => ({
     _bucket: r.bucket ? new Date(r.bucket).toISOString() : null,
     ...(byField ? { [byField]: r.groupValue } : {}),
     count: r.count,
   }));
 
+  // Apply downstream post-processing pipes (delta, accum, eval, rename, etc.)
+  if (allPipes) {
+    const postPipes = allPipes.filter(p =>
+      ["delta", "accum", "eventstats", "streamstats", "eval", "rename", "replace",
+       "fillnull", "addtotals", "sample", "transpose", "coalesce"].includes(p.type as string)
+    );
+    if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
+    for (const pipe of allPipes) {
+      if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
+      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+    }
+  }
+
   return {
     success: true, query, rows,
     totalCount: rows.length,
     executionMs: Date.now() - t0,
-    columns: ["_bucket", ...(byField ? [byField] : []), "count"],
+    columns: rows.length > 0 ? Object.keys(rows[0]) : ["_bucket", ...(byField ? [byField] : []), "count"],
     timechart: { buckets: rows },
   };
 }
