@@ -297,7 +297,9 @@ function parseAuthLog(line: string): NormalizedLog | null {
   if (!m) return null;
 
   const isFailed = /failed|invalid|error|denied/i.test(m[4]);
-  const user = m[4].match(/(?:for|user)\s+(\S+)/i)?.[1];
+  // Handle "for invalid user X" and "for user X" and "user X" patterns
+  const user = m[4].match(/for\s+(?:invalid\s+user\s+|user\s+)?(\S+)(?:\s+from|\s+port|$)/i)?.[1]
+    ?? m[4].match(/\buser[=:\s]+(\S+)/i)?.[1];
 
   return {
     timestamp: new Date(`${m[1]} ${new Date().getFullYear()}`),
@@ -687,7 +689,7 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
     action: normalizeAction(action),
     user,
     hostname: computer,
-    application: newProcess ? newProcess.split(/[/\\]/).pop() : undefined,
+    application: newProcess ? (newProcess.match(/[^/\\]+$/) || [undefined])[0] : undefined,
     rawLine: line,
     parserUsed: "windows",
   };
