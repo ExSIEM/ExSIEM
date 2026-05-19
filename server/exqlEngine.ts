@@ -1074,6 +1074,23 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           // Strip surrounding parens
           clause = clause.trim();
           while (clause.startsWith("(") && clause.endsWith(")")) clause = clause.slice(1, -1).trim();
+          // Handle "NOT field op value" prefix form — negate the inner filter
+          const notPrefix = /^NOT\s+/i.test(clause);
+          if (notPrefix) {
+            const inner = parseWhereClause(clause.replace(/^NOT\s+/i, ""));
+            if (!inner) return null;
+            // Negate the operator
+            const negated: Record<string, Filter["operator"]> = {
+              "=": "!=", "!=": "=", ">": "<=", "<": ">=", ">=": "<", "<=": ">",
+              "contains": "not_contains", "not_contains": "contains",
+              "ilike": "not_ilike", "not_ilike": "ilike",
+              "in": "not_in", "not_in": "in",
+              "regex": "not_regex", "not_regex": "regex",
+              "is_null": "is_not_null", "is_not_null": "is_null",
+            };
+            const negOp = negated[inner.operator];
+            return negOp ? { ...inner, operator: negOp } : inner;
+          }
           const bMatch = clause.match(/^([\w.]+)\s+between\s+(['"]?)([^'"]+?)\2\s+and\s+(['"]?)([^'"]+?)\4$/i);
           if (bMatch) { const nf = normalizeField(bMatch[1]); return { field: nf, rawField: bMatch[1] !== nf ? bMatch[1] : undefined, operator: "between", value: bMatch[3].trim(), value2: bMatch[5].trim() }; }
           const nMatch = clause.match(/^([\w.]+)\s+(is_null|is_not_null|is\s+null|is\s+not\s+null)\s*$/i);
