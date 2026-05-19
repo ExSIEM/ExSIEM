@@ -1017,6 +1017,8 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     .replace(/\bttp:T\d+/gi, "")
     .replace(/\bsig:\S+/gi, "")
     .replace(/\bscore:[><=!]*\d+/gi, "")
+    .replace(/\bthreat_?score:[><=!]*\d+/gi, "")
+    .replace(/\bthreat_?score\s*[><=!]+\s*\d+/gi, "")
     .replace(/\btactic:TA\d+/gi, "")
     .replace(/\btechnique:T\d+/gi, "")
     .replace(/\bmitre:\S+/gi, "")
