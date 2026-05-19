@@ -821,7 +821,7 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
     port: dstPort,
     protocol: proto,
     user,
-    action: /deny|drop/i.test(body) ? "blocked" : /permit|built|build/i.test(body) ? "allowed" : undefined,
+    action: normalizeAction(body.match(/\b(deny|denied|drop(?:ped)?|reject(?:ed)?|block(?:ed)?|permit(?:ted)?|allow(?:ed)?|accept(?:ed)?|built|build|forbid(?:den)?)\b/i)?.[1]),
     rawLine: line,
     parserUsed: "cisco",
   };

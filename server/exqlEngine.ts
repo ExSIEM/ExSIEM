@@ -2522,8 +2522,9 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
         }
 
         // Severity→level mapping for security_logs (no 'severity' column, uses 'level')
+        // critical and high both map to "error" (our top-level bucket in the 4-tier schema)
         const SEV_TO_LEVEL: Record<string, string> = {
-          critical: "critical", high: "error", medium: "warn", low: "info",
+          critical: "error", high: "error", medium: "warn", low: "info",
           informational: "info", info: "info", debug: "debug",
           error: "error", warn: "warn", warning: "warn",
         };
