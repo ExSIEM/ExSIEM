@@ -713,10 +713,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     filters.push({ field: "message", operator: "contains", value: sigShortcut[1] });
   }
 
-  // score:N or score:>N or threat_score>N or threat_score:N — risk/threat score filter
+  // score:N or score:>N or threat_score>N or threat_score:N or score>N — risk/threat score filter
   const scoreShortcut = baseSegment.match(/\bscore:([><=!]{0,2})(\d+)/i)
     ?? baseSegment.match(/\bthreat_?score\s*([><=!]{1,2})\s*(\d+)/i)
-    ?? baseSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i);
+    ?? baseSegment.match(/\bthreat_?score:([><=!]{0,2})(\d+)/i)
+    ?? baseSegment.match(/\bscore\s*([><=!]{1,2})\s*(\d+)/i);
   if (scoreShortcut) {
     const op = (scoreShortcut[1] || ">=") as any;
     filters.push({ field: "threatScore", operator: op || ">=", value: scoreShortcut[2] });
@@ -2544,13 +2545,23 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           error: "error", warn: "warn", warning: "warn",
         };
         const normalizeSecLogFilter = (f: Filter): Filter => {
-          if (f.field !== "severity") return f;
-          if (f.operator === "in") {
-            // Map each sev value (comma-separated) to its level equivalent
-            const mapped = f.value.split(",").map(v => SEV_TO_LEVEL[v.trim().toLowerCase()] ?? v.trim()).join(",");
-            return { ...f, field: "level", value: mapped };
+          if (f.field === "severity") {
+            if (f.operator === "in") {
+              const mapped = f.value.split(",").map(v => SEV_TO_LEVEL[v.trim().toLowerCase()] ?? v.trim()).join(",");
+              return { ...f, field: "level", value: mapped };
+            }
+            return { ...f, field: "level", value: SEV_TO_LEVEL[f.value.toLowerCase()] ?? f.value };
           }
-          return { ...f, field: "level", value: SEV_TO_LEVEL[f.value.toLowerCase()] ?? f.value };
+          // Normalize level values too: warning→warn, informational→info, high→error, etc.
+          if (f.field === "level") {
+            if (f.operator === "in") {
+              const mapped = f.value.split(",").map(v => SEV_TO_LEVEL[v.trim().toLowerCase()] ?? v.trim()).join(",");
+              return { ...f, value: mapped };
+            }
+            const normalized = SEV_TO_LEVEL[f.value.toLowerCase()];
+            if (normalized) return { ...f, value: normalized };
+          }
+          return f;
         };
 
         for (const f of regularFilters) {
