@@ -73,10 +73,11 @@ export interface NormalizedLog {
   parserUsed?: string;
 }
 
-const IP_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\b/g;
+// Non-global copy for match() calls (global /g flag retains lastIndex state causing skipped matches)
+const IP_RE_STR = "\\b(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d?\\d)\\b";
 
 function extractIPs(line: string): string[] {
-  return line.match(IP_RE) || [];
+  return line.match(new RegExp(IP_RE_STR, "g")) || [];
 }
 
 function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
@@ -349,6 +350,56 @@ function parseAuditd(line: string): NormalizedLog | null {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// macOS Unified Log (log show --style syslog output)
+// Format: YYYY-MM-DD HH:MM:SS.ffffff+TZ  hostname process[pid] (subsystem) <Level>: message
+// ══════════════════════════════════════════════════════════════════════════════
+
+function parseMacOSUnifiedLog(line: string): NormalizedLog | null {
+  // Match: 2024-01-15 10:23:45.123456+0000  hostname process[pid] <Level>: message
+  // or:    2024-01-15 10:23:45.123456+0000  hostname process[pid] (subsystem) <Level>: message
+  const m = line.match(
+    /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4})\s+(\S+)\s+(\S+)\[(\d+)\](?:\s+\([^)]+\))?\s+<(\w+)>:\s+(.*)/
+  );
+  if (!m) return null;
+
+  const [, tsStr, hostname, process_name, pid, levelStr, message] = m;
+
+  const levelMap: Record<string, "error"|"warn"|"info"|"debug"> = {
+    fault: "error", error: "error", notice: "warn", info: "info", debug: "debug",
+  };
+  const level = levelMap[levelStr.toLowerCase()] ?? "info";
+
+  // Classify security-relevant subsystems
+  const securityProcesses = /securityd|authorizationd|opendirectoryd|alf|endpointsecurityd|syspolicyd|trustd|XprotectService|MRT|osqueryd|Santa/i;
+  const category = securityProcesses.test(process_name) ? "security"
+    : /kernel/i.test(process_name) ? "system"
+    : /ssh|sudo|login|pam/i.test(process_name) ? "authentication"
+    : "system";
+
+  // Extract user from common macOS auth log patterns
+  const user = message.match(/\buser[=:\s]+(\S+)/i)?.[1]
+    ?? message.match(/\bfor\s+user\s+(\S+)/i)?.[1]
+    ?? message.match(/\buid\s*=\s*(\d+)/i)?.[1];
+
+  // Extract IP addresses
+  const ips = extractIPs(message);
+
+  return {
+    timestamp: new Date(tsStr.replace(" ", "T")),
+    source:    hostname || "macos",
+    level,
+    category,
+    message:   `[${process_name}[${pid}]] ${message}`,
+    sourceIp:  ips[0],
+    user:      user ? user.replace(/[,;]$/, "") : undefined,
+    hostname,
+    application: process_name,
+    rawLine:   line,
+    parserUsed: "macos-unified",
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // 7. Windows Event Log (text + XML export with EventID mapping)
 // ══════════════════════════════════════════════════════════════════════════════
 
@@ -595,14 +646,22 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   const computer = line.match(/\bComputer[=:\s]+(\S+)/i)?.[1]
     ?? line.match(/<Computer>([^<]+)<\/Computer>/)?.[1];
   const user = line.match(/\b(?:TargetUserName|SubjectUserName|Account Name)[=:\s]+([^\s,;]+)/i)?.[1];
-  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
+  const srcIp = line.match(/\b(?:IpAddress|SourceAddress|ClientAddress|Workstation)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
     ?? extractIPs(line)[0];
+  // Destination IP and port for network events (e.g. 4624 remote logon, firewall events)
+  const dstIp   = line.match(/\b(?:DestAddress|DestinationAddress|TargetAddress)[=:\s]+([\d.a-fA-F:]+)/i)?.[1]
+    ?? extractIPs(line)[1];
+  const srcPort = line.match(/\b(?:SourcePort|SrcPort)[=:\s]+(\d+)/i)?.[1];
+  const dstPort = line.match(/\b(?:DestPort|DestinationPort|DstPort|IpPort)[=:\s]+(\d+)/i)?.[1];
+  const proto   = line.match(/\b(?:Protocol|Proto)[=:\s]+(\w+)/i)?.[1];
   const msgField = line.match(/\bMessage[=:\s]*(.*)/i)?.[1];
 
   // Process execution fields (EventID 4688 and similar)
-  const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>]+)/i)?.[1];
-  const cmdLine = line.match(/\bCommandLine[=:\s]+(.+?)(?:\s+(?:SubjectUserName|ParentProcess|TokenElevationType|MandatoryLabel)=|$)/i)?.[1]?.trim();
-  const parentProcess = line.match(/\b(?:ParentProcessName|ParentProcessId)[=:\s]+([^\s,;<>]+)/i)?.[1];
+  const newProcess = line.match(/\b(?:NewProcessName|ProcessName)[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const cmdLine = line.match(/\bCommandLine[=:\s]+"([^"]+)"/i)?.[1]
+    ?? line.match(/\bCommandLine[=:\s]+(.+?)(?:\s+\w+=|$)/i)?.[1]?.trim();
+  const parentProcess = line.match(/\b(?:ParentProcessName)[=:\s]+([^\s,;<>"]+)/i)?.[1];
+  const action  = line.match(/\b(?:Keyword|Action|AuditResult)[=:\s]+([^\s,;<>"]+)/i)?.[1];
 
   const evt = WIN_EVENT_MAP[eid] ?? { level: "info" as const, category: "windows", desc: "" };
   const description = evt.desc || msgField || `Windows Event ${eid}`;
@@ -622,8 +681,13 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
     category: evt.category,
     message: `[EventID ${eid}] ${subject}${processContext}`,
     sourceIp: srcIp,
+    destinationIp: dstIp !== srcIp ? dstIp : undefined,
+    port: dstPort ? parseInt(dstPort) : srcPort ? parseInt(srcPort) : undefined,
+    protocol: proto?.toLowerCase(),
+    action: normalizeAction(action),
     user,
     hostname: computer,
+    application: newProcess ? newProcess.split(/[/\\]/).pop() : undefined,
     rawLine: line,
     parserUsed: "windows",
   };
@@ -1157,6 +1221,7 @@ function parseEDRJson(obj: any): NormalizedLog | null {
   // CrowdStrike
   if (obj.metadata?.eventType || obj.event?.DetectName) {
     const evt = obj.event || obj;
+    const networkCtx = evt.NetworkContainmentSupported ? {} : {};
     return {
       timestamp: evt.ProcessStartTime ? new Date(evt.ProcessStartTime * 1000) :
                  obj.metadata?.eventCreationTime ? new Date(obj.metadata.eventCreationTime * 1000) : new Date(),
@@ -1164,9 +1229,14 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       level: evt.Severity >= 4 ? "error" : evt.Severity >= 2 ? "warn" : "info",
       category: "edr",
       message: evt.DetectName || evt.DetectDescription || JSON.stringify(evt).substring(0, 300),
-      sourceIp: evt.LocalIP || evt.ExternalIP,
-      user: evt.UserName,
+      sourceIp:      evt.LocalIP || evt.ExternalIP,
+      destinationIp: evt.RemoteIP || evt.DestinationAddress,
+      port:          evt.RemotePort ? parseInt(evt.RemotePort) : evt.DestinationPort ? parseInt(evt.DestinationPort) : undefined,
+      protocol:      evt.Protocol ? String(evt.Protocol).toLowerCase() : undefined,
+      user:     evt.UserName,
       hostname: evt.ComputerName || evt.MachineName,
+      application: evt.FileName || evt.ImageFileName?.split(/[/\\]/).pop(),
+      action:   normalizeAction(evt.PatternDispositionDescription || evt.DispositionDescription),
       rawLine: JSON.stringify(obj),
       parserUsed: "crowdstrike",
     };
@@ -1180,9 +1250,14 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       level: normalizeLevel(obj.Severity || "medium"),
       category: "edr",
       message: obj.Title || obj.Description || obj.AlertName || JSON.stringify(obj).substring(0, 300),
-      sourceIp: obj.MachineIp || obj.DeviceIp,
-      user: obj.UserName || obj.UserPrincipalName,
-      hostname: obj.MachineName || obj.DeviceName,
+      sourceIp:      obj.MachineIp || obj.DeviceIp || obj.LocalIP,
+      destinationIp: obj.DestinationIP || obj.RemoteIP,
+      port:          obj.RemotePort ? parseInt(obj.RemotePort) : obj.DestinationPort ? parseInt(obj.DestinationPort) : undefined,
+      protocol:      obj.Protocol ? String(obj.Protocol).toLowerCase() : undefined,
+      user:     obj.UserName || obj.UserPrincipalName,
+      hostname: obj.MachineName || obj.DeviceName || obj.ComputerName,
+      application: obj.FileName || obj.ProcessName,
+      action:   normalizeAction(obj.ActionType || obj.Verdict),
       rawLine: JSON.stringify(obj),
       parserUsed: "defender",
     };
@@ -86989,8 +87064,10 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 14. macOS Unified Log
+  // 14. macOS Unified Log (log show --style syslog)
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4}/.test(trimmed)) {
+    const parsed = parseMacOSUnifiedLog(trimmed);
+    if (parsed) return parsed;
   }
 
   // 15. Web access log (Apache/Nginx Combined)

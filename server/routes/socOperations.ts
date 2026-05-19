@@ -330,6 +330,10 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
           action:        gate.parsedFields.action ?? item.action,
           timestamp:     item.timestamp || item["@timestamp"] ? new Date(item.timestamp || item["@timestamp"]) : new Date(),
           rawPayload:    rp,
+          normalizedPayload: {
+            hostname:    gate.parsedFields.hostname ?? item.hostname,
+            application: gate.parsedFields.application ?? item.application,
+          },
         } as any);
       }));
       return res.json({ success: true, accepted, dropped, total: body.length });
@@ -362,6 +366,10 @@ router.post("/logs/ingest", isAuthenticated, enforceTenantIsolation, async (req:
       action:        gate.parsedFields.action ?? body.action,
       timestamp:     timestamp ? new Date(timestamp) : new Date(),
       rawPayload:    rp,
+      normalizedPayload: {
+        hostname:    gate.parsedFields.hostname ?? body.hostname,
+        application: gate.parsedFields.application ?? body.application,
+      },
     } as any);
 
     res.json({ success: true, action: 'stored', parser: gate.parserUsed || 'raw', reason: gate.reason });
@@ -409,6 +417,10 @@ router.post("/logs/ingest/batch", isAuthenticated, enforceTenantIsolation, async
         action:        gate.parsedFields.action ?? entry.action,
         timestamp:     entry.timestamp ? new Date(entry.timestamp) : new Date(),
         rawPayload:    rp,
+        normalizedPayload: {
+          hostname:    gate.parsedFields.hostname ?? entry.hostname,
+          application: gate.parsedFields.application ?? entry.application,
+        },
       } as any);
       return 'store';
     }));

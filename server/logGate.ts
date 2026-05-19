@@ -42,6 +42,7 @@ export interface GateResult {
     user?: string;
     action?: string;
     application?: string;
+    hostname?: string;
     protocol?: string;
     port?: number;
   };
@@ -492,7 +493,7 @@ export async function gateLog(
       ? parsed.level : level;
     const score = scoreSecurityRelevance(parsed.message || text, effectiveLevel, effectiveCategory);
 
-    const parsedFields = { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, protocol: parsed.protocol, port: parsed.port };
+    const parsedFields = { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port };
 
     if (score < MIN_SCORE) {
       gateStats.droppedLowScore++;
