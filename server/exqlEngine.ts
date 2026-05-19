@@ -873,6 +873,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     "criticality", "risklevel", "assignedto", "ruletype",
     "threatscore", "threat_score", "riskscore", "confidence", "message",
     "issecurityrelevant", "is_security_relevant", "storagetier",
+    // snake_case / alias variants for IP fields (= form maps to DB sourceIp/destinationIp columns)
+    "src_ip", "srcip", "src", "dst_ip", "dstip", "dst", "dest", "destination",
+    "source_ip", "destination_ip",
+    // Port aliases mapping to DB port column
+    "src_port", "srcport", "dst_port", "dstport",
+    // Source field aliases
+    "appname", "proc", "vendor", "product",
+    // User field aliases
+    "username", "account", "uname",
   ]);
 
   // Helper to extract kv value from regex groups (double-quoted, single-quoted, unquoted)
@@ -1834,7 +1843,7 @@ function normalizeField(field: string): string {
     status: "status", state: "status",
     entity: "username",
     protocol: "protocol", proto: "protocol",
-    port: "port", dstport: "port", dst_port: "port",
+    port: "port",
     riskscore: "riskScore", threatscore: "threatScore",
     isactive: "isActive",
     confidence: "confidence",
@@ -1857,6 +1866,11 @@ function normalizeField(field: string): string {
     source_ip: "sourceIp",
     destination_ip: "destinationIp",
     dest_ip: "destinationIp",
+    // Syslog / CEF port aliases → port DB column
+    src_port: "port", srcport: "port",
+    dst_port: "port", dstport: "port", ipport: "port",
+    // Syslog source field aliases
+    appname: "source", proc: "source", vendor: "source", product: "source",
     // ECS shorthand aliases → normalized_payload JSONB paths
     "process.name":           "np.process.name",
     "process.pid":            "np.process.pid",
