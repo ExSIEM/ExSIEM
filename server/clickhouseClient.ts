@@ -234,8 +234,8 @@ class ClickHouseService {
       query: `
         SELECT
           source,
-          sum(count)                                       AS count,
-          sumIf(count, level = 'error')                    AS errorCount
+          sum(count)       AS count,
+          sum(error_count) AS errorCount
         FROM source_hourly
         WHERE tenant_id = {tenantId:String} AND hour >= {since:DateTime}
         GROUP BY source
@@ -275,8 +275,8 @@ class ClickHouseService {
         SELECT
           ai_category,
           mitre_technique,
-          sum(count)      AS total,
-          avg(avg_score)  AS avgScore
+          sum(count)                                   AS total,
+          sum(total_score) / nullIf(sum(count), 0)     AS avgScore
         FROM threat_hourly
         WHERE tenant_id = {tenantId:String} AND hour >= {since:DateTime}
         GROUP BY ai_category, mitre_technique
@@ -299,19 +299,28 @@ class ClickHouseService {
     ai_confidence: number;
     ai_action: string;
   }): Promise<void> {
-    if (!this.client) return;
-    // ClickHouse updates via ALTER TABLE UPDATE (async mutation)
-    const idList = ids.map(id => `'${id}'`).join(",");
+    if (!this.client || !ids.length) return;
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const validIds = ids.filter(id => UUID_RE.test(id));
+    if (!validIds.length) return;
     await this.client.command({
       query: `
         ALTER TABLE security_logs UPDATE
-          ai_threat_score    = ${enrichment.ai_threat_score},
-          ai_category        = '${enrichment.ai_category.replace(/'/g, "\\'")}',
-          ai_mitre_technique = '${enrichment.ai_mitre_technique.replace(/'/g, "\\'")}',
-          ai_confidence      = ${enrichment.ai_confidence},
-          ai_action          = '${enrichment.ai_action.replace(/'/g, "\\'")}'
-        WHERE id IN (${idList})
+          ai_threat_score    = {score:Float32},
+          ai_category        = {category:String},
+          ai_mitre_technique = {mitre:String},
+          ai_confidence      = {confidence:Float32},
+          ai_action          = {action:String}
+        WHERE id IN {ids:Array(String)}
       `,
+      query_params: {
+        score:      enrichment.ai_threat_score,
+        category:   enrichment.ai_category,
+        mitre:      enrichment.ai_mitre_technique,
+        confidence: enrichment.ai_confidence,
+        action:     enrichment.ai_action,
+        ids:        validIds,
+      },
     });
   }
 
@@ -428,15 +437,32 @@ class ClickHouseService {
       await this.client.command({
         query: `
           CREATE TABLE IF NOT EXISTS threat_hourly (
-            tenant_id      String,
-            hour           DateTime,
-            ai_category    LowCardinality(String),
+            tenant_id       String,
+            hour            DateTime,
+            ai_category     LowCardinality(String),
             mitre_technique LowCardinality(String),
-            count          UInt64,
-            avg_score      Float64
-          ) ENGINE = AggregatingMergeTree()
+            count           UInt64,
+            total_score     Float64
+          ) ENGINE = SummingMergeTree(count, total_score)
           ORDER BY (tenant_id, hour, ai_category, mitre_technique)
           TTL hour + INTERVAL 90 DAY
+        `,
+      });
+
+      await this.client.command({
+        query: `
+          CREATE MATERIALIZED VIEW IF NOT EXISTS threat_hourly_mv
+          TO threat_hourly AS
+          SELECT
+            tenant_id,
+            toStartOfHour(timestamp) AS hour,
+            ai_category,
+            ai_mitre_technique       AS mitre_technique,
+            count()                  AS count,
+            sum(ai_threat_score)     AS total_score
+          FROM security_logs
+          WHERE ai_category != ''
+          GROUP BY tenant_id, hour, ai_category, mitre_technique
         `,
       });
 
