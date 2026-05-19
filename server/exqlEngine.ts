@@ -2544,6 +2544,8 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
           informational: "info", info: "info", debug: "debug",
           error: "error", warn: "warn", warning: "warn",
         };
+        // Fields that store lowercase enum values in the DB — normalize to lowercase on equality ops
+        const LOWERCASE_ENUM_FIELDS = new Set(["protocol", "action", "level", "category", "severity"]);
         const normalizeSecLogFilter = (f: Filter): Filter => {
           if (f.field === "severity") {
             if (f.operator === "in") {
@@ -2560,6 +2562,13 @@ export async function executeExQL(query: string, tenantId: string, offset = 0): 
             }
             const normalized = SEV_TO_LEVEL[f.value.toLowerCase()];
             if (normalized) return { ...f, value: normalized };
+          }
+          // Lowercase enum values for protocol/action/category on equality comparisons
+          if (LOWERCASE_ENUM_FIELDS.has(f.field) && (f.operator === "=" || f.operator === "!=" || f.operator === "in")) {
+            if (f.operator === "in") {
+              return { ...f, value: f.value.split(",").map(v => v.trim().toLowerCase()).join(",") };
+            }
+            return { ...f, value: f.value.toLowerCase() };
           }
           return f;
         };
